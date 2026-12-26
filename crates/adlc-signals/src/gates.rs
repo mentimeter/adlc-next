@@ -1696,6 +1696,7 @@ mod tests {
             approval_gates(
                 &[SignalId::UnclearRequest, SignalId::BehaviorChange],
                 false,
+                false,
                 false
             ),
             ["planApproval.unclear-request"]
@@ -1704,13 +1705,15 @@ mod tests {
             approval_gates(
                 &[SignalId::UnclearRequest, SignalId::GatePolicyChange],
                 false,
+                false,
                 false
             ),
             ["planApproval.unclear-request", POLICY_CHANGE]
         );
-        for (signals, changed_tests, outside_states, expected) in [
+        for (signals, changed_tests, outside_states, agreed_decision, expected) in [
             (
                 vec![SignalId::OwnerDecision, SignalId::BehaviorChange],
+                false,
                 false,
                 false,
                 vec!["planApproval.owner-decision"],
@@ -1719,16 +1722,51 @@ mod tests {
                 vec![SignalId::BehaviorChange],
                 true,
                 false,
+                false,
                 vec![CHANGED_TESTS_APPROVAL],
             ),
             (
                 vec![SignalId::BehaviorChange],
                 false,
                 true,
+                false,
                 vec![OUTSIDE_STATES_APPROVAL],
             ),
             (
                 vec![SignalId::OwnerDecision],
+                true,
+                true,
+                false,
+                vec![
+                    "planApproval.owner-decision",
+                    CHANGED_TESTS_APPROVAL,
+                    OUTSIDE_STATES_APPROVAL,
+                ],
+            ),
+            (
+                vec![],
+                false,
+                false,
+                true,
+                vec!["planApproval.owner-decision"],
+            ),
+            (
+                vec![SignalId::BehaviorChange],
+                false,
+                false,
+                true,
+                vec!["planApproval.owner-decision"],
+            ),
+            (
+                vec![SignalId::OwnerDecision],
+                false,
+                false,
+                true,
+                vec!["planApproval.owner-decision"],
+            ),
+            (
+                vec![SignalId::OwnerDecision],
+                true,
                 true,
                 true,
                 vec![
@@ -1739,7 +1777,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                approval_gates(&signals, changed_tests, outside_states),
+                approval_gates(&signals, changed_tests, outside_states, agreed_decision),
                 expected
             );
         }

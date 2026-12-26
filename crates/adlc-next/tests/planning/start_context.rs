@@ -213,6 +213,12 @@ fn start_context_vectors() {
         for id in expect["signalsExclude"].as_array().into_iter().flatten() {
             assert!(!ids.iter().any(|s| s == id), "{at}: {signals}");
         }
+        if let Some(level) = expect.get("level") {
+            assert_eq!(signals["size"], *level, "{at}: {signals}");
+        }
+        if expect.get("raiseNotice") == Some(&json!(false)) {
+            assert!(started.get("sizeNotices").is_none(), "{at}: {started}");
+        }
         for part in expect["judgeIncludes"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap();
             assert!(
@@ -239,7 +245,17 @@ fn start_context_vectors() {
             "{at}: {state}"
         );
         if expect.get("reachesApproval") == Some(&json!(true)) {
-            reach_approval(&mut serve, &repo, (run, &dir), &state, expect, &at);
+            reach_approval(
+                &mut serve,
+                &repo,
+                (run, &dir),
+                &state,
+                expect,
+                &at,
+                "plan-approval",
+            );
+        } else if expect.get("reachesBuild") == Some(&json!(true)) {
+            reach_approval(&mut serve, &repo, (run, &dir), &state, expect, &at, "build");
         }
         for part in expect["judgeExcludes"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap();
@@ -368,7 +384,7 @@ fn long_chat_fallback_cases() {
 }
 
 /// Writes valid plan files, with a `### Links` line for each listed source, and calls `done`
-/// until plan approval. The ticket holds the `plannerLinks` decisions of `expect`, with the
+/// until `target`. The ticket holds the `plannerLinks` decisions of `expect`, with the
 /// answers of run `state`. No step may refuse, and the ticket keeps each `contextAnswers` id with
 /// `by: context` and each planner link.
 fn reach_approval(
@@ -378,6 +394,7 @@ fn reach_approval(
     state: &Value,
     expect: &Value,
     at: &str,
+    target: &str,
 ) {
     support::planning::write_plan(repo, run);
     let links: Vec<String> = std::fs::read_to_string(dir.join("links.txt"))
@@ -436,7 +453,7 @@ fn reach_approval(
     };
     let mut reply = done();
     for _ in 0..3 {
-        if reply["step"] == "plan-approval" {
+        if reply["step"] == target {
             break;
         }
         if !support::planning::commit_after_refusal(repo, &reply) {
@@ -444,8 +461,18 @@ fn reach_approval(
         }
         reply = done();
     }
-    assert_eq!(reply["step"], "plan-approval", "{at}: {reply}");
-    assert_eq!(reply["waitingFor"], "owner", "{at}: {reply}");
+    assert_eq!(reply["step"], target, "{at}: {reply}");
+    if target == "plan-approval" {
+        assert_eq!(reply["waitingFor"], "owner", "{at}: {reply}");
+    }
+    let signals: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("signals.json")).unwrap()).unwrap();
+    if let Some(level) = expect.get("level") {
+        assert_eq!(signals["size"], *level, "{at}: {signals}");
+    }
+    if expect.get("raiseNotice") == Some(&json!(false)) {
+        assert!(reply.get("sizeNotices").is_none(), "{at}: {reply}");
+    }
     let ticket: Value =
         serde_json::from_str(&std::fs::read_to_string(change.join("ticket.json")).unwrap())
             .unwrap();
