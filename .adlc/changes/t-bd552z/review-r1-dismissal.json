@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-correctness-1","upheld":false,"reason":"The cited settings scope would address the finding, but the supplied diff shows neither that leader status runs in that scope nor that Settings::load honors it. The reported separate tests do not confirm that a custom engine settings path controls leader approval."}]}
