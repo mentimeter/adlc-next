@@ -1,20 +1,20 @@
 # Show each owner notice once and premortem items with their cover status
 
 ## Intent
-The owner should see each message once, and should not read already-covered risks as open questions. The level-change notice shows once at plan approval, and the finished message gives each premortem item its cover status ([issue #2877](https://github.com/mentimeter/adlc-next/issues/2877), [issue #2878](https://github.com/mentimeter/adlc-next/issues/2878)).
+The owner should see each message once, and should not read already-covered risks as open questions. The level-change notice shows once at plan approval, and the finished message gives each risk-check item its cover status ([issue #2877](https://github.com/mentimeter/adlc-next/issues/2877), [issue #2878](https://github.com/mentimeter/adlc-next/issues/2878)).
 
 ## Done when
-1. When a run moves from light to full at planning, the reply that asks for plan approval shows the "This run now needs more checks" notice once. The approval text keeps it, and the reply does not ask the agent to post it again. A row in the existing level-notice table covers it.
-2. The finished message gives each premortem item its cover status. An item covered by a test names that test and is not listed as open. A dismissed item shows its reason. An item without a cover record shows as unrecorded. Table rows cover covered, dismissed and unrecorded items.
+1. A run that moves from light to full at planning shows the "This run now needs more checks" notice once at plan approval. The approval text keeps it; the reply does not ask the agent to post it again.
+2. The finished message gives each risk-check item its cover status. A covered item names its test and is not open. A dismissed item shows its reason. An item without a cover record shows as unrecorded.
 
 ## Behavior choices
 - Only the reply that asks for plan approval leaves out the level-change notice. An earlier reply, such as one with planning questions, still posts it.
 - Other notices, such as the first level notice and the repository-limit notice, still post in that reply.
-- Covered items show in one short line that names their tests. Dismissed and unrecorded items show as open for the owner.
+- Covered risk-check items show in one short line that names their tests. Dismissed and unrecorded items show as open for the owner.
 - When the cover record is missing or not valid, every item shows as unrecorded (added by the planning agent).
 
 ## Out of scope
-- The list of premortem items in the status and finished replies keeps its shape: the issue asks only for the finished message.
+- The list of risk-check items in the status and finished replies keeps its shape: the issue asks only for the finished message.
 - Progress updates and the draft hold: other pull requests hold them.
 
 ## Changed tests
@@ -45,6 +45,23 @@ The owner should see each message once, and should not read already-covered risk
 - Unchanged: these tests assert raise notices at steps other than `plan-approval`.
   - `crates/adlc-next/tests/signals/signals.rs`
   - `crates/adlc-next/tests/fixtures/human_gates_no_section.json`
+- Unchanged: `crates/adlc-next/tests/planning/planning.rs`: it checks the first level notice at `start` and the approval notice of an unattended session, which the plan keeps.
+- Unchanged: these tests call `premortem_step` helpers for the dispatch, the answer check, the items file or stats, which the plan does not change.
+  - `crates/adlc-next/tests/planning/premortem.rs`
+  - `crates/adlc-next/tests/dashboard/learn.rs`
+  - `crates/adlc-next/tests/planning/eval.rs`
+- Unchanged: these tests name `packet` or `dispatch` only as review, model or harness modules, which the plan does not touch.
+  - `crates/adlc-models/tests/it/main.rs`
+  - `crates/adlc-next/tests/review/review.rs`
+  - `crates/adlc-review/tests/it/binary_files.rs`
+  - `crates/adlc-review/tests/it/duplicates.rs`
+  - `crates/adlc-review/tests/it/external_packs.rs`
+  - `crates/adlc-review/tests/it/harness.rs`
+  - `crates/adlc-review/tests/it/provenance.rs`
+  - `crates/adlc-review/tests/it/round.rs`
+  - `crates/adlc-review/tests/it/scrub.rs`
+  - `crates/adlc-review/tests/it/team_rules.rs`
+  - `crates/adlc-review/tests/support/lint_packet.rs`
 
 ### Checks
 Check 1: `cargo nextest run -p adlc-core state::tests::the_previous_signals_digest_ends_once_the_file_matches`

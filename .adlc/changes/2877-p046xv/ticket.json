@@ -1,6 +1,20 @@
 {
-  "schema": "adlc.ticket/1",
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "three PRs, grouped as A (draft hold: #2873, #2874, #2875), B (approval and finish messages: #2877, #2878), C (progress updates: #2876, #2879).",
+      "by": "context",
+      "id": "D1",
+      "question": "How many pull requests for #2873–#2879?",
+      "specSection": null
+    },
+    {
+      "answer": "latest main.",
+      "by": "context",
+      "id": "D2",
+      "question": "Where do the PRs start from?",
+      "specSection": null
+    }
+  ],
   "id": "T-01MASBKGWFW6TMPR47YNP046XV",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2877",
@@ -16,6 +30,7 @@
     },
     "text": "Fix https://github.com/mentimeter/adlc-next/issues/2877 and https://github.com/mentimeter/adlc-next/issues/2878 in one pull request: fix(core): show each owner notice once and premortem items with their cover status"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/engine/size_notice.rs",
     "crates/adlc-core/src/state.rs",
