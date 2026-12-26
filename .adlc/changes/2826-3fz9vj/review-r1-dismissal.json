@@ -1,8 +1,0 @@
-{
-  "checks": [
-    {"id":"R1-correctness-1","upheld":true,"reason":"The zero-context hunk omits the intervening [dependencies] header. The verifier located it before the addition and confirmed Cargo metadata parses the workspace."},
-    {"id":"R1-correctness-2","upheld":true,"reason":"The omitted [dependencies] header ends the [lib] table before the addition, and the focused test confirms the crate resolves adlc_base."},
-    {"id":"R1-spec-diff-1","upheld":true,"reason":"The ready markers trigger manual deadlines, and the runner kills and reaps both waiting commands. Only the mutant stays pending; releasing either fake would risk bypassing the timeout under test."},
-    {"id":"R1-spec-diff-2","upheld":true,"reason":"Both recheck cases use the ready marker to reach a manual deadline. The runner kills and reaps the waiting command before returning, so neither case needs to write a release file."}
-  ]
-}

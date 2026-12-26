@@ -51,6 +51,67 @@
       "source": "owner"
     }
   ],
+  "followUps": [
+    {
+      "group": "disputed",
+      "id": "R2",
+      "line": 19,
+      "path": "crates/adlc-next/Cargo.toml",
+      "reason": "In the current manifest, the [dependencies] header is on line 18, between quiet-host and adlc-base. Cargo metadata successfully parsed the workspace.",
+      "reviewer": "correctness",
+      "risk": "invalid-manifest",
+      "severity": "high",
+      "step": "review",
+      "text": "This dependency is inserted directly after `quiet-host` in the `[features]` table, where Cargo expects an array of feature names rather than a dependency table. Cargo cannot parse the workspace manifest, so builds and checks fail before compilation."
+    },
+    {
+      "group": "disputed",
+      "id": "R3",
+      "line": 18,
+      "path": "crates/adlc-signals/Cargo.toml",
+      "reason": "The [dependencies] header on line 17 ends the [lib] table before adlc-base is declared on line 18. The signals crate resolves the adlc_base::clock calls in diff.rs, and the focused file-settle test passed.",
+      "reviewer": "correctness",
+      "risk": "missing-dependency",
+      "severity": "high",
+      "step": "review",
+      "text": "This line follows `doctest = false` in the library table, not the dependencies table. It therefore does not declare the `adlc-base` dependency, and the new `adlc_base::clock` references in `src/diff.rs` fail to resolve when this crate is compiled."
+    },
+    {
+      "group": "disputed",
+      "id": "R4",
+      "line": 699,
+      "path": "crates/adlc-packs/src/mutation/coverage_tests.rs",
+      "reason": "The scripts write their start markers and wait for release files, as the spec says. In these timeout cases the marker advances the manual clock, and the command runner kills the process group and waits for the child before returning TimedOut. The full-command path then maps a shortened timeout to Cut, leaving the mutant pending, not the process. Both coverage cases passed. Writing the release file before the runner observes the deadline could let the shell exit normally and defeat the timeout being tested.",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "medium",
+      "step": "review",
+      "text": "The Behavior choice says a fake command that must wait writes a ready file and waits for a release file. This fake now loops until `release-$1` exists, but nothing in the diff writes `release-$1`. The test is `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`, and its name says the full run is still pending when the step returns. If that process is not killed, it used to end after 5 s and now loops forever on the test host. The release half of the chosen pattern is missing. The same gap is at `subset-slow-release` (line 592)."
+    },
+    {
+      "group": "disputed",
+      "id": "R5",
+      "line": 393,
+      "path": "crates/adlc-packs/src/mutation/recheck_tests.rs",
+      "reason": "The full and recheck scripts write their markers and wait for release files. The helpers move the manual clock to the respective deadlines. The runner kills the group and waits for the child before returning a timeout. The full run's shortened timeout leaves the mutant pending only after the command has stopped; the recheck timeout returns to the full command. Both recheck cases passed. Releasing a script before its timeout is observed could turn the intended timeout into a normal exit.",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "medium",
+      "step": "review",
+      "text": "The fake script in `a_full_run_without_its_full_limit_stays_pending` now waits for `release-$1`, and the diff never writes that file. A full run that the test leaves pending used to stop after `sleep 5`. Now it polls forever, which breaks the Behavior choice that a waiting fake is released by a release file. `recheck-slow-release` (line 334) is also never written in the diff."
+    },
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 302,
+      "path": "crates/adlc-packs/src/mutation/command_runner_tests.rs",
+      "reviewer": "spec-diff",
+      "risk": "leaked-process",
+      "severity": "low",
+      "step": "review",
+      "text": "The 30 s sleep now waits for `syntax-release`, and the `full-hangs` branch (line 501) now waits for `full-release`. The diff writes neither file, and the fake writes no ready file. The Behavior choice wants a ready file plus a release file. A fake that the runner does not kill used to end on its own; now it never ends. `slow-build-release` and `hang-release` in `crates/adlc-packs/src/mutation/switched_tests.rs` (lines 86 and 165) have the same gap."
+    }
+  ],
   "level": {
     "changes": [
       {
@@ -148,7 +209,226 @@
         "recommended": "Lint check in CI",
         "text": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?"
       }
-    ]
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 19,
+          "path": "crates/adlc-next/Cargo.toml",
+          "risk": "invalid-manifest",
+          "severity": "high",
+          "text": "This dependency is inserted directly after `quiet-host` in the `[features]` table, where Cargo expects an array of feature names rather than a dependency table. Cargo cannot parse the workspace manifest, so builds and checks fail before compilation."
+        },
+        {
+          "line": 18,
+          "path": "crates/adlc-signals/Cargo.toml",
+          "risk": "missing-dependency",
+          "severity": "high",
+          "text": "This line follows `doctest = false` in the library table, not the dependencies table. It therefore does not declare the `adlc-base` dependency, and the new `adlc_base::clock` references in `src/diff.rs` fail to resolve when this crate is compiled."
+        },
+        {
+          "line": 165,
+          "path": "crates/adlc-core/src/lib.rs",
+          "risk": "release-limit-override",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The override is gated only by the `fixture-tables` feature, not by the build profile. For example, a release build of `adlc-core` with that feature still compiles `test_limits` and reads `ADLC_NEXT_TEST_LIMITS`, so the environment can change production timeouts despite the stated release-build guarantee."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-correctness-1",
+          "reason": "The zero-context hunk omits the intervening [dependencies] header. The verifier located it before the addition and confirmed Cargo metadata parses the workspace.",
+          "upheld": true
+        },
+        {
+          "id": "R1-correctness-2",
+          "reason": "The omitted [dependencies] header ends the [lib] table before the addition, and the focused test confirms the crate resolves adlc_base.",
+          "upheld": true
+        },
+        {
+          "id": "R1-spec-diff-1",
+          "reason": "The ready markers trigger manual deadlines, and the runner kills and reaps both waiting commands. Only the mutant stays pending; releasing either fake would risk bypassing the timeout under test.",
+          "upheld": true
+        },
+        {
+          "id": "R1-spec-diff-2",
+          "reason": "Both recheck cases use the ready marker to reach a manual deadline. The runner kills and reaps the waiting command before returning, so neither case needs to write a release file.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 699,
+          "path": "crates/adlc-packs/src/mutation/coverage_tests.rs",
+          "risk": "leaked-process",
+          "severity": "medium",
+          "text": "The Behavior choice says a fake command that must wait writes a ready file and waits for a release file. This fake now loops until `release-$1` exists, but nothing in the diff writes `release-$1`. The test is `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`, and its name says the full run is still pending when the step returns. If that process is not killed, it used to end after 5 s and now loops forever on the test host. The release half of the chosen pattern is missing. The same gap is at `subset-slow-release` (line 592)."
+        },
+        {
+          "line": 393,
+          "path": "crates/adlc-packs/src/mutation/recheck_tests.rs",
+          "risk": "leaked-process",
+          "severity": "medium",
+          "text": "The fake script in `a_full_run_without_its_full_limit_stays_pending` now waits for `release-$1`, and the diff never writes that file. A full run that the test leaves pending used to stop after `sleep 5`. Now it polls forever, which breaks the Behavior choice that a waiting fake is released by a release file. `recheck-slow-release` (line 334) is also never written in the diff."
+        },
+        {
+          "line": 302,
+          "path": "crates/adlc-packs/src/mutation/command_runner_tests.rs",
+          "risk": "leaked-process",
+          "severity": "low",
+          "text": "The 30 s sleep now waits for `syntax-release`, and the `full-hangs` branch (line 501) now waits for `full-release`. The diff writes neither file, and the fake writes no ready file. The Behavior choice wants a ready file plus a release file. A fake that the runner does not kill used to end on its own; now it never ends. `slow-build-release` and `hang-release` in `crates/adlc-packs/src/mutation/switched_tests.rs` (lines 86 and 165) have the same gap."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo metadata --no-deps --format-version 1 >/dev/null",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-next/Cargo.toml",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "In the current manifest, the [dependencies] header is on line 18, between quiet-host and adlc-base. Cargo metadata successfully parsed the workspace.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo metadata --no-deps --format-version 1 >/dev/null",
+                "exit": 0
+              },
+              {
+                "command": "cargo nextest run -p adlc-signals stat_cache_skips_settled_files_and_never_hides_a_rewrite",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-signals/Cargo.toml",
+              "crates/adlc-signals/src/diff.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "The [dependencies] header on line 17 ends the [lib] table before adlc-base is declared on line 18. The signals crate resolves the adlc_base::clock calls in diff.rs, and the focused file-settle test passed.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo check --release --locked -p adlc-core --features fixture-tables -v",
+                "exit": 0
+              },
+              {
+                "command": "cargo tree --locked -p adlc-core --edges normal,build,features --features fixture-tables --invert adlc-core",
+                "exit": 0
+              },
+              {
+                "command": "cargo tree --locked -p adlc-next --edges normal,build,features --invert adlc-core",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/lib.rs",
+              "crates/adlc-core/src/test_limits.rs",
+              "crates/adlc-core/src/completion.rs",
+              "crates/adlc-core/src/doctor.rs",
+              "crates/adlc-core/src/engine.rs",
+              "crates/adlc-core/src/github_token.rs",
+              "crates/adlc-core/Cargo.toml",
+              "crates/adlc-next/Cargo.toml",
+              "Cargo.toml",
+              ".github/workflows/ci.yml",
+              ".github/workflows/platforms.yml",
+              ".github/workflows/release.yml",
+              "docs/contract.md",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-correctness-3",
+          "reason": "The release check succeeded and its rustc invocation for adlc-core included the fixture-tables cfg. The cfg alone admits test_limits and its std::env::var call, and a limit accessor such as zsh_limit selects that code under the same cfg. The feature trees and release workflow show that the standard CLI release does not enable fixtures, but the explicit feature build contradicts the approved guarantee. Enforcing that guarantee is within the existing plan.",
+          "tagVerdict": {
+            "reason": "The public contract says a release build has no code that reads the override, and explicitly enabling fixture-tables in the release profile breaks that guarantee.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-packs -E 'test(a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending) or test(a_full_run_without_its_full_limit_stays_pending) or test(only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests) or test(only_a_verified_failure_of_the_killing_file_is_a_recheck_kill)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-packs/src/mutation/coverage_tests.rs",
+              "crates/adlc-packs/src/mutation.rs",
+              "crates/adlc-packs/src/command.rs",
+              "crates/adlc-packs/src/command/group.rs",
+              "crates/adlc-packs/src/lib.rs",
+              "crates/adlc-packs/tests/support/advance.rs",
+              "crates/adlc-mutator/src/run.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-spec-diff-1",
+          "reason": "The scripts write their start markers and wait for release files, as the spec says. In these timeout cases the marker advances the manual clock, and the command runner kills the process group and waits for the child before returning TimedOut. The full-command path then maps a shortened timeout to Cut, leaving the mutant pending, not the process. Both coverage cases passed. Writing the release file before the runner observes the deadline could let the shell exit normally and defeat the timeout being tested.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo nextest run -p adlc-packs -E 'test(a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending) or test(a_full_run_without_its_full_limit_stays_pending) or test(only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests) or test(only_a_verified_failure_of_the_killing_file_is_a_recheck_kill)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-packs/src/mutation/recheck_tests.rs",
+              "crates/adlc-packs/src/mutation.rs",
+              "crates/adlc-packs/src/command.rs",
+              "crates/adlc-packs/src/command/group.rs",
+              "crates/adlc-packs/src/lib.rs",
+              "crates/adlc-packs/tests/support/advance.rs",
+              "crates/adlc-mutator/src/run.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md"
+            ]
+          },
+          "id": "R1-spec-diff-2",
+          "reason": "The full and recheck scripts write their markers and wait for release files. The helpers move the manual clock to the respective deadlines. The runner kills the group and waits for the child before returning a timeout. The full run's shortened timeout leaves the mutant pending only after the command has stopped; the recheck timeout returns to the full command. Both recheck cases passed. Releasing a script before its timeout is observed could turn the intended timeout into a normal exit.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
   },
   "schema": "adlc.run-record/1"
 }
