@@ -43,8 +43,8 @@ Tests still wait in real time for limits that product code reads from the system
 ## Outside states
 
 - gh auth token — answers in time: the lookup returns the token. Test: `crates/adlc-next/tests/cli/doctor.rs`
-- gh auth token — does not answer: the lookup stops `gh` and times out. Test: `crates/adlc-next/tests/cli/doctor.rs`
-- git — stalls during start: start refuses with `start-git-timeout` and leaves no run. Test: `crates/adlc-next/tests/cli/opencode_adapter.rs`
+- gh auth token — does not answer: the lookup stops gh and times out. Test: `crates/adlc-next/tests/cli/doctor.rs`
+- git — stalls during start: start refuses with a Git timeout and leaves no run. Test: `crates/adlc-next/tests/cli/opencode_adapter.rs`
 - zsh — answers slowly or is missing: doctor tells the two apart. Test: `crates/adlc-next/tests/cli/completion.rs`
 - File system times — a file changed less than two seconds before the read: the reader does not cache its hash. Test: `crates/adlc-signals/tests/it/git_diff.rs`
 
