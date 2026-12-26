@@ -875,7 +875,7 @@ fn finished_certified_run(label: &str) -> (ListedRun, String) {
     let folder = listed
         .repo
         .path()
-        .join(format!(".adlc/changes/{}", listed.folder));
+        .join(format!(".adlc/changes/{}", listed.folder)); // adlc-lint-ignore run-data-reference -- The test builds a synthetic run folder to certify.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
     support::git(listed.repo.path(), &["add", "-A"]);
@@ -1267,6 +1267,7 @@ fn lookup_leaves_the_other_run_folder_unchanged() {
     let listed = listed_run("cli-lookup-unchanged", "Add a note", true);
     let other = scratch_repo("cli-lookup-unchanged-target");
     let run_dir = adlc_core::state::run_dir(&listed.common_dir, &listed.run);
+    // adlc-lint-ignore run-data-reference -- The test snapshots its synthetic run folder.
     let changes = listed.repo.path().join(".adlc/changes");
     let before_run = snapshot_tree(&run_dir);
     let before_changes = snapshot_tree(&changes);
@@ -1301,8 +1302,7 @@ fn lookup_outside_the_repository_takes_only_a_run_id() {
     let path = listed
         .repo
         .path()
-        .join(".adlc/changes")
-        .join(&listed.folder);
+        .join(format!(".adlc/changes/{}", listed.folder)); // adlc-lint-ignore run-data-reference -- The test uses a synthetic run path as a selector.
     for selector in ["ABC-12", listed.folder.as_str(), path.to_str().unwrap()] {
         let (code, reply) = run_env(&other, &envs, &["--run", selector, "status"]);
         assert_eq!(code, 1, "{selector}: {reply}");
