@@ -5567,6 +5567,8 @@ pub const SPECS: &[Spec] = &[
             opt("bounded", Ty::Bool),
             opt("maxSignals", Ty::Count),
             req("expect", Ty::Obj),
+            req("smallMaxSignals", Ty::Count),
+            req("expectSmall", Ty::Obj),
         ],
         check: check_levels_exhaustive,
     },
@@ -5588,6 +5590,9 @@ pub const SPECS: &[Spec] = &[
             req("maxPattern", Ty::Count),
             req("maxPath", Ty::Count),
             req("expect", Ty::Obj),
+            req("smallMaxPattern", Ty::Count),
+            req("smallMaxPath", Ty::Count),
+            req("expectSmall", Ty::Obj),
         ],
         check: check_glob_exhaustive,
     },
@@ -6399,26 +6404,32 @@ fn check_retractions(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
-/// The space of one exhaustive glob vector, and the counts that it pins. The length limit stops a
-/// vector that would run for hours.
+/// The space of one exhaustive glob vector, and the counts that it pins for the full and small
+/// bounds. The length limit stops a vector that would run for hours.
 fn check_glob_exhaustive(v: &Value) -> Result<(), String> {
-    for key in ["maxPattern", "maxPath"] {
+    for key in ["maxPattern", "maxPath", "smallMaxPattern", "smallMaxPath"] {
         if v[key].as_u64().is_some_and(|n| n > 8) {
             return Err(format!("{key} must be at most 8"));
         }
     }
-    check_fields(
-        &v["expect"],
-        &[req("pairs", Ty::Count), req("matches", Ty::Count)],
-        "expect",
-    )
+    if v["smallMaxPattern"].as_u64().unwrap_or(0) > v["maxPattern"].as_u64().unwrap_or(0)
+        || v["smallMaxPath"].as_u64().unwrap_or(0) > v["maxPath"].as_u64().unwrap_or(0)
+    {
+        return Err("the small bound must not exceed the full bound".into());
+    }
+    for (expect, what) in [(&v["expect"], "expect"), (&v["expectSmall"], "expectSmall")] {
+        check_fields(
+            expect,
+            &[req("pairs", Ty::Count), req("matches", Ty::Count)],
+            what,
+        )?;
+    }
+    Ok(())
 }
 
-/// The expected result of one exhaustive level rule: the number of cases or pairs, the number of
-/// violations, and the exception families in `only`.
-fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
+/// Checks one `expect` or `expectSmall` object of an exhaustive level vector.
+fn check_levels_expect(v: &Value, expect: &Value, what: &str) -> Result<(), String> {
     const LEVELS: Ty = Ty::OneOf(&["quick", "light", "full", "deep"]);
-    let expect = &v["expect"];
     check_fields(
         expect,
         &[
@@ -6427,7 +6438,7 @@ fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
             opt("violations", Ty::Count),
             opt("only", Ty::List),
         ],
-        "expect",
+        what,
     )?;
     let pairs = v["rule"]
         .as_str()
@@ -6438,13 +6449,10 @@ fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
         ("cases", "pairs")
     };
     if expect.get(needed).is_none() || expect.get(other).is_some() {
-        return Err(format!("expect has {needed} and not {other} for this rule"));
+        return Err(format!("{what} has {needed} and not {other} for this rule"));
     }
     if expect.get("violations").is_none() && expect.get("only").is_none() {
-        return Err("expect needs violations or only".into());
-    }
-    if (v["rule"] == "add-signal-level") != v.get("bounded").is_some() {
-        return Err("bounded comes with the rule add-signal-level, and only with it".into());
+        return Err(format!("{what} needs violations or only"));
     }
     for entry in expect["only"].as_array().into_iter().flatten() {
         check_fields(
@@ -6458,13 +6466,30 @@ fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
                 opt("to", LEVELS),
                 req("count", Ty::Count),
             ],
-            "expect.only[]",
+            &format!("{what}.only[]"),
         )?;
         if let Some(add) = entry.get("add") {
             check_signal_ids(&Value::Array(vec![add.clone()]))?;
         }
     }
     Ok(())
+}
+
+/// The expected result of one exhaustive level rule: the number of cases or pairs, the number of
+/// violations, and the exception families in `only`, for the full and small bounds.
+fn check_levels_exhaustive(v: &Value) -> Result<(), String> {
+    let signals = SIGNAL_IDS.len() as u64;
+    if !v["smallMaxSignals"]
+        .as_u64()
+        .is_some_and(|n| (1..=signals).contains(&n))
+    {
+        return Err(format!("smallMaxSignals must be from 1 to {signals}"));
+    }
+    if (v["rule"] == "add-signal-level") != v.get("bounded").is_some() {
+        return Err("bounded comes with the rule add-signal-level, and only with it".into());
+    }
+    check_levels_expect(v, &v["expect"], "expect")?;
+    check_levels_expect(v, &v["expectSmall"], "expectSmall")
 }
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
