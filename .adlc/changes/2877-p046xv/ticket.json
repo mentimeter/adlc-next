@@ -45,17 +45,20 @@
       "reason": "harness judge: The request changes what the agent posts and shows at plan approval and during premortem, removing a duplicate level-change notice and changing packet text that the model reads."
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Show each owner notice once and premortem items with their cover status"
 }
