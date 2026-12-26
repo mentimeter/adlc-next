@@ -25,12 +25,13 @@ build folder.
 - In OpenChamber, OpenChamber creates the worktree with its own move action. The project's setup runs and the worktree
   shows in the sidebar. For this branch, the core frees the branch with a detached HEAD, and OpenChamber carries the
   changed files.
-- Elsewhere, the core creates the worktree, and the agent moves the session with the harness's session move tool. For
+- Elsewhere, the core creates the worktree, and the agent moves the session with the harness's session move tool:
+  OpenCode's `session.move` or Claude Code's `EnterWorktree`. For
   this branch, the core copies the changes, checks the copy, and only then moves the branch. `reuse` takes an idle
   managed worktree, so its build folder stays and builds stay incremental. A worktree with changes, untracked files, an
   open run, unpushed commits or a recent hand-off is never taken.
-- When the agent cannot move a session, the reply gives the owner a ready-to-run command that opens OpenCode in the
-  worktree with the request carried over.
+- When the agent cannot move a session, the reply gives the owner a ready-to-run command that opens the harness in
+  the worktree with the request carried over.
 - `doctor` reports the managed worktrees, their size and the idle ones. It removes none. `adlc-next update` removes the
   idle ones, so a person has no cleanup to do by hand.
 

@@ -973,6 +973,14 @@ fn hand_off_messages_put_the_request_first() {
             worktree::pr_hand_off_text(&new_work, request, Harness::OpenCode),
         ),
         (
+            "claude code new work",
+            worktree::hand_off_text(&new_work, request, Harness::ClaudeCode),
+        ),
+        (
+            "claude code pull request branch",
+            worktree::pr_hand_off_text(&new_work, request, Harness::ClaudeCode),
+        ),
+        (
             "failed move",
             worktree::new_session_text(&new_work, request),
         ),
@@ -1010,23 +1018,36 @@ fn hand_off_messages_put_the_request_first() {
         "carried branch",
         worktree::hand_off_text(&carried, request, Harness::OpenCode),
     ));
+    rows.push((
+        "claude code carried branch",
+        worktree::hand_off_text(&carried, request, Harness::ClaudeCode),
+    ));
     for (name, text) in &rows {
         eprintln!("row: {name}");
         assert_message(text, request);
     }
 
-    // Claude Code: the owner gets a command, or, where a command line cannot carry the request, a
-    // message to send. Both keep `/adlc-next` with the request as it was.
+    // Claude Code: the agent moves the session into the worktree with EnterWorktree. If it cannot,
+    // the owner gets a command, or, where a command line cannot carry the request, a message to
+    // send. Both keep `/adlc-next` with the request as it was.
+    let move_step = format!(
+        "EnterWorktree tool, with `path` set to {}",
+        new_work.path.display()
+    );
     let command = new_work
         .open_command(request, Harness::ClaudeCode)
         .unwrap()
         .0;
     let text = worktree::hand_off_text(&new_work, request, Harness::ClaudeCode);
-    assert!(text.ends_with(&command), "{text}");
-    assert!(!text.contains("\nMessage:\n\n"), "{text}");
+    assert!(text.contains(&move_step), "{text}");
+    assert!(text.contains(&format!("\n\n{command}\n\n")), "{text}");
     let control = "Add a note\u{7}";
     let text = worktree::hand_off_text(&new_work, control, Harness::ClaudeCode);
-    assert!(text.ends_with(&format!("/adlc-next {control}")), "{text}");
+    assert!(text.contains(&move_step), "{text}");
+    assert!(
+        text.contains(&format!("\n\n/adlc-next {control}\n\n")),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2015,15 +2036,15 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         );
 
         // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
-        // The text and command fit the harness: a Claude Code session cannot move.
+        // The text and command fit the harness: each moves the session with its own tool.
         // Each row takes the next managed worktree. Harness variable, the worktree, the program
-        // that the command opens, and whether the text has the move step.
-        for (env, slot, program, moves) in [
+        // that the command opens, and the move tool that the text names.
+        for (env, slot, program, tool) in [
             (
                 vec![],
                 f.slot(2 * row as u32 + 1),
                 "opencode --prompt ",
-                true,
+                "session.move",
             ),
             // Under Claude Code, a settings path counts only as the session-start hook recorded it.
             // No settings file exists yet, so this row leaves the path unset.
@@ -2034,7 +2055,7 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
                 ],
                 f.slot(2 * row as u32 + 2),
                 "claude ",
-                false,
+                "EnterWorktree",
             ),
         ] {
             let open = format!("{program}'/adlc-next {request}'");
@@ -2056,12 +2077,13 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
             assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
             let text = handed["text"].as_str().unwrap();
             assert!(text.contains(&command), "{text}");
-            assert_eq!(
-                text.contains("Move this session to") && text.contains("session.move"),
-                moves,
+            assert!(
+                text.contains(&format!("Move this session to {}", slot.display()))
+                    && text.contains(tool),
                 "{text}"
             );
-            assert_eq!(text.contains("OpenCode"), moves, "{text}");
+            assert_eq!(text.contains("OpenCode"), tool == "session.move", "{text}");
+            assert_message(text, request);
             assert_eq!(names_config(text), differs, "{name}: {text}");
         }
     }

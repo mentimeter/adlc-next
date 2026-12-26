@@ -13116,7 +13116,7 @@ request, it asks the owner for the next request after the move. It does not tell
 reply has no `request`, so the adapter clears the session's saved text. It holds:
 
 - `text`: the agent's instruction. It ends with the message for the new session if there is a request (§7.1, "New work
-  in a worktree"), or with `command` under Claude Code.
+  in a worktree").
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
@@ -13137,7 +13137,7 @@ characters. It is null when nothing is left. The text names it as the move's `wo
 | Harness | `command` | `text` |
 |---|---|---|
 | OpenCode | `cd '<path>' && opencode --prompt '/adlc-next <request>'` | Move the session with the harness's session move tool, such as OpenCode's `session.move`. When the agent cannot move it, give the owner `command`, word for word. |
-| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` | A Claude Code session cannot move to another folder. Do not call `start` here. Give the owner `command`, word for word, and stop. |
+| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` | Move the session with Claude Code's `EnterWorktree`, with `path` set to the worktree. When the agent cannot move it, give the owner `command`, word for word, and stop. `EnterWorktree` refuses, for example, when the session is already in a worktree outside `.claude/worktrees`. |
 
 Each value is single-quoted. On Windows it is a PowerShell `Set-Location -LiteralPath` command. When the request holds
 a control character other than a newline or a tab, `command` opens the harness without the request, and the text tells
