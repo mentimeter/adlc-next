@@ -1,1 +1,0 @@
-{"schema":"adlc.premortem-cover/1","items":[{"item":1,"status":"covered","by":"crates/adlc-core/src/lib.rs and the limit accessors gate test_limits on both fixture-tables and debug_assertions, so a release build compiles no reader of ADLC_NEXT_TEST_LIMITS"}]}

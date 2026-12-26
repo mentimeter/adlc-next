@@ -136,9 +136,9 @@
     "premortem-cover.json": {
       "items": [
         {
+          "by": "crates/adlc-core/src/lib.rs and the limit accessors gate test_limits on both fixture-tables and debug_assertions, so a release build compiles no reader of ADLC_NEXT_TEST_LIMITS",
           "item": 1,
-          "reason": "The Appendix fixes the mechanism: the limit functions read ADLC_NEXT_TEST_LIMITS only with the fixture-tables feature, which only the test dev-dependency enables; without it, a release build returns the constant and has no code that reads the variable. docs/contract.md 'Test-build limits' documents that release behaviour.",
-          "status": "dismissed"
+          "status": "covered"
         }
       ],
       "schema": "adlc.premortem-cover/1"
