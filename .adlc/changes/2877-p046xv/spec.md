@@ -40,8 +40,6 @@ The owner should see each message once, and should not read already-covered risk
 - Text from the cover record is data in the instruction, like the item text.
 
 ### Test plan
-- Test: `crates/adlc-core/src/state.rs`
-- Test: `crates/adlc-core/src/premortem_step.rs`
 - Unchanged: these tests assert raise notices at steps other than `plan-approval`.
   - `crates/adlc-next/tests/signals/signals.rs`
   - `crates/adlc-next/tests/fixtures/human_gates_no_section.json`
