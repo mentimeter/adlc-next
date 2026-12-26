@@ -8,6 +8,30 @@
       "source": "owner"
     }
   ],
+  "followUps": [
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 2112,
+      "path": "crates/adlc-core/src/engine/dispatch.rs",
+      "reviewer": "security",
+      "risk": "guard-skipped-when-no-record",
+      "severity": "low",
+      "step": "review",
+      "text": "The new branch calls mark_role_returned(\"planner\") whenever record_child_handback returns anything except Other. That includes Absent, which is the case where no dispatch record exists. Any session whose accepted `done` leaves the run waiting for the owner can then mark the planner offer as returned. This holds for the main agent, an unrelated child or a child of another role, as long as no record is on file. The builder path in the base releases only a record bound to the exact builder. This path has no bound-child proof when the record is absent, so the guard is weaker than Done-when 2 describes. The spec names this behaviour, so the effect is probably small. I did not check what mark_role_returned does, so I cannot say whether it can hide a needed planner dispatch. I describe only the problem."
+    },
+    {
+      "group": "followUps",
+      "id": "R2",
+      "line": 530,
+      "path": "crates/adlc-core/src/dispatch_state.rs",
+      "reviewer": "fix",
+      "risk": "unused-const",
+      "severity": "low",
+      "step": "review",
+      "text": "Removing the drain also removes the only production use of ENDED_LIMIT. The constant is now referenced only from the test module, so a non-test build with `cargo clippy -- -D warnings` will report it as dead code and fail the lint. Mark the constant as test-only or remove it."
+    }
+  ],
   "level": {
     "changes": [
       {
@@ -50,6 +74,85 @@
         {
           "kind": "failure-cause",
           "text": "The release deletes dispatch.json and stores the released session separately. If a turn end or interruption can occur between those operations, the old turn end can be treated as an unbound child of a new offer. The spec does not say how the release and its remembered session stay consistent."
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 532,
+          "path": "crates/adlc-core/src/dispatch_state.rs",
+          "risk": "partial-handback",
+          "severity": "medium",
+          "text": "The returned session is persisted before the dispatch record is deleted, but the two writes are not crash-atomic. If the process stops after this save and before deletion, the live dispatch remains while every subsequent turn end from its child is ignored. After the owner answers, a new planner can therefore be withheld until the old record expires, even if the harness reports the child's turn end."
+        },
+        {
+          "line": 531,
+          "path": "crates/adlc-core/src/dispatch_state.rs",
+          "risk": "late-turn-end",
+          "severity": "medium",
+          "text": "Evicting returned sessions makes the late-turn-end protection expire after enough subsequent handbacks. If an evicted planner's delayed turn end arrives while a later offer is started but unbound, it can again be recorded as a possible child; the holder's background turn end can then clear that new offer. This violates the requirement that the released planner's later turn end must not end a new dispatch."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 530,
+          "path": "crates/adlc-core/src/dispatch_state.rs",
+          "risk": "unused-const",
+          "severity": "low",
+          "tag": null,
+          "text": "Removing the drain also removes the only production use of ENDED_LIMIT. The constant is now referenced only from the test module, so a non-test build with `cargo clippy -- -D warnings` will report it as dead code and fail the lint. Mark the constant as test-only or remove it."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2112,
+          "path": "crates/adlc-core/src/engine/dispatch.rs",
+          "risk": "guard-skipped-when-no-record",
+          "severity": "low",
+          "text": "The new branch calls mark_role_returned(\"planner\") whenever record_child_handback returns anything except Other. That includes Absent, which is the case where no dispatch record exists. Any session whose accepted `done` leaves the run waiting for the owner can then mark the planner offer as returned. This holds for the main agent, an unrelated child or a child of another role, as long as no record is on file. The builder path in the base releases only a record bound to the exact builder. This path has no bound-child proof when the record is absent, so the guard is weaker than Done-when 2 describes. The spec names this behaviour, so the effect is probably small. I did not check what mark_role_returned does, so I cannot say whether it can hide a needed planner dispatch. I describe only the problem."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short",
+                "exit": 0
+              },
+              {
+                "command": "cargo clippy -p adlc-core --lib -- -D warnings",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2708'",
+                "exit": 3
+              }
+            ],
+            "paths": [
+              "crates/adlc-core/src/dispatch_state.rs",
+              ".adlc/changes/2708-agcyj7/spec.md",
+              ".adlc/changes/2708-agcyj7/review-verdicts.json",
+              ".adlc/changes/2708-agcyj7/review-fixes.json"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The handback no longer drains the returned-session list, but production record_turn_end_as still uses ENDED_LIMIT to cap record.ended (lines 637–639). The non-test core Clippy check passed with warnings denied. Marking the constant test-only or removing it without replacing that use would break the production build.",
+          "verdict": "dismissed"
         }
       ]
     }
