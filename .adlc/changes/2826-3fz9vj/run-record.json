@@ -110,6 +110,17 @@
       "severity": "low",
       "step": "review",
       "text": "The 30 s sleep now waits for `syntax-release`, and the `full-hangs` branch (line 501) now waits for `full-release`. The diff writes neither file, and the fake writes no ready file. The Behavior choice wants a ready file plus a release file. A fake that the runner does not kill used to end on its own; now it never ends. `slow-build-release` and `hang-release` in `crates/adlc-packs/src/mutation/switched_tests.rs` (lines 86 and 165) have the same gap."
+    },
+    {
+      "group": "followUps",
+      "id": "S1",
+      "line": 519,
+      "path": "crates/adlc-core/src/engine.rs",
+      "reviewer": "second-opinion",
+      "risk": "fragile-match",
+      "severity": "low",
+      "step": "second-opinion",
+      "text": "The test limit reaches the Git preflight only when the stage name is `git` and its budget is exactly 20 s. This silently couples the override to a magic number. If the preflight budget changes, `ADLC_NEXT_TEST_LIMITS=git-start` stops working, and the stuck-git tests fall back to the real 15 s wait. If another `git` stage gets a 20 s budget, the override shortens it too. Production behaviour does not change, because 20 s minus the 5 s margin equals `GIT_START_LIMIT`."
     }
   ],
   "level": {
@@ -240,30 +251,50 @@
     "review-r1-dismissal.json": {
       "checks": [
         {
-          "id": "R1-correctness-1",
-          "reason": "The zero-context hunk omits the intervening [dependencies] header. The verifier located it before the addition and confirmed Cargo metadata parses the workspace.",
-          "upheld": true
+          "id": "R1-second-opinion-1",
+          "reason": "The cutoff argument holds if both fixture files are last modified before the clock is seeded, but the supplied diff does not show the writes or their order. A passing run does not rule out the timing failure.",
+          "upheld": false
         },
         {
-          "id": "R1-correctness-2",
-          "reason": "The omitted [dependencies] header ends the [lib] table before the addition, and the focused test confirms the crate resolves adlc_base.",
-          "upheld": true
-        },
-        {
-          "id": "R1-spec-diff-1",
-          "reason": "The ready markers trigger manual deadlines, and the runner kills and reaps both waiting commands. Only the mutant stays pending; releasing either fake would risk bypassing the timeout under test.",
-          "upheld": true
-        },
-        {
-          "id": "R1-spec-diff-2",
-          "reason": "Both recheck cases use the ready marker to reach a manual deadline. The runner kills and reaps the waiting command before returning, so neither case needs to write a release file.",
-          "upheld": true
+          "id": "R1-second-opinion-2",
+          "reason": "The diff confirms that the override applies to every helper invocation but does not show the callers or probe behavior. It cannot establish that no invocation depends on a working zsh.",
+          "upheld": false
         }
       ]
     },
     "review-r1-review-fix1.json": {
       "complete": true,
       "findings": []
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2028,
+          "path": "crates/adlc-signals/src/diff.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "The manual clock is created at line 1999 and seeded once from the system clock. File modification times still come from the real clock. The test then advances the clock by only SETTLE + 100 ms at line 2028. A file that the test writes after line 1999 is `SETTLE + 100 ms - δ` old in logical time, where δ is the real time between `Manual::new()` and the write. Under load, δ can exceed 100 ms, for example when a git child process is spawned between the two lines. Then the file does not count as settled, and the cache assertion fails at random. The old real sleep measured age from the write itself, so it did not have this margin."
+        },
+        {
+          "line": 277,
+          "path": "crates/adlc-next/tests/cli/completion.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "`doctor_on_path` is a shared helper, and it now sets `zsh=200` for every doctor run that it starts. Any caller that expects a real or fast zsh to answer now has only 200 ms of real time. This time includes process start and the fpath query on a loaded CI host. A zsh that answers late is reported as slow, so the test that tells a slow zsh from a missing one and any test that expects a working zsh can fail at random. Only the slow-zsh case needs the short limit."
+        },
+        {
+          "line": 519,
+          "path": "crates/adlc-core/src/engine.rs",
+          "risk": "fragile-match",
+          "severity": "low",
+          "text": "The test limit reaches the Git preflight only when the stage name is `git` and its budget is exactly 20 s. This silently couples the override to a magic number. If the preflight budget changes, `ADLC_NEXT_TEST_LIMITS=git-start` stops working, and the stuck-git tests fall back to the real 15 s wait. If another `git` stage gets a 20 s budget, the override shortens it too. Production behaviour does not change, because 20 s minus the 5 s margin equals `GIT_START_LIMIT`."
+        }
+      ]
     },
     "review-r1-security.json": {
       "complete": true,
@@ -425,6 +456,72 @@
           },
           "id": "R1-spec-diff-2",
           "reason": "The full and recheck scripts write their markers and wait for release files. The helpers move the manual clock to the respective deadlines. The runner kills the group and waits for the child before returning a timeout. The full run's shortened timeout leaves the mutant pending only after the command has stopped; the recheck timeout returns to the full command. Both recheck cases passed. Releasing a script before its timeout is observed could turn the intended timeout into a normal exit.",
+          "verdict": "dismissed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-signals --lib stat_cache_skips_settled_files_and_never_hides_a_rewrite",
+                "exit": 0
+              },
+              {
+                "command": "git log -5 --oneline",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-signals/src/diff.rs",
+              "crates/adlc-base/src/clock.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md",
+              "docs/testing.md"
+            ]
+          },
+          "id": "R1-second-opinion-1",
+          "reason": "The targeted cache test passed. Both fixture files are written and committed before Manual::new() samples system time. Neither scan writes those files before the cache assertion. At the second scan the settle cutoff is the sampled time plus 100 ms, so delays after seeding cannot move the original mtime or ctime above it. The only later rewrite is after the cache assertion, where the test checks stamp invalidation.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2826'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test cli -E 'test(doctor_tells_a_slow_zsh_from_a_missing_zsh) or test(doctor_installs_the_script_and_rewrites_it_after_a_version_change)'",
+                "exit": 0
+              },
+              {
+                "command": "git log -5 --oneline",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-next/tests/cli/completion.rs",
+              "crates/adlc-core/src/completion.rs",
+              ".adlc/changes/2826-3fz9vj/spec.md",
+              "docs/testing.md"
+            ]
+          },
+          "id": "R1-second-opinion-2",
+          "reason": "Both targeted doctor tests passed. The shared helper sets the override, but its callers exercise fish, bash, tcsh, an absent zsh on a restricted PATH, and an intentionally stalled zsh fixture. No helper call requires a working zsh; the separate zsh script test does not call the helper. The zsh probe returns NotStarted on a failed spawn before it creates the deadline, and the other shells never enter the zsh probe. Applying the override only to the stalled fixture is feasible but would not fix the claimed flake in the current callers.",
           "verdict": "dismissed"
         }
       ]
