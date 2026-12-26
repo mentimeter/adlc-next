@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MASPDP12PMTE6A108R8KNYTZ",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "GitHub issue #2871 in mentimeter/adlc-next: feat(next): find a run by its id from any directory for stop and the other --run verbs"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-next/src/cli.rs",
     "crates/adlc-core/src/state.rs",
@@ -29,19 +29,28 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: Adds cross-repository lookup of runs by id for stop and other --run verbs, changing refusals and behavior outside the run's repository."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Find a run by its id from any directory"
 }
