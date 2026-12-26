@@ -9,9 +9,35 @@
     }
   ],
   "level": {
-    "final": "light",
+    "changes": [
+      {
+        "at": "build",
+        "files": 2,
+        "from": "light",
+        "lightLines": 50,
+        "lines": 110,
+        "modules": 1,
+        "origin": "light line limit",
+        "to": "full"
+      }
+    ],
+    "final": "full",
     "start": "light"
   },
   "run": "T-01MASKA7HGGHG80SNEFWAGCYJ7",
+  "runFiles": {
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "Can a planner child session be reused for a later dispatch? If so, ignoring every turn end from a remembered released session can also ignore the new dispatch's legitimate turn end, leaving it live until expiry. The spec needs a way to distinguish the old turn from the new one."
+        },
+        {
+          "kind": "failure-cause",
+          "text": "The release deletes dispatch.json and stores the released session separately. If a turn end or interruption can occur between those operations, the old turn end can be treated as an unbound child of a new offer. The spec does not say how the release and its remembered session stay consistent."
+        }
+      ]
+    }
+  },
   "schema": "adlc.run-record/1"
 }
