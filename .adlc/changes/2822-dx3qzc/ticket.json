@@ -1,0 +1,73 @@
+{
+  "decisions": [
+    {
+      "answer": "Plain next step",
+      "by": "owner",
+      "id": "D1",
+      "question": "The end-of-run report (unresolved.rs) shows its next step as one terminal command: run `adlc-next resume --run <id>` in a terminal. The owner-note check (owner_message.rs) accepts only a reply word or exactly one command as the next step, and the report already has its 2 allowed short lines. Example: a run ends at step build; the chat part today reads \"Next: to give the agent another try, run `adlc-next resume --run T-1` in a terminal.\" How should the report show the resume step without the command?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MASKAGJVWA370V3VBRDX3QZC",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2822",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): drop CLI commands from owner-facing text",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2822"
+    },
+    "text": "#2822"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/resume.rs",
+    "crates/adlc-core/src/test_report.rs",
+    "crates/adlc-core/src/repeat_failure.rs",
+    "crates/adlc-core/src/engine.rs",
+    "crates/adlc-core/src/unresolved.rs",
+    "crates/adlc-core/src/base_tests.rs",
+    "crates/adlc-core/src/owner_message.rs",
+    "docs/contract.md",
+    "conformance/vectors/run-state/handover-text.jsonl",
+    "conformance/vectors/run-state/owner-note.jsonl",
+    "crates/adlc-next/tests/lifecycle/stop.rs",
+    "crates/adlc-next/tests/passes_gate/run_passes_gate.rs",
+    "crates/adlc-next/tests/planning/planning.rs",
+    "crates/adlc-next/tests/cli/adapter_ops.rs",
+    "crates/adlc-conformance/tests/it/planning.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: It changes text that the agent model reads (resume::stopped_next, and possibly next text in engine.rs), which the criteria count as behavior, and also changes logic in name_resume_at_stop, not only ow"
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Drop CLI commands from owner-facing text"
+}

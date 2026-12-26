@@ -70,13 +70,9 @@ fn report(
     note = note
         .detail(crate::restart::stop_details(repo, &st.run))
         .detail("Other options: fix the failure yourself, commit the fix, and start a new run. A resumed run refuses a branch that changed after the end.")
-        .action(crate::owner_message::OwnerAction::command(
-            format!("adlc-next resume --run {}", st.run),
-            format!(
-                "to give the agent another try, run `adlc-next resume --run {}` in a terminal.",
-                st.run
-            ),
-        ));
+        .action(crate::owner_message::OwnerAction::plain(format!(
+            "resume the run to give the agent new tries at step `{step}`."
+        )));
     note.finish("unresolved.report")
 }
 

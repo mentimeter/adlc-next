@@ -164,7 +164,7 @@ fn recommendation_for(
         return None;
     }
     let move_hint = if move_possible {
-        " A move onto a newer base is possible now with `adlc-next move`."
+        " You can move the run onto a newer base now. Ask the agent to move it."
     } else {
         ""
     };
@@ -363,8 +363,8 @@ pub(crate) fn decorate_build_handover(
     }
     options.push("stop".to_string());
     bullets.push(format!(
-        "- `stop`: end the run. Commits stay on the branch, and `adlc-next resume --run {}` can resume later.",
-        st.run
+        "- `stop`: end the run. {}",
+        crate::resume::stop_keeps()
     ));
     out.push_str(CHOICES_HEADER);
     out.push_str(&bullets.join("\n"));
@@ -476,7 +476,7 @@ pub(crate) fn continued_failure_record(
 /// It asks nothing and names the move command for a fix that reaches the default branch.
 pub(crate) fn continued_message(
     step: &str,
-    run: &str,
+    _run: &str,
     limit: Option<crate::stop_point::Limit>,
     why: &str,
     notice: Option<&str>,
@@ -507,9 +507,9 @@ pub(crate) fn continued_message(
         text.push_str("\n\n");
         text.push_str(notice);
     }
-    text.push_str(&format!(
-        "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. ADLC asks you nothing now."
-    ));
+    text.push_str(
+        "\n\nWhen a fix for the failure is on the default branch, ask the agent to move the run onto it. ADLC asks you nothing now.",
+    );
     crate::owner_message::OwnerNote::new("ADLC recorded a failed check and went on.")
         .line("A check in this run failed and stays recorded as failed.")
         .line("The run goes on through the remaining safe checks.")
@@ -610,10 +610,10 @@ pub(crate) fn report_text(
         crate::repeat_failure::move_choice(&st.run)
     ));
     options.push("stop".to_string());
-    choices.push(format!(
-        "- `stop`: end the run. Start a new run once the fix is on the base branch, or run `adlc-next resume --run {}` to resume later.",
-        st.run
-    ));
+    choices.push(
+        "- `stop`: end the run. Start a new run once the fix is on the base branch, or resume this run later."
+            .to_string(),
+    );
 
     let details = format!(
         "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
@@ -666,8 +666,7 @@ pub(crate) fn report_text(
             "The last build check at HEAD failed in tests outside the change: {tests}. The base verdict is `{verdict_name}`{verdict_reason}."
         );
         let message = format!(
-            "{why}\n\nThe builder's report is an unverified hypothesis:\n\n{block}\n\nFix the test on the default branch, then run `adlc-next move --run {}` to move this run onto it. ADLC asks you nothing now.",
-            st.run
+            "{why}\n\nThe builder's report is an unverified hypothesis:\n\n{block}\n\nFix the test on the default branch, then ask the agent to move this run onto it. ADLC asks you nothing now."
         );
         return Ok(ReportOutcome::GoOn {
             why,
@@ -725,5 +724,26 @@ mod tests {
             crate::owner_message::validate_rendered(&text).is_empty(),
             "{text}"
         );
+        assert!(
+            text.contains("ask the agent to move the run onto it"),
+            "{text}"
+        );
+        assert!(!text.contains("adlc-next "), "{text}");
+        let base = BaseEvidence {
+            text: String::new(),
+            same_tests: true,
+            kind: BaseDiagnosisKind::SameNamedTests,
+        };
+        let (word, reason) = recommendation_for(&base, true, true).expect("a recommendation");
+        assert_eq!(word, "continue");
+        assert!(
+            reason
+                .contains("You can move the run onto a newer base now. Ask the agent to move it."),
+            "{reason}"
+        );
+        assert!(!reason.contains("adlc-next "), "{reason}");
+        let (word, reason) = recommendation_for(&base, false, false).expect("a recommendation");
+        assert_eq!(word, "stop");
+        assert!(!reason.contains("Ask the agent to move it"), "{reason}");
     }
 }

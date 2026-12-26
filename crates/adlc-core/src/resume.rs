@@ -24,14 +24,15 @@ pub trait Confirm {
     fn confirm(&mut self, text: &str) -> bool;
 }
 
-/// The next action for a call on a stopped run. An owner's stop names the resumption; an eval
-/// stop names only a new run, because an eval run never resumes.
+/// The next action for a call on a stopped run. An owner's stop offers the resume page first
+/// and names the terminal command only when the owner asks; an eval stop names only a new run,
+/// because an eval run never resumes.
 pub(crate) fn stopped_next(st: &RunState) -> String {
     if st.eval {
         return "Call start <request> to begin a new run.".into();
     }
     format!(
-        "Tell the owner that run {run} is stopped. To continue it, the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat, or runs `adlc-next resume --run {run}` in a terminal. To begin again, call start <request>.",
+        "Tell the owner that run {run} is stopped. To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks. To begin again, call start <request>.",
         run = st.run
     )
 }
@@ -39,32 +40,33 @@ pub(crate) fn stopped_next(st: &RunState) -> String {
 /// The sentence of a stopped run's packet that names the resumption.
 pub(crate) fn resume_sentence(st: &RunState) -> String {
     format!(
-        "To continue it, the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat, or runs `adlc-next resume --run {run}` in a terminal.",
+        "To continue it, offer the resume page: the owner confirms kind resume with params.run `{run}` on the core's page in an OpenCode chat. Give the terminal command `adlc-next resume --run {run}` only when the owner asks.",
         run = st.run
     )
 }
 
 /// What a resumption keeps, for the `stop` choice of a handover.
-fn stop_keeps(run: &str) -> String {
-    format!(
-        "The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
-    )
+pub(crate) fn stop_keeps() -> &'static str {
+    "The commits stay on the branch, and you can resume the run later."
 }
 
 /// What the `stop` choice of a handover does.
-pub(crate) fn stop_effect(run: &str) -> String {
-    format!("end the run. {}", stop_keeps(run))
+pub(crate) fn stop_effect(_run: &str) -> String {
+    format!("end the run. {}", stop_keeps())
 }
 
 /// The text of a handover of run `run` whose `stop` choice names the resumption. A text that
 /// names it already stays as it is. Otherwise the sentence follows each `end the run.` and
 /// `ends the run.`, and a text without these phrases gets it as a last paragraph. A handover
 /// without a `stop` choice stays as it is.
-pub(crate) fn name_resume_at_stop(text: String, options: &[String], run: &str) -> String {
-    if !options.iter().any(|option| option == "stop") || text.contains("adlc-next resume") {
+pub(crate) fn name_resume_at_stop(text: String, options: &[String], _run: &str) -> String {
+    if !options.iter().any(|option| option == "stop")
+        || text.contains("resume the run later")
+        || text.contains("resume this run later")
+    {
         return text;
     }
-    let keeps = stop_keeps(run);
+    let keeps = stop_keeps();
     let mut named = text;
     let mut found = false;
     for end in ["end the run.", "ends the run."] {

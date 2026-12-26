@@ -6023,7 +6023,8 @@ fn a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record() {
 
 /// A `build` failure that the agent cannot fix within its automatic rounds asks the owner
 /// nothing: the core records `build` as failed and goes on through the safe steps, and the one
-/// message names the move command (contract §6, "Build failure: the core goes on").
+/// message says to ask the agent to move the run (contract §6, "Build failure: the core goes
+/// on").
 #[test]
 fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
     if fixture::isolated(
@@ -6074,11 +6075,12 @@ fn a_build_failure_at_the_round_limit_goes_on_with_no_owner_question() {
     for part in [
         "`rounds.perCause`".to_string(),
         "the gate stays red".to_string(),
-        format!("`adlc-next move --run {}`", run.id),
+        "ask the agent to move the run onto it".to_string(),
         "asks you nothing".to_string(),
     ] {
         assert!(next.contains(&part), "{part}: {next}");
     }
+    assert!(!next.contains("adlc-next "), "{next}");
     let packet = run.call(&["next"]);
     assert_eq!(packet["step"], "static-checks", "{packet}");
     assert!(packet["questions"].is_null(), "{packet}");
