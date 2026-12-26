@@ -1,0 +1,17 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798303203686,
+      "id": "approval-2562db612030",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "final": "light",
+    "start": "light"
+  },
+  "run": "T-01MASKA7HGGHG80SNEFWAGCYJ7",
+  "schema": "adlc.run-record/1"
+}
