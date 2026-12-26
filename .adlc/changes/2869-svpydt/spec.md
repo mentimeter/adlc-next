@@ -4,7 +4,7 @@
 A reviewer should see how each changed test file proves the change, in one place, without a noisy description footer. The run report gets a Test proof section, and the footer gets one short hint line ([issue #2869](https://github.com/mentimeter/adlc-next/issues/2869)).
 
 ## Done when
-1. A run with a base proof shows a Test proof section in the run report, after Done when. It has one counts line and a folded table with one row per changed test file. Rows cover a mixed run, a refused-then-repaired run, a moved test, a run where every test fails on the base, and a preserved-behaviour run. A run without a base proof has no section.
+1. The run report shows a Test proof section after Done when: a counts line and a folded per-file table. Rows: mixed, refused-then-repaired, moved, all failing on the base, preserved-behaviour, and no base proof (no section).
 2. With a published run report, the description footer shows one Test proof line, only when a file is not proof or proves only by a build or load failure. The line links to the report's Test proof section. Without a run report, the footer keeps the per-file list.
 3. A run that publishes `Visual diff` or `Visual code tour` shows the same counts line and table on that page, with a link to the run report section. A run without a visual page publishes no extra page.
 
@@ -42,6 +42,15 @@ A reviewer should see how each changed test file proves the change, in one place
 - Test: `crates/adlc-core/src/pull_request_step/test_proof/tests.rs` runs the vector file for the section and the footer, and a table of visual-page rows.
 - Unchanged: the run without a run report keeps today's footer row.
   - `crates/adlc-core/src/round_trip_tests.rs`
+- Unchanged: these tests name `statements` or `build_steps` only as modules or helpers; the plan does not change what they call.
+  - `crates/adlc-mutator/tests/it/main.rs`
+  - `crates/adlc-next/tests/build/build_steps.rs`
+  - `crates/adlc-next/tests/build/main.rs`
+  - `crates/adlc-next/tests/build/test_command.rs`
+  - `crates/adlc-next/tests/build/test_first_packs.rs`
+  - `crates/adlc-next/tests/cli/adapter_ops.rs`
+  - `crates/adlc-next/tests/lifecycle/no_checkout.rs`
+  - `crates/adlc-next/tests/lifecycle/step_table_vectors.rs`
 
 ### Checks
 Check 1: `cargo nextest run -p adlc-core test_proof::tests::report`
