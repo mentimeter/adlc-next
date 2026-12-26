@@ -715,7 +715,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
     let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
     assert_eq!(
         narrowed.command,
-        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=it) & (test(/^full_lifecycle::/))'",
+        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^full_lifecycle::/))'",
         "inline module and shared file"
     );
     // A shared test file that the library includes under `#[cfg(test)]` runs in the library
@@ -730,7 +730,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
         "cargo nextest run --offline -p adlc-packs -E 'package(=adlc-packs) & (kind(=lib) | kind(=proc-macro)) & (test(/^hostile_config_unit::/))'",
         "shared included test file"
     );
-    let changed = ["crates/adlc-next/tests/it/worktree.rs".to_string()];
+    let changed = ["crates/adlc-next/tests/lifecycle/worktree.rs".to_string()];
     let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
         .unwrap()
         .unwrap();
@@ -744,9 +744,23 @@ fn repository_changed_files_select_the_expected_test_commands() {
     assert_eq!(
         narrowed.command,
         format!(
-            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=it) & (test(/^{module}::/))'"
+            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^{module}::/))'"
         ),
         "narrowed adlc-next integration test"
+    );
+    // A shared helper runs only the targets whose main.rs includes it.
+    let helper = "existing_steps";
+    let changed = [format!("crates/adlc-next/tests/support/{helper}.rs")];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    assert_eq!(
+        narrowed.command,
+        format!(
+            "{CORE_AND_CONFORMANCE_COMMAND} -E 'package(=adlc-next) & kind(=test) & binary(=passes_gate) | package(=adlc-next) & kind(=test) & binary(=retroactive) | package(=adlc-next) & kind(=test) & binary(=signals)'"
+        ),
+        "a shared helper runs only the targets that include it"
     );
     for (crate_dir, test_module) in [
         ("adlc-conformance", "affected_tests_contract"),

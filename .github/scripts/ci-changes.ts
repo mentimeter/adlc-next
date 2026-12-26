@@ -527,6 +527,27 @@ export function plan(
     const row = coverage.files.get(file);
     return row?.length ? row : undefined;
   };
+  // A coverage-map entry names a test binary. When the map is older than a test target split, the binary can name an
+  // integration target that no longer exists. Map that test to the target that now declares its top-level module.
+  // Return undefined when no one target declares the module, so the caller runs the whole package instead of a
+  // filter for a binary that no longer exists.
+  const mappedBinary = (binary: string, test: string): string | undefined => {
+    const separator = binary.indexOf("::");
+    const crate = byName.get(binary.split("::")[0]);
+    if (!crate || separator < 0 || binary.includes("/")) return binary;
+    const target = binary.slice(separator + 2);
+    if (crate.modules.has(target) || [...crate.tests.keys()].some((path) =>
+      path === `tests/${target}.rs` || path.startsWith(`tests/${target}/`))) return binary;
+    const module = test.split("::")[0];
+    const fromFiles = [...crate.tests.keys()].flatMap((path) => {
+      const match = path.match(/^tests\/([^/]+)\/([^/]+)\.rs$/);
+      return match && match[2] === module ? [match[1]] : [];
+    });
+    const targets = [...new Set(fromFiles.length
+      ? fromFiles
+      : [...crate.modules].filter(([, modules]) => modules.has(module)).map(([name]) => name))];
+    return targets.length === 1 ? `${crate.name}::${targets[0]}` : undefined;
+  };
   // Selects the tests of a file that compiles a changed file through `include`. `testOnly` is true when the change
   // can reach only test code, such as code that uses a dev dependency.
   // - a library file whose include is not under #[cfg(test)] changes the library;
@@ -608,15 +629,26 @@ export function plan(
       const relative = file.slice(`crates/${folder}/`.length);
       const reached = owner?.name === CONFORMANCE ? support?.reached(relative) : undefined;
       const row = owner && !isTestCode(relative) ? mapRow(owner, relative, file) : undefined;
+      // A shared test file that one of the crate's own files includes by path runs the tests of the including
+      // files, which includersOf already added, instead of every test of the crate.
+      const ownInclude = includes.some((include) => include.folder === folder && canName(include, file));
       if (!owner) unknown ??= file;
-      else if (isTestCode(relative)) addTests(owner.name, testsOf(owner, relative));
-      else if (row) {
+      else if (isTestCode(relative)) {
+        const own = testsOf(owner, relative);
+        if (!ownInclude || own !== `package(=${owner.name})`) addTests(owner.name, own);
+      } else if (row) {
         mappedFiles.push(file);
         for (const entry of row) {
           const [binary, test] = entry.split(" ");
-          const name = binary.split("::")[0];
+          const resolved = mappedBinary(binary, test);
+          if (resolved === undefined) {
+            const name = binary.split("::")[0];
+            addTests(name, `package(=${name})`);
+            continue;
+          }
+          const name = resolved.split("::")[0];
           const binaries = mapped.get(name) ?? mapped.set(name, new Map()).get(name)!;
-          binaries.set(binary, (binaries.get(binary) ?? new Set()).add(test));
+          binaries.set(resolved, (binaries.get(resolved) ?? new Set()).add(test));
         }
       } else if (reached) {
         addTests(CONFORMANCE, `package(=${CONFORMANCE})`);

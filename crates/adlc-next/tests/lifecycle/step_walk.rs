@@ -468,7 +468,7 @@ fn walk_build_steps(row: &Row, pattern: Option<&str>) -> Vec<String> {
         config["commit"] = json!({"subjectPattern": pattern});
     }
     let config = config.to_string();
-    let mut s = support::scenario::Scenario::with_files(
+    let mut s = crate::scenario::Scenario::with_files(
         &format!("walk-{}", pattern.map_or("build", |_| "build-pattern")),
         true,
         "",

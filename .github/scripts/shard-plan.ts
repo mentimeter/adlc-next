@@ -55,9 +55,9 @@ function median(values: number[]): number {
 export const TOGETHER: RegExp[] = [
   // The templates of scoped_mutation_open, scoped_review_open, scoped_review_fixed and the
   // default-config test_first_open with the default config, in
-  // crates/adlc-next/tests/it/run_passes_gate.rs. Each template is built from the one before it.
+  // crates/adlc-next/tests/passes_gate/run_passes_gate.rs. Each template is built from the one before it.
   // The four reopen tests are in the test group review-fixed-template.
-  new RegExp("^adlc-next::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::passes_gate run_passes_gate::(" + [
     "a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge",
     "chat_reopen_by_the_owners_relayed_words",
     "chat_reopen_needs_the_requesting_chats_page_and_binds_the_round",
@@ -77,13 +77,13 @@ export const TOGETHER: RegExp[] = [
     "signal_driven_mutation_runaway_guards_preflight_and_unsafe_handovers",
   ].join("|") + ")$"),
   // The template of scoped_review_open with the config that pushes the run branch, in the same file.
-  new RegExp("^adlc-next::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::passes_gate run_passes_gate::(" + [
     "a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
     "an_edited_conflict_resolution_takes_a_resolution_round_and_passes_gate",
     "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate",
   ].join("|") + ")$"),
   // The template of the documentation run at build, in the same file.
-  new RegExp("^adlc-next::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::passes_gate run_passes_gate::(" + [
     "a_late_signal_keeps_the_plan_approval_and_run_passes_verify",
     "certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs",
     "checked_done_reads_once_and_runs_the_check_without_live_batches",
@@ -96,7 +96,7 @@ export const TOGETHER: RegExp[] = [
   ].join("|") + ")$"),
   // The template of the behavior-change run at test-first with the enforced base gate, and the
   // build state that one of these tests builds from it, in the same file.
-  new RegExp("^adlc-next::it run_passes_gate::(" + [
+  new RegExp("^adlc-next::passes_gate run_passes_gate::(" + [
     "a_move_from_the_core_page_moves_the_run_once",
     "a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing",
     "a_moved_run_proves_again_on_the_newer_base_and_passes_gate",

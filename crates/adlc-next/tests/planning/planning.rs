@@ -21,7 +21,7 @@ fn notification_harness_gets_no_payload_for_a_wait() {
 
 #[cfg(unix)]
 fn notification_planning_wait(harness: bool) {
-    use support::notifier::{Stub, events};
+    use crate::notifier::{Stub, events};
     let mut model = Model::asking_first("notify-planning");
     let stub = Stub::new(&model.repo, true, "");
     // The stub turns notifications on. The owner still answers before the plan approval.
@@ -2318,7 +2318,7 @@ fn questions_session_discovery_keeps_the_engine_guards() {
     let (mut model, _, packet) = support::planning::waiting_away("session-discovery-guards", "5m");
     assert_eq!(packet["step"], "questions");
     assert!(packet["questions"].is_array(), "{packet}");
-    support::session_discovery::check_session_calls_pass(|tool, args| {
+    crate::session_discovery::check_session_calls_pass(|tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"tool":tool,"args":args}),
@@ -2328,13 +2328,13 @@ fn questions_session_discovery_keeps_the_engine_guards() {
     let packet = model.one(Call::send("next"));
     assert_eq!(packet["step"], "questions", "{packet}");
     assert!(packet["questions"].is_null(), "{packet}");
-    support::session_discovery::check_session_calls_pass(|tool, args| {
+    crate::session_discovery::check_session_calls_pass(|tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"tool":tool,"args":args}),
         ))
     });
-    support::session_discovery::check(|session, parent, tool, args| {
+    crate::session_discovery::check(|session, parent, tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
@@ -2364,7 +2364,7 @@ fn questions_session_calls_pass_for_all_governed_callers() {
         ("child", Some("s-1")),
         ("sibling", Some("root")),
     ] {
-        support::session_discovery::check_session_calls_pass(|tool, args| {
+        crate::session_discovery::check_session_calls_pass(|tool, args| {
             model.one(Call::send_with(
                 "tool-before",
                 json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),

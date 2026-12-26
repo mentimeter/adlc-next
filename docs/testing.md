@@ -33,16 +33,34 @@ slot. These tests finish in about 100-300 ms.
 | Test kind | Where |
 | --- | --- |
 | Unit tests | Beside the code, in a `#[cfg(test)]` module. |
-| Integration tests for the `adlc-next` binary | [crates/adlc-next/tests/it/](../crates/adlc-next/tests/it/). Add the module to [main.rs](../crates/adlc-next/tests/it/main.rs). |
+| Integration tests for the `adlc-next` binary | The target folders under [crates/adlc-next/tests/](../crates/adlc-next/tests/). Add the module to that target's `main.rs`. |
 | CLI tests | [crates/adlc-next/tests/cli/](../crates/adlc-next/tests/cli/). |
-| Shared helpers for the `adlc-next` tests | [crates/adlc-next/tests/support/mod.rs](../crates/adlc-next/tests/support/mod.rs). |
+| Shared helpers for the `adlc-next` tests | [crates/adlc-next/tests/support/mod.rs](../crates/adlc-next/tests/support/mod.rs). A target's `main.rs` loads a helper with `#[path]` only when one of its modules uses it. |
 | Conformance vectors and tests | [conformance/vectors/](../conformance/vectors/) and [crates/adlc-conformance/tests/](../crates/adlc-conformance/tests/). |
 
 The dashboard tests use one module for each view:
 
-- [dashboard.rs](../crates/adlc-next/tests/it/dashboard.rs) holds the dashboard data and repository tests.
-- [dashboard_render.rs](../crates/adlc-next/tests/it/dashboard_render.rs) holds the terminal render tests.
-- [dashboard_live.rs](../crates/adlc-next/tests/it/dashboard_live.rs) holds the terminal live-view tests.
+- [dashboard.rs](../crates/adlc-next/tests/dashboard/dashboard.rs) holds the dashboard data and repository tests.
+- [dashboard_render.rs](../crates/adlc-next/tests/dashboard/dashboard_render.rs) holds the terminal render tests.
+- [dashboard_live.rs](../crates/adlc-next/tests/dashboard/dashboard_live.rs) holds the terminal live-view tests.
+
+## Test targets
+
+The `adlc-next` integration tests build as nine test targets. A target holds modules that use the same narrow helpers, and slow modules do not share a target. Each target is a folder under [crates/adlc-next/tests/](../crates/adlc-next/tests/) with a `main.rs` that declares its modules.
+
+| Target | Modules |
+| --- | --- |
+| `passes_gate` | `run_passes_gate` |
+| `signals` | `signals`, `signals_adapter`, `signals_harness_judge` |
+| `retroactive` | `retroactive`, `retroactive_regressions`, `retroactive_setup`, `retroactive_steps`, `retroactive_text`, `retroactive_vectors` |
+| `planning` | `planning`, `plan_review`, `plan_hygiene`, `plan_hygiene_locked`, `plan_hygiene_stages`, `plan_invalid_config`, `premortem`, `commit_plan_files`, `owner_wait_vectors`, `eval`, `eval_handover_stop_vectors`, `eval_stop_reply_vectors`, `settle_question_vectors`, `start_context`, `start_request_relation`, `start_cleanup`, `request_concerns_fixture`, `related_handoff`, `run_hygiene_vectors`, `manual_checks` |
+| `owner` | `owner_confirmation`, `owner_confirmation_click`, `owner_confirm_guard`, `human_gates`, `remote_decision`, `remote_run`, `route_pin`, `approval_signing`, `relay_approval_log` |
+| `review` | `review`, `review_listed_commands`, `review_statements`, `second_opinion`, `verify`, `certificate` |
+| `build` | `build_steps`, `mutation_step`, `test_command`, `test_first_out_of_scope`, `test_first_packs`, `kept_build_vectors`, `tool_before`, `publication`, `pull_request_step`, `rebase`, `merged_branch`, `run_branch_push`, `commit_subjects` |
+| `dashboard` | `dashboard`, `dashboard_live`, `dashboard_render`, `dashboard_web`, `report`, `runs`, `run_usage`, `run_usage_extra`, `run_stats_vectors`, `record_stats`, `run_record_vectors`, `learn`, `learn_ci`, `learn_export`, `learn_propose`, `learn_retire`, `session_learnings`, `measure_verb` |
+| `lifecycle` | `lifecycle`, `full_lifecycle`, `javascript_lifecycle`, `typescript_lifecycle`, `step_walk`, `step_table_upgrade`, `step_table_vectors`, `worktree`, `serve`, `serve_native_question`, `harness_owned_base`, `no_checkout`, `adoption_lock`, `settings_isolation`, `run_settings`, `run_conditions`, `run_writer`, `team_rules`, `legacy_relation_budget`, `evidence_identity`, `dispatch_fallback`, `dispatch_in_flight`, `dispatch_model_base`, `dispatch_vectors`, `dispatch_wait`, `restart_stopped_run`, `stop`, `resume` |
+
+A target's `main.rs` holds only comments, `mod <name>;` lines and `#[path = …]` lines. A module file lives beside its target's `main.rs`, so its test names keep the form `<module>::<test>`.
 
 ## Split test files
 
@@ -52,6 +70,8 @@ When a new test file holds several separate behaviour groups, make it a module f
 the existing test target, with one file for each group.
 Do not add a top-level integration-test file for each group: each one becomes another
 compiled test binary.
+
+Put a new test module in the target whose existing modules it belongs with. Add its file beside that target's `main.rs` and one `mod <name>;` line to that `main.rs`. Do not add a new target unless no existing target fits. Add a `#[path]` helper line to a target's `main.rs` only when one of its modules uses that helper.
 
 ## Scratch folders
 

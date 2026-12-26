@@ -251,7 +251,8 @@ fn cli_reply_rows() {
 
 #[cfg(unix)]
 fn engine_selection_rows() {
-    use crate::support::{git, scenario::Scenario};
+    use crate::scenario::Scenario;
+    use crate::support::git;
     let mut scenario = Scenario::with_files(
         "related-selection-engine",
         false,
@@ -380,7 +381,8 @@ fn engine_selection_rows() {
 /// after the retry asks the owner at once.
 #[cfg(unix)]
 fn failed_selection_rows() {
-    use crate::support::{git, scenario::Scenario};
+    use crate::scenario::Scenario;
+    use crate::support::git;
     let mut scenario = Scenario::with_files(
         "related-selection-failed",
         false,
@@ -530,7 +532,8 @@ fn failed_selection_rows() {
 /// then passes in one `done`.
 #[cfg(unix)]
 fn subagent_hand_back_rows() {
-    use crate::support::{git, scenario::Scenario};
+    use crate::scenario::Scenario;
+    use crate::support::git;
     let mut scenario = Scenario::with_files(
         "related-selection-hand-back",
         false,

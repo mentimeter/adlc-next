@@ -4,6 +4,7 @@
 //! the answer file. The stand-in reads each answer from the model stub of the test, in
 //! dispatch order, so a test scripts reviewer, second-opinion, dismissal and eval answers as
 //! stub replies. The premortem subagent raises no item and uses no stub reply.
+#![allow(dead_code)]
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -75,6 +76,6 @@ fn answer_premortem(top: &Path, reply: &Value) -> bool {
 }
 
 fn commit(top: &Path, message: &str) {
-    super::git(top, &["add", "--", ".adlc"]);
-    super::git(top, &["commit", "--quiet", "--no-gpg-sign", "-m", message]);
+    crate::support::git(top, &["add", "--", ".adlc"]);
+    crate::support::git(top, &["commit", "--quiet", "--no-gpg-sign", "-m", message]);
 }

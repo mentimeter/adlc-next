@@ -69,10 +69,10 @@ test("the tests of a set that shares a template land in one shard, weighed as on
     "mutation_added_test_does_not_reopen_build_after_second_opinion",
     "report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure",
     "review_without_a_fix_reruns_only_the_checks_it_needs", "signal_driven_mutation_runaway_continues_without_owner_question"]
-    .map((name) => `adlc-next::it run_passes_gate::${name}`);
+    .map((name) => `adlc-next::passes_gate run_passes_gate::${name}`);
   const pushed = ["a_feedback_round_adopts_only_a_mechanical_conflict_resolution",
     "an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate"]
-    .map((name) => `adlc-next::it run_passes_gate::${name}`);
+    .map((name) => `adlc-next::passes_gate run_passes_gate::${name}`);
   const build = ["a_late_signal_keeps_the_plan_approval_and_run_passes_verify",
     "certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs",
     "checked_done_reads_once_and_runs_the_check_without_live_batches",
@@ -82,13 +82,13 @@ test("the tests of a set that shares a template land in one shard, weighed as on
     "sparse_checkout_run_finishes_with_an_absent_index_entry",
     "uncommitted_changes_refuse_done_and_write_no_statement",
     "unresolved_base_refuses_done_with_its_recovery"]
-    .map((name) => `adlc-next::it run_passes_gate::${name}`);
+    .map((name) => `adlc-next::passes_gate run_passes_gate::${name}`);
   const move = ["a_move_from_the_core_page_moves_the_run_once",
     "a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing",
     "a_moved_run_proves_again_on_the_newer_base_and_passes_gate",
     "a_run_follows_the_newer_config_of_the_default_branch"]
-    .map((name) => `adlc-next::it run_passes_gate::${name}`);
-  const own = "adlc-next::it run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
+    .map((name) => `adlc-next::passes_gate run_passes_gate::${name}`);
+  const own = "adlc-next::passes_gate run_passes_gate::remote_reopen_binds_to_the_certificate_and_items_and_acts_once";
   const shards = plan([...reopen, ...pushed, ...build, ...move, own], new Map(), 9, TOGETHER);
   assert.deepEqual(shards.find((tests) => tests.includes(reopen[0]))!.sort(), reopen.sort());
   assert.deepEqual(shards.find((tests) => tests.includes(pushed[0]))!.sort(), pushed);
@@ -113,6 +113,19 @@ test("a shard filter covers its share of the listed tests and skips ignored ones
   const timings = readTimings(JSON.stringify({ "core::it slow": 30, "core::it a": 1, "core::it b": 1, "core c": 1 }));
   assert.equal(shardFilter(input, timings, 1, 2), "(binary_id(core::it) & (test(=slow)))");
   assert.equal(shardFilter(input, timings, 2, 2), "(binary_id(core) & (test(=c))) | (binary_id(core::it) & (test(=a) | test(=b)))");
+});
+
+test("timings recorded for a target before its split still plan every new test", () => {
+  const input = list({
+    "adlc-next::passes_gate": ["run_passes_gate::a"],
+    "adlc-next::retroactive": ["retroactive::b"],
+  });
+  const stale = readTimings(JSON.stringify({
+    "adlc-next::it run_passes_gate::a": 100,
+    "adlc-next::it retroactive::b": 100,
+  }));
+  assert.equal(shardFilter(input, stale, 1, 1),
+    "(binary_id(adlc-next::passes_gate) & (test(=run_passes_gate::a))) | (binary_id(adlc-next::retroactive) & (test(=retroactive::b)))");
 });
 
 test("invalid shard numbers and oversized filters fail", () => {

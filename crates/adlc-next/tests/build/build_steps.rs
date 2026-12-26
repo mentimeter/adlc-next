@@ -1,10 +1,10 @@
 #[cfg(unix)]
 use crate::fixture as evidence_support;
+use crate::scenario::Scenario;
 use crate::support;
 use serde_json::{Value, json};
 use support::BUILDER_RUNNING;
 use support::model::assert_refusal;
-use support::scenario::Scenario;
 
 fn builder_request(engine: &adlc_core::engine::Engine, session: &str, op: &str) -> Value {
     support::handle(engine, &json!({"session":session,"op":op}))

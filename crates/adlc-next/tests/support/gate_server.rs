@@ -1,4 +1,5 @@
 //! Loopback-only host verification and status-comment fixture.
+#![allow(dead_code)]
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ impl Stub {
     pub fn new(repo: &Path, enabled: bool, action: &str) -> Self {
         let program = repo.join(".git/notifier stub");
         let output = program.with_extension("args");
-        super::write_executable(
+        crate::support::write_executable(
             &program,
             &format!("#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> \"$0.args\"\n{action}\n"),
             0o700,

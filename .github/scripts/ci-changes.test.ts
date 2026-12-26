@@ -21,10 +21,11 @@ const crate = (name: string, deps: string[], library = "", tests: Record<string,
 // one includes a module of `it` by a relative path, and one includes another module of `it` from an inline module.
 const workspace: Workspace = new Map([
   ["adlc-next", crate("adlc-next", ["middle", "leaf", "adlc-conformance"], 'check("adapters/opencode/entry.ts")', {
-    "tests/it/main.rs": "mod alpha;\nmod beta;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
-    "tests/it/alpha.rs": 'read("docs/contract.md")',
-    "tests/it/beta.rs": 'run("adapters/opencode/test/plugin.test.mjs")',
-  }, { it: ["alpha", "beta"] })],
+    "tests/suite/main.rs": "mod alpha;\nmod beta;\n#[path = \"../support/helper.rs\"]\nmod helper;\n#[path = \"../../../leaf/tests/support/repo.rs\"]\nmod fixture;\n",
+    "tests/suite/alpha.rs": 'read("docs/contract.md")',
+    "tests/suite/beta.rs": 'run("adapters/opencode/test/plugin.test.mjs")',
+    "tests/support/helper.rs": "",
+  }, { suite: ["alpha", "beta"] })],
   ["middle", crate("middle", ["leaf", "adlc-conformance"], "", { "tests/it/main.rs": "mod gamma;\n", "tests/it/gamma.rs": 'load("lint/rust.jsonl")' }, { it: ["gamma"] })],
   ["leaf", crate("leaf", ["adlc-conformance"], 'include_str!("../../../packs/rust/pack.json")', {
     "tests/support/repo.rs": '#[path = "command.rs"]\nmod command;\n',
@@ -107,11 +108,13 @@ const cases: [string, string[], string[] | null, string | null][] = [
   ["a shared crate: it and its dependents", ["crates/middle/src/lib.rs"], ["adlc-next", "middle"], "package(=adlc-next) | package(=middle)"],
   ["a manifest: it and its dependents", ["crates/leaf/Cargo.toml"], ["adlc-next", "leaf", "middle"],
     "package(=adlc-next) | package(=leaf) | package(=middle)"],
-  ["one test module: only that module", ["crates/adlc-next/tests/it/beta.rs"], ["adlc-next"], "(binary_id(=adlc-next::it) & test(/^beta::/))"],
-  ["the target's main.rs: the whole target", ["crates/adlc-next/tests/it/main.rs"], ["adlc-next"], "binary_id(=adlc-next::it)"],
+  ["one test module: only that module", ["crates/adlc-next/tests/suite/beta.rs"], ["adlc-next"], "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
+  ["the target's main.rs: the whole target", ["crates/adlc-next/tests/suite/main.rs"], ["adlc-next"], "binary_id(=adlc-next::suite)"],
   ["test support: every test of the crate", ["crates/middle/tests/support/mod.rs"], ["middle"], "package(=middle)"],
   ["a support file another crate includes: that crate's target too", ["crates/leaf/tests/support/repo.rs"], ["adlc-next", "leaf"],
-    "binary_id(=adlc-next::it) | package(=leaf)"],
+    "binary_id(=adlc-next::suite) | package(=leaf)"],
+  ["a support file a target includes: only that target", ["crates/adlc-next/tests/support/helper.rs"], ["adlc-next"],
+    "binary_id(=adlc-next::suite)"],
   ["a test module that another target includes by a relative path: that target too", ["crates/pair/tests/it/delta.rs"], ["pair"],
     "(binary_id(=pair::it) & test(/^delta::/)) | binary_id(=pair::more)"],
   ["a doc that an included test module reads: each target that compiles the module", ["docs/delta.md"], ["pair"],
@@ -119,8 +122,8 @@ const cases: [string, string[], string[] | null, string | null][] = [
   ["a test module that a path in an inline module may name: the whole crate", ["crates/pair/tests/it/epsilon.rs"], ["pair"],
     "package(=pair)"],
   ["a file that a support file includes, which another crate includes: that crate's target too",
-    ["crates/leaf/tests/support/command.rs"], ["adlc-next", "leaf"], "binary_id(=adlc-next::it) | package(=leaf)"],
-  ["a doc that one test module reads: that module", ["docs/contract.md"], ["adlc-next"], "(binary_id(=adlc-next::it) & test(/^alpha::/))"],
+    ["crates/leaf/tests/support/command.rs"], ["adlc-next", "leaf"], "binary_id(=adlc-next::suite) | package(=leaf)"],
+  ["a doc that one test module reads: that module", ["docs/contract.md"], ["adlc-next"], "(binary_id(=adlc-next::suite) & test(/^alpha::/))"],
   ["a vector that one module names: it and the conformance tests", ["conformance/vectors/lint/rust.jsonl"], ["adlc-conformance", "middle"],
     "package(=adlc-conformance) | (binary_id(=middle::it) & test(/^gamma::/))"],
   ["a vector that the conformance library runs: conformance and the binary's tests",
@@ -133,9 +136,9 @@ const cases: [string, string[], string[] | null, string | null][] = [
     [".adlc/changes/T-sample/spec.md", ".adlc/changes/T-sample/ticket.json", ".adlc/changes/T-sample/review-verdicts.json"],
     ["adlc-ticket"], "(binary_id(=adlc-ticket::it) & test(/^spec::/))"],
   ["a test helper that a named test reads, also through another helper: only that test",
-    ["adapters/opencode/test/fake-core.mjs"], ["adlc-next"], "(binary_id(=adlc-next::it) & test(/^beta::/))"],
+    ["adapters/opencode/test/fake-core.mjs"], ["adlc-next"], "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
   ["a test helper that a named test imports: only that test", ["adapters/opencode/test/fake-context.mjs"], ["adlc-next"],
-    "(binary_id(=adlc-next::it) & test(/^beta::/))"],
+    "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
   ["a test helper that a named test and the conformance driver read: both", ["adapters/opencode/test/load-plugin.mjs"],
     ["adlc-conformance", "adlc-next"], "package(=adlc-conformance) | package(=adlc-next)"],
   ["an adapter file that a crate's library and a helper of the conformance driver name: the crate and the driver's tests",
@@ -153,7 +156,7 @@ const cases: [string, string[], string[] | null, string | null][] = [
   ["a file of a folder that the driver lists with a glob: the driver's tests too", ["adapters/opencode/test/globbed/case.json"],
     ["adlc-conformance", "adlc-next"], "package(=adlc-conformance) | package(=adlc-next)"],
   ["a helper that a config names by its full path: the config's tests too", ["adapters/opencode/test/runner.mjs"],
-    ["adlc-next", "other"], "(binary_id(=adlc-next::it) & test(/^beta::/)) | binary_id(=other::runner)"],
+    ["adlc-next", "other"], "(binary_id(=adlc-next::suite) & test(/^beta::/)) | binary_id(=other::runner)"],
   ["the conformance library: every crate", ["crates/adlc-conformance/src/core.rs"], null, null],
   ["Cargo.lock: every crate", ["crates/adlc-next/src/lib.rs", "Cargo.lock"], null, null],
   ["the toolchain: every crate", ["rust-toolchain.toml"], null, null],
@@ -418,21 +421,21 @@ const supportFiles: Record<string, string> = {
     '[package]\nname = "adlc-next"\n\n[dependencies]\nlow = { path = "../low" }\n\n[target.\'cfg(unix)\'.dev-dependencies]\nadlc-conformance = { path = "../conf" }\n',
   "crates/core/src/lib.rs": "pub mod git;\n",
   "crates/core/src/git.rs": "#[cfg(test)]\nmod tests {\n    use adlc_conformance::fixture::Scratch;\n}\n",
-  "crates/core/tests/it/main.rs":
+  "crates/core/tests/suite/main.rs":
     'mod cli;\nmod deep;\nmod globbed;\nmod planning;\nmod serve;\nmod wide;\n#[path = "../../../low/tests/support/shared.rs"]\nmod shared;\n',
-  "crates/core/tests/it/deep.rs": "use adlc_conformance::deep;\n",
-  "crates/core/tests/it/globbed.rs": "use adlc_conformance::glob_all;\n",
-  "crates/core/tests/it/planning.rs": '#[path = "../../../conf/tests/it/contract.rs"]\nmod contract;\n',
-  "crates/core/tests/it/wide.rs": "use adlc_conformance::wide;\n",
-  "crates/core/tests/it/cli.rs": "use adlc_conformance::terminal::deadline;\n",
-  "crates/core/tests/it/serve.rs": "use adlc_conformance::{vectors::{self, Case}};\n",
+  "crates/core/tests/suite/deep.rs": "use adlc_conformance::deep;\n",
+  "crates/core/tests/suite/globbed.rs": "use adlc_conformance::glob_all;\n",
+  "crates/core/tests/suite/planning.rs": '#[path = "../../../conf/tests/it/contract.rs"]\nmod contract;\n',
+  "crates/core/tests/suite/wide.rs": "use adlc_conformance::wide;\n",
+  "crates/core/tests/suite/cli.rs": "use adlc_conformance::terminal::deadline;\n",
+  "crates/core/tests/suite/serve.rs": "use adlc_conformance::{vectors::{self, Case}};\n",
   "crates/other/Cargo.toml": '[package]\nname = "other"\n\n[dev-dependencies]\nadlc-conformance = { path = "../conf" }\n',
   "crates/other/tests/it.rs": "use adlc_conformance as support;\n",
 };
 
 // The filters that many rows share: the tests that use terminal, every test of low that uses fixture, and every
 // test of each crate that uses the support crate.
-const terminal = "package(=adlc-conformance) | (binary_id(=adlc-next::it) & test(/^cli::/)) | (binary_id(=adlc-next::it) & test(/^deep::/)) | (binary_id(=adlc-next::it) & test(/^planning::/)) | (binary_id(=adlc-next::it) & test(/^wide::/))";
+const terminal = "package(=adlc-conformance) | (binary_id(=adlc-next::suite) & test(/^cli::/)) | (binary_id(=adlc-next::suite) & test(/^deep::/)) | (binary_id(=adlc-next::suite) & test(/^planning::/)) | (binary_id(=adlc-next::suite) & test(/^wide::/))";
 const low = "(binary_id(=low::it) & test(/^paths::/)) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=low::more)";
 const every = "package(=adlc-conformance) | package(=adlc-next) | package(=low) | package(=other)";
 // Each row: a name, the changed file, the crates and the filter that the plan selects, and an optional edit of the
@@ -449,14 +452,14 @@ const supportCases: [string, string, string[], string, (Record<string, string> |
     `package(=adlc-conformance) | package(=adlc-next) | ${low} | binary_id(=other::it)`],
   ["a module that defines a macro that another module also defines: the users of the macro", "crates/conf/src/glob.rs",
     ["adlc-conformance", "adlc-next", "low", "other"],
-    `package(=adlc-conformance) | (binary_id(=adlc-next::it) & test(/^deep::/)) | (binary_id(=adlc-next::it) & test(/^globbed::/)) | (binary_id(=adlc-next::it) & test(/^wide::/)) | ${low} | binary_id(=other::it)`],
+    `package(=adlc-conformance) | (binary_id(=adlc-next::suite) & test(/^deep::/)) | (binary_id(=adlc-next::suite) & test(/^globbed::/)) | (binary_id(=adlc-next::suite) & test(/^wide::/)) | ${low} | binary_id(=other::it)`],
   ["a module that only its own users and the glob users use", "crates/conf/src/shim.rs", ["adlc-conformance", "adlc-next", "low", "other"],
-    "package(=adlc-conformance) | (binary_id(=adlc-next::it) & test(/^deep::/)) | (binary_id(=adlc-next::it) & test(/^wide::/)) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=other::it)"],
+    "package(=adlc-conformance) | (binary_id(=adlc-next::suite) & test(/^deep::/)) | (binary_id(=adlc-next::suite) & test(/^wide::/)) | (binary_id(=low::it) & test(/^plain::/)) | binary_id(=other::it)"],
   ["a file of a module's folder: as its module", "crates/conf/src/terminal/inner.rs", ["adlc-conformance", "adlc-next", "other"],
     `${terminal} | binary_id(=other::it)`],
   ["a module that a shared support file and a $crate path in a macro use: each crate that includes the file, the macro's users",
     "crates/conf/src/test_paths.rs", ["adlc-conformance", "adlc-next", "low", "other"],
-    "package(=adlc-conformance) | (binary_id(=adlc-next::it) & test(/^deep::/)) | (binary_id(=adlc-next::it) & test(/^globbed::/)) | (binary_id(=adlc-next::it) & test(/^wide::/)) | binary_id(=adlc-next::it) | package(=low) | binary_id(=other::it)"],
+    "package(=adlc-conformance) | (binary_id(=adlc-next::suite) & test(/^deep::/)) | (binary_id(=adlc-next::suite) & test(/^globbed::/)) | (binary_id(=adlc-next::suite) & test(/^wide::/)) | binary_id(=adlc-next::suite) | package(=low) | binary_id(=other::it)"],
   ["src/lib.rs: the crates whose tests use it, not the crates that depend on those", "crates/conf/src/lib.rs",
     ["adlc-conformance", "adlc-next", "low", "other"], every],
   ["a file that src/lib.rs does not declare: as src/lib.rs", "crates/conf/src/unlisted.rs", ["adlc-conformance", "adlc-next", "low", "other"], every],
@@ -597,6 +600,28 @@ test("with a coverage map, a library change tests only the tests whose code ran 
     assert.deepEqual([result.packages, result.filter], [packages, filter], name);
   }
   assert.equal(plan("push", ["crates/core/src/engine.rs"], mapped, new Map(), new Map(), coverage).packages, null);
+});
+
+test("a coverage map row for a split test target maps each test to the target that now declares its module", () => {
+  const split = new Map(mapped).set("core", {
+    ...mapped.get("core")!,
+    tests: new Map([["tests/first/cli.rs", "#[test]\nfn runs() {}\n"], ["tests/second/plan.rs", "#[test]\nfn steps() {}\n"]]),
+    modules: new Map([["first", new Set(["cli"])], ["second", new Set(["plan"])]]),
+  });
+  const old: Coverage = {
+    commit: "c".repeat(40),
+    files: new Map([["crates/core/src/engine.rs", ["adlc-core::it cli::runs", "adlc-core::it plan::steps"]]]),
+  };
+  const result = plan("pull_request", ["crates/core/src/engine.rs"], split, new Map(), new Map(), old);
+  assert.deepEqual([result.packages, result.filter], [["adlc-core"],
+    "(binary_id(=adlc-core::first) & test(/^(?:cli::runs)$/)) | (binary_id(=adlc-core::second) & test(/^(?:plan::steps)$/))"]);
+  // A test whose module no target declares runs the whole package, never a filter for the missing binary.
+  const unknown: Coverage = {
+    commit: "c".repeat(40),
+    files: new Map([["crates/core/src/engine.rs", ["adlc-core::it gone::missing"]]]),
+  };
+  const fallback = plan("pull_request", ["crates/core/src/engine.rs"], split, new Map(), new Map(), unknown);
+  assert.deepEqual([fallback.packages, fallback.filter], [["adlc-core"], "package(=adlc-core)"]);
 });
 
 // Each row: a name, the commit of the map and the commit of the base, by name, and whether the map fits.

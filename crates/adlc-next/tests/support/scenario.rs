@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use adlc_conformance::core::Serve;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ impl Scenario {
         files: &[(&str, &str)],
         mut start: Value,
     ) -> Self {
-        let top = super::scratch_repo(label);
+        let top = crate::support::scratch_repo(label);
         let source =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
         for file in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/passing.rs"] {
@@ -109,7 +110,7 @@ impl Scenario {
         let target_scratch = adlc_conformance::target_scratch!("build-step-target");
         let target = &target_scratch.path;
         let serve = Serve::start_with_env(
-            Path::new(super::BIN),
+            Path::new(crate::support::BIN),
             &top,
             &[
                 ("ADLC_NEXT_STEP_TABLE", "build-steps"),
@@ -142,7 +143,10 @@ impl Scenario {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
+        scenario.spec(
+            "cargo test --offline",
+            &crate::support::file_check("NOTES.md"),
+        );
         adlc_packs::test_record::accept_planner_ticket(
             &scenario.top,
             &adlc_evidence::run_folder::name(&scenario.run, None),

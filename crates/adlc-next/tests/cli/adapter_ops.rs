@@ -2593,9 +2593,9 @@ fn turn_ended_recovers_pending_notifications() {
 
 #[cfg(unix)]
 fn pending_turn_notification(harness: bool) {
+    use crate::notifier::{Stub, events};
     use std::io::Write;
     use support::model::{Call, Model};
-    use support::notifier::{Stub, events};
 
     for scenario in ["missing", "logged", "stale", "failed-send"] {
         if harness && scenario == "failed-send" {
@@ -3905,8 +3905,8 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
 /// "Notifications").
 #[cfg(unix)]
 fn notifications_ask_once_and_use_the_harness_tool() {
+    use crate::notifier::{SETTINGS, Stub};
     use support::model::{Call, Model, note_path};
-    use support::notifier::{SETTINGS, Stub};
 
     // name, settings file text (None: no file), whether start asks
     for (name, settings, asks) in [

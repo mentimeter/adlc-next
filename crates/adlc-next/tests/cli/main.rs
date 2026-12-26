@@ -4,6 +4,8 @@
 // Shared fixtures, each loaded once. A test module uses one as `crate::<name>`.
 pub use adlc_conformance::pull_server;
 pub use adlc_conformance::repo as fixture;
+#[path = "../support/notifier.rs"]
+mod notifier;
 #[path = "../support/mod.rs"]
 mod support;
 pub use adlc_conformance::template;

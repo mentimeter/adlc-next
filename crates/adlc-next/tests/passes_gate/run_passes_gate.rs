@@ -623,13 +623,13 @@ impl Run {
             && let Some(run) = reply["run"].as_str()
         {
             // The scenario's harness has subagents, as the shipped adapters report.
-            support::review_harness::report_subagents(
+            crate::review_harness::report_subagents(
                 &self.repo.0.join(".git/adlc-next/runs").join(run),
             );
         }
         if args.first() == Some(&"done")
             && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+                || crate::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
         {
             return self.call_with_envs(args, extra);
         }
@@ -667,7 +667,7 @@ impl Run {
         let path_env = if self.real_cargo {
             None
         } else {
-            Some(support::fake_cargo::path_env())
+            Some(crate::fake_cargo::path_env())
         };
         if let Some(path) = path_env.as_deref() {
             env.push(("PATH", path));
@@ -713,7 +713,7 @@ impl Run {
             && let Some(run) = reply["run"].as_str()
         {
             // The scenario's harness has subagents, as the shipped adapters report.
-            support::review_harness::report_subagents(
+            crate::review_harness::report_subagents(
                 &self.repo.0.join(".git/adlc-next/runs").join(run),
             );
         }
@@ -723,7 +723,7 @@ impl Run {
             .collect();
         if args.first() == Some(&"done")
             && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+                || crate::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
         {
             return self.judged(args, &extra);
         }
@@ -812,7 +812,7 @@ impl Run {
             .env("ADLC_AI_GATEWAY_URL", self.models.url())
             .env("AI_GATEWAY_API_KEY", ["synthetic", "key"].join("-"));
         if !self.real_cargo {
-            command.env("PATH", support::fake_cargo::path_env());
+            command.env("PATH", crate::fake_cargo::path_env());
         }
         command
     }
@@ -8694,7 +8694,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         true,
     )
     .unwrap();
-    let held = crate::pull_request_step::checks_since(&run.repo.0, &run.dir(), &run.id, &folder);
+    let held = crate::pull_request_checks::checks_since(&run.repo.0, &run.dir(), &run.id, &folder);
     let checks_at_reopen: Vec<Value> = held
         .changed
         .iter()

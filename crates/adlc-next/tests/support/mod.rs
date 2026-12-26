@@ -1,12 +1,9 @@
 //! Shared helpers for the integration tests.
-//! The test binary loads this module once, in `tests/it/main.rs`. See [disk measurements](README.md).
+//! Each integration test binary loads this module once from its `main.rs`. See [disk measurements](README.md).
 #![allow(dead_code)]
 
-pub mod fake_cargo;
 pub mod model;
-pub mod notifier;
 pub mod planning;
-pub mod session_discovery;
 pub mod signing;
 
 pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
@@ -275,8 +272,6 @@ pub fn file_check(path: &str) -> String {
         format!("test -f {path}")
     }
 }
-pub mod review_harness;
-pub mod scenario;
 
 /// A tool folder for `PATH` with `git`, `curl` and a fake `gh` that returns one synthetic issue,
 /// `example/project#123`. Only these tools are on that `PATH`, so a failed lookup cannot run a

@@ -1,4 +1,5 @@
 //! Load one scenario and check the schema of the whole vector file.
+#![allow(dead_code)]
 use adlc_conformance::{schema, vectors};
 use std::{fs, path::Path};
 

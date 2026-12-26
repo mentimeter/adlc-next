@@ -778,15 +778,15 @@ fn mixed_change_narrowing_cases() {
     );
     put("crates/adlc-next/src/lib.rs", "pub fn next() {}\n");
     put(
-        "crates/adlc-next/tests/it/main.rs",
-        "#[path = \"../support/existing_steps.rs\"]\nmod existing_steps;\nmod signals;\n",
+        "crates/adlc-next/tests/signals/main.rs",
+        "#[path = \"../support/shared_steps.rs\"]\nmod existing_steps;\nmod signals;\n",
     );
     put(
-        "crates/adlc-next/tests/it/signals.rs",
+        "crates/adlc-next/tests/signals/signals.rs",
         "#[test]\nfn signal() {}\n",
     );
     put(
-        "crates/adlc-next/tests/support/existing_steps.rs",
+        "crates/adlc-next/tests/support/shared_steps.rs",
         "pub fn helper() {}\n",
     );
     put("crates/adlc-schema/src/lib.rs", "pub fn schema() {}\n");
@@ -837,19 +837,19 @@ fn mixed_change_narrowing_cases() {
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
     let changed = [
-        "crates/adlc-next/tests/it/signals.rs",
-        "crates/adlc-next/tests/support/existing_steps.rs",
+        "crates/adlc-next/tests/signals/signals.rs",
+        "crates/adlc-next/tests/support/shared_steps.rs",
         "crates/adlc-core/src/practice_records.rs",
         "crates/adlc-schema/src/lib.rs",
         "docs/contract.md",
         "conformance/vectors/planning/practices.jsonl",
     ];
     put(
-        "crates/adlc-next/tests/it/signals.rs",
+        "crates/adlc-next/tests/signals/signals.rs",
         "#[test]\nfn signal() {\n    assert_eq!(1, 1);\n}\n",
     );
     put(
-        "crates/adlc-next/tests/support/existing_steps.rs",
+        "crates/adlc-next/tests/support/shared_steps.rs",
         "pub fn helper() -> u32 { 1 }\n",
     );
     put(
@@ -869,7 +869,7 @@ fn mixed_change_narrowing_cases() {
     let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
     let mut ctx = s.ctx();
     ctx.frozen_at = Some(frozen_at);
-    let narrowed = "./cargo test --offline -p adlc-next --test it";
+    let narrowed = "./cargo test --offline -p adlc-next --test signals";
     let library = "./cargo test --offline -p adlc-core --lib -- practice_records::";
     let planning = "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices";
     // Build narrows the same mixed change. The whole target and the library filter run in
