@@ -82,12 +82,9 @@ fn nudge_handover_question_contract() {
     }
     let packet = ask(&mut serve, &mut id, "next", json!({}));
     assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
-    let run = started["run"].as_str().unwrap();
     assert_eq!(
         packet["questions"][0]["text"],
-        format!(
-            "**ADLC needs your decision.**\n- The agent could not go on without you.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.\n\n</details>"
-        )
+        "**ADLC needs your decision.**\n- The agent could not go on without you.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>"
     );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
@@ -546,7 +543,7 @@ fn new_plan_problems_add_no_try_contract() {
         text,
         format!(
             "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
-             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.\n\n</details>",
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>",
             first["refusal"]["message"].as_str().unwrap(),
         )
     );

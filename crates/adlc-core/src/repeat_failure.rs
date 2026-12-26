@@ -453,7 +453,7 @@ mod tests {
         let rows = [
             (
                 Ok(to.clone()),
-                "A move onto the newer base `bbbbbbbbbbbb` is possible now: run `adlc-next move`.",
+                "You can move the run onto the newer base `bbbbbbbbbbbb` now. Ask the agent to move it.",
             ),
             (
                 Err("The run base 0123456789ab is already the tip of refs/remotes/origin/main. Nothing can move.".into()),
@@ -467,6 +467,15 @@ mod tests {
         for (check, expected) in rows {
             assert_eq!(move_sentence(check), expected);
         }
+        let choice = move_choice("T-example");
+        assert_eq!(
+            choice,
+            "A fix on the default branch reaches this run only when you move the run onto the newer base. Ask the agent to move it. The run then goes back to plan approval."
+        );
+        assert!(!choice.contains("adlc-next "), "{choice}");
+        assert!(!choice.contains("`confirm` kind"), "{choice}");
+        assert!(MOVE_NEXT.contains("adlc-next move"), "{MOVE_NEXT}");
+        assert!(MOVE_NEXT.contains("kind `move`"), "{MOVE_NEXT}");
         // Each row: the run base, the tip of the default branch, and whether the default
         // branch is ahead of the run base, so that the next action of a repeat names the move.
         let rows = [

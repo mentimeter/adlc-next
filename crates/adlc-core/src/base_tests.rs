@@ -1166,7 +1166,7 @@ mod tests {
         let dir = root.join("runs").join("run");
         std::fs::create_dir_all(&dir).unwrap();
         let other_base = "3".repeat(40);
-        let ran = "The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s)";
+        let ran = "The base test run before this run (on 111111111111, 3 min 5 s)";
         // Each row: where the record is (`run` folder, `shared` only, or `none`), the run base,
         // the record, the failed targets and test names at build, the expected words, and
         // whether that is the same tests on the base.
@@ -1340,12 +1340,22 @@ mod tests {
             );
             assert_eq!(evidence.same_tests, same, "{expected}");
             assert!(!evidence.text.contains("machine"), "{}", evidence.text);
+            assert!(
+                !evidence.text.contains("adlc-next doctor"),
+                "{}",
+                evidence.text
+            );
             if at == "run" || same {
                 assert!(evidence.text.starts_with(ran), "{}", evidence.text);
             } else {
+                let notice = if at == "none" {
+                    "A base test run before the next run starts records one."
+                } else {
+                    "A base test run on the base branch records one for the next run."
+                };
                 assert!(
-                    evidence.text.contains("adlc-next doctor --run-base-tests"),
-                    "{}",
+                    evidence.text.contains(notice),
+                    "{notice}: {}",
                     evidence.text
                 );
             }
@@ -1379,6 +1389,7 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("Node"), "{notice}");
+        assert!(!notice.contains("adlc-next doctor"), "{notice}");
         let line = result_line(&run, Path::new("base-tests.log"), &CargoProgress::default());
         assert!(
             line.contains("test targets `-p adlc-conformance --test core`, `report` already fail"),
@@ -1540,9 +1551,10 @@ mod tests {
         // The notice names its source, the commit it ran on, and that it was a whole run.
         let short = &head.git_commit[..12];
         assert!(
-            notice.contains(&format!("(`adlc-next doctor {FLAG}` on {short}, ")),
+            notice.contains(&format!("A base test run on this machine (on {short}, ")),
             "{notice}"
         );
+        assert!(!notice.contains("adlc-next doctor"), "{notice}");
         assert!(notice.contains("It ran the whole test command"), "{notice}");
         assert!(!notice.contains("It ran only"), "{notice}");
         assert_eq!(

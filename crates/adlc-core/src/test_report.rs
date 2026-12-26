@@ -725,5 +725,22 @@ mod tests {
             crate::owner_message::validate_rendered(&text).is_empty(),
             "{text}"
         );
+        assert!(
+            text.contains("ask the agent to move the run onto it"),
+            "{text}"
+        );
+        assert!(!text.contains("adlc-next "), "{text}");
+        let base = BaseEvidence::of(BaseDiagnosisKind::SameNamedTests, String::new());
+        let (word, reason) = recommendation_for(&base, true, true).expect("a recommendation");
+        assert_eq!(word, "continue");
+        assert!(
+            reason
+                .contains("You can move the run onto a newer base now. Ask the agent to move it."),
+            "{reason}"
+        );
+        assert!(!reason.contains("adlc-next "), "{reason}");
+        let (word, reason) = recommendation_for(&base, false, false).expect("a recommendation");
+        assert_eq!(word, "stop");
+        assert!(!reason.contains("Ask the agent to move it"), "{reason}");
     }
 }

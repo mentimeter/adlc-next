@@ -143,13 +143,10 @@ fn a_stopped_review_resumes_at_review_records_both_and_runs_its_check_again() {
         );
     }
     let next = ask(&engine, "next", json!({"run":run}));
-    assert!(
-        next["instruction"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(&resume_route),
-        "{next}"
-    );
+    let instruction = next["instruction"].as_str().unwrap_or_default();
+    assert!(instruction.contains(&resume_route), "{next}");
+    assert!(instruction.contains("offer the resume page"), "{next}");
+    assert!(instruction.contains("only when the owner asks"), "{next}");
     std::fs::write(dir.join(adlc_review::stopped::FILE), "{}").unwrap();
 
     let reply = resume::resume(&repo, &table(), None, &mut Typed(true)).unwrap();

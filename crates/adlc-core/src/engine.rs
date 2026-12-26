@@ -6123,17 +6123,16 @@ mod tests {
             "{at}: {:?}: {report}",
             crate::owner_message::validate_rendered(report)
         );
-        assert!(
-            chat.contains("**Next:** to give the agent another try, run"),
-            "{at}: {chat}"
-        );
+        let next_step =
+            format!("**Next:** resume the run to give the agent new tries at step `{step}`.");
+        assert!(chat.ends_with(&next_step), "{at}: {chat}");
         for forbidden in [
             "::",
             "rounds.",
             "static-checks",
-            "build",
             "confirm",
             "word for word",
+            "adlc-next ",
         ] {
             assert!(!chat.contains(forbidden), "{at}: {forbidden} in {chat}");
         }
@@ -6142,10 +6141,10 @@ mod tests {
             format!("The run ended at step `{step}`."),
             message.to_string(),
             "No check passed.".to_string(),
-            format!("`adlc-next resume --run {run}`"),
         ] {
             assert!(report.contains(&part), "{at}: {part}: {report}");
         }
+        assert!(!report.contains("adlc-next "), "{at}: {report}");
         for choice in ["Reply with one choice", "`retry`", "`stop`"] {
             assert!(!report.contains(choice), "{at}: {choice}: {report}");
         }
@@ -6358,10 +6357,12 @@ mod tests {
         );
     }
 
-    /// Every handover `stop` choice says that the commits stay and names the resumption
-    /// (contract §7.1, "Resume a stopped run"). Each row is one wording of a `stop` choice.
+    /// Every handover `stop` choice says that the commits stay and that the owner can resume
+    /// the run later (contract §7.1, "Resume a stopped run"). Each row is one wording of a
+    /// `stop` choice.
     #[test]
     fn every_handover_stop_choice_names_the_resumption() {
+        const STOP_LINE: &str = "The commits stay on the branch, and you can resume the run later.";
         let facts = state::RefusalFacts::default();
         let run = blocker_state().run;
         let message = crate::owner_message::OwnerNote::new("ADLC needs your decision.")
@@ -6436,26 +6437,30 @@ mod tests {
             );
             let saved = st.questions.iter().find(|q| q.id == id).unwrap();
             assert_eq!(returned, saved.text, "{name}");
-            let resume = format!("`adlc-next resume --run {}`", st.run);
             assert_eq!(
-                saved.text.contains(&resume),
-                offers_stop,
+                saved.text.matches(STOP_LINE).count(),
+                usize::from(offers_stop),
+                "{name}: {}",
+                saved.text
+            );
+            assert!(
+                !saved.text.contains("adlc-next resume"),
+                "{name}: {}",
+                saved.text
+            );
+            assert!(
+                !saved.text.contains("`confirm` kind"),
                 "{name}: {}",
                 saved.text
             );
             if offers_stop {
-                assert!(
-                    saved.text.contains("commits stay"),
-                    "{name}: {}",
-                    saved.text
-                );
-                // Each `stop` choice line names the resumption itself.
+                // Each `stop` choice line says that the owner can resume the run later.
                 for line in saved
                     .text
                     .lines()
                     .filter(|l| l.trim().starts_with("- `stop`:"))
                 {
-                    assert!(line.contains(&resume), "{name}: {line}");
+                    assert!(line.contains(STOP_LINE), "{name}: {line}");
                 }
             }
             // A text that names the resumption already keeps it once.
@@ -6471,6 +6476,20 @@ mod tests {
             );
             assert_eq!(twice, saved.text, "{name}");
         }
+        // A report that names the resumption in its own words gets no second sentence.
+        let report = "Intro.\n\nReply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run. Start a new run once the fix is on the base branch, or resume this run later.";
+        let mut st = blocker_state();
+        let (_, saved) = Engine::open_handover_raw(
+            &mut st,
+            "build",
+            report.into(),
+            stop,
+            Need::Decision,
+            None,
+            adlc_packs::config::OnFailureSetting::Ask,
+        );
+        assert_eq!(saved, report);
+        assert!(!saved.contains("The commits stay on the branch"), "{saved}");
     }
 
     fn blocker_state() -> RunState {
@@ -8223,8 +8242,12 @@ mod tests {
                     );
                     assert!(
                         details.ends_with(&format!(
-                            "Reply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+                            "Reply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later."
                         )),
+                        "{details}"
+                    );
+                    assert!(
+                        !details.contains(&format!("adlc-next resume --run {run}")),
                         "{details}"
                     );
                     assert!(!text.contains("Tell the owner"), "{text}");
