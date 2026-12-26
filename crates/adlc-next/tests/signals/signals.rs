@@ -7133,7 +7133,7 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
     assert_eq!(record["level"]["start"], "quick", "{record}");
     assert_eq!(record["level"]["final"], "quick", "{record}");
     assert!(record["level"].get("changes").is_none(), "{record}");
-    assert_eq!(record["level"]["diff"]["lightLines"], 50, "{record}");
+    assert_eq!(record["level"]["diff"]["lightLines"], 75, "{record}");
     assert_eq!(
         record["level"]["gates"],
         json!({"person": 0, "policy": 0}),
@@ -8446,8 +8446,8 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     assert!(ticket_at(&r, &id).1.get("judge").is_none());
 
     for (label, lines, expected) in [
-        ("bounded-stays", 50, "light"),
-        ("bounded-grows", 51, "full"),
+        ("bounded-stays", 75, "light"),
+        ("bounded-grows", 76, "full"),
     ] {
         let mut r = Run::with_judge(
             label,
@@ -8514,14 +8514,14 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
             serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).unwrap()).unwrap();
         assert_eq!(state["level"]["start"], "light", "{label}: {state}");
         assert_eq!(state["level"]["final"], expected, "{label}: {state}");
-        if lines == 51 {
+        if lines == 76 {
             assert_eq!(level.as_array().unwrap().len(), 1, "{label}: {level}");
             assert_eq!(level[0]["from"], "light", "{label}: {level}");
             assert_eq!(level[0]["to"], "full", "{label}: {level}");
             assert_eq!(level[0]["at"], "build", "{label}: {level}");
             assert_eq!(level[0]["origin"], "light line limit", "{label}: {level}");
-            assert_eq!(level[0]["lines"], 51, "{label}: {level}");
-            assert_eq!(level[0]["lightLines"], 50, "{label}: {level}");
+            assert_eq!(level[0]["lines"], 76, "{label}: {level}");
+            assert_eq!(level[0]["lightLines"], 75, "{label}: {level}");
             let shown = level.to_string();
             assert!(
                 !shown.contains("Improve") && !shown.contains("export"),

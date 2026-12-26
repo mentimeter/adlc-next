@@ -2836,7 +2836,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.diff-40-production-200-test",
         &["correctness", "tests"],
     ),
-    ("steps.diff-51-production", &["correctness", "tests"]),
+    ("steps.diff-76-production", &["correctness", "tests"]),
     (
         "steps.diff-stories-and-new-path-owners",
         &["correctness", "tests"],

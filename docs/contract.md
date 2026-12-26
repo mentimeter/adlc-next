@@ -2357,7 +2357,7 @@ The core and the gate read the same table, [`level_effect`](../crates/adlc-signa
 A behavior change can be `light` when it has no signal with a level effect. At
 `plan`, each scope entry must name a concrete file, and the counted scope must cover one module, or none when every
 counted file is a move. The diff confirms the
-limit when it has at most 50 counted lines in one module, or in no module when the diff is a pure move, and no
+limit when it has at most 75 counted lines in one module, or in no module when the diff is a pure move, and no
 `wide-change`. A repository can set the line limit
 within a fixed bound ("Level limits" below). The gate checks the scope against the
 committed trees and the diff again. A plan that names a CODEOWNERS edit still needs approval before build. The
@@ -2474,7 +2474,7 @@ limits ("`wide-change`" below). A repository sets them in `signals.levels.limits
 
 | Limit | Built-in | Bound |
 |---|---|---|
-| `light.lines` | 50 | 150 |
+| `light.lines` | 75 | 150 |
 | `wide-change.lines` | 500 | 1000 |
 | `wide-change.files` | 20 | 30 |
 | `wide-change.modules` | 3 | 5 |
