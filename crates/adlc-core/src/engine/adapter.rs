@@ -1476,22 +1476,31 @@ impl Engine {
             .unwrap_or(false);
         if same_wait && !super::leader_wait::acknowledged(&dir, &wait) {
             let notices = super::leader_wait::notice_count(&dir, &wait);
+            // A wake of another kind, such as an owner-away wake, stays armed.
+            let other_wake = current
+                .turn_wakes
+                .get(session)
+                .is_some_and(|wake| wake.kind.as_deref() != Some("leader-notice"));
             if notices < 3 {
-                let delay = 60_000;
-                let generation = notices as u64;
-                current.turn_wakes.insert(
-                    session.to_owned(),
-                    state::TurnWake {
-                        turn_id: "leader-notice".into(),
-                        generation,
-                        deadline: now_millis().saturating_add(delay),
-                        delay,
-                        kind: Some("leader-notice".into()),
-                    },
-                );
-                reply["wakeAfterMs"] = json!(delay);
-                reply["wakeId"] = json!("leader-notice");
-                reply["wakeGeneration"] = json!(generation);
+                if other_wake {
+                    current_turn_wake(&current, session, &mut reply);
+                } else {
+                    let delay = 60_000;
+                    let generation = notices as u64;
+                    current.turn_wakes.insert(
+                        session.to_owned(),
+                        state::TurnWake {
+                            turn_id: "leader-notice".into(),
+                            generation,
+                            deadline: now_millis().saturating_add(delay),
+                            delay,
+                            kind: Some("leader-notice".into()),
+                        },
+                    );
+                    reply["wakeAfterMs"] = json!(delay);
+                    reply["wakeId"] = json!("leader-notice");
+                    reply["wakeGeneration"] = json!(generation);
+                }
             } else {
                 super::leader_wait::log_exhausted(&dir, &wait, session);
             }

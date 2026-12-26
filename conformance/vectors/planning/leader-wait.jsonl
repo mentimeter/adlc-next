@@ -5,7 +5,7 @@
 {"id":"leader-wait.delivery-failed-resends","section":"8","issue":2893,"scenario":"delivery-failed","expect":{"wakeMs":60000,"notices":2}}
 {"id":"leader-wait.no-delivery-report","section":"8","issue":2893,"scenario":"no-delivery","expect":{"notice":true,"wake":false}}
 {"id":"leader-wait.status-acknowledges","section":"12","issue":2893,"scenario":"status-ack","expect":{"wakeMs":60000,"ackEvent":"leader-wait-acknowledged","noticeAfterAck":false}}
-{"id":"leader-wait.new-wait-restarts","section":"8","issue":2893,"scenario":"new-wait","expect":{"wakeMs":60000,"firstNotices":3,"secondNotices":2}}
+{"id":"leader-wait.new-wait-restarts","section":"8","issue":2893,"scenario":"new-wait","expect":{"wakeMs":60000,"firstNotices":3,"secondNotices":3,"secondExhaustedEvent":"leader-notice-exhausted"}}
 {"id":"leader-wait.repeat-turn-suppressed","section":"8","issue":2893,"scenario":"repeat-turn","expect":{"duplicate":true,"duplicateNotice":false}}
 {"id":"leader-wait.claude-code-no-resend","section":"8","issue":2893,"scenario":"claude-code","expect":{"wake":false}}
 {"id":"leader-wait.planner-handback","section":"12","issue":2893,"scenario":"planner-handback","expect":{"noticeSession":"remote","noticeIncludes":["waits for the owner","status"]}}

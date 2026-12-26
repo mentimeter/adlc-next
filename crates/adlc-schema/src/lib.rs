@@ -527,6 +527,7 @@ pub const SPECS: &[Spec] = &[
                         req("wakeMs", Ty::Count),
                         req("firstNotices", Ty::Count),
                         req("secondNotices", Ty::Count),
+                        req("secondExhaustedEvent", Ty::NonEmptyStr),
                     ],
                     "expect",
                 ),

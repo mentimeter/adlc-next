@@ -919,10 +919,7 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
         if (typeof notice.wait === "string" && notice.wait) {
           try {
             const report = await ask(id, "leader-notice", { wait: notice.wait, delivered, harness: "opencode" });
-            if (owns()) {
-              clear();
-              arm(report);
-            }
+            arm(report);
           } catch {
             // The next write reports recovery.
           }

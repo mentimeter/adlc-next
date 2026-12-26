@@ -2658,6 +2658,7 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                 let first = child_turn_ended(&mut model, "holder", "turn-first-1", "opencode");
                 let first_wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
                 let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let mut first_notices = 1u64;
                 let mut delivery = report_wake_delivery(&mut model, "holder", &first_wait, true);
                 assert_eq!(
                     delivery["wakeAfterMs"],
@@ -2666,14 +2667,14 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     case.at()
                 );
                 for index in 2..=3u64 {
-                    let armed = delivery.clone();
-                    let resent = run_scheduled_wake(&mut model, "holder", &armed);
+                    let resent = run_scheduled_wake(&mut model, "holder", &delivery);
                     assert_eq!(
                         resent["leaderNotice"]["wait"],
                         first_wait.as_str(),
                         "{}: {resent}",
                         case.at()
                     );
+                    first_notices += 1;
                     delivery = report_wake_delivery(&mut model, "holder", &first_wait, true);
                     if index < 3 {
                         assert_eq!(
@@ -2691,8 +2692,8 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     }
                 }
                 assert_eq!(
-                    expect["firstNotices"],
-                    json!(3),
+                    first_notices,
+                    expect["firstNotices"].as_u64().unwrap(),
                     "{}: the first wait sends three notices",
                     case.at()
                 );
@@ -2710,21 +2711,58 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     .unwrap()
                     .to_owned();
                 assert_ne!(second_wait, first_wait, "{}", case.at());
-                let next_delivery = report_wake_delivery(&mut model, "holder", &second_wait, true);
+                let mut second_notices = 1u64;
+                let mut next_delivery =
+                    report_wake_delivery(&mut model, "holder", &second_wait, true);
                 assert_eq!(
                     next_delivery["wakeAfterMs"],
                     wake_ms,
                     "{}: {next_delivery}",
                     case.at()
                 );
-                let next_resent = run_scheduled_wake(&mut model, "holder", &next_delivery);
+                for index in 2..=3u64 {
+                    let resent = run_scheduled_wake(&mut model, "holder", &next_delivery);
+                    assert_eq!(
+                        resent["leaderNotice"]["wait"],
+                        second_wait.as_str(),
+                        "{}: {resent}",
+                        case.at()
+                    );
+                    second_notices += 1;
+                    next_delivery = report_wake_delivery(&mut model, "holder", &second_wait, true);
+                    if index < 3 {
+                        assert_eq!(
+                            next_delivery["wakeAfterMs"],
+                            wake_ms,
+                            "{}: {next_delivery}",
+                            case.at()
+                        );
+                    } else {
+                        assert!(
+                            next_delivery.get("wakeAfterMs").is_none(),
+                            "{}: the third notice arms no wake: {next_delivery}",
+                            case.at()
+                        );
+                    }
+                }
                 assert_eq!(
-                    next_resent["leaderNotice"]["wait"],
-                    second_wait.as_str(),
-                    "{}: {next_resent}",
+                    second_notices,
+                    expect["secondNotices"].as_u64().unwrap(),
+                    "{}: the new wait sends three notices again",
                     case.at()
                 );
-                assert_eq!(expect["secondNotices"], json!(2), "{}", case.at());
+                let exhausted = expect["secondExhaustedEvent"].as_str().unwrap();
+                assert!(
+                    has_log_event(&model.log(&run), exhausted, &second_wait),
+                    "{}: no {exhausted} log entry for {second_wait}",
+                    case.at()
+                );
+                let extra = report_wake_delivery(&mut model, "holder", &second_wait, true);
+                assert!(
+                    extra.get("wakeAfterMs").is_none(),
+                    "{}: no fourth notice is armed for the new wait: {extra}",
+                    case.at()
+                );
             }
             "repeat-turn" => {
                 let (mut model, _) =
