@@ -33652,7 +33652,7 @@ Examples for each level:
   path to the engine ([`Engine::with_settings`](../crates/adlc-core/src/engine.rs)). An engine that a caller builds
   without a path, such as an in-process engine in a test, reads no personal file and uses defaults. The person's
   home folder and `ADLC_NEXT_SETTINGS` then change nothing. A test that tests settings chooses its own file.
-  [`settings_isolation.rs`](../crates/adlc-next/tests/cli/settings_isolation.rs) pins this.
+  [`settings_isolation.rs`](../crates/adlc-next/tests/planning/settings_isolation.rs) pins this.
 
 | Key | Values | Default |
 |---|---|---|

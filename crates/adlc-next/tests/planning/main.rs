@@ -36,6 +36,7 @@ mod premortem;
 mod related_handoff;
 mod request_concerns_fixture;
 mod run_hygiene_vectors;
+mod settings_isolation;
 mod settle_question_vectors;
 mod start_cleanup;
 mod start_context;

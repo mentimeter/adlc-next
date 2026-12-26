@@ -42,7 +42,6 @@ mod run_settings;
 mod run_writer;
 mod serve;
 mod serve_native_question;
-mod settings_isolation;
 mod step_table_upgrade;
 mod step_table_vectors;
 mod step_walk;
