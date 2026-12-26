@@ -17,7 +17,7 @@ absent="${TMPDIR:-${TMP:-/tmp}}/adlc-absent-git-config-${NEXTEST_RUN_ID:-$$}"
   # ADLC reads no folder from the login shell of the computer: a check program that the
   # test PATH misses stays missing. A test that needs the login PATH sets its own value.
   printf 'ADLC_NEXT_LOGIN_PATH=\n'
-  # Real runs notify by default when they finish or stop, and on macOS the core falls back to osascript.
+  # Real runs notify by default when they finish or stop, and on macOS ADLC falls back to osascript.
   # A test must never show a notification on the desktop, so every test process gets a program that does
   # nothing. A test that checks notifications sets its own program. A plain `cargo test` skips this script.
   printf 'ADLC_NEXT_NOTIFIER=/usr/bin/true\n'

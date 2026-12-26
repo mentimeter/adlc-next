@@ -171,7 +171,7 @@ fn step_env(step: &Value, cwd: &Path) -> Vec<(String, String)> {
 }
 
 /// An isolated command for a process that Claude Code starts. It also drops the test
-/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code the core refuses a launch variable that the
+/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code ADLC refuses a launch variable that the
 /// session-start hook did not record. A step's `env` can still set it.
 fn claude_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = core::isolated_command(program);
