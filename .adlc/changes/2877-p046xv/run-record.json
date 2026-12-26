@@ -46,9 +46,23 @@
         "to": "full"
       }
     ],
+    "diff": {
+      "files": 4,
+      "lightLines": 50,
+      "lines": 260,
+      "modules": 1
+    },
     "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
     "start": "light"
   },
+  "planWarnings": [
+    "D1: no spec link; `Done when` (confirms: false)",
+    "D2: no spec link; `Done when` (confirms: false)"
+  ],
   "run": "T-01MASBKGWFW6TMPR47YNP046XV",
   "runFiles": {
     "premortem-cover.json": {
@@ -144,5 +158,67 @@
       ]
     }
   },
-  "schema": "adlc.run-record/1"
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.69faf2fed1009d6caa4997fadb2924220a9f4bc5",
+        "commitTime": 1798291681,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 8
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherChecks":0}},"coreMs":5272,"phase":1,"refusals":{"plan-rules":2},"startedAt":1798294853078,"step":"plan","testMs":0,"usage":[{"costUsd":1.08677012,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1544483,"cacheWrite":83339,"input":3374,"output":15370,"reasoning":5617}}],"wallMs":191329},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":2,"otherChecks":0}},"coreMs":560,"ownerWaitMs":45954,"phase":1,"startedAt":1798295044407,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.05340135,"role":"main","tokens":{"cacheRead":233099,"cacheWrite":4256,"input":10481,"output":1853,"reasoning":78}}],"wallMs":45954},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":1}},"coreMs":3344,"phase":1,"startedAt":1798295090361,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0018372899999999999,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":3,"ms":7375,"tokens":518},"tokens":{"cacheRead":183808,"input":1481,"output":548}},{"costUsd":0.022649,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6485,"tokens":347},"tokens":{"cacheRead":28250,"cacheWrite":15514,"input":9,"output":367}}],"wallMs":15694},
+      {"buildMs":8013,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"coreMs":61970,"phase":3,"startedAt":1798295106055,"step":"test-first","testMs":180,"usage":[{"costUsd":0.049096230000000005,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":24,"ms":402376,"tokens":25969},"tokens":{"cacheRead":1559296,"input":61263,"output":25984}}],"wallMs":402546},
+      {"buildMs":4727,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"coreMs":23108,"phase":4,"rounds":[{"startedAt":1798295508601,"wallMs":158819},{"startedAt":1798295851780,"wallMs":8679}],"step":"build","testMs":1347,"usage":[{"costUsd":0.019312859999999998,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":14,"ms":158754,"tokens":10392},"tokens":{"cacheRead":1423872,"input":7206,"output":10392}}],"wallMs":167498},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":2,"otherChecks":0}},"coreMs":42100,"phase":4,"rounds":[{"startedAt":1798295667420,"wallMs":18217},{"startedAt":1798295860459,"wallMs":27333}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00083947,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":18146,"tokens":128},"tokens":{"cacheRead":108544,"input":675,"output":128}}],"wallMs":45550},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":2,"otherChecks":1}},"coreMs":12400,"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798295685637,"wallMs":22110},{"startedAt":1798295887792,"wallMs":24043}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00349185,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":5,"ms":19610,"tokens":712},"tokens":{"cacheRead":440320,"input":2209,"output":738}},{"costUsd":0.00197023,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2455,"tokens":173},"tokens":{"cacheRead":12988,"cacheWrite":14026,"input":6,"output":173}}],"wallMs":46153},
+      {"buildMs":18642,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":2,"otherChecks":0}},"coreMs":43975,"phase":5,"refusals":{"reviewer-not-answered":1},"startedAt":1798295707747,"step":"review","testMs":560,"usage":[{"costUsd":0.03316202,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":36,"ms":117417,"tokens":11783},"tokens":{"cacheRead":2120704,"input":42430,"output":11951}},{"costUsd":0.0393292,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":11509,"tokens":780},"tokens":{"cacheRead":39029,"cacheWrite":26683,"input":9,"output":803}},{"costUsd":0.0053088300000000005,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":6813,"tokens":1111},"tokens":{"cacheRead":79616,"input":15031,"output":1153}},{"costUsd":0.1248864,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":13752,"tokens":1316},"tokens":{"cacheRead":62329,"cacheWrite":42191,"input":8,"output":522,"reasoning":794}},{"costUsd":0.139108,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":8158,"tokens":122},"tokens":{"cacheRead":42300,"input":31917,"output":149}},{"costUsd":0.12313319999999998,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":9,"ms":25290,"tokens":1546},"tokens":{"cacheRead":307252,"cacheWrite":30172,"input":39,"output":1690}}],"wallMs":144033}
+    ]
+  }
 }
