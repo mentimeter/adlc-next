@@ -136,19 +136,32 @@ fn parse_nextest_selection(command: &str) -> Option<OwnedSelection> {
     }) {
         return None;
     }
-    let args: Vec<&str> = words[start..]
-        .iter()
-        .map(|word| word.text.as_str())
-        .collect();
-    let args = match args.as_slice() {
-        ["cargo", toolchain, "nextest", "run", rest @ ..]
-            if toolchain.strip_prefix('+').is_some_and(safe_word) =>
-        {
-            rest
+    let program = words.get(start)?;
+    if !std::path::Path::new(&program.text)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "cargo" | "cargo.exe"))
+    {
+        return None;
+    }
+    let mut at = start + 1;
+    if words
+        .get(at)
+        .is_some_and(|word| !word.assignment_ok && word.text.starts_with('+'))
+    {
+        if !words[at].text.strip_prefix('+').is_some_and(safe_word) {
+            return None;
         }
-        ["cargo", "nextest", "run", rest @ ..] => rest,
-        _ => return None,
-    };
+        at += 1;
+    }
+    if words.get(at).is_none_or(|word| word.text != "nextest")
+        || words.get(at + 1).is_none_or(|word| word.text != "run")
+    {
+        return None;
+    }
+    at += 2;
+    let args: Vec<&str> = words[at..].iter().map(|word| word.text.as_str()).collect();
+    let args = args.as_slice();
     let selection = selection(args)?;
     Some(OwnedSelection {
         packages: selection.packages.into_iter().map(str::to_owned).collect(),

@@ -3524,15 +3524,27 @@ done with `reason`." Run A and Run B still decide the base proof, so a repair se
 names, in those files. They check what the commits do: they must pass at HEAD and fail on the base. Change only test
 files..." The step action in child session titles is `Write tests`.
 
-- **Run A** uses the base alone. It runs the changed test files that the base has. When the base has none of them, it
-  runs the selected command.
+- **Run A** uses the base alone. The core resolves its commands against the base tree, per target and test file. A
+  changed test that the base has runs narrowed as "Supported narrowing" (§11.1) says. When the base has the target and
+  only the module is new, the selector stays: `cargo test` exits 0 for a filter that matches no test, and `nextest`
+  gets `--no-tests=pass`. When the base lacks a target or file, its selector is dropped before the command is built,
+  including a nextest OR clause. Run A never turns a nonzero exit into a pass.
+- When every changed test is new, Run A picks the control in this order:
+  1. **A runnable control:** the nearest existing test file, by path, in the same package that the command collects. For
+     Rust it is a test module file, never a harness root. For Vitest and Jest it is one existing test file.
+  2. **Rust only, with no such file:** a build-only run (`--no-run`) of the same packages.
+  3. **Other runners, with no such file:** the configured command. The core records the fallback reason
+     `base-lacks:<path>` in `testNarrowFallback`. It never uses build-only or `--passWithNoTests` alone for these
+     runners.
 - **Run B** uses a fresh base export at the same path. It overlays the committed regular test files from HEAD, including
-  deletions. Its build folder and kept caches carry over from Run A, outside the export. It runs the changed test files.
-  On a red base, it runs the files of Run A and the changed test files.
+  deletions. Its build folder and kept caches carry over from Run A, outside the export. It runs the changed test files,
+  narrowed at HEAD. On a red base, each Run B command runs the tests of its Run A command and the changed tests that
+  this Run A command stands for.
 
 A passing Run A or C1 is kept for the next try of the step, in `output/base-proof/passed-runs.json`:
 
-- The key is the run, the git tree of its commit and its commands.
+- The key is the run, the git tree of its commit, its commands and the control tier. The entry also records whether Run
+  A ran a test.
 - A later try with the same key does not run it again. The next run uses its export, which no command changed.
 - A failed run is never kept, so it always runs again. A flaky base rerun that makes the base green is not kept.
 
@@ -3583,8 +3595,8 @@ Run C runs after A and B only when all of these hold:
 
 Run C compares two isolated exports:
 
-- **C1** runs on the recorded head `H` alone. It runs the changed test files that `H` has, or the selected command when
-  `H` has none of them. C1 must pass. A passing C1 is kept for the next try, as Run A is.
+- **C1** runs on the recorded head `H` alone. Its commands are resolved against the `H` tree as Run A's are resolved
+  against the base tree. C1 must pass. A passing C1 is kept for the next try, as Run A is.
 - **C2** uses a fresh export of `H` with only the `H..HEAD` test-file changes overlaid, including deletions. The same
   regular-file and symlink rules apply as for Run B. C2 must exit nonzero. A reported test failure and a build failure
   both count.
@@ -3623,10 +3635,13 @@ proof. Other intent sources never use Run C.
 
 | Run A | Run B | Result |
 |---|---|---|
-| Passes | Fails with a reported test failure | Proof, `test-report` |
-| Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
+| Passes and ran at least one test | Fails with a reported test failure | Proof, `test-report` |
+| Passes and ran at least one test | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
+| Passes and ran zero tests | Fails with a reported test failure | Proof, `test-report` |
+| Passes and ran zero tests | Fails without a reported test failure, and a build-only Run B fails where a build-only Run A passed | Proof that the tests need the change, `no-test-report` |
+| Passes and ran zero tests | Any other failure | Refused `base-proof-no-test-report`. The next action names the missing control and says to add a test to an existing test file that the command collects, or to keep a changed test file that the base has |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
-| Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a whole rerun of Run A | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
+| Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a rerun of the failed Run A command | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests outside the change | Fails at least one named test that the branch adds or edits and that is no known base failure, and each such test passes or does not exist alone on the plain base | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
@@ -3647,6 +3662,9 @@ A failed test is a **known base failure** when it is outside the change and the 
 
 On a red base whose base failures are outside the change, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
 
+Known base failures come only from tests that Run A ran. Run A ran a test when its complete output reports at least
+one test; output whose runner report the core does not read counts as ran.
+
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
 `no-test-report`. Run A also recognizes a Jest report with failed test suites and failed tests, unless a suite failed
@@ -3663,8 +3681,10 @@ Before it accepts the proof, the core checks that:
 Then the core locks the ticket ([the ticket seal](#the-ticket-seal)).
 
 A, B, C1 and C2 never write the checkout. The core removes each ephemeral temporary tree on every return. A kept
-export stays in the kept build folder. Raw command logs stay under `<run dir>/output/base-proof/`. §9.2 describes the
-structured evidence.
+export stays in the kept build folder. Raw command logs stay under `<run dir>/output/base-proof/`. The timing log
+`output/<step>/timings.jsonl` records one JSON line with `ms` for each export, Run A, Run B and each rerun command, and
+one `control` line with the tier that Run A used: `narrowed`, `runnable-control`, `build-only` or `configured`. §9.2
+describes the structured evidence.
 
 [Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
@@ -3693,20 +3713,20 @@ the base failures alone with the same form that `build` uses for named failed te
 1. The core runs only the base failures of the failed Run A command on the same base tree. Its log is
    `output/base-proof/run-a-rerun.log`. The rerun shares the step budget.
 2. When the named rerun fails or does not run, the base stays red.
-3. When the named rerun passes, the core runs the whole Run A command that failed once more, with fewer test
-   threads as `build` does (`--test-threads=<n>`). Its log is `output/base-proof/run-a-full.log`. It runs only
-   when the time left in the step budget is at least the expected time. The expected time is the last recorded time
-   of the whole rerun command in `check-command-times.json`, or of the failed Run A command when the whole rerun
-   command has no recorded time. When it does not fit, the core does not run it or Run B, and refuses
-   `base-proof-base-red` with a sentence that gives its last run time and the time left in the step budget.
-4. When the whole rerun passes, the base is green. The core records a `flaky-test` evidence entry on the
+3. When the named rerun passes, the core runs the failed Run A command once more, with fewer test threads as `build`
+   does (`--test-threads=<n>`). Its log is `output/base-proof/run-a-full.log`. It runs only when the time left in the
+   step budget is at least the expected time. The expected time is the last recorded time of the rerun command in
+   `check-command-times.json`, or of the failed Run A command when the rerun command has no recorded time. When it does
+   not fit, the core does not run it or Run B, and refuses `base-proof-base-red` with a sentence that gives its last run
+   time and the time left in the step budget.
+4. When the rerun passes, the base is green. The core records a `flaky-test` evidence entry on the
    `base-proof` statement with schema `adlc.flaky-test/1`, step `base-proof` and the statement's checked tree.
    The record holds the failed Run A command, its first exit code, the sorted unique base failure names as `failed`,
-   the rerun command `<named rerun> && <whole command>`, the end of the Run A log and the end of the whole rerun log.
-   The core saves it in `flaky-tests.json`; a new `base-proof` check removes the old record first. Run B then runs
-   the changed tests and Run C follows the green-base rows of [outcomes](#base-proof-outcomes). The `base-proof`
-   evidence records Run A as passed (`runA` 0).
-5. When the whole rerun fails or does not run, the base stays red.
+   the rerun command `<named rerun> && <failed command with fewer threads>`, the end of the Run A log and the end of
+   the rerun log. The core saves it in `flaky-tests.json`; a new `base-proof` check removes the old record first. Run B
+   then runs the changed tests and Run C follows the green-base rows of [outcomes](#base-proof-outcomes). The
+   `base-proof` evidence records Run A as passed (`runA` 0).
+5. When the rerun fails or does not run, the base stays red.
 
 A named rerun that fails or does not run, and a whole rerun that fails, keep the rules below.
 Then Run B runs. With `test.onFailure` set to `flag`, and every failed test of Run A outside the change, Run B
@@ -3764,10 +3784,10 @@ paths. The core requires that:
 
 The core then runs two proofs:
 
-- **Run A** tests the starting tree alone and must pass. It runs the changed tests that the starting tree has, as
-  `base-proof` Run A does.
+- **Run A** tests the starting tree alone and must pass. Its commands are resolved against the starting tree as
+  `base-proof` Run A resolves against the base tree.
 - **Run B** tests a fresh export of that same tree, with the committed `test-first` files overlaid. It must fail. It
-  runs the changed tests, as `base-proof` Run B does.
+  runs the changed tests, narrowed at HEAD, as `base-proof` Run B does.
 
 Each run limits its Cargo command to the changed tests in the forms of "Cargo test targets at `test-first`". A command
 that the pack cannot limit runs as configured, and the step records the cause `test-narrow-fallback`.
@@ -25687,6 +25707,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `testPaths` | At most 200 test paths |
 | `testPathCount` | The number of test paths |
 | `runA`, `runB` | Command exit codes, or null when not run |
+| `runATests` | Optional. Whether Run A ran at least one test, or null when Run A did not run |
+| `runAControl` | Optional. The Run A control tier: `narrowed`, `runnable-control`, `build-only` or `configured`; null when Run A did not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
 | `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
@@ -29019,8 +29041,8 @@ selected Cargo command to the targets and test modules of the changed test files
   - `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`. The command gets `--test <name>`, with no filter for
     that file. A changed harness `<crate>/tests/<name>/main.rs` that only gains plain `mod <module>;` lines since the
     run base gets `-- <module>::` filters for the added modules instead, when [`harness_added_modules`](../crates/adlc-packs/src/test_targets.rs)
-    accepts the change against the harness at the run base. Any other change of a harness keeps the whole target. At
-    `base-proof`, Run A keeps its rule and runs the whole target.
+    accepts the change against the harness at the run base. Any other change of a harness keeps the whole target.
+    `base-proof` compares the harness with the run base for both Run A and Run B.
   - A test module of a target, `<crate>/tests/<name>/<module>.rs`. The command gets `--test <name>` and a
     `<module>::` filter. When another file of the target names the module, the command runs its whole target with
     `--test <name>` and no filter.
@@ -29929,8 +29951,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   `static-checks` runs on a moved tree. It holds for the quick test rerun after a review or second-opinion fix when
   the rerun has no kept selection: the changed tests of the fix diff, the tests of test-first and the affected tests
   of the plan. A changed library source file with inline tests narrows to its `--lib <module>::` filter. A changed
-  source file with no tests of its own adds no target; CI runs its dependents. The base proof runs its commands as
-  configured. Mutation follows "Scoped test commands", or the kept selection of "One selection per tree".
+  source file with no tests of its own adds no target; CI runs its dependents. `base-proof` narrows as Run A and Run B
+  say (§6). Mutation follows "Scoped test commands", or the kept selection of "One selection per tree".
 - Mutation with `ci` selects the chain of its scope commands in place of `test.command`, when it has scope commands
   and the change has no uncovered code file ("Scoped test commands"). So its classic baseline runs the same package
   commands as the mutants, and a file whose scope baseline fails runs the selected command. When an uncovered code

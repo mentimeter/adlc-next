@@ -6503,7 +6503,7 @@ fn unverified_text(command: &str) -> String {
     )
 }
 
-fn selected_runner(command: &str) -> crate::related_results::Runner {
+pub(crate) fn selected_runner(command: &str) -> crate::related_results::Runner {
     use crate::related_results::Runner;
     let words = selected_runner_words(command);
     let Some((program, args)) = words.split_first() else {

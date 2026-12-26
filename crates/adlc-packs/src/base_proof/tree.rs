@@ -802,6 +802,10 @@ impl Tree {
     pub(crate) fn has_base(&self, path: &str) -> bool {
         self.base.contains_key(path)
     }
+    /// The repository paths of the exported commit.
+    pub(crate) fn base_files(&self) -> BTreeSet<String> {
+        self.base.keys().cloned().collect()
+    }
     pub(crate) fn path(&self) -> PathBuf {
         self.path.clone()
     }
