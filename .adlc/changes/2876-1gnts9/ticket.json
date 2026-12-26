@@ -49,17 +49,20 @@
       "reason": "harness judge: The change alters what the main agent receives in packets: it adds phaseIntro when a subagent moves the phase and skips status lines with no change, which changes runtime behavior."
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Give the main agent each phase intro once and skip repeated status lines"
 }
