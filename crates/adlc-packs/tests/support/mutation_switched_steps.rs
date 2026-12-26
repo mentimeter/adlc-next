@@ -41,7 +41,15 @@ fn main() {
     if dir.is_none() && args == ["run"] {
         if flag("tree-fails") { println!("error: the base fails"); process::exit(1) }
         if let Ok(seconds) = fs::read_to_string(home.join("slow-tree")) {
-            thread::sleep(Duration::from_secs(seconds.trim().parse().unwrap()));
+            let seconds = seconds.trim();
+            if seconds == "wait" {
+                fs::write(home.join("slow-tree-started"), "yes").unwrap();
+                while !home.join("slow-tree-release").exists() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                thread::sleep(Duration::from_secs(seconds.parse().unwrap()));
+            }
         }
     }
     if dir.is_some() && flag("classic-all") && numbers.contains(&active.trim()) {
@@ -49,7 +57,10 @@ fn main() {
         process::exit(1)
     }
     if args.iter().any(|word| word == "list") {
-        if flag("slow-build") { thread::sleep(Duration::from_secs(8)); }
+        if flag("slow-build") {
+            fs::write(home.join("slow-build-started"), "yes").unwrap();
+            thread::sleep(Duration::from_secs(8));
+        }
         println!("{}", r#"{"executable":"/bin/checks","target":{"kind":["test"],"name":"checks"},"profile":{"test":true}}"#);
         process::exit(0)
     }
@@ -278,8 +289,14 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     // The build takes longer than the first call has. The call saved the copy, a finished
     // stage, so it reports progress and adds no try, also with a new cache key.
     fixture.flag("slow-build", true);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let marker = fixture.home.path.join("slow-build-started");
     crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(2)));
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(2));
     let verdict = fixture.check();
+    drop(_advance);
     let Verdict::Progressed { message, next } = &verdict else {
         panic!("{verdict:?}");
     };
@@ -319,8 +336,12 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     assert_eq!(first.len(), 2);
     // The second call resumes the same key. The budget cuts the build again, and the call
     // reports progress, so it adds no try.
+    let _ = fs::remove_file(&marker);
     crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(2)));
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(2));
     let verdict = fixture.check();
+    drop(_advance);
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
     let second = fixture.calls();
     // No baseline ran again: only the build did.
@@ -530,8 +551,18 @@ fn decides_every_mutant_without_a_classic_baseline(
 fn a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit() {
     let fixture = Switched::new();
     fixture.flag("classic-all", true);
-    // A slow classic baseline gives a full limit above the 60 s floor.
-    fixture.flag_with("slow-tree", Some("13"));
+    // A slow classic baseline gives a full limit above the 60 s floor. The manual clock
+    // starts at the baseline's marker, and its release lets the command finish.
+    fixture.flag_with("slow-tree", Some("wait"));
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let release = fixture.home.path.join("slow-tree-release");
+    let _advance = crate::test_advance::AdvanceAfter::new_with_release(
+        &clock,
+        fixture.home.path.join("slow-tree-started"),
+        Duration::from_secs(13),
+        Some(release),
+    );
     assert_eq!(fixture.check(), Verdict::Pass);
     let report = fixture.scenario.report();
     let baseline = report["baselineMs"].as_u64().unwrap();
@@ -630,7 +661,14 @@ fn a_failing_base_refuses_when_the_classic_baseline_runs() {
 fn a_cut_classic_baseline_resumes_on_the_next_done_call() {
     let fixture = Switched::new();
     fixture.flag("classic-all", true);
-    fixture.flag_with("slow-tree", Some("6"));
+    fixture.flag_with("slow-tree", Some("wait"));
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        fixture.home.path.join("slow-tree-started"),
+        Duration::from_secs(4),
+    );
     // The stages fit in the budget. The classic baseline that the first mutant needs does not.
     crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(4)));
     let verdict = fixture.check();

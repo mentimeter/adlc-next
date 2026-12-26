@@ -5,6 +5,15 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
+/// Moves the manual clock forward, or sleeps when no manual clock is installed.
+fn spend(time: Duration) {
+    if let Some(clock) = adlc_base::clock::current() {
+        clock.advance(time);
+    } else {
+        std::thread::sleep(time);
+    }
+}
+
 struct Fake {
     file: PathBuf,
     expected: Vec<Vec<u8>>,
@@ -50,7 +59,7 @@ impl Runner for Fake {
         self.seen += 1;
         assert!(!self.panic, "synthetic runner panic");
         if let Some(deadline) = self.exhaust_deadline {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            spend(deadline.saturating_duration_since(adlc_base::clock::now()));
         }
         Ok(self.result)
     }
@@ -80,8 +89,10 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
 #[test]
 fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     let (s, mut mutants, source, mut runner) = setup("run-loop");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     assert!(mutants.len() > 1);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(2);
     runner.exhaust_deadline = Some(deadline);
     adlc_mutator::run(
         &s.path,
@@ -104,12 +115,12 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     runner.result = RunResult::TimedOut;
     runner.exhaust_deadline = None;
     runner.last = std::fs::metadata(&runner.file).unwrap().modified().unwrap();
-    let resumed_at = SystemTime::now();
+    let resumed_at = adlc_base::clock::system_now();
     adlc_mutator::run(
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
     )
@@ -117,7 +128,10 @@ fn ordered_runs_restore_bytes_increase_timestamps_and_resume() {
     assert_eq!(runner.seen, mutants.len());
     assert_eq!(std::fs::read(&runner.file).unwrap(), source);
     assert!(mutants[1..].iter().all(|m| m.outcome == "timeout"));
-    assert!(std::fs::metadata(&runner.file).unwrap().modified().unwrap() <= SystemTime::now());
+    assert!(
+        std::fs::metadata(&runner.file).unwrap().modified().unwrap()
+            <= adlc_base::clock::system_now()
+    );
     assert!(
         std::fs::metadata(&runner.file).unwrap().modified().unwrap()
             >= resumed_at - Duration::from_secs(2)
@@ -133,7 +147,7 @@ fn panic_restores_and_crash_journal_recovers() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(3600),
+            adlc_base::clock::now() + Duration::from_secs(3600),
             Duration::from_secs(1),
             &mut runner
         )))
@@ -175,7 +189,7 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(7200),
         &mut needs_time,
     )
@@ -206,7 +220,7 @@ fn budget_cut_timeout_stays_pending_and_is_retried_until_it_survives() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(10800),
+        adlc_base::clock::now() + Duration::from_secs(10800),
         Duration::from_secs(7200),
         &mut needs_time,
     )
@@ -241,7 +255,7 @@ fn no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit() {
             &s.path,
             &state,
             &mut mutants,
-            Instant::now() + budget,
+            adlc_base::clock::now() + budget,
             Duration::from_secs(5),
             &mut hanging,
         )
@@ -268,7 +282,7 @@ fn no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(5),
         &mut passing,
     )
@@ -293,7 +307,7 @@ fn each_survivor_is_reported_when_it_is_decided_before_the_pass_ends() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
         &mut |mutant| {
@@ -336,7 +350,7 @@ fn a_cut_mutant_is_not_reported() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
         &mut |_| reported += 1,
@@ -354,7 +368,7 @@ fn unviable_is_not_killed() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut runner,
     )
@@ -382,7 +396,7 @@ fn killing_file_is_recorded_only_for_a_kill() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(3600),
+            adlc_base::clock::now() + Duration::from_secs(3600),
             Duration::from_secs(1),
             &mut runner,
         )
@@ -438,7 +452,7 @@ fn expired_budget_leaves_a_possible_survivor_pending_without_running_it() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now(),
+        adlc_base::clock::now(),
         Duration::from_secs(5),
         &mut runner,
     )
@@ -464,7 +478,7 @@ fn a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(1),
+        adlc_base::clock::now() + Duration::from_secs(1),
         Duration::from_secs(7200),
         &mut runner,
     )
@@ -490,7 +504,7 @@ fn a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(5),
         &mut runner,
     )
@@ -558,7 +572,7 @@ fn mutation_and_restore_replace_whole_files_instead_of_overwriting_them() {
         &s.path,
         &s.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut observer,
     )
@@ -609,7 +623,7 @@ fn run_maps_checkout_line_endings_without_changing_restored_bytes() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(3600),
+            adlc_base::clock::now() + Duration::from_secs(3600),
             Duration::from_secs(1),
             &mut runner,
         )
@@ -655,7 +669,7 @@ fn recovery_and_run_remove_the_recorded_source_temporary() {
                 &s.path,
                 &state,
                 &mut [],
-                Instant::now(),
+                adlc_base::clock::now(),
                 Duration::from_secs(1),
                 &mut Interrupted,
             )
@@ -740,7 +754,7 @@ fn run_records_the_source_temporary_before_calling_the_runner() {
         &s.path,
         &inspector.state.clone(),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(1),
         &mut inspector,
     )
@@ -826,7 +840,7 @@ fn syntax_check_is_recorded_for_each_mutant_that_ran() {
             &s.path,
             &s.path.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(3600),
+            adlc_base::clock::now() + Duration::from_secs(3600),
             Duration::from_secs(1),
             &mut runner,
         )
@@ -850,7 +864,7 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
         fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
             self.runs += 1;
             self.timeouts.push(timeout);
-            std::thread::sleep(self.took);
+            spend(self.took);
             Ok(RunResult::Failed)
         }
         fn test_command(&self, _file: &str) -> Option<(&str, adlc_mutator::TestSelection)> {
@@ -858,6 +872,8 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
         }
     }
     let (s, mut mutants, source, _) = setup("measured-time-left");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     assert!(mutants.len() >= 3);
     let state = s.path.join("state");
     let mut runner = Measured {
@@ -870,7 +886,7 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_millis(2000),
+        adlc_base::clock::now() + Duration::from_millis(2000),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -889,7 +905,7 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_millis(1000),
+        adlc_base::clock::now() + Duration::from_millis(1000),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -902,7 +918,7 @@ fn a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call() {
         &s.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(60),
+        adlc_base::clock::now() + Duration::from_secs(60),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -981,7 +997,7 @@ fn a_switched_mutant_is_decided_without_a_write_to_the_source() {
         &scratch.path,
         &scratch.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(60),
+        adlc_base::clock::now() + Duration::from_secs(60),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -1055,6 +1071,8 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         }
     }
     let (scratch, mut mutants, source, fake) = setup("mutator-before-classic");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     let state = scratch.path.join("state");
     let mut runner = Gate {
         file: fake.file.clone(),
@@ -1068,7 +1086,7 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         &scratch.path,
         &state,
         &mut mutants,
-        Instant::now() + Duration::from_secs(600),
+        adlc_base::clock::now() + Duration::from_secs(600),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -1107,7 +1125,7 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         }
         fn before_classic(&mut self, deadline: Instant) -> Result<bool, MutatorError> {
             if self.0.gates == 0 {
-                std::thread::sleep(Duration::from_millis(1500));
+                spend(Duration::from_millis(1500));
             }
             self.0.before_classic(deadline)?;
             self.0.learned = Some(Duration::from_secs(30));
@@ -1127,7 +1145,7 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         &scratch.path,
         &scratch.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(600),
+        adlc_base::clock::now() + Duration::from_secs(600),
         Duration::from_secs(60),
         &mut runner,
     )
@@ -1158,7 +1176,7 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         &scratch.path,
         &scratch.path.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(600),
+        adlc_base::clock::now() + Duration::from_secs(600),
         Duration::from_secs(60),
         &mut runner,
     )

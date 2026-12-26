@@ -94,7 +94,7 @@ fn load(
         grammars: vec![],
     });
     let mut known = builtin_ids()?.clone();
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+    if deadline.is_some_and(|deadline| adlc_base::clock::now() >= deadline) {
         return Ok(None);
     }
     #[cfg(test)]
@@ -229,7 +229,7 @@ pub(crate) fn read_new_test(
             "Make the new test readable, then call done again.",
         )
     };
-    if Instant::now() >= deadline {
+    if adlc_base::clock::now() >= deadline {
         return Ok(None);
     }
     let full = top.join(path);
@@ -237,14 +237,14 @@ pub(crate) fn read_new_test(
     if std::fs::metadata(&full).map_err(read_error)?.len() > cap {
         return Err(incomplete());
     }
-    if Instant::now() >= deadline {
+    if adlc_base::clock::now() >= deadline {
         return Ok(None);
     }
     let mut file = std::fs::File::open(&full).map_err(read_error)?;
     if file.metadata().map_err(read_error)?.len() > cap {
         return Err(incomplete());
     }
-    if Instant::now() >= deadline {
+    if adlc_base::clock::now() >= deadline {
         return Ok(None);
     }
     let mut bytes = Vec::new();
@@ -289,7 +289,7 @@ fn run_files_inner(
     let packs = manifest::builtin()?;
     let mut inputs = Vec::new();
     'files: for path in paths {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| adlc_base::clock::now() >= deadline) {
             return Ok(Report {
                 cut: Some(path.clone()),
                 ..Report::default()
@@ -327,7 +327,7 @@ fn run_files_inner(
                 .expect("changed-file snapshot")
                 .changed_lines(path)?
         };
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| adlc_base::clock::now() >= deadline) {
             return Ok(Report {
                 cut: Some(path.clone()),
                 ..Report::default()
@@ -382,7 +382,7 @@ fn run_files_inner(
         )
         .with_cause("code-changed"));
     }
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    if deadline.is_some_and(|deadline| adlc_base::clock::now() >= deadline)
         && let Some(input) = inputs.first()
     {
         return Ok(Report {

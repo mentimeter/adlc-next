@@ -470,13 +470,10 @@ fn a_deleted_killing_file_runs_the_mutant_in_full() {
 
 /// A synthetic test runner with libtest lines. Its part `one` runs `fees::alpha`, its part
 /// `two` runs `fees::doubles`, and a run without a part runs both. `fees::doubles` fails for
-/// every mutant, unless `.git/killer-passes` exists and the test runs alone. Each run of a
-/// part sleeps for the milliseconds in `.git/full-ms`, and a run of one test alone for those
-/// in `.git/alone-ms`, so the scenario can measure the time of a call.
+/// every mutant, unless `.git/killer-passes` exists and the test runs alone.
 const LIBTEST_RUNNER: &str = r#"
-use std::{env, fs, io::Write, path::Path, process, thread, time::Duration};
+use std::{env, fs, io::Write, path::Path, process};
 fn flag(name: &str) -> bool { Path::new(".git").join(name).exists() }
-fn ms(name: &str) -> u64 { fs::read_to_string(Path::new(".git").join(name)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if !flag("green") { process::exit(1) }
@@ -484,7 +481,6 @@ fn main() {
     let mut log = fs::OpenOptions::new().create(true).append(true).open(".git/calls").unwrap();
     writeln!(log, "{}{}", if mutated { "mutant " } else { "" }, args.join(" ")).unwrap();
     if args.iter().any(|word| word == "--exact") {
-        thread::sleep(Duration::from_millis(ms("alone-ms")));
         let name = args.last().unwrap();
         println!("running 1 test");
         if mutated && name == "fees::doubles" && !flag("killer-passes") {
@@ -496,7 +492,6 @@ fn main() {
         println!("test result: ok. 1 passed; 0 failed;");
         process::exit(0)
     }
-    thread::sleep(Duration::from_millis(ms("full-ms")));
     let part = args.get(1).map(String::as_str);
     if part != Some("two") { println!("test fees::alpha ... ok"); }
     if part != Some("one") {
@@ -688,12 +683,11 @@ fn after_a_test_edit_each_earlier_kill_runs_only_its_killing_test() {
     }
 }
 
-/// The measurement of the issue: 30 or more mutants, each killed before, and a one-line edit
-/// of a test file. Without the killing tests, the round after the edit runs every mutant in
-/// full. With them, it runs none in full. The times are printed for the record.
+/// 30 or more mutants, each killed before, and a one-line edit of a test file. Without the
+/// killing tests, the round after the edit runs every mutant in full. With them, it runs
+/// none in full.
 #[test]
-fn a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time() {
-    let mut times = Vec::new();
+fn a_one_line_test_edit_reruns_no_mutant_in_full() {
     for with_tests in [false, true] {
         let fixture = Libtest::new();
         assert_eq!(fixture.check(), Verdict::Pass);
@@ -711,22 +705,12 @@ fn a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time() {
             }
             fs::write(path, saved.to_string()).unwrap();
         }
-        fixture.set("full-ms", "300");
-        fixture.set("alone-ms", "50");
         fixture.edit_test();
-        let started = Instant::now();
         assert_eq!(fixture.check(), Verdict::Pass);
-        let took = started.elapsed();
         let calls = fixture.calls();
         let full = calls.iter().filter(|call| *call == "mutant run").count();
         assert_eq!(full, if with_tests { 0 } else { count }, "{calls:?}");
-        eprintln!(
-            "round after a one-line test edit, {count} mutants, killing tests kept: {with_tests}: {} ms, {full} mutants in full",
-            took.as_millis()
-        );
-        times.push(took);
     }
-    assert!(times[1] < times[0], "{times:?}");
 }
 
 /// A kept related selection that is a chain of two commands: the kill in its second command

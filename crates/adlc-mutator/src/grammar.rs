@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     ops::ControlFlow,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tree_sitter::{Language, ParseOptions, Parser, Query, QueryError, Tree, WasmStore};
 
@@ -139,9 +139,9 @@ impl Sandboxed {
         if budget.is_zero() {
             return None;
         }
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         let mut progress = |_: &tree_sitter::ParseState| {
-            if start.elapsed() >= budget {
+            if adlc_base::clock::since(start) >= budget {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -154,7 +154,7 @@ impl Sandboxed {
             None,
             Some(ParseOptions::new().progress_callback(&mut progress)),
         );
-        if start.elapsed() >= budget {
+        if adlc_base::clock::since(start) >= budget {
             None
         } else {
             tree

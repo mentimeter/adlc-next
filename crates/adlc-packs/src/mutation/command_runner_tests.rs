@@ -36,7 +36,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
         baseline(
             top,
             "./check",
-            Instant::now() + Duration::from_secs(30),
+            adlc_base::clock::now() + Duration::from_secs(30),
             &[(&packs[0], vec!["source.rs".into()])],
         )
         .unwrap();
@@ -61,7 +61,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             top,
             &top.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(30),
+            adlc_base::clock::now() + Duration::from_secs(30),
             Duration::from_secs(10),
             &mut runner,
         )
@@ -354,11 +354,18 @@ fn main() {
         classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("syntax-started"),
+        Duration::from_secs(2),
+    );
     adlc_mutator::run(
         top,
         &top.join("state"),
         &mut mutants,
-        Instant::now() + Duration::from_secs(3600),
+        adlc_base::clock::now() + Duration::from_secs(3600),
         Duration::from_secs(2),
         &mut runner,
     )
@@ -566,11 +573,14 @@ fn a_kept_chain_stops_in_the_part_that_printed_the_line_and_runs_the_test_alone_
                 std::sync::Arc::new(["a".to_owned(), "b".to_owned()].into()),
             )]),
         };
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let got = runner
             .classify("source.rs", &command, Duration::from_secs(40))
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(30), "{name}");
+        assert!(
+            adlc_base::clock::since(started) < Duration::from_secs(30),
+            "{name}"
+        );
         assert_eq!(got, *outcome, "{name}");
         assert_eq!(runner.take_stopped_at().as_deref(), *stopped, "{name}");
         let calls = fs::read_to_string(top.join("calls")).unwrap();

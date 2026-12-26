@@ -190,12 +190,12 @@ pub(crate) fn prepare(
                 .iter()
                 .find(|pack| pack.owns(file))
                 .and_then(|pack| super::stop_at(std::slice::from_ref(pack), command));
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let ran = crate::trace::without_causes(|| {
                 super::run_baseline_tests(to.top, command, time, stop)
             })
             .ok();
-            let ms = started.elapsed().as_millis();
+            let ms = adlc_base::clock::since(started).as_millis();
             verify()?;
             let passed = ran.as_ref().is_some_and(|(ran, _)| ran.passed());
             let mut record = json!({"baselineMs":ms,"passed":passed,"scope":true});

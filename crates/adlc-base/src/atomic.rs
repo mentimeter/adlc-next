@@ -90,7 +90,7 @@ fn sweep_once(dir: &Path) {
         .map(|mut swept| swept.insert(dir.to_path_buf()))
         .unwrap_or(false);
     if first {
-        sweep(dir, SystemTime::now());
+        sweep(dir, crate::clock::system_now());
     }
 }
 

@@ -330,7 +330,7 @@ pub fn reuse(ctx: &Ctx, snapshot: &Value, carry: bool) -> Result<Reuse, String> 
 mod tests {
     use super::*;
     use crate::related_plan::Plan;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     fn put(top: &Path, path: &str, text: &str) {
         let path = top.join(path);
@@ -706,7 +706,7 @@ mod tests {
                 run: "example",
                 folder: "example",
                 run_dir: &run_dir,
-                deadline: Instant::now() + Duration::from_secs(30),
+                deadline: adlc_base::clock::now() + Duration::from_secs(30),
                 tests_required: true,
                 config_only_no_test: false,
                 frozen_at: None,

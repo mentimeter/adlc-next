@@ -639,7 +639,9 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
         git_config: config::test_git_config(ctx.top, config::At::Run(ctx.run_dir))?,
         ..Limits::default()
     };
-    let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+    let remaining = ctx
+        .deadline
+        .saturating_duration_since(adlc_base::clock::now());
     if remaining.is_zero() {
         crate::trace::command(&limits, Duration::ZERO, None);
         return Err(PackError::new(
@@ -1994,7 +1996,7 @@ fn test_file_check_budget(
     ran: Option<&command::Ran>,
 ) -> Result<(), PackError> {
     if ran.is_some_and(|ran| ran.exit == Exit::TimedOut)
-        || (Instant::now() >= deadline && !ran.is_some_and(command::Ran::passed))
+        || (adlc_base::clock::now() >= deadline && !ran.is_some_and(command::Ran::passed))
     {
         return Err(PackError::new(
             format!("The step time budget ran out while `{key}` ran."),
@@ -4378,7 +4380,7 @@ fn run_checks_with(
         } else {
             None
         };
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let (result, watched) = if let Some(batch_result) = batch_result {
             match batch_result {
                 Ok(ran) => (Ok(ran), None),
@@ -4418,7 +4420,7 @@ fn run_checks_with(
             (check.run(ctx, step), None)
         };
         ran_command = true;
-        let took = started.elapsed();
+        let took = adlc_base::clock::since(started);
         if let (Some(counts), Some(index), Ok(ran)) =
             (selected_counts.as_deref_mut(), index, &result)
             && let Some(count) = counts.get_mut(index)
@@ -7501,13 +7503,13 @@ enum Resolved {
 /// Resolve `test.selection: "auto"` for a `build` check (contract §11.1, "Automatic test
 /// selection"), stopping as early as each row allows.
 fn resolve_auto(ctx: &Ctx, scope_paths: &[String], frozen: &Record) -> Result<Resolved, PackError> {
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     let resolved = resolve_auto_inner(ctx, scope_paths, frozen)?;
     let mode = match &resolved {
         Resolved::Related { .. } => crate::auto_selection::Mode::Related,
         Resolved::Configured { fallback, .. } => crate::auto_selection::Mode::Configured(*fallback),
     };
-    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let ms = u64::try_from(adlc_base::clock::since(started).as_millis()).unwrap_or(u64::MAX);
     crate::trace::test_selection(mode.id(), mode.reason(), ms);
     Ok(resolved)
 }
@@ -8893,7 +8895,7 @@ fn build_failure_static_section(
             ));
             continue;
         }
-        if Instant::now() >= ctx.deadline {
+        if adlc_base::clock::now() >= ctx.deadline {
             lines.push(format!("{key}: not run (no time left)"));
             continue;
         }
@@ -8909,7 +8911,7 @@ fn build_failure_static_section(
                 });
             }
             Ok(ran) => {
-                if ran.exit == Exit::TimedOut && Instant::now() >= ctx.deadline {
+                if ran.exit == Exit::TimedOut && adlc_base::clock::now() >= ctx.deadline {
                     lines.push(format!("{key}: not run (no time left)"));
                     continue;
                 }

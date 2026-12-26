@@ -10,7 +10,7 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const CORE_ENV: &str = "ADLC_PACKS_TEST_CORE";
@@ -42,9 +42,9 @@ fn kill_pending(pid: u32) -> bool {
 }
 
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = adlc_base::clock::now() + Duration::from_secs(20);
     while !ready() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
+        assert!(adlc_base::clock::now() < deadline, "timed out: {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -247,11 +247,12 @@ fn a_command_that_ends_removes_its_record() {
     let top = support::scratch("group-record-removed");
     let run_dir = top.join("run");
     // The core writes the record after the command starts, because the record holds the
-    // command's process id. Wait up to 10 s for it, then list it while the command still runs.
+    // command's process id. Inside a run folder the command waits briefly for its record,
+    // then lists it while the command still runs. Outside a run folder it waits for nothing.
     evidence_repo::write_executable(
         &top.join("check"),
         &format!(
-            "#!/bin/sh\ni=0\nwhile [ -z \"$(ls run/{GROUPS_DIR} 2>/dev/null)\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done\nls run/{GROUPS_DIR} > seen\nprintenv {GROUP_TOKEN_ENV}\n"
+            "#!/bin/sh\nif [ -n \"${GROUP_TOKEN_ENV}\" ]; then\n  i=0\n  while [ -z \"$(ls run/{GROUPS_DIR} 2>/dev/null)\" ] && [ $i -lt 200 ]; do sleep 0.005; i=$((i + 1)); done\n  ls run/{GROUPS_DIR} > seen\nfi\nprintenv {GROUP_TOKEN_ENV}\n"
         ),
         0o755,
     );

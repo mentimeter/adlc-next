@@ -87,7 +87,7 @@ fn new_root(state: &Path) -> Option<PathBuf> {
     let mut seed = Sha256::new();
     seed.update(format!(
         "{:?}{}{}",
-        SystemTime::now(),
+        adlc_base::clock::system_now(),
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
@@ -274,7 +274,7 @@ pub(crate) fn time_for_next(mutants: &[Mutant], runner: &impl Runner, deadline: 
     let Some(next) = mutants.iter().find(|m| m.outcome == "pending") else {
         return true;
     };
-    let left = deadline.saturating_duration_since(Instant::now());
+    let left = deadline.saturating_duration_since(adlc_base::clock::now());
     let command = runner.test_command(&next.file).map(|(command, _)| command);
     !left.is_zero()
         && adlc_mutator::expected(mutants, command).is_none_or(|longest| left >= longest)
@@ -294,7 +294,9 @@ fn next(batch: &Batch<'_>, shared: &Mutex<Shared<'_>>) -> Option<(usize, Mutant)
         .related
         .get(file)
         .map_or(batch.command, String::as_str);
-    let left = batch.deadline.saturating_duration_since(Instant::now());
+    let left = batch
+        .deadline
+        .saturating_duration_since(adlc_base::clock::now());
     if left.is_zero()
         || (!shared.decided.is_empty()
             && adlc_mutator::expected(shared.mutants, Some(command))

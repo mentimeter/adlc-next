@@ -758,7 +758,7 @@ fn run_ab(
                         .map(|(ms, _)| std::time::Duration::from_millis(ms));
                     let remaining = ctx
                         .deadline
-                        .saturating_duration_since(std::time::Instant::now());
+                        .saturating_duration_since(adlc_base::clock::now());
                     if let Some(recorded) = recorded
                         && remaining < recorded
                     {

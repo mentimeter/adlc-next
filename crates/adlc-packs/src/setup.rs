@@ -524,15 +524,17 @@ pub(crate) fn run_planned(
     static_check: bool,
     limits: &command::Limits,
 ) -> Result<command::Ran, PackError> {
-    let started = std::time::Instant::now();
+    let started = adlc_base::clock::now();
     let mut ran = None;
     for run in syntax_runs(top, pack, label, command, files, static_check, limits)? {
-        let left = limits.timeout.saturating_sub(started.elapsed());
+        let left = limits
+            .timeout
+            .saturating_sub(adlc_base::clock::since(started));
         if ran.is_some() && left.is_zero() {
             return Ok(command::Ran {
                 exit: command::Exit::TimedOut,
                 tail: String::new(),
-                took: started.elapsed(),
+                took: adlc_base::clock::since(started),
                 stderr: None,
                 late_output: false,
             });

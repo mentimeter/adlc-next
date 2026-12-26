@@ -1,4 +1,5 @@
 //! Request-local deadlines for Git commands during phased start.
+use crate::clock;
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
@@ -137,11 +138,11 @@ fn exit_status(child: &mut Child, deadline: Option<Instant>) -> io::Result<ExitS
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(clock::now());
         if remaining.is_zero() {
             return Err(timed_out());
         }
-        std::thread::sleep(pause.min(remaining));
+        std::thread::sleep(clock::poll_slice(pause.min(remaining)));
         pause = (pause * 2).min(Duration::from_millis(5));
     }
 }
@@ -160,7 +161,7 @@ pub fn run_git(
     // stays in the core's process group: a push finishes, and git can prompt in a terminal.
     let network = (deadline.is_some() || limit.is_some()) && network(command);
     if let Some(deadline) = deadline {
-        if Instant::now() >= deadline {
+        if clock::now() >= deadline {
             return Err(timed_out());
         }
         command.env("GIT_OPTIONAL_LOCKS", "0");
@@ -238,15 +239,21 @@ pub fn run_git(
                     .recv()
                     .map_err(|_| io::Error::other("Git output reader stopped"))?;
             };
-            match channel.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Err(error)) if error.kind() == io::ErrorKind::TimedOut => {
-                    mark_cut_off();
-                    Err(error)
+            loop {
+                let remaining = deadline.saturating_duration_since(clock::now());
+                if remaining.is_zero() {
+                    return Err(timed_out());
                 }
-                Ok(result) => result,
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(io::Error::other("Git output reader stopped"))
+                match channel.recv_timeout(clock::poll_slice(remaining)) {
+                    Ok(Err(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                        mark_cut_off();
+                        return Err(error);
+                    }
+                    Ok(result) => return result,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(io::Error::other("Git output reader stopped"));
+                    }
                 }
             }
         }

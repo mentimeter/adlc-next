@@ -386,7 +386,7 @@ fn current_uid() -> Result<u32, Error> {
         // scratch: allow: production code; a probe file that is removed at once.
         let temp = std::env::temp_dir();
         for attempt in 0..16 {
-            let stamp = std::time::SystemTime::now()
+            let stamp = crate::clock::system_now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
