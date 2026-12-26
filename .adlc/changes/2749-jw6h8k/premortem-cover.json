@@ -1,0 +1,15 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "The spec sets the ownership rule: remove drops the mentimeter entry only when it equals what install writes, and drops the image only when its bytes equal the embedded PNG. The new iterm_icon_uninstall test covers removing the installed entry and image, and keeping other entries, other mentimeter values, foreign image bytes, non-JSON files and symbolic links."
+    },
+    {
+      "item": 2,
+      "status": "dismissed",
+      "reason": "The spec defines tab_report over the rows passed to it, comparing a failure time with the latest started time of all rows. A later-started run that is in the rows ends the new failure, which tab_report_ends_a_new_failure tests. A run that has left the rows is outside the pure rule that the spec defines."
+    }
+  ]
+}
