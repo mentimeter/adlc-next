@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MASF2FKMKTH8JG6VT7BD552Z",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "At the end of P1, users get simultaneously:\n1. The spec in the chat\n2. The spec file opens\n3. The actual prompt, which contains a summarized version of the spec and a link to open the full spec.\n\nI believe this is redundant and distracting. Thus, I want a new user config —propose better versions of:\n- Title: Display spec during approval\n- Description: Where to show the spec during the plan approval step.\n- Options: Off (default), Chat, Open file, Chat + Open file\n\nThis means that the new default behavior is more minimalistic than what we currently have."
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/settings.rs",
     "crates/adlc-core/src/engine/packet.rs",
@@ -38,13 +38,28 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: Adds a user config with a new default that changes what users see during the plan approval step, including prompts and file opening."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
-  "size": "light",
-  "steps": ["plan", "build", "static-checks", "mutation", "review"],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Choose where the spec shows at plan approval"
 }
