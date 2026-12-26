@@ -25,8 +25,8 @@ fn later_steps(repo: &Repo, st: &RunState) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The owner's report of the end at `step`. `message` and `facts` are the step's last counted
-/// refusal. It names no reply, because the run asks none.
+/// The owner's report of the end at `step`, as a shaped note. `message` and `facts` are the
+/// step's last counted refusal. It names one recommended action, because the run asks none.
 fn report(
     repo: &Repo,
     st: &RunState,
@@ -34,10 +34,10 @@ fn report(
     message: &str,
     facts: &RefusalFacts,
     ending: &Ending,
-) -> String {
+) -> crate::owner_message::OwnerNote {
     let limit = ending.limit;
     let rounds = limit.map_or_else(
-        || format!("The core had already given the agent {FLAIL_LIMIT} more tries at this step."),
+        || format!("ADLC had already given the agent {FLAIL_LIMIT} more tries at this step."),
         crate::stop_point::limit_sentence,
     );
     let cost = ending
@@ -51,31 +51,33 @@ fn report(
             handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT)
         )
     });
-    let mut text = handover::report(&intro, message, facts);
+    let mut note = handover::report_note(&intro, message, facts);
     let later = later_steps(repo, st);
     if !later.is_empty() {
         let names: Vec<String> = later.iter().map(|id| format!("`{id}`")).collect();
-        text.push_str(&format!(
-            "\n\nThese steps did not run: {}.",
-            names.join(", ")
-        ));
+        note = note.detail(format!("These steps did not run: {}.", names.join(", ")));
     }
-    text.push_str(&format!(
-        "\n\nNo check passed. Step `{step}` has no pass, and the failed check stays failed."
+    note = note.detail(format!(
+        "No check passed. Step `{step}` has no pass, and the failed check stays failed."
     ));
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if let Some(pull) = crate::pull_request_step::early_draft::pull(&dir) {
-        text.push_str(&format!(
-            "\n\nThe draft pull request #{} stays open: {}",
+        note = note.detail(format!(
+            "The draft pull request #{} stays open: {}",
             pull.number, pull.url
         ));
     }
-    text.push_str(&format!(
-        "\n\n{}\n\nTo give the agent new tries at step `{step}`, run `adlc-next resume --run {run}` in a terminal. A resumed run gets new automatic rounds. To fix the failure yourself, commit the fix and start a new run: a resumed run refuses a branch that changed after the end.",
-        crate::restart::stop_notice(repo, &st.run),
-        run = st.run
-    ));
-    text
+    note = note
+        .detail(crate::restart::stop_details(repo, &st.run))
+        .detail("Other options: fix the failure yourself, commit the fix, and start a new run. A resumed run refuses a branch that changed after the end.")
+        .action(crate::owner_message::OwnerAction::command(
+            format!("adlc-next resume --run {}", st.run),
+            format!(
+                "to give the agent another try, run `adlc-next resume --run {}` in a terminal.",
+                st.run
+            ),
+        ));
+    note.finish("unresolved.report")
 }
 
 /// Ends the open run `st` at `step`, whose tries ran out again after the automatic retry.
@@ -92,6 +94,7 @@ pub(crate) fn end(
     ending: &Ending,
 ) -> std::io::Result<String> {
     let report = report(repo, st, step, message, facts, ending);
+    let report = report.render();
     let limit_key = ending.limit.map(|limit| limit.key);
     let dir = state::run_dir(&repo.common_dir, &st.run);
     state::append_log(

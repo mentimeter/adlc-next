@@ -1489,6 +1489,8 @@ for each of them.
   `questions.json`, outside code, with its plain phrase.
 - A blocker report is the exception: the core refuses one that uses an internal word outside code
   (§7.2, "Refusals").
+- Owner notes (§7.2, "Rules for `done`: the handover text") use the same list as a hard check on the chat part.
+  Details are not checked.
 
 #### The spec of a retroactive run
 
@@ -18256,8 +18258,9 @@ options, the core refuses it and names the options.
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch?, agentNext? }`.
 
+- For a handover question, `agentNext` holds the agent's next action: to show the owner the note and submit the reply. It is separate from the owner text in `text`.
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Planner
   questions and `measure-` questions have it (§11.2, "The `measure` step"). `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
@@ -18879,8 +18882,9 @@ A refusal that counts as a flail adds one to the open step's try count. At 3, th
 the handover ("the automatic retry" below). At a round limit it ends the run ("an unresolved end" below). A
 signal-driven mutation run can instead continue after a recognized blocker (§6, "Mutation: continue after a blocker").
 
-- The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
-  refusal's next action. The next action is for the agent.
+- The question text is an owner note ("the handover text" below). Its chat part names the cause in plain words;
+  its folded details keep the last refusal's failure. Neither part holds the refusal's next action. The next action is
+  for the agent.
 - The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
@@ -18901,42 +18905,63 @@ before counts as usual, so a planner that ignores the hint still reaches the han
 
 #### Rules for `done`: the handover text
 
-After plan approval, an owner message has five parts in this order: a headline, why ADLC stopped, what ADLC tried, the
-choices, and the details. ADLC writes the first four parts. The details quote the check output as it is. An empty part
-gets a short default, and the run log gets an `owner-message` event with `structure: "full"` or `"partial"`. The event
-names each part. At planning steps, the text keeps its old form.
+Every message that the core writes for the owner uses one shape, [`OwnerNote`](../crates/adlc-core/src/owner_message.rs),
+with private fields:
 
-The question text for a handover is for the owner. It holds no instructions for the agent, no word counts and no
-internal names of the code, such as an enum name:
+| Part | Rule |
+| --- | --- |
+| Headline | One line, at most 8 words and 60 characters. No code spans and no paths. |
+| Lines | At most 2 lines, at most 15 words each. They answer what happened, whether the work is safe, and whether anything changes for the owner. |
+| Action | Zero or one action: a reply word of the open question, or one command. A notice that needs nothing from the owner has no action. Questions keep their clickable options, but the action line repeats only the recommended option. |
+| Details | Failed tests, output, logs, setting keys, limits, mechanics and alternative routes. Details sit in a folded `<details>` block or on the run page. They never enter the chat part. |
 
-1. One plain sentence first: the step and the cause. The cause comes from the refusal's trace cause, such as
-   `test-failed` or `test-command-timed-out`. A refusal with no known cause names only the step and the tries.
-2. Some causes hold the output of a failed command. These are a failed test command, check, static check or lint, a
-   failed mutation baseline, a stop at the time limit, and tests that failed before the change or on the base. For
-   these causes, the text shows:
+The chat part is the headline, the lines and the action. It is the only owner text that goes into `Question.text`,
+`ask.text`, `ownerText`, a notice or a refusal message. Text that the agent needs is separate: verbs, parameters,
+tool names and recovery routes for other harnesses stay in the refusal's `next` and the packet's `instruction`, never
+in the owner's chat part.
+
+- The core validates a note when it builds it. On failure it logs an `owner-note-invalid` event with the builder and
+  uses a short generic note. So a person never sees a broken shape.
+- The vocabulary check is shared with the ticket crate. It uses the internal-word list of
+  [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs), extended with setting keys such as `rounds.perCause`,
+  step ids, `certificate`, `gate`, `warn mode`, `run base`, `known base failure`, `packet`, `handover`, and bare file
+  paths. It checks the chat part only, never the details. One command is allowed only in the action line.
+- The [owner-note vectors](../conformance/vectors/run-state/owner-note.jsonl) hold one row per builder that writes
+  owner text. Each row checks the limits, the words, the single action, and the absence of logs and agent
+  instructions from the chat part. The old long stop report and the old static-check handover are failing rows; their
+  new forms pass.
+- The same renderer writes the owner note of `status`, `stop`, `why`, the doctor summary and the ADLC block of the
+  pull request description. A notice that needs nothing from the owner shows no action.
+
+For a handover question, the chat part names the cause in plain words. The details hold the failure:
+
+1. The step and the cause come from the refusal's trace cause, such as `test-failed` or `test-command-timed-out`. A
+   refusal with no known cause names only the tries.
+2. For a failed test command, check, static check or lint, a failed mutation baseline, a time limit, tests that
+   failed before the change or on the base, the details show:
    - the failed tests that the run folder's record names for the step on the current HEAD. It shows at most 10,
      then "and N more";
-   - an excerpt of the message, in a text block of at most 20 lines. The excerpt leaves out these lines: passing
-     `test … ok` lines, "has been running for over 60 seconds" lines, `Signing file` lines, and lines that only list
-     failed tests or point to their record;
+   - an excerpt of the message, in a text block of at most 20 lines. The excerpt leaves out passing `test … ok`
+     lines, "has been running for over 60 seconds" lines, `Signing file` lines, and lines that only list failed tests
+     or point to their record;
    - the log of each failed test command, by its path from the repository root.
-3. For all other causes, the text shows the problems of the message as a list.
-4. The owner's fix, if the refusal has one. Only a refusal whose cause the agent cannot fix has an owner's fix. These
-   are `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence push (code
-   `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-` for choices,
-   numbered for ordered steps). The text never shows the agent's next action.
-5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
-   how long it ran: "Retry runs `<command>` again. It took 23 min last time."
+3. For all other causes, the details show the problems of the message as a list.
+4. The owner's fix, if the refusal has one, sits in the details. Only a refusal whose cause the agent cannot fix has
+   an owner's fix: `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence
+   push (code `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-`
+   for choices, numbered for ordered steps). The text never shows the agent's next action.
+5. The details list the choices: `retry` and `stop`. When a test command failed, the `retry` item names the longest
+   one and how long it ran: "Retry runs `<command>` again. It took 23 min last time." The action line repeats only
+   the recommended reply.
 
 The `stop` choice of every handover says that the commits stay on the branch, and that
 `adlc-next resume --run <run>` brings the run back ("Resume a stopped run: `adlc-next resume`" in §7.1). The core
-adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover text
-without a `stop` choice line gets the sentence as its last paragraph. A handover without a `stop` option stays as it
-is.
+adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover without
+a `stop` option stays as it is.
 
 [`handover.rs`](../crates/adlc-core/src/engine/handover.rs) holds the cause table. The
 [handover-text vectors](../conformance/vectors/run-state/handover-text.jsonl) pin which causes hand over at once and
-what the text holds.
+what the details hold.
 
 The agent's instruction to show the text and submit the reply comes before the question text, in the refusal's next
 action.
@@ -19074,19 +19099,17 @@ recognized blocker (§6, "Mutation: continue after a blocker").
   to the main agent. The next packet of the main agent holds the report.
 - Later `done` calls refuse `run-stopped`, as for any stopped run.
 
-The report is for the owner. It holds, in this order:
+The report is an owner note ("the handover text" above), with no question and one recommended action:
 
-1. The step, the cause and the tries, the reached limit with its config key and value, a sentence when a dollar
-   limit was set and the cost was not known, and that the run asks nothing.
-2. The failure as the handover text shows it ("the handover text" above): the failed tests, the excerpt and the logs,
-   or the problems of the message. It has no choices.
-3. The steps that did not run.
-4. That no check passed: the step has no pass, and the failed check stays failed.
-5. The draft pull request, when the core opened one before review (§6, "`pull-request`: the early draft").
-6. The stop notice (§7.1, "Stop a run: `adlc-next stop`"): the run keeps its commits and its folder.
-7. The next actions: `adlc-next resume --run <id>` gives the agent new tries at the step and new automatic rounds
-   (§7.1, "Resume a stopped run"). A fix that the owner commits needs a new run, because a resumption refuses a branch that changed after the
-   stop.
+- The chat part has one headline, at most 2 short lines and one command action: run `adlc-next resume --run <id>` in a
+  terminal. A resume gives the agent new tries at the step and new automatic rounds (§7.1, "Resume a stopped run").
+- The folded details hold the cause and tries, the reached limit with its config key and value, a sentence when a
+  dollar limit was set and the cost was not known, the failure as the handover details show it (failed tests, the
+  excerpt and the logs, or the problems of the message), the steps that did not run, that no check passed and the
+  failed check stays failed, the draft pull request when the core opened one before review (§6, "`pull-request`: the
+  early draft"), the stop notice (§7.1, "Stop a run: `adlc-next stop`"), and the other option: fix the failure,
+  commit the fix and start a new run, because a resumed run refuses a branch that changed after the end.
+- The report asks nothing, so it shows one action and no choices.
 
 The run records no pass and writes no statement for the step. It skips no check and weakens none.
 

@@ -76,6 +76,11 @@ pub(crate) fn name_resume_at_stop(text: String, options: &[String], run: &str) -
     if found {
         return named;
     }
+    if let Some(at) = named.rfind("\n\n</details>") {
+        let mut out = named;
+        out.insert_str(at, &format!("\n\nA `stop` ends the run. {keeps}"));
+        return out;
+    }
     format!("{}\n\nA `stop` ends the run. {keeps}", named.trim_end())
 }
 

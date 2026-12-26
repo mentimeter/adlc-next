@@ -14,16 +14,27 @@ fn canonical(size: &str) -> Option<&'static str> {
     }
 }
 
-fn initial(size: &str) -> &'static str {
-    match size {
+fn initial(size: &str) -> String {
+    let note = match size {
         "quick" => {
-            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
+            crate::owner_message::OwnerNote::new("This run is short: ADLC skips some checks.")
+                .line("ADLC skips the risk check and the first test.")
+                .line("Then it builds your change. Nothing is needed from you.")
         }
-        "light" => "🚦 **This run is light:** no premortem and no failing test first.",
-        "full" => "🚦 **This run is full:** a plan and more checks.",
-        "deep" => "🚦 **This run is deep:** a plan and deeper checks.",
+        "light" => {
+            crate::owner_message::OwnerNote::new("This run is light: ADLC skips some checks.")
+                .line("ADLC skips the risk check and the first test.")
+                .line("Nothing is needed from you.")
+        }
+        "full" => crate::owner_message::OwnerNote::new("This run has a plan and more checks.")
+            .line("ADLC plans your change before it checks it.")
+            .line("Nothing is needed from you."),
+        "deep" => crate::owner_message::OwnerNote::new("This run has a plan and deeper checks.")
+            .line("ADLC plans your change and checks it more.")
+            .line("Nothing is needed from you."),
         _ => unreachable!("only canonical sizes are queued"),
-    }
+    };
+    note.finish("size_notice.initial").render()
 }
 
 fn step_name(step: &str) -> Option<&'static str> {
@@ -175,9 +186,15 @@ pub(crate) fn increase(old: &str, new: &str, adds: &str, why: &str, approved: bo
     } else {
         "A person approves the plan once."
     };
-    format!(
-        "⬆️ **This run now needs more checks: {old} → {new}.** {approval}\n  - **Adds:** {adds}\n  - **Why?:** {why}"
-    )
+    let details = format!(
+        "The run moved from {old} to {new}. {approval}\n  - **Adds:** {adds}\n  - **Why?:** {why}"
+    );
+    crate::owner_message::OwnerNote::new("This run now needs more checks.")
+        .line("ADLC raised the level of checks for this run.")
+        .line(approval)
+        .detail(details)
+        .finish("size_notice.increase")
+        .render()
 }
 
 /// The notice for a level that a repository limit or ceiling keeps, such as
@@ -188,9 +205,25 @@ pub(crate) fn loosened_notice(label: &str, kind: adlc_signals::RuleKind) -> Stri
     } else {
         "The repository set a looser level limit"
     };
-    format!(
-        "🚦 **This run is {label}.** {why}, so the run does not need more checks. The gate reads the same rule."
-    )
+    let details = format!(
+        "This run is {label}. {why}, so the run does not need more checks. The gate reads the same rule."
+    );
+    let level = label
+        .split_whitespace()
+        .next()
+        .unwrap_or("light")
+        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+    let line = if kind == adlc_signals::RuleKind::Ceiling {
+        "A repository cap keeps the level low."
+    } else {
+        "A repository limit sets this level."
+    };
+    crate::owner_message::OwnerNote::new(format!("This run stays {level}."))
+        .line(line)
+        .line("The checks will not increase.")
+        .detail(details)
+        .finish("size_notice.loosened")
+        .render()
 }
 
 /// Count only a passing person approval in the checked chain, not an answer, eval, or policy.
@@ -369,4 +402,37 @@ pub(crate) fn update(
         st.pending_sizes.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_size_notice_fits_the_owner_note_shape() {
+        for size in ["quick", "light", "full", "deep"] {
+            let text = initial(size);
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{size}: {text}"
+            );
+        }
+        for approved in [false, true] {
+            let text = increase("quick", "light", "a check", "A signal.", approved);
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{approved}: {text}"
+            );
+        }
+        for kind in [
+            adlc_signals::RuleKind::Ceiling,
+            adlc_signals::RuleKind::Limit,
+        ] {
+            let text = loosened_notice("light (repo rule: levels.limits.light.lines: 100)", kind);
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{kind:?}: {text}"
+            );
+        }
+    }
 }

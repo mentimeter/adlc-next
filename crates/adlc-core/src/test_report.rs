@@ -263,18 +263,33 @@ pub(crate) fn decorate_build_handover(
     offer_rerun: bool,
 ) -> ReportQuestion {
     const CHOICES_HEADER: &str = "\nReply with one choice:\n\n";
-    let (body, retry_line) = match text.split_once(CHOICES_HEADER) {
-        Some((body, tail)) => {
-            let retry = tail
+    let (chat, mut out, retry_line) = match crate::owner_message::split_rendered(&text) {
+        Some((chat, details)) => {
+            let retry = details
                 .lines()
                 .find_map(|line| line.strip_prefix("- `retry`: "))
-                .unwrap_or("run the build checks again.");
-            (body.trim_end().to_string(), retry.to_string())
+                .unwrap_or("run the build checks again.")
+                .to_string();
+            let mut body = details;
+            if let Some(at) = body.find(CHOICES_HEADER) {
+                body.truncate(at);
+            }
+            (Some(chat), body.trim_end().to_string(), retry)
         }
-        None => (
-            text.trim_end().to_string(),
-            "run the build checks again.".to_string(),
-        ),
+        None => match text.split_once(CHOICES_HEADER) {
+            Some((body, tail)) => {
+                let retry = tail
+                    .lines()
+                    .find_map(|line| line.strip_prefix("- `retry`: "))
+                    .unwrap_or("run the build checks again.");
+                (None, body.trim_end().to_string(), retry.to_string())
+            }
+            None => (
+                None,
+                text.trim_end().to_string(),
+                "run the build checks again.".to_string(),
+            ),
+        },
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let base = build_base_evidence(repo, st, Some(facts));
@@ -295,7 +310,6 @@ pub(crate) fn decorate_build_handover(
             | Some(adlc_packs::steps::OWNER_AFTER_CAUSE)
     );
     let plan_revision = facts.cause.as_deref() == Some(crate::round_scope::PLAN_CAUSE);
-    let mut out = body;
     if include_base_evidence && !out.contains(&base.text) {
         out.push_str("\n\n");
         out.push_str(&base.text);
@@ -365,8 +379,12 @@ pub(crate) fn decorate_build_handover(
     } else {
         recommendation_for(&base, can_continue && !red_suite, move_possible)
     };
+    let text = match chat {
+        Some(chat) => crate::owner_message::fold(&chat, &out),
+        None => out,
+    };
     ReportQuestion {
-        text: out,
+        text,
         options,
         recommended,
     }
@@ -492,7 +510,12 @@ pub(crate) fn continued_message(
     text.push_str(&format!(
         "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. ADLC asks you nothing now."
     ));
-    text
+    crate::owner_message::OwnerNote::new("ADLC recorded a failed check and went on.")
+        .line("A check in this run failed and stays recorded as failed.")
+        .line("The run goes on through the remaining safe checks.")
+        .detail(text)
+        .finish("test_report.continued")
+        .render()
 }
 
 /// The default refusal cause of a step that failed a check.
@@ -592,11 +615,24 @@ pub(crate) fn report_text(
         st.run
     ));
 
+    let details = format!(
+        "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
+        choices.join("\n")
+    );
+    let reply = recommended
+        .as_ref()
+        .map(|(word, _)| word.as_str())
+        .unwrap_or("retry");
     let fallback = ReportQuestion {
-        text: format!(
-            "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
-            choices.join("\n")
-        ),
+        text: crate::owner_message::OwnerNote::new(
+            "ADLC needs your decision: a test outside fails.",
+        )
+        .line("The failing test is outside your change.")
+        .line(crate::owner_message::safe_line())
+        .reply(reply)
+        .detail(details)
+        .finish("test_report.report_question")
+        .render(),
         options,
         recommended,
     };
@@ -668,4 +704,26 @@ fn failure_at_head(repo: &Repo, dir: &Path) -> Option<adlc_packs::test_failure::
         .ok()?
         .git_tree;
     adlc_packs::test_failure::last(dir, &tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continued_message_fits_the_owner_note_shape() {
+        let text = continued_message(
+            "build",
+            "T-example",
+            None,
+            "Step `build` failed a check: the test command failed.",
+            Some("A notice."),
+            None,
+            true,
+        );
+        assert!(
+            crate::owner_message::validate_rendered(&text).is_empty(),
+            "{text}"
+        );
+    }
 }

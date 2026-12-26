@@ -113,5 +113,16 @@ fn test_first_out_of_scope_refusal_contract() {
         text.contains("Files outside this step's commit scope are still changed after repeated tries: Cargo.lock. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."),
         "{packet}"
     );
-    assert!(text.contains(" stopped: "), "{packet}");
+    assert!(
+        text.starts_with("**ADLC needs your decision: files outside the change.**"),
+        "{packet}"
+    );
+    assert!(
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{packet}"
+    );
 }

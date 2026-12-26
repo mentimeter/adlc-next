@@ -2059,9 +2059,15 @@ pub(crate) fn prompt_refused(
             "To go on, ask for the confirmation page. It offers the same two choices: \"{yes}\" or \"{no}\"."
         )
     };
-    let owner_text = format!(
-        "Another installed plugin blocked the confirmation question before it reached you, so nothing was decided. It said: \"{words}\"\n\n{way_on}"
-    );
+    let owner_text = crate::owner_message::OwnerNote::new("ADLC could not ask you to confirm.")
+        .line("Another installed plugin blocked the question.")
+        .line("Nothing was decided.")
+        .reply(yes)
+        .detail(format!(
+            "It said: \"{words}\"\n\n{way_on}\n\nThe confirmation stays pending."
+        ))
+        .finish("confirm.owner_text")
+        .render();
     let instruction = if relayable {
         format!(
             "Show the owner ownerText word for word, then end your turn. Do not call the question tool again with this prompt, and do not show confirmPage unless the owner asks for the page. When the owner replies with a clear go-ahead, call confirm with kind {kind:?} and their words verbatim in reply. When the owner asks for the page, show confirmPage from the earlier confirm reply unchanged."

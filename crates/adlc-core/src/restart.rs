@@ -135,6 +135,16 @@ fn gate_sentence(mode: Option<adlc_gate::Mode>) -> String {
 }
 
 pub(crate) fn stop_notice(repo: &Repo, id: &str) -> String {
+    crate::owner_message::OwnerNote::new("ADLC stopped the run.")
+        .line("Your commits and the run folder stay on the branch.")
+        .line("Nothing was removed.")
+        .detail(stop_details(repo, id))
+        .finish("restart.stop_notice")
+        .render()
+}
+
+/// The old stop notice, kept as the details of the stop note.
+pub(crate) fn stop_details(repo: &Repo, id: &str) -> String {
     let mut notice = format!(
         "Stopping keeps run {id}'s commits and its folder. It removes nothing and certifies nothing."
     );

@@ -1593,7 +1593,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n<details><summary>ADLC follow-ups (suggestions: 🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n- ⏱️ Duration: 2s machine + 0s waiting for you = 2s total\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha}) (Dec 17, 2026)</sub>\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high): src/lib.rs:3\n    - Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n## ADLC\n\n**ADLC recorded this run.**\n- The run's checks and follow-ups are below.\n- Nothing is needed from you.\n\n<details><summary>ADLC follow-ups (suggestions: 🟡 1 low)</summary>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n- **R1** (🟡 low): src/lib.rs:3\n    - Name the &lt;limit&gt;.\n\n</details>\n\n- ⏱️ Duration: 2s machine + 0s waiting for you = 2s total\n\n<sub>ADLC [0123456](https://github.com/mentimeter/adlc-next/commit/{sha}) (Dec 17, 2026)</sub>\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
         )
     );
