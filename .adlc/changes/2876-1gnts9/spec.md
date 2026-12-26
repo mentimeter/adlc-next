@@ -25,6 +25,7 @@ The owner should hear about each new phase once, and should not see the same sta
 
 ## Changed tests
 
+- `crates/adlc-core/src/phase_intro.rs`: its unit test table gets rows for a recorded phase: P1 or P3 to a later P4 step, P4 to P4, P5 to P4.
 - `crates/adlc-next/tests/fixtures/human_gates_no_section.json`: five plan replies in a row repeat the P1 intro today; only the first keeps it.
 - `crates/adlc-next/tests/planning/planning.rs`: `start_dispatches_the_planner` expects the P1 intro on `next`; it moves to the first reply that reaches the main agent, if `start` already carried it.
 - `crates/adlc-next/tests/support/builder_session.rs`: two builder scenarios add checks for the intro once in P4 and none for the builder.
@@ -56,7 +57,6 @@ The owner should hear about each new phase once, and should not see the same sta
 
 ### Test plan
 
-Test: `crates/adlc-core/src/phase_intro.rs`: table rows for `for_step` with a recorded phase: P1 or P3 to a later P4 step, P4 to P4, P5 to P4.
 - Unchanged: the wait line once per dispatch is already covered.
   - `crates/adlc-core/src/dispatch_wait.rs`
 - Unchanged: they name `adapter`, `packet` or `for_step` in other senses and do not check the intro or the reminder text.
