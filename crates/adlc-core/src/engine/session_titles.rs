@@ -1,5 +1,5 @@
 use super::{Engine, Refusal, Repo, RunState, RunStatus, Settings, WaitingFor, state};
-use crate::session_title::{End, Open, Wait, root_title, task_name};
+use crate::session_title::{End, Open, Wait, title_tokens};
 use adlc_evidence::local_commit_ref;
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -137,15 +137,6 @@ impl Engine {
                 Err(kind) => Err((*kind).into()),
             }
         };
-        let label = settings.session_title(&st.request, &repo.top, &st.run, read_ticket);
-        let task = (!st.eval
-            && crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber
-            && repo.top.join(".git").is_file())
-        .then(|| settings.task_name(&st.request, &repo.top, &st.run, read_ticket))
-        .flatten();
-        if label.is_none() && task.is_none() {
-            return;
-        }
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let step = self.open_step(st, repo).map(|step| step.id);
         let wait = match (st.status, st.waiting_for) {
@@ -174,12 +165,19 @@ impl Engine {
             RunStatus::Finished => self.title_certificates.finished(repo, st, deadline),
             RunStatus::Open => None,
         };
+        let pull = self.title_certificates.pull_number(repo, st, deadline);
+        let tokens = title_tokens(open, end, pull);
+        let label = settings.session_title(&st.request, &repo.top, &st.run, read_ticket, &tokens);
+        let task = (!st.eval
+            && crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber
+            && repo.top.join(".git").is_file())
+        .then(|| settings.task_name(&st.request, &repo.top, &st.run, read_ticket, &tokens))
+        .flatten();
         if let Some(task) = task {
-            let pull = self.title_certificates.pull_number(repo, st, deadline);
-            reply["taskName"] = json!(task_name(&task, pull));
+            reply["taskName"] = json!(task);
         }
-        if let Some(label) = label {
-            reply["sessionTitle"] = json!(root_title(&label, open, end));
+        if let Some(title) = label {
+            reply["sessionTitle"] = json!(title);
         }
     }
 }

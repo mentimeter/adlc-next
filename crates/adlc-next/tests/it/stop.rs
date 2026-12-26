@@ -213,18 +213,29 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     expected.run_record = Some(written.clone());
     // A resumption checks the branch against the tip after the record commit.
     expected.stopped_head = Some(head.trim().to_owned());
+    // Notifications are on by default, so the stop is the last notified moment.
+    expected.last_notified_moment = Some("stopped".to_owned());
     assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let lines: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let written_event = &lines[lines.len() - 1];
+    // A notification may add its own event; find the record event and the stop request by kind.
+    let written_event = lines
+        .iter()
+        .rev()
+        .find(|line| line["event"] == "run-record")
+        .unwrap();
     assert_eq!(written_event["event"], "run-record");
     assert_eq!(written_event["moment"], "stop");
     assert_eq!(written_event["outcome"], "written");
     assert_eq!(written_event["commit"], json!(written.commit));
-    let entry = &lines[lines.len() - 2];
+    let entry = lines
+        .iter()
+        .rev()
+        .find(|line| line["request"]["op"] == "stop")
+        .unwrap();
     assert!(entry["ts"].is_number());
     assert_eq!(
         entry["request"],

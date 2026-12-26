@@ -308,8 +308,8 @@ fn settings_lists_all_defaults_and_matching_questions() {
                 .ends_with(" (current)"),
             "{name}"
         );
-        assert_eq!(find("planReview.diagram")["default"], "off", "{name}");
-        assert_eq!(find("planReview.diagram")["current"], "off", "{name}");
+        assert_eq!(find("planReview.diagram")["default"], "complex", "{name}");
+        assert_eq!(find("planReview.diagram")["current"], "complex", "{name}");
     }
 }
 
@@ -318,7 +318,6 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
     let repo = fixture::Repo::new();
     let (_, initial) = command(&repo, &["settings"]);
     let too_long = "é".repeat(201);
-    let max = "é".repeat(200);
     for (key, default, input, expected, invalid) in [
         (
             "pullRequest.draft",
@@ -343,7 +342,7 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "planReview.diagram",
-            json!("off"),
+            json!("complex"),
             "most",
             json!("most"),
             "all",
@@ -357,10 +356,10 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "pullRequest.titleRule",
-            json!(""),
-            "Keep it short",
-            json!("Keep it short"),
-            "two\nlines",
+            json!("{type}({scope}): {title-50}"),
+            "{type}({scope}): {title-30}",
+            json!("{type}({scope}): {title-30}"),
+            "{conventional-commit}",
         ),
         (
             "pullRequest.descriptionRule",
@@ -370,25 +369,33 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             too_long.as_str(),
         ),
         (
+            "commit.subjectRule",
+            json!("{type}({scope}): {title-50}"),
+            "{type}({scope}): {title-30} {emoji}",
+            json!("{type}({scope}): {title-30} {emoji}"),
+            "{short-title}",
+        ),
+        (
             "branch.nameRule",
-            json!(""),
-            max.as_str(),
-            json!(max),
-            too_long.as_str(),
+            json!("{git-username}/{ticket-id}"),
+            "{git-username}/{ticket-id}-{title-50}",
+            json!("{git-username}/{ticket-id}-{title-50}"),
+            "{title-300}",
         ),
         (
             "session.titleRule",
-            json!("{label}"),
-            "{repo}: {label} — {request} ({run})",
-            json!("{repo}: {label} — {request} ({run})"),
+            json!("{flag}{ticket-id} · {phase-key} · {title}"),
+            "{repo}: {title} ({id})",
+            json!("{repo}: {title} ({id})"),
             "{step}",
         ),
         (
             "task.nameRule",
-            json!("{label}"),
-            "{repo}: {label}",
-            json!("{repo}: {label}"),
-            "{phase}",
+            json!("{flag}{ticket-id} · {title}"),
+            "{repo}: {title}",
+            json!("{repo}: {title}"),
+            // The old name of {flag} is refused.
+            "{wait}",
         ),
         (
             "questions.level",
@@ -404,13 +411,14 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             json!(false),
             "maybe",
         ),
-        ("notify.waiting", json!(false), "true", json!(true), "yes"),
+        ("notify.waiting", json!(true), "false", json!(false), "yes"),
         (
             "review.autofix",
             json!("medium"),
             "low",
             json!("low"),
-            "all",
+            // "all" is the label of low, which set accepts.
+            "every",
         ),
     ] {
         let find = |listing: &Value| {
@@ -429,6 +437,7 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             key,
             "pullRequest.titleRule"
                 | "pullRequest.descriptionRule"
+                | "commit.subjectRule"
                 | "branch.nameRule"
                 | "session.titleRule"
                 | "task.nameRule"
@@ -457,8 +466,16 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
                 command(&repo, &["settings", "set", key, "\u{7f}"]).1["refusal"]["code"],
                 "setting-value"
             );
-            assert_eq!(command(&repo, &["settings", "set", key, ""]).1["to"], "");
-            assert_eq!(find(&command(&repo, &["settings"]).1)["current"], "");
+            let empty = if matches!(
+                key,
+                "pullRequest.titleRule" | "branch.nameRule" | "commit.subjectRule"
+            ) {
+                default.clone()
+            } else {
+                json!("")
+            };
+            assert_eq!(command(&repo, &["settings", "set", key, ""]).1["to"], empty);
+            assert_eq!(find(&command(&repo, &["settings"]).1)["current"], empty);
         }
     }
 }
@@ -587,15 +604,15 @@ fn check_approval_policy_lock(key: &str, value: bool, honoured: bool) {
             .filter(|entry| entry["key"] != key)
             .all(|entry| entry.get("note").is_none())
     );
-    let on_label = if key == "planReview.team" {
-        "Team review"
+    let (off_label, on_label) = if key == "planReview.team" {
+        ("Off", "Draft PR")
     } else {
-        "Express"
+        ("Off", "Express")
     };
     let labels: &[&str] = match (honoured, value) {
         (true, true) => &[on_label],
         (true, false) => &[],
-        (false, _) => &["Off", on_label],
+        (false, _) => &[off_label, on_label],
     };
     assert_approval_questions(&reply, key, labels);
 
@@ -683,10 +700,10 @@ fn team_policy_lock_notes_conflict_and_allows_correction() {
         )
     );
     assert!(!Settings::read(&personal).unwrap().plan_review_team);
-    assert_approval_questions(&reply, key, &["Team review"]);
+    assert_approval_questions(&reply, key, &["Draft PR"]);
     assert_conflicting_question(&reply, key, "Off");
 
-    let (code, reply) = command(&repo, &["settings", "set", key, "Team review"]);
+    let (code, reply) = command(&repo, &["settings", "set", key, "Draft PR"]);
     assert_eq!(code, 0, "{reply}");
     assert!(Settings::read(&personal).unwrap().plan_review_team);
     let (_, reply) = command(&repo, &["settings"]);
@@ -729,12 +746,18 @@ fn approval_settings_require_personal_booleans() {
     let repo = fixture::Repo::new();
     let path = repo.0.join(".git/personal/settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A bad value falls back to the default.
+    for text in [
+        r#"{"approval":{"express":"Express"}}"#,
+        r#"{"planReview":{"team":"Team review"}}"#,
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let settings = Settings::read(&path).unwrap();
+        assert!(!settings.approval_express, "{text}");
+        assert!(!settings.plan_review_team, "{text}");
+    }
+    // A duplicate key still refuses.
     for (text, key) in [
-        (r#"{"approval":{"express":"Express"}}"#, "approval.express"),
-        (
-            r#"{"planReview":{"team":"Team review"}}"#,
-            "planReview.team",
-        ),
         (
             r#"{"approval":{"express":false,"express":true}}"#,
             "express",
@@ -865,37 +888,22 @@ fn team_review_combines_personal_choice_and_only_the_run_base() {
     }
 }
 
-/// Contract §12, "Personal settings", and §6, "Mutation: off": `mutation.mode` lists the
-/// personal value, and `inherit` names the repository's value that it takes.
+/// Contract §12, "Personal settings", and §6, "Mutation: off": `mutation.mode` is `off` or
+/// `on`, the default is `off`, and a repository value applies when the personal one is unset.
 #[test]
-fn mutation_mode_lists_inherit_with_the_repository_value() {
-    // (name, repository mode, personal mode, current, source, note)
-    for (name, base, personal, current, source, note) in [
-        ("no setting", None, None, "inherit", "default", None),
-        (
-            "repository on",
-            Some(json!("on")),
-            None,
-            "inherit",
-            "default",
-            Some("Inherit uses mutation.mode on from .adlc/config.json."),
-        ),
-        (
-            "personal inherit",
-            Some(json!("off")),
-            Some("inherit"),
-            "inherit",
-            "personal",
-            Some("Inherit uses mutation.mode off from .adlc/config.json."),
-        ),
+fn mutation_mode_lists_the_repository_value_or_off() {
+    // (name, repository mode, personal mode, current, source)
+    for (name, base, personal, current, source) in [
+        ("no setting", None, None, "off", "default"),
+        ("repository on", Some(json!("on")), None, "on", "repository"),
         (
             "personal off over repository on",
             Some(json!("on")),
             Some("off"),
             "off",
             "personal",
-            None,
         ),
+        ("personal on", None, Some("on"), "on", "personal"),
     ] {
         let repo = fixture::Repo::new();
         if let Some(mode) = base {
@@ -909,11 +917,16 @@ fn mutation_mode_lists_inherit_with_the_repository_value() {
         assert_eq!(code, 0, "{name}: {listing}");
         let entry = setting(&listing, "mutation.mode");
         assert_eq!(
-            (&entry["current"], &entry["source"], entry["note"].as_str()),
-            (&json!(current), &json!(source), note),
+            (&entry["current"], &entry["source"]),
+            (&json!(current), &json!(source)),
             "{name}"
         );
+        assert!(entry.get("note").is_none(), "{name}: {entry}");
     }
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings", "set", "mutation.mode", "inherit"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "setting-value", "{reply}");
     // An invalid repository value refuses, naming the key and its fix.
     let repo = fixture::Repo::new();
     config(&repo, json!({"mutation":{"mode":"sometimes"}}));
@@ -1018,25 +1031,13 @@ fn review_autofix_prefers_personal_over_repository_and_stays_fixed_for_a_run() {
     let path = repo.0.join(".git/personal/settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, r#"{"review":{"autofix":"all"}}"#).unwrap();
-    let (code, reply) = command(&repo, &["settings"]);
+    let (code, listing) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{listing}");
+    let entry = setting(&listing, "review.autofix");
     assert_eq!(
-        (code, &reply["refusal"]["code"]),
-        (1, &json!("settings-invalid")),
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("review.autofix"),
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("high, medium or low for review.autofix"),
-        "{reply}"
+        (&entry["current"], &entry["source"]),
+        (&json!("medium"), &json!("default")),
+        "{listing}"
     );
 }
 
@@ -1059,7 +1060,7 @@ fn owner_away_is_a_personal_setting() {
         json!({"owner":{"away":true}}),
     ] {
         std::fs::write(&path, value.to_string()).unwrap();
-        assert_eq!(Settings::read(&path).unwrap_err().code, "settings-invalid");
+        assert_eq!(Settings::read(&path).unwrap().owner_away, "off");
     }
 }
 
@@ -1141,7 +1142,12 @@ fn set_keeps_unknown_keys_and_order_and_accepts_labels() {
     )
     .unwrap();
     let (_, listed) = command(&repo, &["settings"]);
-    let label = listed["settings"][1]["options"][0]["label"]
+    let label = listed["settings"][1]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["value"] == json!("reuse"))
+        .unwrap()["label"]
         .as_str()
         .unwrap()
         .to_uppercase();
@@ -1211,7 +1217,7 @@ fn agents_may_change_approval_settings_in_and_outside_a_run() {
             ("approval.express", "true"),
             ("approval.express", "'Off'"),
             ("planReview.team", "false"),
-            ("planReview.team", "'Team review'"),
+            ("planReview.team", "'Draft PR'"),
             ("approval.expres's'", "true"),
         ] {
             let shell = format!("'{exe}' settings set {key} {answer}");
@@ -1225,12 +1231,7 @@ fn agents_may_change_approval_settings_in_and_outside_a_run() {
 
 #[test]
 fn personal_settings_are_validated_before_writing() {
-    for text in [
-        "[]",
-        "{",
-        r#"{"worktree":false}"#,
-        r#"{"worktree":{"mode":true}}"#,
-    ] {
+    for text in ["[]", "{", r#"{"worktree":false}"#] {
         let repo = fixture::Repo::new();
         let path = repo.0.join(".git/personal/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1251,6 +1252,17 @@ fn personal_settings_are_validated_before_writing() {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
+    // A bad value falls back to the default, and other keys can still be set.
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"worktree":{"mode":true}}"#).unwrap();
+    let (code, listing) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{listing}");
+    assert_eq!(setting(&listing, "worktree.mode")["current"], "reuse");
+    assert_eq!(setting(&listing, "worktree.mode")["source"], "default");
+    let (code, reply) = command(&repo, &["settings", "set", "pullRequest.hold", "true"]);
+    assert_eq!(code, 0, "{reply}");
 }
 
 #[test]
@@ -1456,15 +1468,6 @@ fn policy_paths_and_locks_are_validated() {
         assert_eq!(reply["refusal"]["code"], "settings-invalid");
     }
 }
-fn invalid(text: &str) {
-    let dir = adlc_conformance::fixture::Scratch::temp("settings-test");
-    let path = dir.join("settings.json");
-    std::fs::write(&path, text).unwrap();
-    let error = Settings::read(&path).unwrap_err();
-    assert_eq!(error.code, "settings-invalid");
-    assert!(error.next.contains("pullRequest.hold"));
-    assert!(error.next.contains(path.to_str().unwrap()));
-}
 #[test]
 fn a_stored_ask_description_reads_as_unset() {
     let dir = adlc_conformance::fixture::Scratch::temp("settings-test");
@@ -1478,14 +1481,17 @@ fn a_stored_ask_description_reads_as_unset() {
 
 #[test]
 fn non_boolean_hold() {
-    invalid(r#"{"pullRequest":{"hold":"yes"}}"#);
+    let dir = adlc_conformance::fixture::Scratch::temp("settings-test");
+    let path = dir.join("settings.json");
+    std::fs::write(&path, r#"{"pullRequest":{"hold":"yes"}}"#).unwrap();
+    assert!(!Settings::read(&path).unwrap().pull_request_hold);
 }
 
 #[test]
-fn bad_settings_refuse_start_with_the_path_and_key() {
+fn bad_settings_structure_refuses_start_naming_the_path() {
     let repo = fixture::Repo::new();
     let path = repo.0.join(".git/settings.json");
-    std::fs::write(&path, r#"{"pullRequest":{"hold":1}}"#).unwrap();
+    std::fs::write(&path, "{").unwrap();
     let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
         .current_dir(&repo.0)
         .env("ADLC_NEXT_SETTINGS", &path)
@@ -1494,12 +1500,6 @@ fn bad_settings_refuse_start_with_the_path_and_key() {
         .unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(reply["refusal"]["code"], "settings-invalid", "{reply}");
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("pullRequest.hold")
-    );
     assert!(
         reply["refusal"]["next"]
             .as_str()
@@ -1575,4 +1575,236 @@ fn settings_shows_the_effective_human_gate_table() {
         message.contains("unknown key humanGates.grantKey"),
         "{reply}"
     );
+}
+#[test]
+fn settings_carry_their_view_group_search_words_and_examples() {
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let groups: Vec<&str> = reply["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "pullRequests",
+            "planning",
+            "review",
+            "runs",
+            "names",
+            "safety"
+        ]
+    );
+    for entry in reply["settings"].as_array().unwrap() {
+        let key = entry["key"].as_str().unwrap();
+        assert!(groups.contains(&entry["group"].as_str().unwrap()), "{key}");
+        // Exactly the setting's own group lists it, in the view order of its keys.
+        let listed: Vec<&str> = reply["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|group| group["keys"].as_array().unwrap().contains(&json!(key)))
+            .map(|group| group["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, [entry["group"].as_str().unwrap()], "{key}");
+        assert!(!entry["tags"].as_array().unwrap().is_empty(), "{key}");
+        // Only a text setting, which has no options, offers examples.
+        let text = entry["options"].as_array().unwrap().is_empty();
+        assert_eq!(
+            !entry["examples"].as_array().unwrap().is_empty(),
+            text,
+            "{key}"
+        );
+        assert_eq!(
+            entry["experimental"],
+            matches!(key, "mutation.mode" | "task.nameRule"),
+            "{key}"
+        );
+        assert!(!entry["summary"].as_str().unwrap().is_empty(), "{key}");
+    }
+    // (key, placeholder tokens, agentic)
+    for (key, tokens, agentic) in [
+        (
+            "pullRequest.titleRule",
+            &[
+                "{type}",
+                "{scope}",
+                "{emoji}",
+                "{title-30}",
+                "{title-50}",
+                "{ticket-id}",
+            ][..],
+            true,
+        ),
+        (
+            "branch.nameRule",
+            &[
+                "{git-username}",
+                "{whoami}",
+                "{ticket-id}",
+                "{title-30}",
+                "{title-50}",
+            ][..],
+            true,
+        ),
+        (
+            "commit.subjectRule",
+            &[
+                "{type}",
+                "{scope}",
+                "{emoji}",
+                "{title-30}",
+                "{title-50}",
+                "{ticket-id}",
+            ][..],
+            true,
+        ),
+        (
+            "session.titleRule",
+            &[
+                "{flag}",
+                "{id}",
+                "{ticket-id}",
+                "{title}",
+                "{phase-key}",
+                "{phase-value}",
+                "{status}",
+                "{pr}",
+                "{repo}",
+            ][..],
+            false,
+        ),
+        (
+            "task.nameRule",
+            &[
+                "{flag}",
+                "{id}",
+                "{ticket-id}",
+                "{title}",
+                "{phase-key}",
+                "{phase-value}",
+                "{status}",
+                "{pr}",
+                "{repo}",
+            ][..],
+            false,
+        ),
+    ] {
+        let entry = setting(&reply, key);
+        let listed: Vec<&str> = entry["placeholders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["token"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, tokens, "{key}");
+        assert_eq!(entry["agentic"], agentic, "{key}");
+    }
+    // (key, phase pill, full label): phase names come from the step-to-phase table.
+    for (key, short, label) in [
+        ("pullRequest.draft", "P5", "P5 • Review"),
+        ("pullRequest.hold", "P5", "P5 • Review"),
+        ("approval.express", "P1", "P1 • Plan"),
+        ("mutation.mode", "P4", "P4 • Build"),
+        ("commit.subjectRule", "P0", "P0 • Start"),
+        ("worktree.mode", "P0", "P0 • Start"),
+        (
+            "session.titleRule",
+            "UI",
+            "App & UI only — changes how runs appear or notify you, not git or code",
+        ),
+        (
+            "task.nameRule",
+            "UI",
+            "App & UI only — changes how runs appear or notify you, not git or code",
+        ),
+        (
+            "notify.waiting",
+            "UI",
+            "App & UI only — changes how runs appear or notify you, not git or code",
+        ),
+        (
+            "humanGates.level",
+            "P1",
+            "P1 • Plan, and handovers in any phase",
+        ),
+    ] {
+        let phase = &setting(&reply, key)["phase"];
+        assert_eq!(
+            (&phase["short"], &phase["label"]),
+            (&json!(short), &json!(label)),
+            "{key}"
+        );
+    }
+    // (search word, a key that it finds through its hidden words)
+    for (word, key) in [
+        ("diagram", "pullRequest.artifacts"),
+        ("plan", "pullRequest.artifacts"),
+        ("afk", "owner.away"),
+        ("ticket", "pullRequest.issueComment"),
+        ("render", "pullRequest.artifacts"),
+        ("render", "planReview.diagram"),
+        ("map", "pullRequest.artifacts"),
+        ("map", "planReview.diagram"),
+    ] {
+        assert!(
+            setting(&reply, key)["tags"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(word)),
+            "{word} {key}"
+        );
+    }
+}
+
+#[test]
+fn unset_returns_a_setting_to_its_default() {
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    assert_eq!(
+        command(&repo, &["settings", "set", "pullRequest.draft", "true"]).0,
+        0
+    );
+    assert_eq!(
+        command(&repo, &["settings", "set", "notify.waiting", "true"]).0,
+        0
+    );
+    let (code, reply) = command(&repo, &["settings", "unset", "pullRequest.draft"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["from"], true);
+    let (_, listed) = command(&repo, &["settings"]);
+    assert_eq!(setting(&listed, "pullRequest.draft")["source"], "default");
+    assert_eq!(setting(&listed, "notify.waiting")["source"], "personal");
+    // The emptied section leaves the file; the other keys stay.
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(file.get("pullRequest").is_none(), "{file}");
+    assert_eq!(file["notify"]["waiting"], true);
+    let before = std::fs::read(&path).unwrap();
+    let (code, reply) = command(&repo, &["settings", "unset", "pullRequest.draft"]);
+    assert_eq!((code, &reply["unchanged"]), (0, &json!(true)), "{reply}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let (code, reply) = command(&repo, &["settings", "unset", "no.such"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "setting-unknown", "{reply}");
+}
+
+#[test]
+fn unset_honours_a_policy_lock_only_away_from_its_value() {
+    // (key, personal value, locked value, unset passes)
+    for (key, personal, locked, passes) in [
+        ("approval.express", "true", json!(false), true),
+        ("planReview.team", "false", json!(true), false),
+    ] {
+        let repo = fixture::Repo::new();
+        assert_eq!(command(&repo, &["settings", "set", key, personal]).0, 0);
+        policy_lock(&repo, key, locked);
+        let (code, reply) = command(&repo, &["settings", "unset", key]);
+        assert_eq!(code == 0, passes, "{key} {reply}");
+        if !passes {
+            assert_eq!(reply["refusal"]["code"], "setting-locked", "{reply}");
+        }
+    }
 }

@@ -337,7 +337,7 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         "{} Pass dispatch.title as the subagent tool's description.",
         expected["instruction"].as_str().unwrap()
     ));
-    expected["sessionTitle"] = json!("P1 Plan · Change the documentation");
+    expected["sessionTitle"] = json!("P1 · Change the documentation");
     expected["sizeNotices"] = json!([
         "**This run has a plan and more checks.**\n- ADLC plans your change before it checks it.\n- Nothing is needed from you."
     ]);

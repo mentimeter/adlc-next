@@ -26,6 +26,7 @@ mod commit_subjects;
 mod dashboard;
 mod dashboard_live;
 mod dashboard_render;
+mod dashboard_web;
 mod dispatch_fallback;
 mod dispatch_in_flight;
 mod dispatch_model_base;

@@ -65,6 +65,7 @@ fn row(n: usize, state: State) -> Row {
         branch_url: None,
         run_part: None,
         placeholder: None,
+        health: adlc_core::dashboard::Health::Ok,
     }
 }
 fn snapshot(rows: Vec<Row>) -> Dashboard {
@@ -1888,6 +1889,7 @@ fn expanded_content_shows_labelled_sections_and_linked_places() {
             branch_url: None,
             run_part: None,
             placeholder: None,
+            health: adlc_core::dashboard::Health::Ok,
             ..first.clone()
         }]),
         false,

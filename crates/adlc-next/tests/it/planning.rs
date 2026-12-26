@@ -9,13 +9,13 @@ const TICKET: &str = include_str!("../../../adlc-ticket/tests/fixtures/tickets/g
 
 #[cfg(unix)]
 #[test]
-fn notification_planning_wait_uses_ticket_title_and_does_not_repeat() {
+fn notification_planning_wait_sends_no_notification() {
     notification_planning_wait(false);
 }
 
 #[cfg(unix)]
 #[test]
-fn notification_harness_gets_payload_without_running_notifier() {
+fn notification_harness_gets_no_payload_for_a_wait() {
     notification_planning_wait(true);
 }
 
@@ -47,34 +47,16 @@ fn notification_planning_wait(harness: bool) {
     );
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    let text = "Export rows waits for your answer to a planning question";
-    assert_eq!(
-        run_state(&model, run)["lastNotifiedMoment"],
-        "planning-question"
-    );
-    if harness {
-        assert_eq!(
-            reply["notification"],
-            json!({"title":Stub::title(&model.repo),"text":text})
-        );
-    } else {
-        assert!(reply.get("notification").is_none(), "{reply}");
-    }
+    assert!(reply.get("notification").is_none(), "{reply}");
+    assert!(run_state(&model, run)["lastNotifiedMoment"].is_null());
     model.replay(vec![Call::Restart {
         session: "s-1".into(),
     }]);
     for op in ["next", "status", "done"] {
         assert!(model.one(Call::send(op)).get("notification").is_none());
     }
-    if harness {
-        stub.expect(&model.repo, &[]);
-    } else {
-        stub.expect(&model.repo, &[text]);
-    }
-    assert_eq!(
-        events(model.log(run)),
-        vec![("planning-question".into(), true)]
-    );
+    stub.expect(&model.repo, &[]);
+    assert!(events(model.log(run)).is_empty());
 }
 
 use crate::run_documents as run_documents_fixture;
@@ -3740,6 +3722,10 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     if !support::signing::ssh(&model.repo) {
         return;
     }
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        asking_first(json!({"planReview":{"diagram":"off"}})),
+    )]);
     support::planning::commit(&model.repo, ".adlc/config.json");
     let reply = model.one(Call::send_with(
         "start",
@@ -4263,7 +4249,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             r#"{"pullRequest":{"titleRule":""}}"#,
             r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
             r#"{"branch":{"nameRule":""}}"#,
-            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
+            r#"{"branch":{"nameRule":"topic/{ticket-id}"}}"#,
             r#"{"notify":{"waiting":false}}"#,
         ] {
             model.replay(vec![Call::write(settings, defaults)]);

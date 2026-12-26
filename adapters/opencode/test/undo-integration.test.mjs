@@ -16,7 +16,7 @@ test("undoing the initiating message stops the run and restores the session titl
     const start = await fake.drive({ judge: "add", args: { action: "start", request: "Synthetic change" } });
     assert.equal(start.result.ok, true, JSON.stringify(start));
     await new Promise(setImmediate);
-    assert.match(await fake.drive({ kind: "current-title" }), /P1 Plan/);
+    assert.match(await fake.drive({ kind: "current-title" }), /P1 · /);
     const command = { tool: "bash", args: { command: "touch synthetic.txt" } };
     await assert.rejects(fake.drive(command), /plan|write|allowed/i);
     await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1,

@@ -1741,7 +1741,6 @@ impl Engine {
         let titled_open = |st: &RunState, reply| titled(st, reply, settings.as_ref());
         let personal = settings.as_ref().and_then(|value| value.as_ref().ok());
         let notifications = notifier::Transition::before(
-            dir,
             st,
             personal.is_some_and(|settings| settings.notify_waiting),
         );

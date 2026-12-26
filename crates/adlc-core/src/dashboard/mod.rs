@@ -1,4 +1,5 @@
 //! Read-only snapshots of local runs across registered repositories.
+pub mod actions;
 pub mod chat;
 pub mod claude_code;
 pub mod derive;
@@ -7,9 +8,13 @@ pub mod keys;
 pub mod live;
 pub mod opencode;
 pub mod render;
+pub mod repo_settings;
 pub mod repos;
 pub mod starting;
+pub mod stats;
 pub mod view;
+pub mod web;
+pub mod web_chat;
 pub mod width;
 
 #[cfg(test)]
@@ -67,6 +72,14 @@ pub enum State {
     Abandoned,
 }
 impl State {
+    /// The state of a run that shows activity outside its log: a running `done` check or a busy
+    /// session. An idle or stalled run is working then; any other state stays.
+    pub fn active(self) -> Self {
+        match self {
+            Self::Idle | Self::Stalled => Self::Working,
+            other => other,
+        }
+    }
     pub fn group(self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
@@ -196,6 +209,22 @@ pub struct Row {
     /// saves the run. `None` for every run that ADLC knows.
     #[serde(skip)]
     pub placeholder: Option<String>,
+    /// Whether something is off with the run: a refused try or a failure that the agent is
+    /// fixing at the current step, or a stop for a problem.
+    pub health: Health,
+}
+
+/// How the run is going, for the colour of its progress.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Health {
+    /// Nothing is off.
+    #[default]
+    Ok,
+    /// The current step refused a try, or repeats a failure, and the agent is fixing it.
+    Warning,
+    /// The run stopped or waits for a person because of a problem.
+    Error,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -371,6 +400,10 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
             vec![]
         }),
     };
+    if let Some(list) = list {
+        paths.retain(|path| repos::kept(path, list));
+    }
+    // The current repository always shows, even in a temporary folder.
     if let Ok(repo) = crate::git::discover(cwd) {
         paths.push(repo.common_dir);
     }
@@ -673,7 +706,14 @@ pub(crate) fn row(
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let facts = derive::LogFacts::from_entries(st, &entries);
-    let state = derive::classify(st, &facts, now)?;
+    let mut state = derive::classify(st, &facts, now)?;
+    // A `done` check writes no log entry until it ends, so a long check would look idle.
+    let running_check = (st.status == RunStatus::Open && crate::done_running::lock_busy(dir))
+        .then(|| crate::done_running::running_check(dir, now))
+        .flatten();
+    if running_check.is_some() {
+        state = state.active();
+    }
     let steps = state::step_ids(dir).unwrap_or_default();
     let index = if state == State::Done {
         steps.len().checked_sub(1)
@@ -751,6 +791,9 @@ pub(crate) fn row(
             remote = info.remote;
             session.gone = info.gone;
             session.busy = info.busy;
+            if info.busy == Some(true) {
+                state = state.active();
+            }
             session.title = info.summary.title;
             session.tokens = info.summary.tokens;
         }
@@ -772,6 +815,7 @@ pub(crate) fn row(
             },
             cwd: cwd.clone(),
         });
+    let health = derive::health(st, state, step.as_ref().map(|step| step.id.as_str()));
     Some(Row {
         eval: st.eval,
         n: 0,
@@ -815,9 +859,7 @@ pub(crate) fn row(
         plan_review: (!st.eval)
             .then(|| crate::team_review::stored(dir))
             .flatten(),
-        running_check: (st.status == RunStatus::Open && crate::done_running::lock_busy(dir))
-            .then(|| crate::done_running::running_check(dir, now))
-            .flatten(),
+        running_check,
         mutant_leftover: crate::mutant_leftover::status_in(worktrees, st, dir),
         harness: Some(if claude {
             crate::claude_code::HARNESS
@@ -830,6 +872,7 @@ pub(crate) fn row(
         branch_url: None,
         run_part: None,
         placeholder: None,
+        health,
     })
 }
 
@@ -871,6 +914,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         branch_url: None,
         run_part: None,
         placeholder: None,
+        health: Health::Error,
     }
 }
 
