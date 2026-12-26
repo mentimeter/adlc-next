@@ -61,13 +61,29 @@ impl Immediate {
     fn text(&self, message: &str, facts: &state::RefusalFacts) -> (String, Vec<String>) {
         match self.continue_text {
             Some(continue_text) => (
-                handover::mutation_runaway(self.cause, message, self.retry, continue_text),
+                handover::mutation_runaway_note(self.cause, message, self.retry, continue_text)
+                    .render(),
                 vec!["retry".into(), "continue".into()],
             ),
-            None => (
-                handover::question(self.cause, message, facts, self.retry),
-                vec!["retry".into(), "stop".into()],
-            ),
+            None => {
+                // Stop is the recommended reply when the agent cannot repair the cause.
+                let word = if self.cause.contains("already failed at test-first")
+                    || self
+                        .cause
+                        .contains("already fail the same way on the run base")
+                    || self.cause.contains("same tests outside the change again")
+                {
+                    "stop"
+                } else {
+                    "retry"
+                };
+                (
+                    handover::question_note(self.cause, message, facts, self.retry)
+                        .set_reply(word)
+                        .render(),
+                    vec!["retry".into(), "stop".into()],
+                )
+            }
         }
     }
 }
@@ -2841,9 +2857,18 @@ impl Engine {
             .flatten()
             .and_then(|text| text.strip_suffix('.'));
         let text = if let Some(paths) = paths {
-            format!(
-                "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."
+            let details = format!(
+                "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help.\n\n- `stop`: end the run."
+            );
+            crate::owner_message::OwnerNote::new(
+                "ADLC needs your decision: files outside the change.",
             )
+            .line("Some changed files are outside this step's scope.")
+            .line(crate::owner_message::safe_line())
+            .reply("retry")
+            .detail(details)
+            .finish("handover.outside_scope")
+            .render()
         } else {
             let facts = failure.facts.clone().unwrap_or_default();
             handover::question(
@@ -3158,13 +3183,8 @@ impl Engine {
         {
             open.recommended = Some(answer.clone());
             open.reason = Some(reason);
-            if let Some(start) = text.find(&format!("- `{answer}`: "))
-                && let Some(end) = text[start..].find('\n').map(|end| start + end)
-                && !text[start..end].contains("(recommended)")
-            {
-                text.insert_str(end, " (recommended)");
-                open.text = text.clone();
-            }
+            text = crate::owner_message::replace_reply_action(&text, &answer);
+            open.text = text.clone();
         }
         (id, text)
     }
@@ -3186,12 +3206,6 @@ impl Engine {
         cause: Option<&str>,
         setting: adlc_packs::config::OnFailureSetting,
     ) -> (String, String) {
-        let text = if crate::owner_waits::after_planning(step) {
-            let message = crate::owner_message::OwnerMessage::from_legacy(step, &text, &options);
-            crate::owner_message::render_and_log(st, step, message, &options)
-        } else {
-            text
-        };
         Self::open_handover_raw(st, step, text, options, need, cause, setting)
     }
 
@@ -6095,6 +6109,28 @@ mod tests {
         assert_eq!(st.stopped_step.as_deref(), Some(step), "{at}");
         let report = stopped["report"].as_str().unwrap();
         assert!(next.ends_with(report), "{at}: {next}");
+        let (chat, details) = crate::owner_message::split_rendered(report)
+            .unwrap_or_else(|| panic!("{at}: a folded owner note: {report}"));
+        assert!(
+            crate::owner_message::validate_rendered(report).is_empty(),
+            "{at}: {:?}: {report}",
+            crate::owner_message::validate_rendered(report)
+        );
+        assert!(
+            chat.contains("**Next:** to give the agent another try, run"),
+            "{at}: {chat}"
+        );
+        for forbidden in [
+            "::",
+            "rounds.",
+            "static-checks",
+            "build",
+            "confirm",
+            "word for word",
+        ] {
+            assert!(!chat.contains(forbidden), "{at}: {forbidden} in {chat}");
+        }
+        assert!(details.contains(message), "{at}: {details}");
         for part in [
             format!("The run ended at step `{step}`."),
             message.to_string(),
@@ -6312,12 +6348,12 @@ mod tests {
     fn every_handover_stop_choice_names_the_resumption() {
         let facts = state::RefusalFacts::default();
         let run = blocker_state().run;
-        let mut message = crate::owner_message::OwnerMessage::from_legacy(
-            "build",
-            "The build needs a decision.",
-            &Engine::retry_stop(),
-        );
-        message.fill_defaults("build");
+        let message = crate::owner_message::OwnerNote::new("ADLC needs your decision.")
+            .line("The tests still fail after the agent's tries.")
+            .line("Your commits and the run folder stay on the branch.")
+            .reply("retry")
+            .detail("The build needs a decision.")
+            .finish("handover.question");
         let stop = Engine::retry_stop();
         let continue_only = vec!["retry".to_string(), "continue".to_string()];
         // (name, text, options, whether the choices offer `stop`)
@@ -6354,7 +6390,7 @@ mod tests {
             ),
             (
                 "owner message after planning",
-                message.render("P4 Build"),
+                message.render(),
                 stop.clone(),
                 true,
             ),
@@ -6473,6 +6509,11 @@ mod tests {
                     handover::question(&intro, message, &facts, "give the agent 3 more tries.")
                 }
             };
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{id}: {:?}",
+                crate::owner_message::validate_rendered(&text)
+            );
             if let Some(start) = expect["startsWith"].as_str() {
                 assert!(text.starts_with(start), "{id}: {text}");
             }
@@ -8127,19 +8168,30 @@ mod tests {
                     assert_eq!(packet["questions"][0]["id"], "handover-plan");
                     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
                     let text = packet["questions"][0]["text"].as_str().unwrap();
+                    let (chat, details) = crate::owner_message::split_rendered(text)
+                        .unwrap_or_else(|| panic!("a folded owner note: {text}"));
                     assert!(
-                        text.starts_with(&format!(
-                            "The agent could not finish step `plan` after {FLAIL_LIMIT} tries.\n\n- "
-                        )),
-                        "{text}"
+                        chat.starts_with(
+                            "**ADLC needs your decision.**\n- The agent could not go on without you.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`."
+                        ),
+                        "{chat}"
                     );
-                    // The handover shows no agent next action.
-                    assert!(!text.contains("Fix: "), "{text}");
+                    // The chat part shows no agent next action and no details.
+                    assert!(!chat.contains("Fix: "), "{chat}");
+                    assert!(!chat.contains("Reply with one choice"), "{chat}");
+                    assert!(!chat.contains("Tell the owner"), "{chat}");
+                    assert!(!chat.contains("answer handover-"), "{chat}");
                     assert!(
-                        text.ends_with(&format!(
-                            "\n\nReply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+                        details.contains(&format!(
+                            "The agent could not finish step `plan` after {FLAIL_LIMIT} tries."
                         )),
-                        "{text}"
+                        "{details}"
+                    );
+                    assert!(
+                        details.ends_with(&format!(
+                            "Reply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back."
+                        )),
+                        "{details}"
                     );
                     assert!(!text.contains("Tell the owner"), "{text}");
                     assert!(!text.contains("answer handover-"), "{text}");

@@ -549,9 +549,14 @@ fn adlc_block(
         return String::new();
     }
     let prefix = if first { "🧭 " } else { "" };
+    let note = crate::owner_message::OwnerNote::new("ADLC recorded this run.")
+        .line("The run's checks and follow-ups are below.")
+        .line("Nothing is needed from you.")
+        .finish("pull_request.adlc_block");
     format!(
-        "## {prefix}{}\n\n{}\n",
+        "## {prefix}{}\n\n{}\n\n{}\n",
         super::follow_ups::ADLC_TITLE,
+        note.chat(),
         lines.join("\n\n")
     )
 }
@@ -883,6 +888,7 @@ mod tests {
         });
         let none = serde_json::json!({"steps": []});
         let note = HEAVY_LOAD_LINE;
+        let header = "**ADLC recorded this run.**\n- The run's checks and follow-ups are below.\n- Nothing is needed from you.";
         for (name, stats, heavy, expected) in [
             (
                 "signals added after approval, not in the description",
@@ -916,6 +922,11 @@ mod tests {
         ] {
             let block = adlc_block(stats, "", true, &[], heavy, None, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
+            let expected = if expected.is_empty() {
+                String::new()
+            } else {
+                format!("{header}\n\n{expected}")
+            };
             assert_eq!(body, expected, "{name}");
         }
         // The run line is a list item with the size meter. The follow-ups item comes before it.
@@ -934,8 +945,8 @@ mod tests {
             assert_eq!(
                 block,
                 match expected {
-                    Some(line) => format!("## 🧭 ADLC\n\n- 🟡 follow-ups\n\n{line}\n"),
-                    None => "## 🧭 ADLC\n\n- 🟡 follow-ups\n".to_owned(),
+                    Some(line) => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n\n{line}\n"),
+                    None => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n"),
                 }
             );
         }
@@ -951,7 +962,9 @@ mod tests {
         );
         assert_eq!(
             flagged,
-            "## 🧭 ADLC\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
+            format!(
+                "## 🧭 ADLC\n\n{header}\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
+            )
         );
     }
 
@@ -996,6 +1009,35 @@ mod tests {
             }
         }
 
+        let repo = crate::testutil::temp_repo("pr-mutation-body");
+        let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap().trim().to_owned();
+        std::fs::create_dir_all(repo.join(".github")).unwrap();
+        std::fs::write(
+            repo.join(".github/pull_request_template.md"),
+            "## Why\n\n## Testing\n\n## Unknowns\n",
+        )
+        .unwrap();
+        git(&["add", ".github/pull_request_template.md"]);
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "--quiet", "-b", "change"]);
+        std::fs::write(repo.join("change.txt"), "Synthetic change\n").unwrap();
+        git(&["add", "change.txt"]);
+        git(&[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic change",
+        ]);
+        let old_head = git(&["rev-parse", "HEAD"]);
+        let run = "T-00000000000000000000000001";
+        let digest = adlc_evidence::subject(&repo, &old_head, None).unwrap();
+        let dir = repo.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        let base_file = std::fs::read(dir.join("base")).unwrap();
+        let mut moved = false;
         let mut problems = Vec::new();
         for (name, later, claims_pass, author_caveat) in [
             ("current tool error", "none", false, "none"),
@@ -1036,33 +1078,15 @@ mod tests {
                 "historical",
             ),
         ] {
-            let repo = crate::testutil::temp_repo("pr-mutation-body");
-            let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap().trim().to_owned();
-            std::fs::create_dir_all(repo.join(".github")).unwrap();
-            std::fs::write(
-                repo.join(".github/pull_request_template.md"),
-                "## Why\n\n## Testing\n\n## Unknowns\n",
-            )
-            .unwrap();
-            git(&["add", ".github/pull_request_template.md"]);
-            git(&["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"]);
-            let base = git(&["rev-parse", "HEAD"]);
-            let dir = repo.join(".git/run");
+            if moved {
+                git(&["branch", "-f", "master", &base]);
+                git(&["reset", "--hard", "--quiet", &old_head]);
+                moved = false;
+            }
+            let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            adlc_packs::changes::record_base(&repo, &dir).unwrap();
-            git(&["checkout", "--quiet", "-b", "change"]);
-            std::fs::write(repo.join("change.txt"), "Synthetic change\n").unwrap();
-            git(&["add", "change.txt"]);
-            git(&[
-                "commit",
-                "--quiet",
-                "--no-gpg-sign",
-                "-m",
-                "Synthetic change",
-            ]);
-            let old_head = git(&["rev-parse", "HEAD"]);
-            let run = "T-00000000000000000000000001";
-            let digest = adlc_evidence::subject(&repo, &old_head, None).unwrap();
+            std::fs::write(dir.join("base"), &base_file).unwrap();
+            let _ = std::fs::remove_dir_all(repo.join(".git/refs/adlc"));
             let approval = adlc_evidence::EvidenceRef {
                 name: "approved-plan".into(),
                 digest: format!("sha256:{}", "a".repeat(64)),
@@ -1380,6 +1404,9 @@ mod tests {
                     assert!(positions.iter().all(Option::is_some), "{name}: {body}");
                     assert!(positions.windows(2).all(|p| p[0] < p[1]), "{name}: {body}");
                 }
+            }
+            if later == "move" {
+                moved = true;
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));

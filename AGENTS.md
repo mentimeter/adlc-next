@@ -32,6 +32,8 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 - A change to the contract comes with the matching vector or behaviour test, in the same pull request.
 - Tests check behaviour, never the words of a doc or the name of another test. A new case is a vector line or a table
   row, not a new `#[test]`. See [writing tests](CONTRIBUTING.md#writing-tests).
+- A change adds at most one new end-to-end test, and the pull request gives the reason. Other cases are a table row,
+  or a unit test in the crate that holds the rule. No test sleeps or waits for a real deadline.
 - For test files, shared fixtures and test commands, see [testing](docs/testing.md).
 
 ## A red main

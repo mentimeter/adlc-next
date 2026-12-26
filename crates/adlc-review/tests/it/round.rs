@@ -426,12 +426,34 @@ fn rereview_path_only_context_stops_at_packet_cap() {
     for n in 0..500 {
         repo.write(&format!("src/{}-{n:03}.rs", "b".repeat(64)), "initial\n");
     }
-    let requests = rereview_with_frozen(&repo, vec![], &"x".repeat(490 * 1024));
-    let request = requests.last().unwrap();
-    assert!(request.system.len() + request.packet.len() <= adlc_review::packet::MAX_PACKET_BYTES);
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Earlier round",
+        ],
+    );
+    let from = support::git(&repo.top, &["rev-parse", "HEAD^{tree}"]);
+    repo.write("src/a.rs", &"x".repeat(490 * 1024));
+    let to = adlc_review::snapshot::tree(&repo.top).unwrap();
+    let mut packet =
+        Packet::between(&repo.top, &repo.base, &from, &to, (RUN, RUN), 2, &to).unwrap();
+    // A real reviewer system prompt reserves about this many bytes of the packet cap.
+    let system_bytes = 16 * 1024;
+    packet
+        .add_earlier(&repo.top, &repo.base, RUN, &[], system_bytes)
+        .unwrap();
+    let rendered = packet.render().unwrap();
+    assert!(system_bytes + rendered.len() <= adlc_review::packet::MAX_PACKET_BYTES);
     let packet: serde_json::Value =
-        serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
-    assert!(packet["earlier"].as_array().unwrap().len() < 500);
+        serde_json::from_str(rendered.split_once('\n').unwrap().1).unwrap();
+    let earlier = packet["earlier"].as_array().unwrap();
+    assert!(!earlier.is_empty());
+    assert!(earlier.len() < 500);
 }
 
 #[test]
@@ -589,7 +611,8 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
 }
 /// Contract §6, "Review: the fix review": a minimal fix skips `reviewer.fix` and keeps its
 /// paths as non-caveat evidence; a larger fix runs the reviewer; an unavailable reviewer keeps
-/// the old caveat.
+/// the old caveat. Every row checks its review, tier and model rules directly, and one row of
+/// each route also runs the full step.
 #[test]
 fn fix_review_vectors_pass() {
     use adlc_review::fix_review::{FixDelta, FixTier};
@@ -793,13 +816,6 @@ fn fix_review_vectors_pass() {
         expected_effort,
     ) in cases
     {
-        let repo = Repo::default();
-        repo.write("src/a.rs", "first change\n");
-        repo.write("src/b.rs", "unrelated initial change\n");
-        let provider = StandIn {
-            finding: true,
-            ..Default::default()
-        };
         let config = config_json.map_or_else(ModelsConfig::builtin, |text| {
             ModelsConfig::from_config_json(Some(text)).unwrap()
         });
@@ -807,6 +823,39 @@ fn fix_review_vectors_pass() {
             size: size.into(),
             carried: carried.iter().map(|s| s.to_string()).collect(),
             full: full.map(str::to_string),
+        };
+        let can_run = route != "unavailable";
+        assert_eq!(
+            adlc_review::fix_review::review_action(false, true, &delta, can_run),
+            expected_review,
+            "{name}"
+        );
+        assert_eq!(delta.minimal(), expected_review == "skipped", "{name}");
+        if expected_review == "ran" {
+            let tier = delta.tier();
+            assert_eq!(Some(tier.as_str()), expected_tier, "{name}");
+            let resolution = adlc_review::fix_review::resolution(&config, tier);
+            assert_eq!(Some(resolution.model.as_str()), expected_model, "{name}");
+            assert_eq!(resolution.effort.as_deref(), expected_effort, "{name}");
+        } else {
+            assert_eq!(expected_tier, None, "{name}");
+            assert_eq!(expected_model, None, "{name}");
+        }
+        assert_eq!(marked, expected_review == "unavailable", "{name}");
+        if !matches!(
+            name,
+            "a light fix runs reviewer.fix at cheap"
+                | "a pinned harness fix names the pinned model and effort"
+                | "an unavailable reviewer keeps the caveat"
+        ) {
+            continue;
+        }
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        repo.write("src/b.rs", "unrelated initial change\n");
+        let provider = StandIn {
+            finding: true,
+            ..Default::default()
         };
         let sizer = |_from: &str, _to: &str| delta.clone();
         let ctx = Context {
@@ -948,13 +997,60 @@ fn fix_review_vectors_pass() {
 
 /// Contract §6, "Review: fixes": the fixer fixes only what a finding needs, inside the plan.
 /// Its reply leaves a finding for the owner with the reason `needs-owner`, and the finding
-/// becomes not fixed with that reason. Each row of `fixer-replies.jsonl` is one case.
+/// becomes not fixed with that reason. Each row of `fixer-replies.jsonl` checks its reply
+/// rules directly. Three rows also run the full step, so the fixer wiring stays covered.
 #[test]
 fn fixer_reply_vectors_pass() {
     let vectors = include_str!("../../../../conformance/vectors/review/fixer-replies.jsonl");
     for line in vectors.lines() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let id = v["id"].as_str().unwrap();
+        let expected: Vec<String> = v["expect"]["notFixed"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|reason| reason.as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let finding = "R1-correctness-1";
+        let confirmed = vec![adlc_review::findings::Finding {
+            id: finding.into(),
+            reviewer: "correctness".into(),
+            severity: adlc_review::findings::Severity::High,
+            path: "src/a.rs".into(),
+            line: 1,
+            text: "Synthetic bug".into(),
+            risk: None,
+            tag: None,
+            merged: vec![],
+        }];
+        if let Some(reply) = v.get("reply") {
+            let bytes = reply.to_string().replace("{finding}", finding);
+            let parsed = adlc_review::fix::parse_reply(bytes.as_bytes(), &confirmed);
+            match v["expect"]["error"].as_str() {
+                Some(error) if id != "fixer-replies.empty-reply-without-fix" => {
+                    let message = parsed.unwrap_err();
+                    assert!(message.contains(error), "{id}: {message}");
+                }
+                _ => {
+                    let left = parsed.unwrap_or_else(|error| panic!("{id}: {error}"));
+                    let reasons: Vec<String> = left.into_iter().map(|left| left.reason).collect();
+                    assert_eq!(reasons, expected, "{id}");
+                }
+            }
+        } else {
+            assert!(expected.is_empty(), "{id}");
+        }
+        if !matches!(
+            id,
+            "fixer-replies.owner-reason-no-fix"
+                | "fixer-replies.empty-reply-without-fix"
+                | "fixer-replies.no-reply-fixes"
+        ) {
+            continue;
+        }
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
         let provider = StandIn {
@@ -1057,7 +1153,8 @@ fn fixer_reply_vectors_pass() {
 /// With a witness that quotes the approved plan, it is a decision for the owner and counts in
 /// `needsPerson`. A quote that matches an item the owner picked for a feedback round is one
 /// owner question before the step passes. With any other witness, it is only not fixed. Each
-/// row of `design-changes.jsonl` is one case. Finding N of the row cites line N of the change.
+/// row of `design-changes.jsonl` checks its verdict and witness rules directly, and a few
+/// rows also run the full step. Finding N of the row cites line N of the change.
 #[test]
 fn design_change_vectors_pass() {
     use serde_json::json;
@@ -1079,6 +1176,137 @@ fn design_change_vectors_pass() {
             .iter()
             .map(|(id, answer)| (id.clone(), answer.as_str().unwrap().to_string()))
             .collect();
+        let plan = match (&v["plan"], &v["planError"]) {
+            (_, serde_json::Value::Bool(true)) => adlc_review::verify::Plan::Unreadable,
+            (serde_json::Value::Bool(false), _) => adlc_review::verify::Plan::None,
+            _ => adlc_review::verify::Plan::Approved(&covered),
+        };
+        let pure_findings: Vec<adlc_review::findings::Finding> = (1..=verdicts.len())
+            .map(|n| adlc_review::findings::Finding {
+                id: format!("R1-correctness-{n}"),
+                reviewer: "correctness".into(),
+                severity: adlc_review::findings::Severity::High,
+                path: "src/a.rs".into(),
+                line: n as u32,
+                text: format!("Synthetic claim {n}"),
+                risk: None,
+                tag: None,
+                merged: vec![],
+            })
+            .collect();
+        let pure_reply: Vec<serde_json::Value> = pure_findings
+            .iter()
+            .zip(verdicts)
+            .map(|(finding, verdict)| {
+                let mut entry = json!({"id":finding.id,"reason":"Checked the synthetic behavior.","checked":{"paths":["src/a.rs"],"commands":[]}});
+                for (key, value) in verdict.as_object().unwrap() {
+                    entry[key] = value.clone();
+                }
+                entry
+            })
+            .collect();
+        let parsed = adlc_review::verify::parse_verdicts_with_items(
+            &json!({"verdicts": pure_reply}),
+            &pure_findings,
+            plan,
+            &round_items,
+        );
+        if let Some(error) = v["expect"]["error"].as_str() {
+            let message = parsed.unwrap_err();
+            assert!(message.contains(error), "{id}: {message}");
+        } else {
+            let decisions = parsed.unwrap_or_else(|error| panic!("{id}: {error}"));
+            let confirmed = decisions
+                .iter()
+                .filter(|decision| {
+                    decision.verdict == adlc_review::verify::Verdict::Confirmed
+                        && decision.conflict_item.is_none()
+                })
+                .count() as u64;
+            assert_eq!(confirmed, v["expect"]["fixer"].as_u64().unwrap(), "{id}");
+            let needs_person = decisions
+                .iter()
+                .filter(|decision| decision.owner_decision())
+                .count() as u64;
+            assert_eq!(
+                needs_person,
+                v["expect"]["needsPerson"].as_u64().unwrap(),
+                "{id}"
+            );
+            let design: Vec<_> = decisions
+                .iter()
+                .filter(|decision| decision.verdict == adlc_review::verify::Verdict::DesignChange)
+                .collect();
+            assert_eq!(
+                design.len() as u64,
+                v["expect"]["ownerDecisions"].as_u64().unwrap(),
+                "{id}"
+            );
+            for decision in &design {
+                assert_eq!(
+                    decision.owner_decision(),
+                    decision.witness.is_some(),
+                    "{id}"
+                );
+                if let Some(witness) = &decision.witness
+                    && decision.conflict_item.is_none()
+                {
+                    assert!(
+                        adlc_review::verify::quotes_covered(&covered, &witness.approved),
+                        "{id}"
+                    );
+                }
+            }
+            let conflicts = decisions
+                .iter()
+                .filter(|decision| decision.conflict_item.is_some())
+                .count();
+            assert_eq!(conflicts > 0, owner, "{id}");
+            let named: Vec<_> = design
+                .iter()
+                .copied()
+                .filter(|decision| decision.conflict_item.is_none())
+                .collect();
+            let decision_count = named
+                .iter()
+                .filter(|decision| decision.witness.is_some())
+                .count() as u64;
+            assert_eq!(
+                decision_count,
+                v["expect"]["decisions"].as_u64().unwrap(),
+                "{id}"
+            );
+            let not_fixed: Vec<String> = named
+                .iter()
+                .map(|decision| match &decision.witness_problem {
+                    Some(problem) => format!("design-change witness not accepted: {problem}"),
+                    None => format!("design-change: {}", decision.reason),
+                })
+                .collect();
+            let expected: Vec<String> =
+                serde_json::from_value(v["expect"]["notFixed"].clone()).unwrap();
+            assert_eq!(not_fixed, expected, "{id}");
+            if !owner {
+                let left_for_owner = design
+                    .iter()
+                    .filter(|decision| decision.witness.is_some())
+                    .count() as u64;
+                assert_eq!(
+                    left_for_owner,
+                    v["expect"]["decisions"].as_u64().unwrap(),
+                    "{id}"
+                );
+            }
+        }
+        if !matches!(
+            id,
+            "design-changes.valid-skips-the-fixer"
+                | "design-changes.valid-beside-a-confirmed-finding"
+                | "design-changes.quotes-round-item-asks-owner"
+                | "design-changes.witness-on-a-confirmed-verdict"
+        ) {
+            continue;
+        }
         let repo = Repo::default();
         let lines: String = (1..=verdicts.len())
             .map(|n| format!("change {n}\n"))
@@ -1298,8 +1526,8 @@ fn design_change_vectors_pass() {
 
 /// Contract §6, "Review: findings that raise the level": the verifier confirms a finding's
 /// tag in a separate tag verdict. A tag is recorded only when the verifier confirmed both the
-/// finding and the tag. Each row of `tag-verdicts.jsonl` runs at `review` and at
-/// `second-opinion`.
+/// finding and the tag. Each row of `tag-verdicts.jsonl` checks its verdict and tag rules
+/// directly. Two rows also run the full step, one at `review` and one at `second-opinion`.
 #[test]
 fn tag_verdict_vectors_pass() {
     use serde_json::json;
@@ -1321,7 +1549,78 @@ fn tag_verdict_vectors_pass() {
             .get("upheld")
             .and_then(|value| value.as_bool())
             .unwrap_or(true);
+        let finding = adlc_review::findings::Finding {
+            id: "R1-correctness-1".into(),
+            reviewer: "correctness".into(),
+            severity: adlc_review::findings::Severity::Medium,
+            path: path.into(),
+            line: 1,
+            text: "Synthetic bug".into(),
+            risk: None,
+            tag: tag.map(|tag| serde_json::from_value(json!(tag)).unwrap()),
+            merged: vec![],
+        };
+        let mut pure_entry = json!({
+            "id": finding.id,
+            "verdict": v["verdict"],
+            "reason": "Checked the synthetic behavior.",
+            "checked": {"paths":[path],"commands":[]}
+        });
+        if let Some(tag_verdict) = v.get("tagVerdict") {
+            pure_entry["tagVerdict"] = tag_verdict.clone();
+        }
+        let decisions = adlc_review::verify::parse_verdicts(
+            &json!({"verdicts":[pure_entry]}),
+            std::slice::from_ref(&finding),
+            adlc_review::verify::Plan::None,
+        )
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+        let mut decision = decisions.into_iter().next().unwrap();
+        assert_eq!(
+            decision.tag_verdict.as_ref().map(|verdict| verdict.verdict),
+            saved,
+            "{id}"
+        );
+        if let Some(count) = v["expect"].get("tagReasonChars").and_then(|n| n.as_u64()) {
+            let reason = &decision
+                .tag_verdict
+                .as_ref()
+                .expect("saved tag verdict")
+                .reason;
+            assert_eq!(reason.chars().count() as u64, count, "{id}");
+            assert!(!reason.contains('\n') && !reason.contains('\r'), "{id}");
+        }
+        if decision.verdict == adlc_review::verify::Verdict::Dismissed {
+            decision.provider_check = Some(adlc_review::verify::ProviderCheck {
+                model: "synthetic/model".into(),
+                upheld,
+                reason: "Synthetic check of the dismissal.".into(),
+            });
+            if !upheld {
+                decision.verdict = adlc_review::verify::Verdict::Confirmed;
+            }
+        }
+        let confirmed = decision.tag_confirmed();
+        let recorded_tag =
+            adlc_review::step::recorded_tag(&finding, confirmed, support::production(path));
+        assert_eq!(
+            serde_json::to_value(recorded_tag).unwrap(),
+            v["expect"]["recorded"],
+            "{id}"
+        );
+        let pure_fixer = usize::from(
+            decision.verdict == adlc_review::verify::Verdict::Confirmed
+                && decision.conflict_item.is_none(),
+        );
+        assert_eq!(pure_fixer, fixer, "{id}");
         for kind in [step::Kind::Review, step::Kind::SecondOpinion] {
+            if !matches!(
+                (id, kind),
+                ("tag-verdicts.confirmed-sensitive", step::Kind::Review)
+                    | ("tag-verdicts.upheld-dismissal", step::Kind::SecondOpinion)
+            ) {
+                continue;
+            }
             let repo = Repo::default();
             repo.write(path, "first change\n");
             let mut finding =

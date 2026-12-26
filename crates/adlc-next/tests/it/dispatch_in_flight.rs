@@ -1008,17 +1008,21 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
         // The question tells the owner that the child may still be running. Every line is
         // short.
         let text = f.question_text();
+        let (chat, details) = text
+            .split_once("<summary>Details</summary>")
+            .unwrap_or_else(|| panic!("{role}: a folded owner note: {text}"));
+        assert!(
+            chat.starts_with("**ADLC needs your decision about a silent agent.**"),
+            "{role}: {text}"
+        );
+        assert!(!chat.contains("Reply with one choice"), "{role}: {text}");
         for part in [
             "made no tool call for 10 minutes",
             "give the agent 3 more reminders",
             "end the run",
         ] {
-            assert!(text.contains(part), "{role}: {part}: {text}");
+            assert!(details.contains(part), "{role}: {part}: {text}");
         }
-        assert!(
-            text.contains(" stopped: "),
-            "{role}: a five-part owner message: {text}"
-        );
         let again = f.ask("holder", "turn-ended", json!({"wake":true}));
         assert!(again["nudge"].is_null(), "{role}: {again}");
         assert!(again.get("wakeAfterMs").is_none(), "{role}: {again}");
@@ -1326,12 +1330,20 @@ fn undispatched_child_with_spent_nudges_wakes_the_holder_and_reaches_the_owner()
         assert_eq!(st.questions[0].id, id, "{role}");
         let text = f.question_text();
         assert!(
+            text.starts_with("**ADLC needs your decision about a silent agent.**"),
+            "{role}: {text}"
+        );
+        assert!(
             text.contains("made no tool call for 10 minutes"),
             "{role}: {text}"
         );
         assert!(
-            text.contains(" stopped: "),
-            "{role}: a five-part owner message: {text}"
+            !text
+                .split("<details>")
+                .next()
+                .unwrap()
+                .contains("Reply with one choice"),
+            "{role}: {text}"
         );
     }
 }

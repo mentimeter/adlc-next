@@ -338,7 +338,9 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         expected["instruction"].as_str().unwrap()
     ));
     expected["sessionTitle"] = json!("P1 · Change the documentation");
-    expected["sizeNotices"] = json!(["🚦 **This run is full:** a plan and more checks."]);
+    expected["sizeNotices"] = json!([
+        "**This run has a plan and more checks.**\n- ADLC plans your change before it checks it.\n- Nothing is needed from you."
+    ]);
     expected["instruction"] = json!(format!(
         "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. {}",
         expected["instruction"].as_str().unwrap()

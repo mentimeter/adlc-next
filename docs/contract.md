@@ -1489,6 +1489,8 @@ for each of them.
   `questions.json`, outside code, with its plain phrase.
 - A blocker report is the exception: the core refuses one that uses an internal word outside code
   (§7.2, "Refusals").
+- Owner notes (§7.2, "Rules for `done`: the handover text") use the same list as a hard check on the chat part.
+  Details are not checked.
 
 #### The spec of a retroactive run
 
@@ -2599,7 +2601,6 @@ The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the
 [test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
 tests are these:
 
-- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/it/test_setup_contract.rs);
 - `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-next/tests/it/signals.rs);
 - `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
@@ -4074,10 +4075,12 @@ A wide test command, such as a whole shared test target, can fail in a test that
 failure proves nothing about the missing behavior. So at `test-first` in the working checkout, a failed test command
 is proof only when one of the run's tests failed, or when the output names no failed test.
 
-- The core reads the failed tests from libtest's `test <name> ... FAILED` lines of the full log. When the log is cut at
-  its size limit, it reads the output tail, and only when each `failures:` list of the tail has the count of its
-  `test result: FAILED` line and the lists name as many tests as the `FAILED` lines. A cut list can leave out a run
-  test.
+- The core reads the failed tests from libtest's `test <name> ... FAILED` lines of the full log. For a `cargo
+  nextest run` command it reads the failed test events of nextest's structured libtest-json-plus output instead
+  (§6, "The failed tests of a step"). When the log is cut at its size limit, it reads the output tail, and only when
+  each `failures:` list of the tail has the count of its `test result: FAILED` line and the lists name as many tests
+  as the `FAILED` lines. A nextest log is read only when its structured report covers every started test. A cut list
+  can leave out a run test.
 - A failed test is a run test when the last part of its name, or the part before it, is a function name from the run's
   changed test files. A test-case macro makes a module named after the run function and puts its cases in it, so
   such a case counts. A matrix macro nests more modules, so a name with more than two parts whose first part is a run
@@ -4396,6 +4399,17 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   once, at most 200 per command. The line is the `mutation.stopAt` of the pack that "Mutation: stopping at the first
   failed test" picks for the command. Output without a command, such as a CI log, reads only lines with a prefix. A name with a backtick or a control character is left
   out. Output with no such line names no test, and the refusal says so.
+- For a `cargo nextest run` command, the core reads nextest's structured libtest-json-plus output, message format
+  version `0.1`, not its human text. It sets `NEXTEST_MESSAGE_FORMAT=libtest-json-plus`,
+  `NEXTEST_MESSAGE_FORMAT_VERSION=0.1` and `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1` when it runs the command. Each
+  failed test event names `<package>::<binary>$<test>`, and each suite event names the package, binary and kind. The
+  core maps the test to the Cargo target entry `-p <package> --lib`, `-p <package> --bin <binary>` or
+  `-p <package> --test <binary>`, the same `FailedTest` record that `cargo test` failures use. The package, binary
+  and test names have only ASCII letters, digits, `_`, `-` or `::` as their kind allows. Only the `lib`, `proc-macro`,
+  `bin` and `test` kinds are read. When the output holds no coherent nextest events, the command names no test and the
+  refusal says so. Human nextest output counts for no test.
+- A command entry of `failed-tests.json` for a nextest command also holds `targets`, the failed tests as
+  `{target, name}` pairs. The `tests` list keeps the plain test names, in output order, each once.
 - A Vitest failure header also names a failed test: `FAIL  [project]  <file> > <suite> > <test>`. The project, as
   `[name]` or `|name|`, is optional. The core reads the header after colour codes and after a turbo task prefix such as
   `web:test: `. The name is `<file> > <suite> > <test>`, and `<file>` must be a test file of the TypeScript pack. A
@@ -4423,7 +4437,9 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
 
 The pinning tests are `the_failed_test_record_names_only_failed_test_lines` and
 `a_failed_test_that_failed_before_the_change_is_a_base_failure` in
-[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs), and
+[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs),
+`a_nextest_report_names_each_failed_test_by_package_binary_and_name` in
+[`nextest.rs`](../crates/adlc-packs/src/nextest.rs), and
 `a_failed_selected_baseline_names_its_failed_tests_and_whether_they_are_the_runs` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
 
@@ -4642,14 +4658,18 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
 - The command exited with a nonzero exit code. No process held the output open after the exit, the core holds the
   whole standard error, and the log is under its size limit.
 - The Cargo pack names each failed test by its target and its name (§11.1, "Rerun of failed tests by name"). The
-  target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. Each failure
-  list, summary and target line of the output agrees with these names.
+  target names the package and the test binary, such as `-p shipping --test api` or `-p core --lib`. For `cargo test`,
+  each failure list, summary and target line of the output agrees with these names. For `cargo nextest run`, the core
+  reads the structured libtest-json-plus output: each suite that started ended, every started test ended, each suite
+  started and ended as many tests as its `test_count`, and its passed and failed counts agree with the test events.
+  A fail-fast nextest run that started fewer tests than its `test_count` gives no complete report.
 - A command that stops at its first failed target can skip the targets after it. Such a command gives a complete
   report of its own only when it names one package with `-p` and one integration test target with `--test`, and no
   other target. A command with one `--test` target and no `-p` hid no target either, but the core cannot tell its
   package, so it verifies nothing. For any other `cargo test` command without `--no-fail-fast` and without a `--`
   argument, after the narrow base run and when its expected time fits the remaining budget, the core runs the command
-  once more on the checked tree with `--no-fail-fast` after its `test` word ("The base verdict"). Its log is
+  once more on the checked tree with `--no-fail-fast` after its `test` word ("The base verdict"). For a `cargo nextest
+  run` command without `--no-fail-fast`, the same completion run gets `--no-fail-fast` after `run`. Its log is
   `output/<step>/<id>-complete.log`. That run must give a complete report that holds each failed test of the first
   run. The core then compares it with a base run of only those failed tests, and the record names the
   `--no-fail-fast` command. `no_fail_fast` in [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the
@@ -4657,7 +4677,8 @@ The core reads a **complete report** from each run, or none ([`report`](../crate
   `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
   [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
 - Each failed test has its output block, from `---- <name> stdout ----` to the next block or list, with at least one
-  failure line. A test that the output names twice gives no report.
+  failure line. A test that the output names twice gives no report. For a nextest command, the output block is the
+  `stdout` field of the failed test event, and it must hold at least one failure line.
 
 The **failure lines** of a test are the lines of its block, made the same as in "Static checks that failed on the
 base": no color codes, no white space at the ends, `.` for the folder of the command, `/` for each `\`, `0` for each
@@ -5009,15 +5030,21 @@ The pinning tests are `a_failing_build_refusal_lists_each_static_check_result_an
 #### `build` and `static-checks`: the named failed tests first on a retry
 
 After a `build` or `static-checks` refusal with cause `test-failed` whose failed-test record (§6, "The failed tests of
-a step") is of that step and names failed tests of a Cargo test command, the next check of that step runs only those
-named failed tests first.
+a step") is of that step and names failed tests of a Cargo test or `cargo nextest run` command, the next check of
+that step runs only those named failed tests first.
 
-- The core reads each failed Cargo test command of the record, in record order. Each recorded test name must be a libtest test name
-  (§11.1, "Rerun of failed tests by name"). A command whose record names no such test, a command that is not a Cargo test
-  command, a command with an option that the core does not know, or a command whose `--` tail holds an execution option such
-  as `--test-threads` or `--ignored` gives no rerun.
-- The rerun command keeps the recorded command's environment assignments and its package, target and feature options. It leaves
-  out the command's earlier name filters and its `--` tail, then adds `-- --exact` and each recorded test name once.
+- The core reads each failed Cargo test or nextest command of the record, in record order. Each recorded test name must be a
+  libtest test name (§11.1, "Rerun of failed tests by name"). A command whose record names no such test, a command that is
+  not a Cargo test or nextest command, a command with an option that the core does not know, or a Cargo test command whose
+  `--` tail holds an execution option such as `--test-threads` or `--ignored` gives no rerun. A nextest command whose
+  record has no `targets` gives no rerun.
+- The rerun command of a `cargo test` command keeps the recorded command's environment assignments and its package,
+  target and feature options. It leaves out the command's earlier name filters and its `--` tail, then adds `-- --exact`
+  and each recorded test name once.
+- The rerun command of a nextest command keeps the recorded command's environment assignments and its known package,
+  target, feature, profile and output options. It leaves out earlier filtersets (`-E` or `--filterset`), name filters
+  and its `--` tail, then adds `--no-fail-fast` and one `-E` filterset for the recorded `targets` (§11.1, "Rerun of
+  failed tests by name").
 - When every named failed test passes, the build goes on with the full done-when checks and selected test commands as usual. The
   rerun makes no check pass by itself.
 - When a rerun command fails with an exit code and a test of the run is one of the failed tests, the step refuses at once with cause
@@ -5054,8 +5081,9 @@ files, once. A pass on that rerun is a **flaky pass**, never a plain pass.
 
 At `build`, in the build checks of `static-checks` and in the review quick rerun, when the selected test command is
 the configured `test.command`, a whole-suite `cargo test` command with `--workspace` or without a package selection
-gets `--no-fail-fast` after its `test` word on its first run. A failure then needs no second full run to complete its
-report. `upfront_no_fail_fast` in
+gets `--no-fail-fast` after its `test` word on its first run. The same holds for a whole-suite `cargo nextest run`
+command, which gets `--no-fail-fast` after `run`. A failure then needs no second full run to complete its report.
+`upfront_no_fail_fast` in
 [`base_failures.rs`](../crates/adlc-packs/src/base_failures.rs) and the complete-report row of
 `a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin it.
@@ -5080,11 +5108,14 @@ The core reruns a failed test command only when all of these hold:
   report of the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
-- For a filtered or targeted Cargo command (including commands of a related-test plan), the rerun command strips the
-  command's earlier target and name filters and runs only the failed target(s) with `-- --exact <names>`. When the
-  command stops at its first failed target (no `--no-fail-fast`), passing alone is not enough: the whole command runs
-  once more and must pass too, so a partially executed command never counts as a complete pass. Both the original
-  failure log and the rerun log remain visible in `flaky-tests.json` and `flaky-test` statement evidence.
+- For a filtered or targeted Cargo test command (including commands of a related-test plan), the rerun command
+  strips the command's earlier target and name filters and runs only the failed target(s) with `-- --exact <names>`.
+  For a nextest command, the rerun command strips earlier filtersets, name filters and its `--` tail, and runs only
+  the failed tests with `--no-fail-fast -E <filterset>` (§11.1, "Rerun of failed tests by name"). When the command
+  stops at its first failed target (no `--no-fail-fast`), passing alone is not enough: the whole command runs once
+  more and must pass too, so a partially executed command never counts as a complete pass. nextest stops at its first
+  failure by default, so this applies to a nextest command without `--no-fail-fast`. Both the original failure log and
+  the rerun log remain visible in `flaky-tests.json` and `flaky-test` statement evidence.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/<step>/<id>-rerun.log`, such as
@@ -5096,9 +5127,11 @@ pass too, or the failure is real. A pass proves the tests of test-first again: t
 file before it starts.
 
 This run of the whole command uses fewer test threads, so a test that fails only under load has fewer tests beside it.
-The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. `<n>` is half
-of the threads that the machine can run, and at least 1. A command whose `--` tail already sets `--test-threads`, or
-holds a second `--`, runs as configured. The check is `cargo_fewer_threads_sets_the_thread_count_once` in
+The core adds `--test-threads=<n>` to libtest's arguments, after the command's `--` or after a new `--`. For a nextest
+command it adds `--test-threads=<n>` before its `--` or at the end. `<n>` is half of the threads that the machine can
+run, and at least 1. A command whose `--` tail already sets `--test-threads`, or holds a second `--`, runs as
+configured. A nextest command that already sets `-j`, `--jobs` or `--test-threads` runs as configured. The check is
+`cargo_fewer_threads_sets_the_thread_count_once` in
 [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
 | Rerun | Result |
@@ -6870,66 +6903,18 @@ Vitest and Jest name their test files with `files`, and these rules replace the 
   fewest mutants runs alone first. When it passes, the other reaching files run in one command. The mutant survives
   only when both runs pass. A kill needs the rules above.
 
-The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
-
-- `switch_verdict_vectors_pass`, `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant`,
-  `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them`,
-  `rust_mutant_that_no_test_reaches_survives_without_a_run`,
-  `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
-  `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
-  `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
-  `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
-  `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone`,
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` and
-  `rust_switched_path_never_writes_the_source` in
-  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
-  mutation run of the full workspace takes minutes, so the test
-  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the eleven
-  checks from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds`.
-- `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
-  `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
-  `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
-  `the_reach_map_stops_at_the_first_unit_that_fails_alone`, `the_copy_holds_the_tracked_settings_and_no_run_data`,
-  `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
-  `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
-  `a_run_that_proves_nothing_goes_the_classic_way`,
-  `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs`,
-  `a_saved_outcome_of_the_switched_build_needs_that_build`,
-  `each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run`,
-  `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
-  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit`,
-  `a_later_call_with_the_same_inputs_reuses_the_reach_map`,
-  `any_change_to_an_input_of_the_reach_map_builds_it_again`,
-  `a_saved_record_that_cannot_be_read_or_checked_is_built_again`,
-  `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant`,
-  `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` and
-  `a_reply_without_switched_looks_for_a_saved_build_only_where_it_can_be` in
-  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
-- `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
-  [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
-  mutation step.
-- `each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest`, `a_switch_that_does_not_parse_is_left_out` and
-  `a_template_needs_its_placeholders_and_a_wrap_capture` in
-  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs).
-- `a_switched_mutant_is_decided_without_a_write_to_the_source` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
-- `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them` and
-  `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` in
-  [`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/it/mutation_switched_typescript.rs). A stand-in for the
-  runner runs each test file in its own Node process, so the switches run as real TypeScript.
-- `a_builtin_form_with_files_reads_its_words_and_its_check_command`,
-  `a_switch_form_needs_a_package_or_its_test_files`, `a_form_with_files_runs_the_named_files_in_place_of_its_args`,
-  `the_check_reads_both_error_forms_and_the_innermost_switch_at_the_column_holds_the_error` and
-  `the_units_of_a_form_with_files_are_the_test_files_of_a_whole_report` in
-  [`switched_files_tests.rs`](../crates/adlc-packs/src/mutation/switched_files_tests.rs), and
-  `failed_and_passed_files_read_whole_vitest_and_jest_reports` in
-  [`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs).
-- `switched_contract_matches_the_rust_pack`, `switched_contract_matches_the_typescript_pack`,
-  `switched_contract_states_each_verdict_rule` and `switched_contract_names_its_checks` in
-  [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/it/mutation_switched_contract.rs).
+The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The tests are
+in [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs),
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs),
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs),
+[`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs),
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs),
+[`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/it/mutation_switched_typescript.rs),
+[`switched_files_tests.rs`](../crates/adlc-packs/src/mutation/switched_files_tests.rs) and
+[`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs). The tests in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs) use the real toolchain and share one
+full-workspace mutation run. The TypeScript tests run each test file in its own Node process, so the switches run as
+real TypeScript.
 
 #### Mutation: covering tests
 
@@ -7042,28 +7027,10 @@ A saved kill by covering tests is reused only with its own evidence under the sa
 full command, and a complete measurement that gives the same covering command for the mutant's file and line.
 Otherwise the mutant runs again. A new cache key, such as after a source change, starts a new measurement.
 
-The checks are:
-
-- `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
-  `a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests`,
-  `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
-  `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
-  `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
-  `measurement_is_cut_at_its_share_of_the_time_and_a_later_call_measures_the_rest`,
-  `mutants_that_run_the_selected_command_measure_it_and_add_the_words_at_its_end`,
-  `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
-  `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
-  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
-- `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant`,
-  `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
-  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command` and
-  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command` in
-  [`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). They use the real toolchain. On a machine
-  without the coverage programs, they check the note and that every mutant runs the full command. The test
-  `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant` makes one mutation run and gives it to the first three
-  checks.
-- `coverage_contract_matches_the_rust_pack` and `coverage_contract_names_its_checks` in
-  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
+The checks are in [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) and
+[`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). The tests in
+[`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs) use the real toolchain; on a machine
+without the coverage programs, they check the note and that every mutant runs the full command.
 
 #### Mutation: the run's checks first
 
@@ -18315,8 +18282,9 @@ options, the core refuses it and names the options.
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch?, agentNext? }`.
 
+- For a handover question, `agentNext` holds the agent's next action: to show the owner the note and submit the reply. It is separate from the owner text in `text`.
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Planner
   questions and `measure-` questions have it (§11.2, "The `measure` step"). `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
@@ -18938,8 +18906,9 @@ A refusal that counts as a flail adds one to the open step's try count. At 3, th
 the handover ("the automatic retry" below). At a round limit it ends the run ("an unresolved end" below). A
 signal-driven mutation run can instead continue after a recognized blocker (§6, "Mutation: continue after a blocker").
 
-- The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
-  refusal's next action. The next action is for the agent.
+- The question text is an owner note ("the handover text" below). Its chat part names the cause in plain words;
+  its folded details keep the last refusal's failure. Neither part holds the refusal's next action. The next action is
+  for the agent.
 - The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
@@ -18960,42 +18929,63 @@ before counts as usual, so a planner that ignores the hint still reaches the han
 
 #### Rules for `done`: the handover text
 
-After plan approval, an owner message has five parts in this order: a headline, why ADLC stopped, what ADLC tried, the
-choices, and the details. ADLC writes the first four parts. The details quote the check output as it is. An empty part
-gets a short default, and the run log gets an `owner-message` event with `structure: "full"` or `"partial"`. The event
-names each part. At planning steps, the text keeps its old form.
+Every message that the core writes for the owner uses one shape, [`OwnerNote`](../crates/adlc-core/src/owner_message.rs),
+with private fields:
 
-The question text for a handover is for the owner. It holds no instructions for the agent, no word counts and no
-internal names of the code, such as an enum name:
+| Part | Rule |
+| --- | --- |
+| Headline | One line, at most 8 words and 60 characters. No code spans and no paths. |
+| Lines | At most 2 lines, at most 15 words each. They answer what happened, whether the work is safe, and whether anything changes for the owner. |
+| Action | Zero or one action: a reply word of the open question, or one command. A notice that needs nothing from the owner has no action. Questions keep their clickable options, but the action line repeats only the recommended option. |
+| Details | Failed tests, output, logs, setting keys, limits, mechanics and alternative routes. Details sit in a folded `<details>` block or on the run page. They never enter the chat part. |
 
-1. One plain sentence first: the step and the cause. The cause comes from the refusal's trace cause, such as
-   `test-failed` or `test-command-timed-out`. A refusal with no known cause names only the step and the tries.
-2. Some causes hold the output of a failed command. These are a failed test command, check, static check or lint, a
-   failed mutation baseline, a stop at the time limit, and tests that failed before the change or on the base. For
-   these causes, the text shows:
+The chat part is the headline, the lines and the action. It is the only owner text that goes into `Question.text`,
+`ask.text`, `ownerText`, a notice or a refusal message. Text that the agent needs is separate: verbs, parameters,
+tool names and recovery routes for other harnesses stay in the refusal's `next` and the packet's `instruction`, never
+in the owner's chat part.
+
+- The core validates a note when it builds it. On failure it logs an `owner-note-invalid` event with the builder and
+  uses a short generic note. So a person never sees a broken shape.
+- The vocabulary check is shared with the ticket crate. It uses the internal-word list of
+  [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs), extended with setting keys such as `rounds.perCause`,
+  step ids, `certificate`, `gate`, `warn mode`, `run base`, `known base failure`, `packet`, `handover`, and bare file
+  paths. It checks the chat part only, never the details. One command is allowed only in the action line.
+- The [owner-note vectors](../conformance/vectors/run-state/owner-note.jsonl) hold one row per builder that writes
+  owner text. Each row checks the limits, the words, the single action, and the absence of logs and agent
+  instructions from the chat part. The old long stop report and the old static-check handover are failing rows; their
+  new forms pass.
+- The same renderer writes the owner note of `status`, `stop`, `why`, the doctor summary and the ADLC block of the
+  pull request description. A notice that needs nothing from the owner shows no action.
+
+For a handover question, the chat part names the cause in plain words. The details hold the failure:
+
+1. The step and the cause come from the refusal's trace cause, such as `test-failed` or `test-command-timed-out`. A
+   refusal with no known cause names only the tries.
+2. For a failed test command, check, static check or lint, a failed mutation baseline, a time limit, tests that
+   failed before the change or on the base, the details show:
    - the failed tests that the run folder's record names for the step on the current HEAD. It shows at most 10,
      then "and N more";
-   - an excerpt of the message, in a text block of at most 20 lines. The excerpt leaves out these lines: passing
-     `test … ok` lines, "has been running for over 60 seconds" lines, `Signing file` lines, and lines that only list
-     failed tests or point to their record;
+   - an excerpt of the message, in a text block of at most 20 lines. The excerpt leaves out passing `test … ok`
+     lines, "has been running for over 60 seconds" lines, `Signing file` lines, and lines that only list failed tests
+     or point to their record;
    - the log of each failed test command, by its path from the repository root.
-3. For all other causes, the text shows the problems of the message as a list.
-4. The owner's fix, if the refusal has one. Only a refusal whose cause the agent cannot fix has an owner's fix. These
-   are `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence push (code
-   `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-` for choices,
-   numbered for ordered steps). The text never shows the agent's next action.
-5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
-   how long it ran: "Retry runs `<command>` again. It took 23 min last time."
+3. For all other causes, the details show the problems of the message as a list.
+4. The owner's fix, if the refusal has one, sits in the details. Only a refusal whose cause the agent cannot fix has
+   an owner's fix: `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence
+   push (code `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-`
+   for choices, numbered for ordered steps). The text never shows the agent's next action.
+5. The details list the choices: `retry` and `stop`. When a test command failed, the `retry` item names the longest
+   one and how long it ran: "Retry runs `<command>` again. It took 23 min last time." The action line repeats only
+   the recommended reply.
 
 The `stop` choice of every handover says that the commits stay on the branch, and that
 `adlc-next resume --run <run>` brings the run back ("Resume a stopped run: `adlc-next resume`" in §7.1). The core
-adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover text
-without a `stop` choice line gets the sentence as its last paragraph. A handover without a `stop` option stays as it
-is.
+adds this sentence to each `stop` choice of a new handover that does not name the resumption yet. A handover without
+a `stop` option stays as it is.
 
 [`handover.rs`](../crates/adlc-core/src/engine/handover.rs) holds the cause table. The
 [handover-text vectors](../conformance/vectors/run-state/handover-text.jsonl) pin which causes hand over at once and
-what the text holds.
+what the details hold.
 
 The agent's instruction to show the text and submit the reply comes before the question text, in the refusal's next
 action.
@@ -19133,19 +19123,17 @@ recognized blocker (§6, "Mutation: continue after a blocker").
   to the main agent. The next packet of the main agent holds the report.
 - Later `done` calls refuse `run-stopped`, as for any stopped run.
 
-The report is for the owner. It holds, in this order:
+The report is an owner note ("the handover text" above), with no question and one recommended action:
 
-1. The step, the cause and the tries, the reached limit with its config key and value, a sentence when a dollar
-   limit was set and the cost was not known, and that the run asks nothing.
-2. The failure as the handover text shows it ("the handover text" above): the failed tests, the excerpt and the logs,
-   or the problems of the message. It has no choices.
-3. The steps that did not run.
-4. That no check passed: the step has no pass, and the failed check stays failed.
-5. The draft pull request, when the core opened one before review (§6, "`pull-request`: the early draft").
-6. The stop notice (§7.1, "Stop a run: `adlc-next stop`"): the run keeps its commits and its folder.
-7. The next actions: `adlc-next resume --run <id>` gives the agent new tries at the step and new automatic rounds
-   (§7.1, "Resume a stopped run"). A fix that the owner commits needs a new run, because a resumption refuses a branch that changed after the
-   stop.
+- The chat part has one headline, at most 2 short lines and one command action: run `adlc-next resume --run <id>` in a
+  terminal. A resume gives the agent new tries at the step and new automatic rounds (§7.1, "Resume a stopped run").
+- The folded details hold the cause and tries, the reached limit with its config key and value, a sentence when a
+  dollar limit was set and the cost was not known, the failure as the handover details show it (failed tests, the
+  excerpt and the logs, or the problems of the message), the steps that did not run, that no check passed and the
+  failed check stays failed, the draft pull request when the core opened one before review (§6, "`pull-request`: the
+  early draft"), the stop notice (§7.1, "Stop a run: `adlc-next stop`"), and the other option: fix the failure,
+  commit the fix and start a new run, because a resumed run refuses a branch that changed after the end.
+- The report asks nothing, so it shows one action and no choices.
 
 The run records no pass and writes no statement for the step. It skips no check and weakens none.
 
@@ -28587,8 +28575,10 @@ core cannot prove these:
 - **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
   output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
   config `include` names.
-- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
-  So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
+- **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, prints no libtest
+  result line that this check reads, so the tests of test-first keep the exit code only. A nextest command still names
+  its failed tests for failures (§6, "The failed tests of a step"). A command with `-q`, a wrapper, or a crate that
+  sets its test targets at the run base keeps the exit code only too.
 
 One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a test of test-first is
 refused, as "A cut log" says.
@@ -29507,7 +29497,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | Runner | Configured command | Narrowed command |
 |---|---|---|
 | Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter |
-| cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
+| cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset appended to the command, the OR of one clause for each covered target: `package(=<p>) & kind(=test) & binary(=<t>)` with `& (test(/^<module>::/))` for an integration test module (a whole target has no test filter), and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & (test(/^<module>::/))` for a library test module |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
 | Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds every changed test file |
@@ -29573,6 +29563,8 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 `a_build_form_names_its_files_once_and_has_no_package` in
 [`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs),
 `nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs),
+`repository_config_is_accepted_by_every_reader` in
+[`repo_config.rs`](../crates/adlc-next/tests/cli/repo_config.rs),
 `tests_that_build_a_path_at_run_time_reach_the_changed_file`, `the_scan_names_the_tests_that_no_command_runs` and
 `a_gap_record_reads_back_only_in_its_own_shape` in [`related_reach.rs`](../crates/adlc-packs/src/related_reach.rs) and
 `build_selects_the_packages_of_rust_changes_or_asks_an_agent` in
@@ -29965,8 +29957,9 @@ matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crat
 
 The whole output must agree with this list. See "Rerun: the whole output must agree".
 
-Other packs select no failed test files this way. A Vitest, Jest or turbo command gets the rerun of §6, "`build`: a
-failed test command", from its Vitest failure headers.
+A `cargo nextest run` command selects no failed test files this way: its failed tests are rerun by name with a
+nextest filterset ("Rerun of failed tests by name"). Other packs select no failed test files this way. A Vitest, Jest
+or turbo command gets the rerun of §6, "`build`: a failed test command", from its Vitest failure headers.
 
 The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 `cargo_failed_targets_refuses_what_it_cannot_select` in
@@ -29975,8 +29968,8 @@ The checks are `cargo_failed_targets_reads_the_complete_no_fail_fast_list` and
 #### Rerun of failed tests by name
 
 When the Rust pack cannot select failed test files, it can still name each failed test. A failed library unit test is
-an example. The core then reruns those tests alone (§6, "`build`: a failed test command"). The pack names them only
-when all of these hold:
+an example. The core then reruns those tests alone (§6, "`build`: a failed test command"). For a `cargo test` command,
+the pack names them only when all of these hold:
 
 - The command is `cargo test` with only package, feature, profile, job and network options. It has no target, test
   name filter or `--` argument. It can stop at its first failed target, or have `--no-fail-fast`.
@@ -29991,8 +29984,37 @@ when all of these hold:
 The core reads the full log of the command, or its tail when the log is cut at its size limit. The rerun command is the
 configured command with each failed target once, in output order, then `-- --exact` and each failed test name once.
 
+For a `cargo nextest run` command, the pack names a failed test only from nextest's structured libtest-json-plus
+output, message format version `0.1` (§6, "The failed tests of a step"). The core sets the three `NEXTEST_*`
+variables that ask nextest for that output when it runs a nextest command. It names each failed test when these hold:
+
+- The command is `cargo nextest run`.
+- Each failed test event names `<package>::<binary>$<test>`, a suite event names that package, binary and kind, and the
+  package and binary names have only ASCII letters, digits, `_` and `-`. The kind is `lib`, `proc-macro`, `bin` or
+  `test`. Each test name has only ASCII letters, digits, `_` and `::`, in at most 256 bytes. A test of another kind,
+  such as an example or bench, gives no names.
+- Every test event has a suite event, starts once and ends once, and every failed test event belongs to a named
+  suite. Duplicate or malformed events give no names.
+
+Each named test is a `FailedTest` record with a target and a name: `-p <package> --lib` for a library or proc-macro
+test, `-p <package> --bin <binary>` for a bin test, and `-p <package> --test <binary>` for an integration test.
+Human nextest output, output of another program, and output with no nextest events name no test, so the command keeps
+the exit code only and the refusal says that its output names no failed test that the core can read.
+
+The nextest rerun command keeps the configured command's environment assignments and its known package, target,
+feature, profile and output options. It leaves out earlier filtersets (`-E` and `--filterset`), test name filters and
+the `--` tail, then adds `--no-fail-fast` and one `-E` filterset. An option the core does not know gives no rerun. The
+filterset is the OR of one clause for each failed target, in output order: `package(=<p>) & kind(=test) &
+binary(=<b>) & <names>` for an integration test, `package(=<p>) & kind(=bin) & binary(=<b>) & <names>` for a bin
+test, and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & <names>` for a library test. `<names>` is `test(=<n>)`
+for one test or `(test(=<n>) | test(=<n>))` for several. Each test name appears once.
+
 The checks are `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
+The nextest reader and filterset are in [`nextest.rs`](../crates/adlc-packs/src/nextest.rs), with the checks
+`a_nextest_report_names_each_failed_test_by_package_binary_and_name` and
+`a_nextest_rerun_selects_the_failed_tests_with_a_filterset`. The
+[`failed-first.nextest-command`](../conformance/vectors/packs/failed-first.jsonl) vector pins the rerun command.
 
 
 #### Rerun: the whole output must agree

@@ -10,7 +10,7 @@ fn repository_config_is_accepted_by_every_reader() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join(".adlc/config.json"))
         .expect("restore the repository's .adlc/config.json");
-    let full_command = "cargo test --workspace --offline";
+    let full_command = "cargo nextest run --workspace --offline";
     assert_eq!(
         test_command(&root, adlc_packs::config::At::Worktree)
             .unwrap()
@@ -86,8 +86,8 @@ fn repository_config_is_accepted_by_every_reader() {
         assert!(
             matching[0]["command"]
                 .as_str()
-                .is_some_and(|command| command.starts_with("cargo test --offline -p ")),
-            "expected a cargo test command for conformance/vectors/{folder}"
+                .is_some_and(|command| command.starts_with("cargo nextest run --offline -p ")),
+            "expected a cargo nextest command for conformance/vectors/{folder}"
         );
     }
     let opencode: Vec<_> = scopes
@@ -124,7 +124,9 @@ fn repository_config_is_accepted_by_every_reader() {
         .unwrap();
     assert_eq!(
         narrowed.command,
-        format!("cargo test --offline -p adlc-next --test it -- {module}::")
+        format!(
+            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=it) & (test(/^{module}::/))'"
+        )
     );
     for (crate_dir, test_module) in [
         ("adlc-conformance", "affected_tests_contract"),
@@ -142,9 +144,16 @@ fn repository_config_is_accepted_by_every_reader() {
             .unwrap()
             .unwrap();
         let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+        let base = if crate_dir == "adlc-conformance" {
+            CORE_AND_CONFORMANCE_COMMAND.to_owned()
+        } else {
+            format!("cargo nextest run --offline -p {crate_dir}")
+        };
         assert_eq!(
             narrowed.command,
-            format!("cargo test --offline -p {crate_dir} --test it -- {test_module}::"),
+            format!(
+                "{base} -E 'package(={crate_dir}) & kind(=test) & binary(=it) & (test(/^{test_module}::/))'"
+            ),
             "{crate_dir}"
         );
     }
@@ -160,7 +169,7 @@ fn repository_config_is_accepted_by_every_reader() {
     let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
     assert_eq!(
         narrowed.command,
-        "cargo test --offline -p adlc-core -p adlc-next --lib --test it -- session_title:: full_lifecycle::"
+        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=it) & (test(/^full_lifecycle::/))'"
     );
     // A shared test file that the library includes under `#[cfg(test)]` runs in the library
     // test target, with the filter of the module that includes it.
@@ -171,7 +180,7 @@ fn repository_config_is_accepted_by_every_reader() {
     let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
     assert_eq!(
         narrowed.command,
-        "cargo test --offline -p adlc-packs --lib -- hostile_config_unit::"
+        "cargo nextest run --offline -p adlc-packs -E 'package(=adlc-packs) & (kind(=lib) | kind(=proc-macro)) & (test(/^hostile_config_unit::/))'"
     );
     let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
     let root_clippy: Vec<_> = checks
@@ -264,7 +273,7 @@ fn repository_config_is_accepted_by_every_reader() {
         );
         assert_eq!(
             matching[0]["command"],
-            format!("cargo test --offline -p {package}")
+            format!("cargo nextest run --offline -p {package}")
         );
     }
 
@@ -278,7 +287,7 @@ fn repository_config_is_accepted_by_every_reader() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(scoped.command, "cargo test --offline -p adlc-gate");
+    assert_eq!(scoped.command, "cargo nextest run --offline -p adlc-gate");
     assert_eq!(
         scoped.paths.unwrap(),
         ["crates/adlc-gate/**", "docs/decisions/**"]
@@ -342,7 +351,7 @@ fn repository_config_is_accepted_by_every_reader() {
         assert_eq!(selected.more.len(), 1);
         assert_eq!(
             selected.more[0].command,
-            "cargo test --offline -p adlc-gate"
+            "cargo nextest run --offline -p adlc-gate"
         );
     }
     // The OpenCode adapter has its own narrow scope, so no other entry covers its files. With a
@@ -486,7 +495,7 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "docs/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str =
-    "cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
+    "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
 const VECTOR_FOLDERS: &[&str] = &[
     "evidence",
@@ -506,7 +515,7 @@ const VECTOR_FOLDERS: &[&str] = &[
 // The name filters select every test that reads a file under adapters/opencode/: the Node tests
 // that `opencode_adapter` runs, the tests that start the plugin through its driver, and the tests
 // that compare an installed plugin or skill with the adapter's files.
-const OPENCODE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_";
+const OPENCODE_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_";
 
 #[test]
 fn repository_core_and_contract_changes_use_core_and_conformance_tests() {
@@ -640,7 +649,7 @@ fn repository_vector_data_and_core_use_core_and_the_vector_scope_tests() {
     ] {
         assert_selected_test_command(
             &["crates/adlc-next/src/main.rs", "docs/contract.md", data],
-            "cargo test --workspace --offline",
+            "cargo nextest run --workspace --offline",
             None,
         );
     }
@@ -653,7 +662,7 @@ fn repository_gate_and_decision_changes_use_gate_tests() {
             "crates/adlc-gate/src/git.rs",
             "docs/decisions/0202-scoped-test-commands.md",
         ],
-        "cargo test --offline -p adlc-gate",
+        "cargo nextest run --offline -p adlc-gate",
         Some(&["crates/adlc-gate/**", "docs/decisions/**"]),
     );
 }
@@ -686,7 +695,7 @@ fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
     assert_eq!(selected.more.len(), 1);
     assert_eq!(
         selected.more[0].command,
-        "cargo test --offline -p adlc-gate"
+        "cargo nextest run --offline -p adlc-gate"
     );
     assert_eq!(
         selected.more[0].paths,
@@ -696,7 +705,7 @@ fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
         selected.commands(),
         [
             CORE_AND_CONFORMANCE_COMMAND,
-            "cargo test --offline -p adlc-gate"
+            "cargo nextest run --offline -p adlc-gate"
         ]
     );
 }

@@ -26,10 +26,17 @@ pub(super) fn blocker_text(
     plan_line: &str,
     run: &str,
 ) -> String {
-    format!(
+    let details = format!(
         "The agent cannot finish step `{step}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: {}",
         crate::resume::stop_effect(run)
-    )
+    );
+    crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
+        .line("The agent reported a blocker it cannot fix alone.")
+        .line(crate::owner_message::safe_line())
+        .reply("retry")
+        .detail(details)
+        .finish("done.blocker")
+        .render()
 }
 
 fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
@@ -1183,7 +1190,6 @@ impl Engine {
                     self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
                 };
                 blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
-                let mut blocker_verdict = None;
                 match sorted.map(|sorted| sorted.verdict) {
                     Some(Some(verdict)) if verdict.verdict == "agent-fix" => {
                         let mut event = json!({
@@ -1224,7 +1230,7 @@ impl Engine {
                             .into(),
                         ));
                     }
-                    Some(Some(verdict)) => blocker_verdict = Some(verdict),
+                    Some(Some(_)) => {}
                     None => {}
                 }
                 if checked_report.is_none() {
@@ -1253,80 +1259,7 @@ impl Engine {
                         crate::stale_core::old_core_blocker_notice(repo, st, open.id, refusal_code)
                             .map(|notice| format!("\n\n{notice}"))
                             .unwrap_or_default();
-                    let legacy = blocker_text(open.id, &report, &core_notice, &plan_line, &st.run);
-                    let cause = st
-                        .counted_refusal
-                        .as_ref()
-                        .filter(|refusal| refusal.step == open.id)
-                        .map(|refusal| refusal.message.clone());
-                    let first_sentence = report
-                        .lines()
-                        .map(str::trim)
-                        .find(|line| !line.is_empty() && !line.starts_with("```"))
-                        .unwrap_or("The agent reported a blocker.")
-                        .split_once(". ")
-                        .map_or_else(
-                            || {
-                                report
-                                    .lines()
-                                    .map(str::trim)
-                                    .find(|line| !line.is_empty() && !line.starts_with("```"))
-                                    .unwrap_or("The agent reported a blocker.")
-                                    .trim_end_matches('.')
-                                    .to_owned()
-                            },
-                            |(first, _)| first.to_owned(),
-                        );
-                    let message = crate::owner_message::OwnerMessage {
-                        headline: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.headline.clone())
-                            .unwrap_or_else(|| {
-                                cause
-                                    .as_deref()
-                                    .and_then(|text| text.lines().next())
-                                    .unwrap_or("The agent reported a blocker.")
-                                    .to_owned()
-                            }),
-                        why: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.why.clone())
-                            .unwrap_or(first_sentence),
-                        tried: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.tried.clone())
-                            .unwrap_or_default(),
-                        choices: options
-                            .iter()
-                            .map(|word| crate::owner_message::OwnerChoice {
-                                word: word.clone(),
-                                effect: if word == "retry" {
-                                    "let the agent continue after you resolve the blocker.".into()
-                                } else if word == "stop" {
-                                    crate::resume::stop_effect(&st.run)
-                                } else {
-                                    crate::file_reconcile::REVISE_PLAN_LINE
-                                        .trim_start_matches("- ")
-                                        .into()
-                                },
-                            })
-                            .collect(),
-                        recommended: None,
-                        details: if blocker_verdict.as_ref().is_some_and(|verdict| {
-                            verdict.headline.is_some()
-                                || verdict.why.is_some()
-                                || verdict.tried.is_some()
-                        }) {
-                            report.clone()
-                        } else {
-                            legacy.clone()
-                        },
-                    };
-                    let text = if crate::owner_waits::after_planning(open.id) {
-                        crate::owner_message::render_and_log(st, open.id, message, &options)
-                    } else {
-                        legacy
-                    };
+                    let text = blocker_text(open.id, &report, &core_notice, &plan_line, &st.run);
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
                     let handover_cause = last_refusal
                         .as_ref()

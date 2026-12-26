@@ -25,6 +25,8 @@ pub struct Failed {
     pub exit: String,
     /// The failed tests that the output names, in output order, each once.
     pub tests: Vec<String>,
+    /// The failed tests by target, when the pack names each one by target and name.
+    pub targets: Vec<crate::test_targets::FailedTest>,
     /// The end of the output.
     pub tail: String,
 }
@@ -32,10 +34,29 @@ pub struct Failed {
 impl Failed {
     /// The record of `command`, which ended with `exit` and wrote `output`.
     pub fn of(command: &str, exit: &str, output: &str) -> Self {
+        let targets = if crate::nextest::is_nextest_run(command) {
+            crate::test_targets::cargo_failed_tests(command, output)
+                .map(|found| found.tests)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let tests = if targets.is_empty() {
+            names_of(command, output)
+        } else {
+            let mut tests = Vec::new();
+            for test in &targets {
+                if !tests.contains(&test.name) {
+                    tests.push(test.name.clone());
+                }
+            }
+            tests
+        };
         Self {
             command: command.to_owned(),
             exit: exit.to_owned(),
-            tests: names_of(command, output),
+            tests,
+            targets,
             tail: tail(output),
         }
     }
@@ -51,6 +72,20 @@ fn plain_name(name: &str) -> bool {
 /// a line with a prefix counts: a line such as `<name> FAILED` is too plain to read in the
 /// output of any runner.
 pub fn names(output: &str) -> Vec<String> {
+    if let Some(report) = crate::nextest::parse_output(output)
+        && !report.failed.is_empty()
+    {
+        let mut names: Vec<String> = Vec::new();
+        for failure in report.failed {
+            if plain_name(&failure.test.name)
+                && !names.contains(&failure.test.name)
+                && names.len() < NAMES_LIMIT
+            {
+                names.push(failure.test.name);
+            }
+        }
+        return names;
+    }
     let Ok(packs) = crate::manifest::builtin() else {
         return Vec::new();
     };
@@ -65,6 +100,21 @@ pub fn names(output: &str) -> Vec<String> {
 /// The failed tests that the output of `command` names on its failed-test line: the line of
 /// the pack whose runner the command runs, or else a line with a prefix.
 pub fn names_of(command: &str, output: &str) -> Vec<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let Some(report) = crate::nextest::parse_output(output) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for failure in report.failed {
+            if plain_name(&failure.test.name)
+                && !names.contains(&failure.test.name)
+                && names.len() < NAMES_LIMIT
+            {
+                names.push(failure.test.name);
+            }
+        }
+        return names;
+    }
     let Ok(packs) = crate::manifest::builtin() else {
         return Vec::new();
     };
@@ -197,12 +247,21 @@ pub fn save(run_dir: &Path, step: &str, tree: Option<&str>, failed: &[Failed]) {
         "schema": SCHEMA,
         "step": step,
         "tree": tree,
-        "commands": failed.iter().map(|failed| json!({
-            "command": failed.command,
-            "exit": failed.exit,
-            "tests": failed.tests,
-            "tail": failed.tail,
-        })).collect::<Vec<_>>(),
+        "commands": failed.iter().map(|failed| {
+            let mut entry = json!({
+                "command": failed.command,
+                "exit": failed.exit,
+                "tests": failed.tests,
+                "tail": failed.tail,
+            });
+            if !failed.targets.is_empty() {
+                entry["targets"] = failed.targets.iter().map(|test| json!({
+                    "target": test.target,
+                    "name": test.name,
+                })).collect();
+            }
+            entry
+        }).collect::<Vec<_>>(),
     });
     let path = run_dir.join(FILE);
     if adlc_evidence::write_atomic(&path, format!("{record}\n").as_bytes()).is_err() {
@@ -233,10 +292,25 @@ pub fn recorded_failure(record: &Value, command: &str) -> Option<Failed> {
         .map(|test| test.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     let tail = entry["tail"].as_str()?.to_owned();
+    let targets = entry["targets"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    Some(crate::test_targets::FailedTest {
+                        target: item["target"].as_str()?.to_owned(),
+                        name: item["name"].as_str()?.to_owned(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or(Some(Vec::new()))?;
     Some(Failed {
         command: command.to_owned(),
         exit,
         tests,
+        targets,
         tail,
     })
 }
@@ -281,6 +355,27 @@ pub(crate) fn named_rerun(command: &str, names: &[String]) -> Option<String> {
     crate::test_targets::cargo_rerun_named(command, &unique)
 }
 
+/// The command that reruns only the failed tests `tests`, with a nextest filterset when
+/// `command` is a nextest command, else by name as cargo test does.
+pub(crate) fn named_rerun_tests(
+    command: &str,
+    tests: &[crate::test_targets::FailedTest],
+) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        return crate::nextest::rerun_command(command, tests);
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for test in tests {
+        if !plain_name(&test.name) {
+            return None;
+        }
+        if !unique.contains(&test.name) {
+            unique.push(test.name.clone());
+        }
+    }
+    crate::test_targets::cargo_rerun_named(command, &unique)
+}
+
 /// The failed test commands of a failed-test `record` of `step` that the core can rerun
 /// alone, each with the command that reruns only its named failed tests (contract §6,
 /// "`build` and `static-checks`: the named failed tests first on a retry"). Empty when the record is of another
@@ -299,6 +394,51 @@ pub fn named_reruns(record: &Value, step: &str, before: &[String]) -> Vec<NamedR
         let Some(command) = entry["command"].as_str() else {
             continue;
         };
+        if crate::nextest::is_nextest_run(command) {
+            let Some(items) = entry["targets"].as_array() else {
+                continue;
+            };
+            let Some(recorded) = items
+                .iter()
+                .map(|item| {
+                    Some(crate::test_targets::FailedTest {
+                        target: item["target"].as_str()?.to_owned(),
+                        name: item["name"].as_str()?.to_owned(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|items| !items.is_empty())
+            else {
+                continue;
+            };
+            let mut unique: Vec<crate::test_targets::FailedTest> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            for test in recorded {
+                if !plain_name(&test.name) {
+                    unique.clear();
+                    break;
+                }
+                if !unique.contains(&test) {
+                    if !names.contains(&test.name) {
+                        names.push(test.name.clone());
+                    }
+                    unique.push(test);
+                }
+            }
+            if unique.is_empty() {
+                continue;
+            }
+            let Some(rerun) = crate::nextest::rerun_command(command, &unique) else {
+                continue;
+            };
+            tests.extend(names.iter().cloned());
+            reruns.push(NamedRerun {
+                command: command.to_owned(),
+                rerun,
+                tests: names,
+            });
+            continue;
+        }
         let Some(names) = entry["tests"].as_array() else {
             continue;
         };
@@ -426,11 +566,17 @@ pub fn refusal_text(run_dir: &Path, failed: &[Failed]) -> String {
                 failed.command, failed.exit
             ));
         } else {
-            lines.push(format!(
-                "Failed tests of `{}`: {}.",
-                failed.command,
+            let shown = if failed.targets.is_empty() {
                 backticked(&failed.tests)
-            ));
+            } else {
+                failed
+                    .targets
+                    .iter()
+                    .map(|test| format!("`{}` in `{}`", test.name, test.target))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            lines.push(format!("Failed tests of `{}`: {shown}.", failed.command));
             all.extend(failed.tests.iter().cloned());
         }
     }
@@ -522,6 +668,29 @@ mod tests {
             let failed = Failed::of(command, "exit code 1", output);
             assert_eq!(failed.tests, *expected, "{command}: {output:?}");
         }
+        let nextest = [
+            r#"{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+            r#"{"type":"test","event":"started","name":"demo::demo$lib_fail"}"#,
+            r#"{"type":"test","event":"failed","name":"demo::demo$lib_fail","exec_time":0.1,"stdout":"boom"}"#,
+            r#"{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.1,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+        ]
+        .join("\n");
+        let failed = Failed::of("cargo nextest run --offline", "exit code 101", &nextest);
+        assert_eq!(failed.tests, ["lib_fail"]);
+        assert_eq!(
+            failed.targets,
+            [crate::test_targets::FailedTest {
+                target: "-p demo --lib".into(),
+                name: "lib_fail".into(),
+            }]
+        );
+        let unreadable = Failed::of(
+            "cargo nextest run --offline",
+            "exit code 101",
+            "FAIL [ 0.1s] demo lib_fail\n",
+        );
+        assert!(unreadable.tests.is_empty());
+        assert!(unreadable.targets.is_empty());
         let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
         let kept = tail(&long);
         assert_eq!(kept.lines().count(), TAIL_LINES);

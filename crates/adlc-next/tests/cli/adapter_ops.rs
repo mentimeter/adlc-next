@@ -837,8 +837,17 @@ fn spent_away_failure_opens_one_owner_handover() {
         .collect();
     assert_eq!(handovers.len(), 1, "{state}");
     let text = handovers[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("**ADLC needs your decision.**"), "{text}");
     assert!(
-        text.starts_with("Away answers could not be taken at step `questions` after 3 reminders."),
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Away answers could not be taken at step `questions` after 3 reminders."),
         "{text}"
     );
     assert!(text.contains("Cannot read settings at "), "{text}");
@@ -2196,12 +2205,23 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
         assert_eq!(state.questions.len(), 1, "{id}");
         let text = state.questions[0].text.as_str();
         assert!(
+            text.starts_with("**ADLC needs your decision about a silent agent.**"),
+            "{id}: {text}"
+        );
+        assert!(
             text.contains(&format!(
                 "The agent ended 14 turns at step `{id}` without progress. A verifier may still be running.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
             )),
             "{id}: {text}"
         );
-        assert!(text.contains(" stopped: "), "{id}: {text}");
+        assert!(
+            !text
+                .split("<details>")
+                .next()
+                .unwrap()
+                .contains("Reply with one choice"),
+            "{id}: {text}"
+        );
         assert_eq!(state.questions[0].options, ["retry", "stop"], "{id}");
         assert!(state.flail.is_empty(), "{id}: no try");
         assert!(turn(&e, "s-1")["nudge"].is_null(), "{id}: no repeat");

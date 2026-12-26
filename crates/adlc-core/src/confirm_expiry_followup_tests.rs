@@ -195,25 +195,30 @@ fn followup_exact_ttl_boundary_is_not_expired() {
 
 #[test]
 fn followup_malformed_old_records_are_not_removed() {
+    let (_scratch, repo, run) = fixture();
+    ask_stop(&repo, &run);
+    let path = folder(&repo).unwrap().join(name("owner"));
+    let valid: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state_path = state::run_dir(&repo.common_dir, &run).join("state.json");
+    let state_before = std::fs::read(&state_path).unwrap();
     for field in ["session", "generation", "kind", "page", "yes", "no", "time"] {
-        let (_scratch, repo, run) = fixture();
-        ask_stop(&repo, &run);
-        let path = edit_pending(&repo, |pending| {
-            pending["time"] = json!(0);
-            pending.as_object_mut().unwrap().remove(field);
-        });
+        let mut malformed = valid.clone();
+        malformed["time"] = json!(0);
+        malformed.as_object_mut().unwrap().remove(field);
+        assert!(pending_fields(&malformed).is_none(), "{field}");
+        std::fs::write(&path, malformed.to_string()).unwrap();
         let original = std::fs::read(&path).unwrap();
         let result = request(&repo, json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}).as_object().unwrap(), "other");
         assert!(result.is_ok(), "{field}: {result:?}");
         assert_eq!(std::fs::read(&path).unwrap(), original, "{field}");
+        assert_eq!(std::fs::read(&state_path).unwrap(), state_before, "{field}");
     }
     for value in [json!(0), json!("invalid"), json!(-1)] {
-        let (_scratch, repo, run) = fixture();
-        ask_stop(&repo, &run);
-        let path = edit_pending(&repo, |pending| {
-            pending["time"] = json!(0);
-            pending["generation"] = value.clone();
-        });
+        let mut record = valid.clone();
+        record["time"] = json!(0);
+        record["generation"] = value.clone();
+        assert!(pending_fields(&record).is_none(), "{value}");
+        std::fs::write(&path, record.to_string()).unwrap();
         let original = std::fs::read(&path).unwrap();
         let prompt: Value = serde_json::from_slice(&original).unwrap();
         let reply = chat(
@@ -234,22 +239,27 @@ fn followup_malformed_old_records_are_not_removed() {
 
 #[test]
 fn followup_matching_missing_invalid_and_future_time_never_acts() {
+    let (_scratch, repo, run) = fixture();
+    let prompt = ask_stop(&repo, &run);
+    let path = folder(&repo).unwrap().join(name("owner"));
+    let valid: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for time in [
         None,
         Some(json!("invalid")),
         Some(json!(crate::engine::now_millis() + 360_000)),
     ] {
-        let (_scratch, repo, run) = fixture();
-        let prompt = ask_stop(&repo, &run);
-        let path = edit_pending(&repo, |pending| {
-            if let Some(value) = &time {
-                pending["time"] = value.clone();
-            } else {
-                pending.as_object_mut().unwrap().remove("time");
-            }
-        });
+        let mut record = valid.clone();
+        if let Some(value) = &time {
+            record["time"] = value.clone();
+        } else {
+            record.as_object_mut().unwrap().remove("time");
+        }
+        std::fs::write(&path, record.to_string()).unwrap();
+        let future = time.as_ref().is_some_and(Value::is_u64);
+        assert_eq!(pending_fields(&record).is_some(), future, "{time:?}");
+        assert_eq!(pending(&repo, "owner"), !future, "{time:?}");
         let reply = click(&repo, &prompt);
-        let expected = if time.as_ref().is_some_and(Value::is_u64) {
+        let expected = if future {
             "confirmation-expired"
         } else {
             "confirmation-invalid"

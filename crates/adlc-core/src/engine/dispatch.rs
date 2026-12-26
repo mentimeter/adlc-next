@@ -49,8 +49,14 @@ pub(super) fn mutation_blocker_reason(report: &str) -> Option<String> {
     (!reason.trim().is_empty()).then_some(reason)
 }
 
-/// The legacy text of a question, without the five-part wrapper when it has one.
+/// The details of a question, from a folded owner note or an older five-part wrapper.
 fn legacy_text(question: &state::Question) -> &str {
+    const SUMMARY: &str = "<summary>Details</summary>\n\n";
+    const END: &str = "\n\n</details>";
+    if let Some(start) = question.text.find(SUMMARY) {
+        let rest = &question.text[start + SUMMARY.len()..];
+        return rest.strip_suffix(END).unwrap_or(rest);
+    }
     question
         .text
         .split_once("\nDetails:\n")

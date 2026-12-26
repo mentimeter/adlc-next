@@ -221,18 +221,32 @@ pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harnes
 /// has expired (#569). Every line is short. `retry` and `stop` mean what they
 /// mean in the usual text. The core never stops a child.
 fn expired_spent_nudges_text(step: &str, role: &str) -> String {
-    format!(
+    let details = format!(
         "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
-    )
+    );
+    crate::owner_message::OwnerNote::new("ADLC needs your decision about a silent agent.")
+        .line("The agent stopped after three reminders without finishing.")
+        .line("A helper may still be running.")
+        .reply("retry")
+        .detail(details)
+        .finish("handover.nudge")
+        .render()
 }
 
 /// The spent-nudges question at a review-like step, after
 /// `REVIEW_TURN_LIMIT` more silent turn ends without progress.
 fn review_turns_text(step: &str) -> String {
     let turns = NUDGE_LIMIT + REVIEW_TURN_LIMIT + 1;
-    format!(
+    let details = format!(
         "The agent ended {turns} turns at step `{step}` without progress. A verifier may still be running.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run."
-    )
+    );
+    crate::owner_message::OwnerNote::new("ADLC needs your decision about a silent agent.")
+        .line("The agent ended many turns without progress.")
+        .line("A reviewer may still be running.")
+        .reply("retry")
+        .detail(details)
+        .finish("handover.nudge")
+        .render()
 }
 
 /// The spent-nudges question when the agent's last `done` at the step was refused. The
