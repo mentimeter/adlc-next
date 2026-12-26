@@ -3577,8 +3577,10 @@ the same checkout holds the kept folder lock, ADLC uses a fresh ephemeral export
   it and makes the folder private. Under the lock, it rebuilds a kept folder that is not its own empty, sets it
   private (`0700` on Unix) and writes `owner.json` again. A folder that it cannot claim gives the ephemeral export.
 - `copies.env` sets environment variables for base-proof commands. `{build}` becomes the pack's build folder outside
-  the export, and `{dir}` becomes the export path. The build folder is a private real folder, never a link. The Rust
-  pack sets `CARGO_TARGET_DIR` to `{build}`.
+  the export, and `{dir}` becomes the export path. ADLC creates only the private parent folder `base/build`. It
+  removes a link or file at the build folder, and each tool creates its own build folder, so the folder is never a
+  link. A Cargo build then leaves its `CACHEDIR.TAG` in the target folder. The Rust pack sets `CARGO_TARGET_DIR` to
+  `{build}`.
 - `copies.keep` names cache folders next to each base file named in `nextTo`. For each such folder that the base does
   not track, ADLC keeps a copy at `base/caches/<pack>/<relative path>`. Before each command runs, ADLC moves
   each kept cache into the export and replaces any copy that came from the checkout. After each command, and when
@@ -3732,7 +3734,10 @@ ADLC refuses to copy, and runs no test command, when:
 
 The next action is the pack's `setup.fix`, done in that package folder. When Run A fails without a recognized test
 report and a base package has no dependency folder in the checkout, the refusal names that package folder. The next
-action is the pack's `setup.fix`, done in that folder in the checkout.
+action is the pack's `setup.fix`, done in that folder in the checkout. The refusal names a folder only when the failed
+command belongs to the pack that owns it: a part of the command starts with a program of the pack's test runners, such
+as `npm` or `vitest`, or the output holds a message of the pack's `setup.missing`. The refusal for a failed Cargo command
+never names a Node dependency folder.
 
 #### `base-proof`: Run C
 
@@ -3793,7 +3798,7 @@ proof. Other intent sources never use Run C.
 | Passes and ran zero tests | Any other failure | Refused `base-proof-no-test-report`. The next action names the missing control and says to add a test to an existing test file that the command collects, or to keep a changed test file that the base has |
 | Passes | Passes | Refused `base-proof-passes-on-base`; name each changed file's base result or `unknown`, with the Run A exit code. The next action directs the builder to strengthen the existing test in place first, else add a test, name its `Done when` line, and never delete or skip a test |
 | Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a rerun of the failed Run A command | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
-| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
+| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. With `test.onFailure: "flag"`, ADLC notes the failure and goes on ([a failed base run goes on](#base-proof-a-failed-base-run-goes-on)). With `"ask"`, the run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests outside the change | Fails at least one named test that the branch adds or edits and that is no known base failure, and each such test passes or does not exist alone on the plain base | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
 | Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
@@ -3829,8 +3834,10 @@ one test; output whose runner report ADLC does not read counts as ran.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
-`no-test-report`. Run A also recognizes a Jest report with failed test suites and failed tests, unless a suite failed
-to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
+`no-test-report`. A nextest run is the exception: Run A and Run B read it from the whole log with the parser of §11.1,
+"Rerun of failed tests by name", because nextest prints its summary far from the end of the log. A whole log that names
+at least one failed test is a reported test failure. A log cut at its size limit is not read in full. Run A also
+recognizes a Jest report with failed test suites and failed tests, unless a suite failed to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
 the red-base rule below applies when every failed base test is outside the change and `test.onFailure` is `flag`; otherwise its refusal names the failed tests and says that no test run at HEAD changes this result.
@@ -3906,9 +3913,10 @@ one more failed test that is not a base failure. A test runner can stop at its f
 base failure, it ran no further than Run A. So the other failed test also ran on the base, and passed there, or the
 branch added it. ADLC compares names only.
 
-Any other Run B result refuses `base-proof-base-red`, and the run opens `handover-base-proof` at once. The refusal
-names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result, and
-says that Run B proves nothing. Next: "Commit a test that fails without the change and is
+Any other Run B result refuses `base-proof-base-red`. With `ask`, the run opens `handover-base-proof` at once. With
+`flag`, ADLC notes the failure and goes on ([a failed base run goes on](#base-proof-a-failed-base-run-goes-on)). The
+refusal names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result,
+and says that Run B proves nothing. Next: "Commit a test that fails without the change and is
 not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run
 with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
 
@@ -3931,6 +3939,36 @@ The refusal adds the first error line, as above, and the path of the Run A log. 
 what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done." It never advises a
 rebase. When a base package has no dependency folder in the checkout, the next action is the pack's `setup.fix`, as
 above.
+
+#### `base-proof`: a failed base run goes on
+
+A base run that fails at `base-proof` never stops the run and never asks the owner when `test.onFailure` is `flag` (the
+default). This holds for the causes `base-proof-base-red`, `base-proof-command-failed`, `base-proof-no-test-ran`,
+`base-proof-timeout` and `base-proof-signal`, when the red-base rule gives no proof and the run is signal-driven with a
+`build` step after `base-proof`. ADLC does three things, in this order:
+
+1. **Note.** `base-proof` saves the note `base-proof-note.json` in the run folder. It holds the cause, the failed command,
+   its exit, its log and each failed test that the pack names. The named tests are also the head failures that `build`
+   must make pass. ADLC accepts the note, spends no try, dispatches no triage judge, asks no question and opens the next
+   step. It logs `base-proof-noted` with `by: "core"`. The run has no `base-proof` statement yet.
+2. **Repair in `build`.** The `build` packet names the noted command and each noted failed test. The builder makes each
+   noted test that fails at HEAD pass, and repairs the local, untracked tool setup that the command needs. After the
+   checks of `build` pass, ADLC runs the base proof once more. This second run saves no new note.
+3. **Flag.** The second base proof decides the `base-proof` statement. It is recorded before the statement of `build`.
+   - With a proof, the statement is `pass`, and ADLC logs `base-proof-proved`.
+   - With no proof, the statement is `fail` with `flagged: true` and one `build-failure-continued` evidence entry that
+     names the cause, the noted tests and the noted command. The gate stays red, and ADLC logs `failure-flagged`.
+   - When ADLC flags `build` itself ("Build failure: ADLC goes on"), because its tries and rounds are spent, ADLC flags
+     `base-proof` the same way and the run goes on.
+
+A blocker report about the noted failure goes to the check settler, not to the triage judge (§7.2, "Rules for `done`").
+With `test.onFailure: "ask"`, the questions of the earlier rules stay. A base run at `test-first` keeps the rule of
+"Build failure: ADLC goes on". A head run at `base-proof` that names no failed test (`base-proof-red-at-head`) is not part
+of this rule.
+
+[Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) pin the reading of a nextest log. The
+`a_failed_base_run_is_noted_repaired_in_build_and_then_flagged` table test in
+[`engine.rs`](../crates/adlc-core/src/engine.rs) pins the note, the repair, the second proof and the flag for each cause.
 
 #### `test-first` after `minimal`
 
@@ -5055,8 +5093,10 @@ statement has result `fail`, the gate stays red, and the pull request lists each
 One settler, [`settle`](../crates/adlc-core/src/engine/handover.rs), decides `Repair` or `ContinueFlagged` for every
 check cause. No other code opens a handover for a check under `flag`. The failed check causes are the timeouts, a
 failure before the change, a repeat on an unchanged tree, the owner time limit, a static check that failed on the
-base, a red base at `base-proof`, and the other failed test, check, static, lint, format, baseline and mutation check
-causes. `mutation-runaway` is a cost decision, not a failed check, and keeps its owner question.
+base, a red base at `test-first`, and the other failed test, check, static, lint, format, baseline and mutation check
+causes. A failed base run at `base-proof` first gets a note, a repair in `build` and a second base proof
+("`base-proof`: a failed base run goes on"); ADLC flags it only when that gives no proof. `mutation-runaway` is a
+cost decision, not a failed check, and keeps its owner question.
 
 ADLC flags the failure and continues when all of these hold:
 
@@ -5092,8 +5132,8 @@ When ADLC cannot record the failure, such as on a checkout that is not clean, it
 gets weaker: the step has no pass and the gate stays red.
 
 The `a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens` table test in
-[`engine.rs`](../crates/adlc-core/src/engine.rs) covers each check step after plan approval, the owner time limit,
-the statement, the log event and the first-only notice.
+[`engine.rs`](../crates/adlc-core/src/engine.rs) covers each check step after plan approval except `base-proof`, the
+owner time limit, the statement, the log event and the first-only notice.
 `a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs) pins the build path.
 

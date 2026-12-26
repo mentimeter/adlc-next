@@ -774,6 +774,38 @@ fn base_proof_vectors_run_in_process() {
     for line in include_str!("../../../../conformance/vectors/retroactive/base-proof.jsonl").lines()
     {
         let v: Value = serde_json::from_str(line).unwrap();
+        // A run with a `log` must read from that log what the row says it reads.
+        for run in ["runA", "runB"] {
+            let Some(log) = v[run].get("log") else {
+                continue;
+            };
+            let mut output = String::new();
+            for text in log["lines"].as_array().unwrap() {
+                output.push_str(text.as_str().unwrap());
+                output.push('\n');
+            }
+            let padding = log["padBytes"].as_u64().unwrap() as usize;
+            while output.len() < padding + log["lines"].to_string().len() {
+                output
+                    .push_str("    Finished `test` profile [unoptimized + debuginfo] target(s)\n");
+            }
+            let read = base_proof::read_log(
+                log["command"].as_str().unwrap(),
+                &output,
+                if run == "runA" { "run-a" } else { "run-b" },
+            );
+            assert_eq!(
+                read.reported_test_failure,
+                v[run]["reportedTestFailure"] == true,
+                "{} {run}",
+                v["id"]
+            );
+            let named: Vec<String> = v[run]
+                .get("failedTests")
+                .map(|names| serde_json::from_value(names.clone()).unwrap())
+                .unwrap_or_default();
+            assert_eq!(read.failed, named, "{} {run}", v["id"]);
+        }
         let run = |v: &Value| RunResult {
             exit: if v["timeout"] == true {
                 adlc_packs::command::Exit::TimedOut

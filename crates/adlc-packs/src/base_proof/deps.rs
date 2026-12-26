@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 /// One pack's dependency layout.
 #[derive(Clone, Copy)]
 pub(super) struct Layout<'a> {
+    pub(super) pack: &'a crate::manifest::Pack,
     pub(super) package_file: &'a str,
     pub(super) folder: &'a str,
     pub(super) fix: &'a str,
@@ -22,6 +23,7 @@ pub(super) fn layouts() -> Result<Vec<Layout<'static>>, PackError> {
         .filter_map(|pack| {
             let setup = pack.setup.as_ref()?;
             Some(Layout {
+                pack,
                 package_file: setup.package_file.as_deref()?,
                 folder: setup.dependencies.as_deref()?,
                 fix: &setup.fix,
@@ -91,15 +93,53 @@ fn folders<'a, 'b>(
     folders
 }
 
+/// Whether the failed `command` belongs to `pack`: a part of the command starts with a program
+/// that the pack's test runners name, such as `npm`, `pnpm exec`, `vitest` or `jest` for the
+/// TypeScript pack, or its `output` holds a message that the pack's `setup.missing` names. A
+/// Cargo command belongs to no pack that installs a dependency folder.
+fn belongs(pack: &crate::manifest::Pack, command: &str, output: &str) -> bool {
+    if pack.setup.as_ref().is_some_and(|setup| {
+        setup
+            .missing
+            .iter()
+            .any(|text| output.contains(text.as_str()))
+    }) {
+        return true;
+    }
+    let runners = &pack.test.runners;
+    let programs: Vec<&str> = runners
+        .prefixes
+        .iter()
+        .filter_map(|prefix| prefix.first())
+        .chain(runners.forms.iter().filter_map(|form| form.words.first()))
+        .map(String::as_str)
+        .collect();
+    let parts = crate::command::chain_parts(command).unwrap_or_else(|| vec![command.to_owned()]);
+    parts.iter().any(|part| {
+        adlc_ticket::program::words(part)
+            .ok()
+            .and_then(|words| {
+                let word = words.into_iter().find(|word| !word.assignment_ok)?;
+                let name = Path::new(&word.text).file_name()?.to_str()?.to_owned();
+                Some(programs.contains(&name.as_str()))
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// The next action when Run A fails and a base package has no installed
-/// dependencies in the checkout. `None` when every package has them.
+/// dependencies in the checkout. `None` when every package has them, or when the failed
+/// `command` and its `output` do not belong to the pack that owns the missing folder.
 pub(super) fn missing<'a>(
     checkout: &Path,
     base: impl Iterator<Item = &'a String> + Clone,
+    command: &str,
+    output: &str,
 ) -> Result<Option<(String, String)>, PackError> {
     let layouts = layouts()?;
     Ok(folders(&layouts, base)
         .into_iter()
+        .filter(|folder| belongs(folder.layout.pack, command, output))
         .find(|folder| {
             std::fs::symlink_metadata(checkout.join(&folder.path))
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -564,11 +604,13 @@ fn refusal(message: String, folder: &Folder) -> PackError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, folders};
+    use super::{Layout, folders, missing};
 
     #[test]
     fn folders_sit_next_to_untracked_package_files() {
+        let packs = crate::manifest::builtin().unwrap();
         let layout = Layout {
+            pack: &packs[0],
             package_file: "pkg.toml",
             folder: "deps",
             fix: "Install them.",
@@ -589,5 +631,29 @@ mod tests {
         assert_eq!(paths, ["deps", "apps/web/deps"]);
         let dirs: Vec<_> = found.iter().map(|f| f.package_dir()).collect();
         assert_eq!(dirs, [".", "apps/web"]);
+    }
+
+    #[test]
+    fn a_missing_dependency_folder_is_named_only_for_a_command_of_its_pack() {
+        let base = ["Cargo.toml".to_owned(), "package.json".to_owned()];
+        let checkout = std::path::Path::new("/nonexistent-checkout-of-a-test");
+        // (command, output of the failed command, whether the folder is named)
+        let rows = [
+            (
+                "cargo nextest run",
+                "info: experimental features enabled",
+                false,
+            ),
+            ("cargo nextest run", "Cannot find the file", false),
+            ("npm test", "", true),
+            ("npx vitest run", "", true),
+            ("pnpm exec vitest run", "", true),
+            ("./check", "Cannot find module 'dep'", true),
+            ("./check", "exit 1", false),
+        ];
+        for (command, output, named) in rows {
+            let found = missing(checkout, base.iter(), command, output).unwrap();
+            assert_eq!(found.is_some(), named, "{command} / {output}");
+        }
     }
 }

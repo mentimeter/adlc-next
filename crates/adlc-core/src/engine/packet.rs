@@ -223,6 +223,14 @@ impl Engine {
             instruction.push(' ');
             instruction.push_str(&crate::test_report::fix_scope_notice(scope));
         }
+        // The failed base run of `base-proof` is repair work for `build`.
+        if step == "build"
+            && st.questions.is_empty()
+            && let Some(text) = adlc_packs::base_note::build_sentence(&state_dir)
+        {
+            instruction.push(' ');
+            instruction.push_str(&text);
+        }
         if step == "pull-request" && !st.eval {
             let top = run_top.as_deref().unwrap_or(&repo.top);
             instruction = crate::pull_request_step::instruction(

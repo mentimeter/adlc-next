@@ -73,6 +73,7 @@ pub struct FailedRun {
     pub log: Option<std::path::PathBuf>,
     pub took: Duration,
     pub timed_out: bool,
+    pub exit: Exit,
 }
 
 /// The most failed runs that one request keeps.
@@ -287,6 +288,7 @@ pub(crate) fn failed_run(command: &str, limits: &Limits, took: Duration, exit: E
                 log: limits.log.clone(),
                 took,
                 timed_out: exit == Exit::TimedOut,
+                exit,
             });
         }
     });

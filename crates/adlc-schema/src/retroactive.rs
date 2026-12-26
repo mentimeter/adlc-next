@@ -211,6 +211,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 req("reportedTestFailure", Ty::Bool),
                 opt("noTestRan", Ty::Bool),
                 opt("failedTests", Ty::StrList),
+                opt("log", Ty::Obj),
             ],
             "run",
         )?;
