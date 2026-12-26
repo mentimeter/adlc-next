@@ -1,0 +1,1 @@
+{"schema":"adlc.premortem-cover/1","items":[{"item":1,"status":"dismissed","reason":"The spec's Implementation choices keep the existing tracked-wake rule: a newer turn replaces the earlier wake, and each generation is handled once; the lead can still call status."}]}

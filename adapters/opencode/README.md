@@ -42,10 +42,30 @@ The agent talks to the core through the `adlc_next` tool. The tool forwards `sta
 re-pin or a feedback round. `confirm` asks with the core's question form for every other owner decision, such as a grant, a move
 or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-decisions).
 
+## Lead child runs
+
+A lead chat can start child runs in child sessions. In OpenChamber, create the child with
+`tools.openchamber({action: "session.create", parameters: {ownWork: true, worktree, startRef}})` instead of the
+harness's own session tool. The child metadata `kind: "operator-child"` and its `parentID` give the child its lead
+link. The plugin forwards that link on tool calls.
+
+When a linked child waits for the owner, the plugin posts the core's wake to the lead chat and reports to the core
+whether delivery worked. The core resends the wake every 60 seconds, at most twice more per wait, until the lead
+calls `status` with the child run id. In the lead chat, call `status` with the child run id and show the prompt from
+that reply. Text in chat is never the owner's consent.
+
+The OpenCode `adlc_next` tool has no session field. Do not put the lead's session id in `run`; `run` names the child
+run. At `start`, the plugin also forwards the session that started the child, from
+`metadata.sessionOrigin.sessionID` or `metadata.openchamber.promptedBy.sessionID` on the starting message. The core
+uses it only for a notice when the child has no lead link.
+
 ## What the plugin does
 
 - **Before every tool call**, including calls from subagents, the plugin asks the core. The core allows or denies it.
 - **At the end of each turn**, the plugin tells the core. The core can send a nudge to keep the run moving.
+- **For a child's leader wake**, the plugin posts the core's text to the lead chat and reports whether the wake
+  reached it.
+- **At start**, the plugin forwards the session that started the child as `startOrigin` for the unlinked notice.
 - **For model dispatch**, the plugin reports the session's provider. The core returns the exact model and agent names
   to use.
 - **At plan approval**, the core's `planReview.showSpec` setting decides what shows beside the approval prompt: the

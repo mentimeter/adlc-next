@@ -1,9 +1,10 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 7] = [
+pub const ADAPTER_OPS: [&str; 8] = [
     "command",
     "turn-ended",
+    "leader-notice",
     "tool-after",
     "usage",
     "session-reverted",
@@ -446,24 +447,34 @@ fn cap_stop_hook_repeats(
 }
 
 /// Adds `leaderNotice` to a turn-ended reply while a child holder waits for the owner, once
-/// for each wait. Returns whether it added one.
+/// for each wait, and again on the scheduled wakes of a wait that the leader has not received.
+/// Returns whether it added one.
 fn add_leader_notice(
     repo: &crate::git::Repo,
     dir: &Path,
     st: &RunState,
     scheduled: bool,
+    leader_wake: bool,
     reply: &mut Value,
 ) -> bool {
-    if scheduled {
+    if scheduled && !leader_wake {
         return false;
     }
     let Some(notice) = super::leader_wait::turn_notice(repo, st) else {
         return false;
     };
-    if notice["wait"]
-        .as_str()
-        .is_some_and(|wait| super::leader_wait::notice_shown(dir, wait))
-    {
+    let Some(wait) = notice["wait"].as_str() else {
+        return false;
+    };
+    if super::leader_wait::acknowledged(dir, wait) {
+        return false;
+    }
+    let notices = super::leader_wait::notice_count(dir, wait);
+    if scheduled {
+        if notices == 0 || notices >= 3 {
+            return false;
+        }
+    } else if notices > 0 {
         return false;
     }
     reply["leaderNotice"] = notice;
@@ -716,6 +727,7 @@ impl Engine {
                     "Pass the command's arguments as a string, or leave them out to resume.",
                 )),
             }),
+            "leader-notice" => Some(self.leader_notice(session, obj)),
             "turn-ended" => Some(match self.turn_ended(session, obj) {
                 Err(refusal)
                     if refusal.code == "state-io"
@@ -1408,6 +1420,84 @@ impl Engine {
         Ok(json!({"ok": true}))
     }
 
+    /// The adapter reports whether one leader notice reached the leader chat. While the same
+    /// wait is open and the leader has not called `status`, the reply arms the holder's wake for
+    /// the next notice, up to three notices per wait.
+    fn leader_notice(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let wait = obj
+            .get("wait")
+            .and_then(Value::as_str)
+            .filter(|wait| !wait.trim().is_empty())
+            .ok_or_else(|| {
+                bad_request(
+                    "`wait` must be non-empty text.",
+                    "Pass the wait key from `leaderNotice`, then repeat the report.",
+                )
+            })?
+            .to_owned();
+        let delivered = obj
+            .get("delivered")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                bad_request(
+                    "`delivered` must be true or false.",
+                    "Report whether the wake reached the leader chat, then repeat the request.",
+                )
+            })?;
+        let harness = obj.get("harness").and_then(Value::as_str);
+        let silent = json!({"ok": true});
+        let Ok(repo) = git::discover(&self.cwd) else {
+            return Ok(silent);
+        };
+        let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+            return Ok(silent);
+        };
+        if st.session != session {
+            return Ok(silent);
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let _lock = match state::try_lock(&dir) {
+            Ok(lock) => lock,
+            Err(_) => return Ok(silent),
+        };
+        let Ok(mut current) = state::load(&repo.common_dir, &st.run) else {
+            return Ok(silent);
+        };
+        if current.session != session {
+            return Ok(silent);
+        }
+        super::leader_wait::log_delivery(&dir, session, &wait, delivered, harness);
+        let mut reply = silent;
+        let same_wait = super::leader_wait::turn_notice(&repo, &current)
+            .and_then(|notice| notice["wait"].as_str().map(|value| value == wait))
+            .unwrap_or(false);
+        if same_wait && !super::leader_wait::acknowledged(&dir, &wait) {
+            let notices = super::leader_wait::notice_count(&dir, &wait);
+            if notices < 3 {
+                let delay = 60_000;
+                let generation = notices as u64;
+                current.turn_wakes.insert(
+                    session.to_owned(),
+                    state::TurnWake {
+                        turn_id: "leader-notice".into(),
+                        generation,
+                        deadline: now_millis().saturating_add(delay),
+                        delay,
+                        kind: Some("leader-notice".into()),
+                    },
+                );
+                reply["wakeAfterMs"] = json!(delay);
+                reply["wakeId"] = json!("leader-notice");
+                reply["wakeGeneration"] = json!(generation);
+            } else {
+                super::leader_wait::log_exhausted(&dir, &wait, session);
+            }
+        }
+        let request = Value::Object(obj.clone());
+        persist(&dir, &current, &request, &reply, None)?;
+        Ok(reply)
+    }
+
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
         let silent = json!({"ok":true,"nudge":null});
         let repo = match git::discover(&self.cwd) {
@@ -1748,6 +1838,7 @@ impl Engine {
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
+        let leader_wake = scheduled && commit.wake_kind.as_deref() == Some("leader-notice");
         let now = now_millis();
         let log = crate::state::read_log_tail(dir).unwrap_or_default();
         // The owner has a decision open: a pending confirmation of this session or its parents,
@@ -1806,8 +1897,11 @@ impl Engine {
         let blocked = handover::blocked_since_last_nudge(&log, session);
         // A wake that the core set for the end of the spacing or of a decision hold is the turn
         // end that it held back. Other wakes keep their own rules.
-        let wake_turn_end =
-            scheduled && matches!(commit.wake_kind.as_deref(), Some("spacing" | "decision"));
+        let wake_turn_end = scheduled
+            && matches!(
+                commit.wake_kind.as_deref(),
+                Some("spacing" | "decision" | "leader-notice")
+            );
         let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(st, repo)? else {
@@ -1855,7 +1949,7 @@ impl Engine {
                         st,
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                     );
-                    add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                    add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                     stage_turn_reply(st, session, commit, &mut reply);
                     notifications.persist(
                         repo,
@@ -1887,7 +1981,7 @@ impl Engine {
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 notifications.persist(
                     repo,
@@ -1910,7 +2004,7 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             let mut reply = titled_open(st, reply);
-            add_leader_notice(repo, dir, st, scheduled, &mut reply);
+            add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
             stage_turn_reply(st, session, commit, &mut reply);
             notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
             finish_turn_reply(dir, st, session, commit)?;
@@ -1977,7 +2071,7 @@ impl Engine {
                     .expect("current route change")
                     .notified = true;
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
@@ -1992,14 +2086,14 @@ impl Engine {
             let attended = obj.get("attended").and_then(Value::as_bool) != Some(false);
             if attended && let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
-                add_leader_notice(repo, dir, st, scheduled, &mut reply);
+                add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply);
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
             let mut reply = titled_open(st, silent);
-            if add_leader_notice(repo, dir, st, scheduled, &mut reply) {
+            if add_leader_notice(repo, dir, st, scheduled, leader_wake, &mut reply) {
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
                 finish_turn_reply(dir, st, session, commit)?;

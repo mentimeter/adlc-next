@@ -21434,6 +21434,16 @@ within the limits below. Each context list holds at most 512 ids, each at most 5
 oversized list and its start compaction watermark. It still starts the run with the starting message when one is available. The adapter may
 keep only the last 512 ids through that message; their relative order still proves an earlier boundary.
 
+The adapter may also send `startOrigin`, the session that started this child, read from the starting user message's
+metadata: `metadata.sessionOrigin.sessionID`, else `metadata.openchamber.promptedBy.sessionID`. A non-string value or
+a value over 512 UTF-8 bytes refuses `bad-request`. The origin is diagnostic only. It is never a lead link, ancestry,
+authorisation or consent. When `start` opens a run in a session with a non-empty origin other than itself and no
+recorded leader link, the reply carries the fixed `notice` `This session was started by another session and is not
+linked to it, so the owner's prompts for this run show only in this chat.` once at start. With a leader link, with no
+origin, for the same session, for an empty origin, for a refused start, for a refused judge or triage retry and on a
+later call, it adds no such notice. A judge or triage retry reads the same starting message, so it sends the same
+`startOrigin`.
+
 The core saves the starting session and these fields with the run. Adoption and title ownership do not change them.
 Older runs can lack this identity. A staged undo remains an undo even when the harness later clears it.
 
@@ -21647,9 +21657,26 @@ lists an idle event but never emits it.
   also carries `leaderNotice`: `{session, run, wait, text}`. `session` is the recorded leader chat, `run` is the child
   run id, `wait` names the leader, the holder, the open step and the open question ids, and `text` is the fixed notice `Run <run> waits for the
   owner. Call adlc_next with action status and run <run> to show the owner's prompt.` The core logs the notice and
-  returns it once for each `wait`: a later turn end for the same wait is silent, and a new wait gets a new notice. The
-  OpenCode adapter posts that text to the leader chat as a synthetic message that resumes it. Other adapters ignore
-  the field. A duplicate turn identity and a scheduled wake carry no notice.
+  returns it once for each `wait`: a later unscheduled turn end for the same wait is silent, and a new wait gets a new
+  notice. A duplicate turn identity carries no notice.
+- The OpenCode adapter posts that text to the leader chat as a synthetic message that resumes it, or as a queued
+  prompt when the synthetic message fails. After either route it sends the hook operation `leader-notice` for the
+  holder with `{wait, delivered, harness: "opencode"}`. `delivered` is `true` when either route works and `false` when
+  both fail. The reply sets the holder's tracked wake as a `turn-ended` reply does. Other adapters and Claude Code
+  ignore the field and send no delivery report.
+- The core logs each `leader-notice` delivery result as event `leader-notice`, with `wait`, `session`, `delivered`
+  and `harness`. While the same wait is open, the recorded leader has not acknowledged it, and fewer than three
+  notices went out for it, the `leader-notice` reply arms the holder's tracked wake with kind `leader-notice`,
+  `wakeAfterMs: 60000`, `wakeId` and `wakeGeneration`. A failed delivery keeps the same timing as a delivered wake
+  without an acknowledgement. After the third notice for a wait, the reply logs `leader-notice-exhausted` and arms no
+  wake.
+- A scheduled wake of kind `leader-notice` returns `leaderNotice` with the same `wait`, although it is a scheduled
+  wake, while the wait is open and not acknowledged and fewer than three notices went out for it. Other scheduled
+  wakes carry no `leaderNotice`. A new wait starts a new count of notices.
+- The wait counts as received only when the recorded leader calls `status` with the run during that wait. A posted
+  message, a delivered report and a wake alone do not stop the resend. A successful `status` reply that adds
+  `leaderWait` logs `leader-wait-acknowledged` with the wait key. After that, no wake is armed for the wait and no
+  scheduled wake returns its `leaderNotice`.
 - While the owner has a decision open, a turn end is silent and spends no reminder. It opens no handover. The owner
   has a decision open when one of these is true:
   - A confirmation is pending for the session or one of its recorded parents (at most 32 parents). A record counts
@@ -34031,8 +34058,14 @@ wins, and an answer to an earlier prompt signs nothing.
 
 **The leader wake.** An unscheduled `turn-ended` of the holder while the run waits for the owner carries
 `leaderNotice` once for each wait (§8, "Turn ended and nudges") when the holder has a recorded leader. The OpenCode
-adapter posts the fixed notice to the leader chat and resumes it. The leader calls `status` with the run to show the
-owner's prompt.
+adapter posts the fixed notice to the leader chat, resumes it and reports whether delivery worked. While the wait is
+open and the lead has not called `status`, the core resends the wake every 60 seconds, at most twice more, so a wait
+sends at most three notices. A failed delivery keeps the same timing. After the third notice the core logs
+`leader-notice-exhausted` and stops; the lead can still call `status` with the run to show the owner's prompt and to
+acknowledge the wait. A planner hand-back keeps the recorded leader link, so the main holder's turn end after `next`
+still carries the wake. Under Claude Code no wake is pushed and no delivery report is sent, so the lead polls
+`status`. The origin of the starting session is never used to find or make a leader link; an unlinked child shows
+only the `start` notice (§8, "Session undo").
 
 The ask block carries `dataNotice` (§7.2, "Packet field: `ask`"). It tells the leader chat that text from an issue, a
 comment, a pull request or an agent is quoted data, and that it decides only from what the owner asked in the leader

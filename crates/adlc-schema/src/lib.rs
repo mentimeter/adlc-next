@@ -432,7 +432,19 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["status-question", "status-approval", "turn-ended"]),
+                Ty::OneOf(&[
+                    "status-question",
+                    "status-approval",
+                    "turn-ended",
+                    "resend-idle",
+                    "delivery-failed",
+                    "no-delivery",
+                    "status-ack",
+                    "new-wait",
+                    "repeat-turn",
+                    "claude-code",
+                    "planner-handback",
+                ]),
             ),
             req("expect", Ty::Obj),
         ],
@@ -481,7 +493,103 @@ pub const SPECS: &[Spec] = &[
                     ],
                     "expect",
                 ),
+                Some("resend-idle") => check_fields(
+                    expect,
+                    &[
+                        req("wakeMs", Ty::Count),
+                        req("notices", Ty::Count),
+                        req("exhaustedEvent", Ty::NonEmptyStr),
+                    ],
+                    "expect",
+                ),
+                Some("delivery-failed") => check_fields(
+                    expect,
+                    &[req("wakeMs", Ty::Count), req("notices", Ty::Count)],
+                    "expect",
+                ),
+                Some("no-delivery") => check_fields(
+                    expect,
+                    &[req("notice", Ty::Bool), req("wake", Ty::Bool)],
+                    "expect",
+                ),
+                Some("status-ack") => check_fields(
+                    expect,
+                    &[
+                        req("wakeMs", Ty::Count),
+                        req("ackEvent", Ty::NonEmptyStr),
+                        req("noticeAfterAck", Ty::Bool),
+                    ],
+                    "expect",
+                ),
+                Some("new-wait") => check_fields(
+                    expect,
+                    &[
+                        req("wakeMs", Ty::Count),
+                        req("firstNotices", Ty::Count),
+                        req("secondNotices", Ty::Count),
+                    ],
+                    "expect",
+                ),
+                Some("repeat-turn") => check_fields(
+                    expect,
+                    &[req("duplicate", Ty::Bool), req("duplicateNotice", Ty::Bool)],
+                    "expect",
+                ),
+                Some("claude-code") => check_fields(expect, &[req("wake", Ty::Bool)], "expect"),
+                Some("planner-handback") => check_fields(
+                    expect,
+                    &[
+                        req("noticeSession", Ty::NonEmptyStr),
+                        req("noticeIncludes", Ty::StrList),
+                    ],
+                    "expect",
+                ),
                 _ => Err("unknown leader-wait scenario".into()),
+            }
+        },
+    },
+    Spec {
+        file: "planning/start-origin.jsonl",
+        id_prefix: "start-origin.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&[
+                    "notice",
+                    "leader-link",
+                    "no-origin",
+                    "same-session",
+                    "empty-origin",
+                    "judge-refusal",
+                    "triage-retry",
+                    "later-next",
+                    "bad-type",
+                    "too-long",
+                ]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            match v["scenario"].as_str() {
+                Some("notice") => check_fields(expect, &[req("notice", Ty::NonEmptyStr)], "expect"),
+                Some("leader-link" | "no-origin" | "same-session" | "empty-origin") => {
+                    check_fields(expect, &[req("notice", Ty::Bool)], "expect")
+                }
+                Some("judge-refusal" | "triage-retry") => check_fields(
+                    expect,
+                    &[req("notice", Ty::NonEmptyStr), req("refusal", Ty::Bool)],
+                    "expect",
+                ),
+                Some("later-next") => check_fields(
+                    expect,
+                    &[req("notice", Ty::NonEmptyStr), req("laterNotice", Ty::Bool)],
+                    "expect",
+                ),
+                Some("bad-type" | "too-long") => {
+                    check_fields(expect, &[req("code", Ty::NonEmptyStr)], "expect")
+                }
+                _ => Err("unknown start-origin scenario".into()),
             }
         },
     },
