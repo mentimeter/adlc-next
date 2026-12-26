@@ -15,7 +15,8 @@ const HOLDER_FILE: &str = "dispatch-holder";
 // Completion identities must survive replacement or removal of dispatch.json.
 const ENDED_TURNS_FILE: &str = "dispatch-ended-turns.json";
 // Children whose dispatch was released by their own hand-back. A late turn end of one of
-// them belongs to the ended dispatch, not to a new offer.
+// them belongs to the ended dispatch, not to a new offer. Kept for the whole run so a late
+// end after more hand-backs still cannot touch a later offer.
 const RETURNED_FILE: &str = "dispatch-returned.json";
 const REFRESH_MS: u64 = 30_000;
 const TIMEOUT_MS: u64 = 10 * 60_000;
@@ -527,8 +528,6 @@ pub(crate) fn record_child_handback(
     let mut returned = returned_sessions(dir)?;
     if !returned.iter().any(|s| s == session) {
         returned.push(session.into());
-        let excess = returned.len().saturating_sub(ENDED_LIMIT);
-        returned.drain(..excess);
         crate::state::save_json_atomic(dir, RETURNED_FILE, &returned)?;
     }
     clear(dir)?;
@@ -584,7 +583,12 @@ pub(crate) fn record_turn_end_as(
     let Some(mut record) = read(dir) else {
         return Ok(());
     };
-    if returned_sessions(dir)?.iter().any(|s| s == session) {
+    // A returned session's late end belongs to the ended dispatch, not to a new offer.
+    // When this record is still bound to it, the hand-back did not finish clearing the
+    // record, so its end must clear the record as usual.
+    if record.child.as_deref() != Some(session)
+        && returned_sessions(dir)?.iter().any(|s| s == session)
+    {
         return Ok(());
     }
     let unbound = record.child.is_none() && record.started_at.is_some();
@@ -856,6 +860,18 @@ mod tests {
                     BuilderHandover::Released,
                     "{row}"
                 );
+                // Many later hand-backs must not evict the released child.
+                for n in 0..=ENDED_LIMIT {
+                    let later = format!("later-{n}");
+                    record_offer(&dir, "plan", 1, "planner", "holder").unwrap();
+                    record_start(&dir, "holder", None, "task").unwrap();
+                    record_start(&dir, &later, Some("holder"), "read").unwrap();
+                    assert_eq!(
+                        record_child_handback(&dir, 1, &later, role).unwrap(),
+                        BuilderHandover::Released,
+                        "{row}"
+                    );
+                }
                 // The answer offers the planner again, and the holder starts it.
                 record_offer(&dir, "plan", 1, "planner", "holder").unwrap();
                 record_start(&dir, "holder", None, "task").unwrap();
@@ -1156,5 +1172,12 @@ mod tests {
             record_child_handback(&dir, 3, "child", "planner").unwrap(),
             BuilderHandover::Absent
         );
+
+        // A hand-back that saved the returned child but did not finish clearing the
+        // record leaves the record bound to that child. Its turn end still clears it.
+        record_offer(&dir, "plan", 3, "planner", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        record_turn_end(&dir, "child").unwrap();
+        assert!(!dir.join(FILE).exists());
     }
 }
