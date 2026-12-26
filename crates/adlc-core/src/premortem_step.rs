@@ -520,22 +520,61 @@ pub(crate) fn has_items(dir: &Path) -> bool {
     !list(dir).is_empty()
 }
 
-/// The items as one numbered sentence for an instruction, after `lead`.
-/// `None` when the run has none.
+/// The items as one covered line and one numbered open list for an instruction, after `lead`.
+/// A missing or invalid cover record leaves every item unrecorded. `None` when the run has none.
 pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
-    let items: Vec<String> = list(dir)
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            format!(
-                "{}. ({}) {}",
-                i + 1,
-                item["kind"].as_str().unwrap_or_default(),
-                item["text"].as_str().unwrap_or_default().trim()
-            )
-        })
-        .collect();
-    (!items.is_empty()).then(|| format!("{lead} {}", items.join(" ")))
+    let items = list(dir);
+    if items.is_empty() {
+        return None;
+    }
+    let record = read_cover(&dir.join(COVER_FILE))
+        .ok()
+        .flatten()
+        .filter(|record| covered(record, items.len()).is_ok());
+    let entries = record
+        .as_ref()
+        .and_then(|record| record["items"].as_array());
+    let punctuated = |text: String| {
+        if text.ends_with(['.', '!', '?']) {
+            text
+        } else {
+            format!("{text}.")
+        }
+    };
+    let mut covered_part: Vec<String> = Vec::new();
+    let mut open_part: Vec<String> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let number = index + 1;
+        let kind = item["kind"].as_str().unwrap_or_default();
+        let text = item["text"].as_str().unwrap_or_default().trim();
+        let entry = entries.and_then(|entries| entries.get(index));
+        match entry.and_then(|entry| entry["status"].as_str()) {
+            Some("covered") => {
+                let by = entry
+                    .and_then(|entry| entry["by"].as_str())
+                    .unwrap_or_default();
+                covered_part.push(format!("{number} ({by})"));
+            }
+            Some("dismissed") => {
+                let reason = entry
+                    .and_then(|entry| entry["reason"].as_str())
+                    .unwrap_or_default();
+                open_part.push(format!(
+                    "{number}. ({kind}) {text} — {}",
+                    punctuated(format!("dismissed: {reason}"))
+                ));
+            }
+            _ => open_part.push(format!("{number}. ({kind}) {text} — unrecorded.")),
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !covered_part.is_empty() {
+        parts.push(format!("Covered: {}.", covered_part.join(", ")));
+    }
+    if !open_part.is_empty() {
+        parts.push(format!("Open: {}", open_part.join(" ")));
+    }
+    Some(format!("{lead} {}", parts.join(" ")))
 }
 
 /// The builder's cover record: one entry for each accepted item. The committed file is

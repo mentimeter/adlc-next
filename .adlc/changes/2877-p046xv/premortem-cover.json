@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "crates/adlc-core/src/state.rs: state::tests::the_previous_signals_digest_ends_once_the_file_matches (planning questions reply row)"
+    }
+  ]
+}

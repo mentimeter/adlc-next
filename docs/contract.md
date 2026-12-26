@@ -2379,7 +2379,10 @@ any question or last line of the turn.
 For a raise from review, `<reason>` names the finding and its tag (§5, "Review findings that raise the level").
 
 The core keeps each raise of the run. The plan approval reply text shows every raise from before the approval, so the
-owner sees it even when the agent did not post the packet's notice (§7.2, "The approval reply text").
+owner sees it even when the agent did not post the packet's notice (§7.2, "The approval reply text"). The plan-approval
+reply holds no raise in `sizeNotices`, and it has no relay order when no other notice remains. It still posts other
+notices, such as the first level notice and a repository limit. An earlier reply, such as one with planning questions,
+still posts the raise.
 
 The core records the level that `start` chose and each later change of the level, with its cause, in `signals.json`
 beside the level. The run record keeps them, and the counts of the final diff (§7.2, "Level in the record"). `start`
@@ -3095,7 +3098,9 @@ first test. A signal from the diff or review can add it after `build`.
 
   The cover record below says which. An item is never a reason to widen the approved plan.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
-  `reviewFindings`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
+  `reviewFindings`. The finished instruction gives each item its cover status: it names covered items in one line with
+  their tests, and lists dismissed and unrecorded items as open. Both are absent when the run has no item; when the
+  cover record is missing or not valid, every item shows as unrecorded.
 - **Spend failure.** When the core cannot save the harness spend line, the step refuses.
 - **Spec examples, shadow mode.** The repository setting `premortem.specExamples` (§12) asks the same subagent for
   spec examples. A spec example takes one Done-when line and gives one concrete case (a state and an input) and the
