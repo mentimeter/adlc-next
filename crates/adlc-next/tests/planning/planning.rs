@@ -4214,12 +4214,8 @@ fn start_dispatches_the_planner() {
     let reply = model.one(Call::send("next"));
     assert_packet(&reply, "plan", [1, 7]);
     let intro = "**P1 Plan:** writing the plan and how we'll know it's done.";
-    if started.get("phaseIntro").is_some() {
-        assert_eq!(started["phaseIntro"], intro, "{started}");
-        assert!(reply.get("phaseIntro").is_none(), "{reply}");
-    } else {
-        assert_eq!(reply["phaseIntro"], intro, "{reply}");
-    }
+    assert_eq!(started["phaseIntro"], intro, "{started}");
+    assert!(reply.get("phaseIntro").is_none(), "{reply}");
     assert_eq!(reply["dispatch"]["role"], "planner");
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());
