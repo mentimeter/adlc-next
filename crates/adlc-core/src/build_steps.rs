@@ -163,6 +163,19 @@ const REPAIR_TEST_BRIEF: &str = concat!(
     " ",
     blocker_note!(short)
 );
+/// The `base-proof` brief when every changed test passed on the base: strengthen the
+/// existing test in place first, then add one, name its `Done when` line, and never delete
+/// or skip a test.
+const PASS_ON_BASE_REPAIR_BRIEF: &str = concat!(
+    "Strengthen the existing test in place so that it fails on the base. If you cannot, add a test. Each test that you add or strengthen must name the `Done when` line of the approved spec that it checks, in a comment on the test as `Done when <n>`, where <n> is its number in the `## Done when` list. Never delete or skip a test. Change only test files matching testFiles or test.dataFiles globs, or a Rust #[cfg(test)] mod without code changes. Do not change the implementation or .adlc/config.json and ticket.json. ",
+    test_quality_checks!(),
+    " ",
+    format_tests!(),
+    "Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. ",
+    done_checks_note!(),
+    " ",
+    blocker_note!(short)
+);
 macro_rules! existing_repairs {
     () => {
         "Add the proof files that the approved practice sections and ### Changes plan, in the planned shape. Do not edit a proof file to make a measurement pass, and do not change behavior unless a check fails. "
@@ -661,6 +674,9 @@ pub(crate) fn base_proof_step() -> Step {
 /// `base-proof` dispatches a test author when the plan has extra work (Run C) or repair tests
 /// that are not committed yet.
 fn base_proof_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    if passes_on_base_refusal(ctx) {
+        return dispatch(PASS_ON_BASE_REPAIR_BRIEF);
+    }
     if plans_extra_work(ctx) {
         return test_builder(ctx);
     }
@@ -668,6 +684,21 @@ fn base_proof_builder(ctx: &CheckCtx) -> Option<Dispatch> {
         return dispatch(REPAIR_TEST_BRIEF);
     }
     None
+}
+
+/// Whether the last counted refusal at `base-proof` was `base-proof-passes-on-base`.
+fn passes_on_base_refusal(ctx: &CheckCtx) -> bool {
+    crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .ok()
+        .and_then(|state| state.counted_refusal)
+        .is_some_and(|refusal| {
+            refusal.step == "base-proof"
+                && refusal
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.cause.as_deref())
+                    == Some("base-proof-passes-on-base")
+        })
 }
 
 /// Whether `base-proof` dispatches a builder to write repair tests.

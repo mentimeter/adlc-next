@@ -1062,8 +1062,11 @@ fn test_first_after_minimal_proves_the_pre_change_tree_and_passes_gate() {
     // The one real-cargo path for test-first and its base proof.
     run.real_cargo = true;
     let packet = run.call(&["done"]);
-    assert_eq!(
-        packet["refusal"]["message"], "The tests pass on the base, so they prove nothing.",
+    assert!(
+        packet["refusal"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("The tests pass on the base, so they prove nothing. Run A result: exit code 0. Changed tests:"),
         "{packet}"
     );
     assert_eq!(run.call(&["next"])["step"], "test-first");
@@ -3196,8 +3199,11 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     );
     let passing = run.call(&["done"]);
     assert_eq!(passing["refusal"]["code"], "not-ready", "{passing}");
-    assert_eq!(
-        passing["refusal"]["message"], "The tests pass on the base, so they prove nothing.",
+    assert!(
+        passing["refusal"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("The tests pass on the base, so they prove nothing. Run A result: exit code 0. Changed tests:"),
         "{passing}"
     );
     run.repo.commit(

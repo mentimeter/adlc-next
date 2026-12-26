@@ -63,6 +63,16 @@ fn fallback_reason(first: NarrowFallback, next: NarrowFallback) -> NarrowFallbac
     }
 }
 
+/// One command after narrowing, with the changed test files that it covers. `narrowed` is
+/// true when the runner form itself selected those files; a command that ran as configured
+/// has `narrowed` false and only its command-level result is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommandFiles {
+    pub(crate) command: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) narrowed: bool,
+}
+
 /// `selected` with each Cargo, Vitest, or Jest test command limited to the test targets
 /// or test files of the changed test files it covers. A command it cannot limit stays as it is.
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
@@ -71,7 +81,7 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
     for_changed_tests_with(top, selected, tests, &[], &before, true).0
 }
 
-/// [`for_changed_tests`], reading a changed Cargo test harness at `base`: a harness that
+/// [`for_changed_tests_at`], reading a changed Cargo test harness at `base`: a harness that
 /// only gained plain `mod` lines narrows to the added modules.
 pub fn for_changed_tests_at(
     top: &Path,
@@ -81,6 +91,18 @@ pub fn for_changed_tests_at(
 ) -> SelectedTest {
     let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
     for_changed_tests_with(top, selected, tests, &[], &before, true).0
+}
+
+/// [`for_changed_tests_at`] with the changed test files that each returned command covers.
+pub(crate) fn for_changed_tests_mapped_at(
+    top: &Path,
+    selected: &SelectedTest,
+    tests: &[String],
+    base: &str,
+) -> (SelectedTest, Vec<CommandFiles>) {
+    let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
+    let (selected, _, mapped) = for_changed_tests_with(top, selected, tests, &[], &before, true);
+    (selected, mapped)
 }
 
 /// [`for_changed_tests_at`] with the changed test data files. A command that covers one stays
@@ -106,7 +128,8 @@ pub fn for_changed_tests_fallback_at(
     base: &str,
 ) -> (SelectedTest, Vec<NarrowFallback>) {
     let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
-    for_changed_tests_with(top, selected, tests, &[], &before, false)
+    let (selected, reasons, _) = for_changed_tests_with(top, selected, tests, &[], &before, false);
+    (selected, reasons)
 }
 
 /// [`for_changed_tests_with_data_at`] without the run log side effect, with each reason a
@@ -119,7 +142,9 @@ pub fn for_changed_tests_with_data_fallback_at(
     base: &str,
 ) -> (SelectedTest, Vec<NarrowFallback>) {
     let before = |file: &str| -> Option<String> { harness_before(top, base, file) };
-    for_changed_tests_with(top, selected, tests, data_files, &before, false)
+    let (selected, reasons, _) =
+        for_changed_tests_with(top, selected, tests, data_files, &before, false);
+    (selected, reasons)
 }
 
 fn harness_before(top: &Path, base: &str, file: &str) -> Option<String> {
@@ -137,10 +162,10 @@ fn for_changed_tests_with(
     data_files: &[String],
     harness_before: &dyn Fn(&str) -> Option<String>,
     record: bool,
-) -> (SelectedTest, Vec<NarrowFallback>) {
+) -> (SelectedTest, Vec<NarrowFallback>, Vec<CommandFiles>) {
     let runs = selected.runs();
     let mut reasons = Vec::new();
-    let mut narrowed = |command: &str| -> Vec<String> {
+    let mut narrowed = |command: &str| -> Vec<CommandFiles> {
         let paths = runs
             .iter()
             .find(|(run, _)| *run == command)
@@ -168,7 +193,11 @@ fn for_changed_tests_with(
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
-            return vec![command.to_string()];
+            return vec![CommandFiles {
+                command: command.to_string(),
+                files: Vec::new(),
+                narrowed: false,
+            }];
         }
         let covered: Vec<&str> = tests
             .iter()
@@ -176,25 +205,58 @@ fn for_changed_tests_with(
             .filter(|file| matches_paths(file))
             .collect();
         if covered.is_empty() {
-            return vec![command.to_string()];
+            return vec![CommandFiles {
+                command: command.to_string(),
+                files: Vec::new(),
+                narrowed: false,
+            }];
         }
+        let all_files = || covered.iter().map(|file| (*file).to_owned()).collect();
         let attempt = cargo_commands_why(top, command, &covered, harness_before)
-            .map(|scopes| scopes.into_iter().map(|scope| scope.command).collect())
+            .map(|scopes| {
+                scopes
+                    .into_iter()
+                    .map(|scope| CommandFiles {
+                        command: scope.command,
+                        files: scope.files,
+                        narrowed: true,
+                    })
+                    .collect()
+            })
             .or_else(|first| {
                 if crate::nextest::is_nextest_run(command) {
-                    return nextest_test_targets_why(top, command, &covered, harness_before)
-                        .map(|one| vec![one]);
+                    return nextest_test_targets_why(top, command, &covered, harness_before).map(
+                        |one| {
+                            vec![CommandFiles {
+                                command: one,
+                                files: all_files(),
+                                narrowed: true,
+                            }]
+                        },
+                    );
                 }
                 Err(first)
             })
             .or_else(|first| {
                 js_test_targets_why(top, command, &covered)
-                    .map(|one| vec![one])
+                    .map(|one| {
+                        vec![CommandFiles {
+                            command: one,
+                            files: all_files(),
+                            narrowed: true,
+                        }]
+                    })
                     .map_err(|next| fallback_reason(first, next))
             })
             .or_else(|first| {
                 turbo_test_targets_why(top, command, &covered)
-                    .map(|one| vec![one])
+                    .map(|one| {
+                        vec![CommandFiles {
+                            command: one,
+                            files: all_files(),
+                            narrowed: true,
+                        }]
+                    })
                     .map_err(|next| fallback_reason(first, next))
             });
         match attempt {
@@ -209,11 +271,15 @@ fn for_changed_tests_with(
                 if !reasons.contains(&reason) {
                     reasons.push(reason);
                 }
-                vec![command.to_string()]
+                vec![CommandFiles {
+                    command: command.to_string(),
+                    files: all_files(),
+                    narrowed: false,
+                }]
             }
         }
     };
-    let mut entries: Vec<(String, Option<Vec<String>>, bool)> = Vec::new();
+    let mut entries: Vec<(CommandFiles, Option<Vec<String>>, bool)> = Vec::new();
     for command in narrowed(&selected.command) {
         entries.push((command, selected.paths.clone(), selected.derived));
     }
@@ -225,26 +291,50 @@ fn for_changed_tests_with(
     let mut entries = entries.into_iter();
     let first = entries.next().unwrap_or_else(|| {
         (
-            selected.command.clone(),
+            CommandFiles {
+                command: selected.command.clone(),
+                files: Vec::new(),
+                narrowed: false,
+            },
             selected.paths.clone(),
             selected.derived,
         )
     });
+    let mut more: Vec<SelectedScope> = Vec::new();
+    let mut mapped: Vec<CommandFiles> = vec![CommandFiles {
+        command: first.0.command.clone(),
+        files: first.0.files.clone(),
+        narrowed: first.0.narrowed,
+    }];
+    for (command, paths, derived) in entries {
+        if let Some(known) = mapped
+            .iter_mut()
+            .find(|known| known.command == command.command)
+        {
+            for file in command.files {
+                if !known.files.contains(&file) {
+                    known.files.push(file);
+                }
+            }
+            known.narrowed &= command.narrowed;
+        } else {
+            mapped.push(command.clone());
+        }
+        more.push(SelectedScope {
+            command: command.command,
+            paths: paths.unwrap_or_default(),
+            derived,
+        });
+    }
     let narrowed = SelectedTest {
-        command: first.0,
+        command: first.0.command,
         paths: first.1,
-        more: entries
-            .map(|(command, paths, derived)| SelectedScope {
-                command,
-                paths: paths.unwrap_or_default(),
-                derived,
-            })
-            .collect(),
+        more,
         uncovered: selected.uncovered.clone(),
         partial: selected.partial.clone(),
         derived: first.2,
     };
-    (narrowed, reasons)
+    (narrowed, reasons, mapped)
 }
 
 /// The built-in pack whose related tests take a file, the pack of Vitest and Jest.
