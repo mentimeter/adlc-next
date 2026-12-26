@@ -19,8 +19,8 @@ A run id is unique on the machine, but the owner must enter the run's repository
 
 ## Out of scope
 
-- A local `archive` command. Today `archive` works only with `--remote`.
-- Other commands that take `--run`, such as `next`, `done`, `approve`, `move`, `repin` and `feedback`.
+- A local `archive` command. The owner chose "Leave archive as is": `archive` keeps working only with `--remote`.
+- Commands outside the owner's choice "All listed commands", such as `next`, `done`, `approve`, `move`, `repin` and `feedback`.
 - A new personal run index. The lookup reads the existing personal repository list.
 - Chat actions, such as the stop confirmation from a chat.
 - A run whose repository is not in the list: it is found only from its own repository. This covers runs in temporary folders and runs whose list entry was skipped.

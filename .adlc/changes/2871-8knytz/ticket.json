@@ -5,16 +5,14 @@
       "by": "owner",
       "id": "D1",
       "question": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?",
-      "specSection": "Done when",
-      "confirms": true
+      "specSection": "Out of scope"
     },
     {
       "answer": "Leave archive as is",
       "by": "owner",
       "id": "D2",
       "question": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?",
-      "specSection": "Out of scope",
-      "confirms": true
+      "specSection": "Out of scope"
     }
   ],
   "id": "T-01MASPDP12PMTE6A108R8KNYTZ",
