@@ -86,6 +86,18 @@
     },
     {
       "group": "disputed",
+      "id": "R7",
+      "line": 3200,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reason": "The cited assertion checks the immediate leader-notice delivery report, not a later lookup of the timer. The earlier turn-ended call arms only the owner-away wake. In adapter.rs:1600–1618 the delivery report samples now once, sets the new leader deadline to now + 60000, and passes that same now to set_reply_wake. When the leader wake is first, wake_remaining therefore returns exactly 60000; persist records the already computed reply without recalculating it. A millisecond between the two calls cannot shorten the newly armed delay. The nearby range assertions check wakes armed by earlier calls, where elapsed time does matter. The proposed range would pass here but would weaken the check of the 60-second resend in the approved spec. The targeted leader-wait vector test passed, including pending-wake-answered.",
+      "reviewer": "fix",
+      "risk": "flaky-test",
+      "severity": "medium",
+      "step": "review",
+      "text": "This assertion requires the returned remaining delay to equal wake_ms exactly. The deadline was set from the real clock in the earlier call, and wakeAfterMs is the remaining time at the later call, so a millisecond passing between the calls returns wake_ms - 1 and flakes. The other assertions in this fix use ranges (for example `remaining <= away_wake`), so allow a range here too, such as `remaining > 0 && remaining <= wake_ms`."
+    },
+    {
+      "group": "disputed",
       "id": "S1",
       "line": 937,
       "path": "adapters/opencode/undo.mjs",
@@ -140,6 +152,17 @@
       "severity": "low",
       "step": "review",
       "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+    },
+    {
+      "group": "followUps",
+      "id": "R6",
+      "line": 468,
+      "path": "crates/adlc-core/src/state.rs",
+      "reviewer": "spec-diff",
+      "risk": "out-of-scope-change",
+      "severity": "low",
+      "step": "review",
+      "text": "The fix adds a persisted `queued` chain to `TurnWake`, so one session can now hold several tracked wakes. `crates/adlc-core/src/state.rs` is not in the ticket scope. The change also departs from the spec's Implementation choice \"Resend uses the existing tracked-wake rules: a newer turn replaces the wake\": a scheduled turn now carries queued wakes forward instead of replacing them. The behavior traces to Done when 2, because it fixes the lost resend that round 2 confirmed, and §8 of `docs/contract.md` now describes it. The spec's Changes and Implementation choices do not list this new state field or the multi-wake model. Record the deviation in the pull request so the owner can see the change to the state format."
     }
   ],
   "level": {
@@ -442,121 +465,109 @@
         }
       ]
     },
+    "review-r3-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2879,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "This case only exercises a leader resend due before the owner-away wake. It does not check the contract's other ordering, where the pending wake fires first and the leader resend must remain armed. It also never compares the away wake's identity or remaining deadline with the original: manually invoking the last returned wake after editing the state can pass even if that wake was replaced or delayed. The new contract's deadline, identity, and earliest-wake guarantees therefore lack effective coverage."
+        }
+      ]
+    },
+    "review-r3-dismissal.json": {
+      "checks": [
+        {
+          "id": "R3-fix1-1",
+          "reason": "The assertion checks the delivery report that creates the leader wake, not a later read of that timer. As the verifier describes, the report uses the same clock sample to create the deadline and compute the delay, so time between calls only reduces the already-armed away wake.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r3-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 3200,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "flaky-test",
+          "severity": "medium",
+          "text": "This assertion requires the returned remaining delay to equal wake_ms exactly. The deadline was set from the real clock in the earlier call, and wakeAfterMs is the remaining time at the later call, so a millisecond passing between the calls returns wake_ms - 1 and flakes. The other assertions in this fix use ranges (for example `remaining <= away_wake`), so allow a range here too, such as `remaining > 0 && remaining <= wake_ms`."
+        }
+      ]
+    },
+    "review-r3-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r3-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 468,
+          "path": "crates/adlc-core/src/state.rs",
+          "risk": "out-of-scope-change",
+          "severity": "low",
+          "tag": null,
+          "text": "The fix adds a persisted `queued` chain to `TurnWake`, so one session can now hold several tracked wakes. `crates/adlc-core/src/state.rs` is not in the ticket scope. The change also departs from the spec's Implementation choice \"Resend uses the existing tracked-wake rules: a newer turn replaces the wake\": a scheduled turn now carries queued wakes forward instead of replacing them. The behavior traces to Done when 2, because it fixes the lost resend that round 2 confirmed, and §8 of `docs/contract.md` now describes it. The spec's Changes and Implementation choices do not list this new state field or the multi-wake model. Record the deviation in the pull request so the owner can see the change to the state format."
+        }
+      ]
+    },
+    "review-r3-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 384,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "`store_turn_wakes` and the contract rule in `docs/contract.md` (lines 21670-21671) state that when a `leader-notice` wake and a pending wake of another kind share the session, the reply returns whichever fires first with its remaining delay, and `prepare_turn_wake` (lines 438-440) drops a queued away wake when the question is no longer pending (`reply_wake_ms` is `None`). The `pending-wake` scenario in `crates/adlc-next/tests/owner/remote_run.rs` only sets a 5-minute away wake (`away_wake > wake_ms`) and leaves `D1` unanswered through all three leader notices, so neither the branch where the non-`leader-notice` wake has an earlier deadline nor the branch where `reply_wake_ms` is `None` during a `leader-notice` wake is exercised by a test."
+        }
+      ]
+    },
     "review-verdicts.json": {
       "verdicts": [
         {
           "checked": {
             "commands": [
               {
+                "command": "git status --short --branch && git worktree list",
+                "exit": 0
+              },
+              {
+                "command": "git log -1 --oneline && git status --short --branch && git ls-files '*/2894-yawffd/*'",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'",
+                "exit": 3
+              },
+              {
+                "command": "git log -4 --oneline && git status --short",
+                "exit": 0
+              },
+              {
+                "command": "git show --format=short --stat 38b705287",
+                "exit": 0
+              },
+              {
                 "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
-                "exit": 0
-              },
-              {
-                "command": "cargo nextest run -p adlc-next away_wakes_report_once_and_keep_nudge_budget",
-                "exit": 0
-              },
-              {
-                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
                 "exit": 0
               }
             ],
             "paths": [
-              "crates/adlc-core/src/engine/adapter.rs",
-              "crates/adlc-core/src/engine/leader_wait.rs",
-              "crates/adlc-core/src/away.rs",
-              "adapters/opencode/undo.mjs",
-              "adapters/opencode/test/leader-notice.test.mjs",
               "crates/adlc-next/tests/owner/remote_run.rs",
-              "crates/adlc-next/tests/cli/adapter_ops.rs",
+              "crates/adlc-core/src/engine/adapter.rs",
+              "crates/adlc-core/src/engine.rs",
               "conformance/vectors/planning/leader-wait.jsonl",
-              "docs/contract.md",
               ".adlc/changes/2894-yawffd/spec.md"
             ]
           },
-          "id": "R2-correctness-1",
-          "reason": "An unscheduled turn end can both arm an owner-away wake and send the first leader notice (adapter.rs:2010–2023). A failed delivery report returns that tracked wake, not a resend (1477–1503). If the other wake fires while the wait remains open, add_leader_notice rejects its kind, and undo.mjs reports only replies with a leaderNotice. The existing leader-wait, owner-away, and plugin delivery tests passed separately; the lost resend follows from tracing the combined path.",
-          "tagVerdict": {
-            "reason": "Contract §12 promises retries while the same wait is open and unacknowledged, including after failed delivery.",
-            "verdict": "confirmed"
-          },
-          "verdict": "confirmed"
-        },
-        {
-          "checked": {
-            "commands": [
-              {
-                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
-                "exit": 0
-              },
-              {
-                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
-                "exit": 0
-              }
-            ],
-            "paths": [
-              "crates/adlc-core/src/engine/adapter.rs",
-              "adapters/opencode/undo.mjs",
-              "adapters/opencode/test/leader-notice.test.mjs",
-              "crates/adlc-next/tests/owner/remote_run.rs",
-              "conformance/vectors/planning/leader-wait.jsonl",
-              "docs/contract.md",
-              ".adlc/changes/2894-yawffd/spec.md",
-              ".adlc/changes/2894-yawffd/ticket.json"
-            ]
-          },
-          "id": "R2-spec-diff-1",
-          "reason": "Done when 2 and D4 require resends one minute apart while the child is idle; the appendix uses one tracked wake and replacement on newer turns. Neither authorizes dropping retries when the turn that first notifies the lead also arms another wake. The §8 exception returns the other wake without arming a resend, and its callback either bypasses notice handling or is rejected as a non-leader wake. Without a notice the plugin sends no new report. The existing conformance and plugin delivery tests passed but do not exercise this collision.",
-          "tagVerdict": {
-            "reason": "The §8 exception changes the adapter reply and contradicts the public resend timing in §12.",
-            "verdict": "confirmed"
-          },
-          "verdict": "confirmed"
-        },
-        {
-          "checked": {
-            "commands": [
-              {
-                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
-                "exit": 0
-              },
-              {
-                "command": "cargo nextest run -p adlc-next away_wakes_report_once_and_keep_nudge_budget",
-                "exit": 0
-              }
-            ],
-            "paths": [
-              "crates/adlc-core/src/engine/adapter.rs",
-              "crates/adlc-next/tests/owner/remote_run.rs",
-              "crates/adlc-next/tests/cli/adapter_ops.rs",
-              "conformance/vectors/planning/leader-wait.jsonl",
-              "docs/contract.md",
-              "AGENTS.md",
-              ".adlc/changes/2894-yawffd/spec.md"
-            ]
-          },
-          "id": "R2-spec-diff-2",
-          "reason": "AGENTS.md requires a matching behavior test for the §8 rule. The leader-wait vector and its Rust runner never combine delivery with an armed wake of a different kind. The leader-wait and owner-away tests both passed separately. The proposed row is feasible: an identified child turn end with owner-away enabled can return both the first leader notice and an away wake; report that delivery before firing the returned wake identity with the existing helper. The current code can satisfy an assertion that the identity is preserved, but it cannot satisfy an assertion that the still-open wait gets its later leader notices.",
-          "verdict": "confirmed"
-        },
-        {
-          "checked": {
-            "commands": [
-              {
-                "command": "cargo nextest run -p adlc-next a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder",
-                "exit": 0
-              }
-            ],
-            "paths": [
-              "crates/adlc-core/src/engine/adapter.rs",
-              "docs/contract.md",
-              "conformance/vectors/planning/leader-wait.jsonl",
-              "crates/adlc-next/tests/owner/remote_run.rs",
-              ".adlc/changes/2894-yawffd/spec.md"
-            ]
-          },
-          "id": "R2-tests-1",
-          "reason": "The cited adapter branch and §8 explicitly preserve the other wake's identity. The delivery-report calls in the leader-wait runner follow either an initial turn end without another timer or a scheduled leader resend, or check the acknowledged or exhausted cases. Neither the vector nor the runner sets up a pending non-leader wake at delivery. The existing leader-wait test passed without exercising that branch.",
-          "verdict": "confirmed"
+          "id": "R3-fix1-1",
+          "reason": "The cited assertion checks the immediate leader-notice delivery report, not a later lookup of the timer. The earlier turn-ended call arms only the owner-away wake. In adapter.rs:1600–1618 the delivery report samples now once, sets the new leader deadline to now + 60000, and passes that same now to set_reply_wake. When the leader wake is first, wake_remaining therefore returns exactly 60000; persist records the already computed reply without recalculating it. A millisecond between the two calls cannot shorten the newly armed delay. The nearby range assertions check wakes armed by earlier calls, where elapsed time does matter. The proposed range would pass here but would weaken the check of the 60-second resend in the approved spec. The targeted leader-wait vector test passed, including pending-wake-answered.",
+          "verdict": "dismissed"
         }
       ]
     },
