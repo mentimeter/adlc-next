@@ -1643,7 +1643,7 @@ impl Engine {
         // A packet that waits on a person ends with the core's one-line next step (contract
         // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
         // When the approval prompt hides the plan text, the chat shows only notices, so the
-        // packet has no next step line.
+        // packet has no next step line; the prompt itself carries the plan summary.
         let approval_notice_only =
             packet.get("approvalPrompt").is_some() && !settings.plan_review_show_spec.shows_chat();
         let outliving_build_handover = super::build_handover_outlives_step(&state_dir, st);
