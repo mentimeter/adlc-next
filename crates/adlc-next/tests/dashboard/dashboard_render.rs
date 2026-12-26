@@ -919,7 +919,7 @@ fn tab_escapes() {
     );
     // A failed run sends no spinner.
     let failed = tab_row(Failed, "T-failed", 0, now);
-    let error = render::tab_report(&[failed.clone()], 0);
+    let error = render::tab_report(std::slice::from_ref(&failed), 0);
     assert_eq!(
         render::tab_escapes(Some(&idle_report), &error),
         concat!(
