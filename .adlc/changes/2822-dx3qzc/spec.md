@@ -6,14 +6,15 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 
 ## Done when
 
-1. Every handover `stop` choice says "The commits stay on the branch, and you can resume the run later." once. The report of a failing test outside the change says "or resume this run later" and gets no second sentence.
-2. The fix list for tests that failed before the change asks the owner to ask the agent to move the run. Its vector expects this wording and excludes `adlc-next ` and `` `confirm` kind ``.
-3. The move check result and the `retry` choice say "Ask the agent to move it", with no command.
-4. The build failure that the core carries on past asks the owner to ask the agent to move the run, with no command.
+1. Every `stop` choice of a question where the run needs the owner says "The commits stay on the branch, and you can resume the run later." once. The report of a failing test outside the change says "or resume this run later" and gets no second sentence.
+2. The fix for tests that failed before the change says to ask the agent to move the run. Its vector excludes `adlc-next ` and `` `confirm` kind ``.
+3. The move check result and the `retry` choice say "Ask the agent to move it".
+4. A build failure that the core carries on past says to ask the agent to move the run.
 5. The end-of-run report says to resume the run, with no command.
-6. Base test notices inside handovers name no `adlc-next doctor` command.
-7. The refusal for a stopped run tells the agent to offer the resume page, and to give the terminal command only when the owner asks. The packet of a stopped run says the same (added by the planning agent).
-8. The contract text in §6 and §7.2 matches the new wording.
+6. Base test notices name no `adlc-next doctor` command.
+7. A stopped run's refusal and step instruction tell the agent to offer the resume page, and the terminal command only when the owner asks.
+8. Agent-facing next steps still name the exact routes, such as `adlc-next move`.
+9. The contract text in §6 and §7.2 matches the new wording.
 
 ## Out of scope
 
@@ -62,7 +63,8 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 - `base_tests.rs`: the four notices drop the doctor command, per the issue's table. Check 6.
 - `handover-text.jsonl`: the vector includes the new move wording and excludes `adlc-next ` and `` `confirm` kind ``. Check 2.
 - `owner-note.jsonl`: the report row uses the new next step. Check 5.
-- `contract.md`: §6 and §7.2 state the new texts and the rule that owner text names no CLI command. Check 8.
+- `contract.md`: §6 and §7.2 state the new texts and the rule that owner text names no CLI command. Check 9.
+- `repeat_failure.rs` `MOVE_NEXT` and the move refusal's next step stay as they are. Check 8.
 
 ### Implementation choices
 
@@ -89,4 +91,5 @@ Check 4: `cargo nextest run -p adlc-next a_build_failure_at_the_round_limit_goes
 Check 5: `cargo nextest run -p adlc-core each_cause_after_planning_gets_its_rounds_then_ends_the_run`
 Check 6: `cargo nextest run -p adlc-core doctor_runs_the_test_command_once_on_head_and_records_the_failed_targets`
 Check 7: `cargo nextest run -p adlc-next refuses_finished_and_stopped_without_confirmation`
-Check 8: `pull-request: docs/contract.md §6 and §7.2 hold the new owner texts and the no-command rule`
+Check 8: `cargo nextest run -p adlc-next a_moved_run_proves_again_on_the_newer_base_and_passes_gate`
+Check 9: pull-request: docs/contract.md §6 and §7.2 hold the new owner texts and the no-command rule
