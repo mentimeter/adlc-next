@@ -2099,12 +2099,19 @@ impl Engine {
                 question.owner_required
                     && question.blocker_builder.as_deref() == Some(session.as_str())
             });
+        let planner_handed_back =
+            op == "done" && reply["ok"] == true && st.waiting_for == WaitingFor::Owner;
         if builder_handed_back {
             if crate::dispatch_state::record_builder_handover(&dir, st.open, &session)
                 .is_ok_and(|result| result != crate::dispatch_state::BuilderHandover::Other)
             {
                 let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "builder");
             }
+        } else if planner_handed_back
+            && crate::dispatch_state::record_child_handback(&dir, st.open, &session, "planner")
+                .is_ok_and(|result| result != crate::dispatch_state::BuilderHandover::Other)
+        {
+            let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "planner");
         } else {
             // A builder or planner that continues still holds its dispatch.
             let _ = crate::dispatch_state::record_child_request(&dir, &session);

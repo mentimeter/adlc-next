@@ -1,0 +1,46 @@
+{
+  "decisions": [],
+  "id": "T-01MASKA7HGGHG80SNEFWAGCYJ7",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/2708",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): release the planner dispatch when the run waits for the owner",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#2708"
+    },
+    "text": "Fix GitHub issue #2708: Planner dispatch record outlives an accepted done at plan-approval on Claude Code"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/dispatch_state.rs",
+    "crates/adlc-core/src/engine/dispatch.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/lifecycle/dispatch_in_flight.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The fix changes core dispatch behavior: an accepted planner done while the run waits for the owner releases the dispatch record, so a later plan-approval change gets a planner dispatch."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Release a planner's dispatch when its done waits for the owner"
+}
