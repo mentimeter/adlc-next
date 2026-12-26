@@ -1126,6 +1126,22 @@ fn run_test_first_at_head(
             continue;
         }
         let id = command_id("test", index);
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        match crate::test_command_guard::before_test_command(
+            ctx.top,
+            ctx.run_dir,
+            "test-first",
+            command,
+            remaining,
+            step_budget(ctx.top, ctx.run_dir),
+            false,
+        )? {
+            crate::test_command_guard::Guard::Run => {}
+            crate::test_command_guard::Guard::LeftToCi => continue,
+            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        }
         let limits = limits(ctx, "test-first", &id)?;
         let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
         let ran = run_scoped_test(ctx, command, &limits)
@@ -1186,6 +1202,15 @@ fn run_test_first_at_head(
             // at that limit goes to the owner at once (contract §6, "`test-first`: what
             // passes through and what refuses").
             Exit::TimedOut => {
+                crate::test_command_guard::record_timeout(
+                    ctx.top,
+                    ctx.run_dir,
+                    "test-first",
+                    command,
+                    ran.took,
+                    step_budget(ctx.top, ctx.run_dir),
+                    limits.timeout,
+                );
                 let mut facts = vec![format!(
                     "The test command `{command}` ran for {} s, and the core stopped it at the step time limit.",
                     ran.took.as_secs()
@@ -4369,6 +4394,32 @@ fn run_checks_with(
         let batch_result = batch
             .and(check_number)
             .and_then(|number| batch_results.remove(&number));
+        if matches!(check.source, CheckSource::Test { .. })
+            && reused_test.is_none()
+            && batch_result.is_none()
+        {
+            let remaining = ctx
+                .deadline
+                .saturating_duration_since(adlc_base::clock::now());
+            match crate::test_command_guard::before_test_command(
+                ctx.top,
+                ctx.run_dir,
+                step,
+                command,
+                remaining,
+                step_budget(ctx.top, ctx.run_dir),
+                true,
+            )? {
+                crate::test_command_guard::Guard::Run => {}
+                crate::test_command_guard::Guard::LeftToCi => {
+                    if let Ok(limits) = limits(ctx, step, &check.id) {
+                        crate::trace::command(&limits, Duration::ZERO, None);
+                    }
+                    continue;
+                }
+                crate::test_command_guard::Guard::Ask(error) => return Err(error),
+            }
+        }
         let before_test = if matches!(check.source, CheckSource::Test { .. })
             && reused_test.is_none()
             && batch_result.is_none()
@@ -4381,6 +4432,9 @@ fn run_checks_with(
         } else {
             None
         };
+        let command_available = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
         let started = adlc_base::clock::now();
         let (result, watched) = if let Some(batch_result) = batch_result {
             match batch_result {
@@ -4525,6 +4579,17 @@ fn run_checks_with(
                 }
             }
             Ok(ran) => {
+                if matches!(check.source, CheckSource::Test { .. }) && ran.exit == Exit::TimedOut {
+                    crate::test_command_guard::record_timeout(
+                        ctx.top,
+                        ctx.run_dir,
+                        step,
+                        command,
+                        ran.took,
+                        step_budget(ctx.top, ctx.run_dir),
+                        command_available,
+                    );
+                }
                 let rerun = reruns.as_deref().map_or(Rerun::None, |reruns| {
                     reruns.attempt(ctx, step, &check, &ran)
                 });
@@ -5600,6 +5665,22 @@ fn failed_tests_first(
                 ask: None,
             },
         };
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        match crate::test_command_guard::before_test_command(
+            ctx.top,
+            ctx.run_dir,
+            step,
+            &check.command,
+            remaining,
+            step_budget(ctx.top, ctx.run_dir),
+            true,
+        )? {
+            crate::test_command_guard::Guard::Run => {}
+            crate::test_command_guard::Guard::LeftToCi => return Ok(None),
+            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        }
         let ran = match crate::trace::command_rerun(|| {
             crate::trace::without_causes(|| check.run(ctx, step))
         }) {
@@ -5610,6 +5691,15 @@ fn failed_tests_first(
             continue;
         }
         if ran.exit == Exit::TimedOut {
+            crate::test_command_guard::record_timeout(
+                ctx.top,
+                ctx.run_dir,
+                step,
+                &check.command,
+                ran.took,
+                step_budget(ctx.top, ctx.run_dir),
+                remaining,
+            );
             crate::failed_tests::clear(ctx.run_dir)?;
             let full = full_output(ctx, step, &check, &ran);
             let progress = crate::test_targets::CargoProgress::of(&full);

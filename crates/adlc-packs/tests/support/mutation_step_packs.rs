@@ -3731,4 +3731,64 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             );
         }
     }
+    timeout_baseline_rows();
+}
+
+/// Rows for a mutation baseline whose test command timed out on this tree before: with
+/// `broadTests: "ci"` the baseline is left to CI and the step goes on; locally the owner is
+/// asked at once (contract §6, "A test command that timed out on this tree").
+#[cfg(unix)]
+fn timeout_baseline_rows() {
+    use crate::test_command_guard::{LEFT_TO_CI_FILE, NOT_STARTED_CAUSE};
+    const COMMAND: &str = "git diff --no-index --quiet -- .git/green .git/green";
+    for (name, ci, left_to_ci) in [
+        ("mutation-baseline-timeout-ci", true, true),
+        ("mutation-baseline-timeout-local", false, false),
+    ] {
+        let mut test = json!({"command": COMMAND});
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests (ubuntu-latest)"]);
+        }
+        let s = Scenario::with_test(true, Some(test));
+        let _ = fs::remove_file(s.state.join("build-baseline.json"));
+        crate::test_command_guard::record_timeout(
+            &s.scratch.path,
+            &s.state,
+            "mutation",
+            COMMAND,
+            Duration::from_secs(1500),
+            crate::steps::STEP_BUDGET,
+            crate::steps::STEP_BUDGET,
+        );
+        let (result, trace) =
+            crate::trace::recording(|| crate::mutation::check_with_totals(&s.ctx()));
+        if left_to_ci {
+            let totals = result.unwrap_or_else(|verdict| panic!("{name}: {verdict:?}"));
+            assert!(
+                totals["notRun"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("left to CI")),
+                "{name}: {totals}"
+            );
+            let record: Value =
+                serde_json::from_slice(&fs::read(s.state.join(LEFT_TO_CI_FILE)).unwrap()).unwrap();
+            let entries = record["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{name}: {record}");
+            assert_eq!(entries[0]["step"], "mutation", "{name}");
+            assert_eq!(entries[0]["reason"], "timeout", "{name}");
+        } else {
+            let verdict = result.expect_err(name);
+            assert!(
+                matches!(verdict, Verdict::NotReady { .. }),
+                "{name}: {verdict:?}"
+            );
+            assert!(
+                trace.causes.contains(&NOT_STARTED_CAUSE),
+                "{name}: {:?}",
+                trace.causes
+            );
+            assert!(!s.state.join(LEFT_TO_CI_FILE).exists(), "{name}");
+        }
+    }
 }

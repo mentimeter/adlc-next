@@ -5240,6 +5240,32 @@ The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owne
 `a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
+#### A test command that timed out on this tree
+
+A test command that stopped at its time limit is recorded in `timed-out-commands.json` in the run folder, beside
+`check-command-times.json`. The record holds the tree, the commit, the command, the step budget and the time the
+command ran.
+
+The core checks this record before it starts a test command at any step: `base-proof` retries, `build`,
+`static-checks`, mutation baselines and the `review` and `second-opinion` reruns. The command does not start again
+when the tree, commit and command are the same and the step budget is not larger than the recorded budget.
+
+- With `test.broadTests: "ci"`, the step records the command in `left-to-ci.json` in the run folder, with the CI
+  check names from `test.ciChecks`, and goes on. The step statement carries `left-to-ci` evidence (§9) and its reply
+  has a warning. The gate notice and the pull request also name the command.
+- With `test.broadTests: "local"`, the step asks the owner at once with the command and its recorded time. It spends
+  no try. At `test-first` the owner is also asked at once, because a skipped command cannot prove a failing test.
+
+Before the core starts a test command that has a recorded time in `check-command-times.json` of this run, it compares
+that time with the budget left in the step. When the recorded time does not fit, the command does not start and the
+same `ci` or `local` rule applies. The first run of a command has no record and starts as today.
+
+A new commit, a changed command or a larger step budget clears the timeout record. The rows
+`timeout_guard_rows` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs), the rows `timeout_guard_rows` in
+[`base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs), the rows `timeout_baseline_rows` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and the rows
+`review_rerun_timeout_rows` in [`review.rs`](../crates/adlc-next/tests/it/review.rs) pin the rule.
+
 #### `build`: the failure text
 
 A failed test command at `build` can print many passing tests before its failure. The refusal and the `build` handover
@@ -14887,6 +14913,10 @@ state checks and the reply. A test command may use the whole remaining budget. O
 cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
+
+Before the core starts a test command, it compares the command's recorded time in `check-command-times.json` of the
+run with the budget left in the step. When the recorded time is longer than the budget left, the command does not
+start. The rule is under "A test command that timed out on this tree" in §6.
 
 `start` and `done` use a longer reply limit from the core (§7.3). An answer to an retroactive choice can resume
 `start` and gets a combined limit. Other operations keep their 10 s limit.
@@ -25573,6 +25603,19 @@ has one `broad-tests` evidence entry.
 The check is `build_records_that_ci_runs_the_broad_tests` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/it/run_passes_gate.rs).
 
+#### Left-to-CI evidence
+
+A checked step statement whose step left a test command to CI has one `left-to-ci` evidence entry. The closing
+certificate also carries one entry with every such command on the certified tree.
+
+- Its digest pins raw JSON with the fields `schema` (`adlc.left-to-ci/1`), `tree` and `commands`.
+- Each command entry holds `step`, `command`, `reason` (`timeout` or `fit`), `ciChecks`, `recordedMs`,
+  `remainingMs` and `budgetMs`.
+- The core rebuilds the entry from `left-to-ci.json` of the run folder, filtered to the statement's tree and commit.
+  A file with another schema or a command with a missing field is refused as `evidence`.
+- The step notice, the gate notice and the pull request name each command and its CI checks.
+- The gate reads the entry of the closing certificate. The entry is a warning and does not change the verdict.
+
 #### Test selection evidence
 
 A `build` or `static-checks` statement of a check that resolved `test.selection: "auto"` has one `test-selection`
@@ -29918,6 +29961,11 @@ missing list with `ci`.
 
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.
+
+With `ci`, a test command that timed out on this tree never starts again there with the same command and budget, and
+a command whose recorded time does not fit the budget left does not start. The step records the command as left to
+CI with the `test.ciChecks` names, its reply has a warning, and the step goes on (§6, "A test command that timed out
+on this tree"). With `local`, the step asks the owner at once and spends no try.
 
 In a feedback round with `broadTests: "ci"`, the round's test selection starts from the round baseline (§6, "Round
 scope") instead of the run base. Frozen tests and the tests of test-first stay in the selection. A test script reads

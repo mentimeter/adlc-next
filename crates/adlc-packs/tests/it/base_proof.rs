@@ -121,6 +121,68 @@ fn tests_that_fail_on_base_prove_the_change() {
         before
     );
     assert!(!s.top.join("target").exists());
+    timeout_guard_rows();
+}
+
+/// Rows for a base-proof retry whose test command timed out on this tree before: with
+/// `broadTests: "ci"` the command is left to CI and the step goes on; locally the owner is
+/// asked at once (contract §6, "A test command that timed out on this tree").
+#[cfg(unix)]
+fn timeout_guard_rows() {
+    use adlc_packs::test_command_guard::{
+        self, LEFT_TO_CI_FILE, NOT_STARTED_CAUSE, TIMED_OUT_FILE,
+    };
+    for (name, ci, left_to_ci) in [
+        ("base-proof-timeout-ci", true, true),
+        ("base-proof-timeout-local", false, false),
+    ] {
+        let s = Scenario::new(CARGO, true);
+        let mut config = json!({"test":{"command":CARGO}});
+        if ci {
+            config["test"]["broadTests"] = json!("ci");
+            config["test"]["ciChecks"] = json!(["tests (ubuntu-latest)"]);
+        }
+        write(&s.top, ".adlc/config.json", &config.to_string());
+        support::commit(&s.top);
+        let base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &base).unwrap();
+        let s = Scenario { base, ..s };
+        s.change();
+        test_command_guard::record_timeout(
+            &s.top,
+            &s.state,
+            "base-proof",
+            CARGO,
+            Duration::from_secs(1500),
+            steps::STEP_BUDGET,
+            steps::STEP_BUDGET,
+        );
+        let result = base_proof::check(&s.ctx(), &s.base);
+        let run_a = s.state.join("output/base-proof/run-a.log");
+        if left_to_ci {
+            let proof = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(proof.evidence()["kind"], "left-to-ci", "{name}");
+            assert!(!run_a.exists(), "{name}: the timed-out command ran again");
+            let records: Value =
+                serde_json::from_slice(&std::fs::read(s.state.join(LEFT_TO_CI_FILE)).unwrap())
+                    .unwrap();
+            let entries = records["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{name}: {records}");
+            assert_eq!(entries[0]["step"], "base-proof", "{name}");
+            assert_eq!(entries[0]["reason"], "timeout", "{name}");
+            assert_eq!(
+                entries[0]["ciChecks"],
+                json!(["tests (ubuntu-latest)"]),
+                "{name}"
+            );
+        } else {
+            let error = result.expect_err(name);
+            assert_eq!(error.cause, Some(NOT_STARTED_CAUSE), "{name}: {error}");
+            assert!(!run_a.exists(), "{name}: the timed-out command ran again");
+            assert!(!s.state.join(LEFT_TO_CI_FILE).exists(), "{name}");
+            assert!(s.state.join(TIMED_OUT_FILE).exists(), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1001,7 +1063,6 @@ fn red_base_reruns_failed_tests_before_calling_the_base_red() {
                 adlc_packs::test_targets::fewer_test_threads(),
             );
             let times = json!({
-                COMMAND: {"ms": 9_000_000, "exit": 101, "at": 0},
                 whole: {"ms": 9_000_000, "exit": 101, "at": 0}
             });
             std::fs::write(

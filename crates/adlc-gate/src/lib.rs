@@ -1,5 +1,5 @@
 //! Pull request verification using only trusted-base policy and git objects.
-use adlc_evidence::{HostVerifier, Secret};
+use adlc_evidence::{HostVerifier, Secret, Statement};
 pub mod base_move;
 pub mod bots;
 mod broad_tests;
@@ -13,6 +13,7 @@ mod flaky;
 pub mod git;
 pub mod github_approval;
 mod known_base;
+mod left_to_ci;
 mod mode;
 pub mod policy;
 pub mod practices;
@@ -116,6 +117,7 @@ fn verify_scoped(
     let mut exempted = false;
     let mut exempt_note = None;
     let mut broad_tests = None;
+    let mut left_to_ci = None;
     let checked = (|| {
         let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
@@ -197,6 +199,16 @@ fn verify_scoped(
             input.secret,
             &mut checked.findings,
         );
+        let statements: Vec<Statement> = adlc_evidence::read_chain(&view.path, &id)
+            .ok()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        left_to_ci = crate::left_to_ci::check(git, &view.path, &id, &statements);
         Ok(checked)
     })();
     // Eval refusal fails even in warn mode.
@@ -438,6 +450,7 @@ fn verify_scoped(
         .chain(&rounds)
         .chain(&practices)
         .chain(&broad_tests)
+        .chain(&left_to_ci)
     {
         text.push_str(line);
         text.push('\n');

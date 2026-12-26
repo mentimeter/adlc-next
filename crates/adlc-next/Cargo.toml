@@ -26,6 +26,7 @@ adlc-signals = { path = "../adlc-signals" }
 serde_json = "1"
 
 [dev-dependencies]
+adlc-base = { path = "../adlc-base" }
 adlc-conformance = { path = "../adlc-conformance" }
 adlc-review-fixtures = { path = "../adlc-review-fixtures" }
 # Enable fixture step tables and quiet host tests only in this package's test builds.

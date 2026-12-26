@@ -38,6 +38,7 @@ dependencies = [
 name = "adlc-core"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
  "adlc-core",
  "adlc-evidence",
@@ -137,6 +138,7 @@ dependencies = [
 name = "adlc-next"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
  "adlc-core",
  "adlc-evidence",

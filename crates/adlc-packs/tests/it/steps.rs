@@ -6787,6 +6787,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     }
     // A review rerun of a kept related selection verifies its failed commands the same way.
     kept_selection_rerun_rows();
+    timeout_guard_rows();
     fail_fast_rows();
     cheapest_evidence_rows();
     unchanged_tree_rows();
@@ -7724,6 +7725,244 @@ fn static_checks_repeat_rows() {
                 .is_some()
     );
     assert!(adlc_packs::failed_tests::last(&s.state).is_none());
+}
+
+/// Rows for the rule that a test command that timed out on a tree never runs again there with
+/// the same command and budget, and that a command whose recorded time does not fit the time
+/// left is left to CI with a warning (contract §6, "A test command that timed out on this tree").
+#[cfg(unix)]
+fn timeout_guard_rows() {
+    use adlc_packs::test_command_guard::{
+        self, Guard, LEFT_TO_CI_FILE, NOT_STARTED_CAUSE, TIMED_OUT_FILE,
+    };
+    const BUDGET: Duration = Duration::from_secs(1500);
+    let slow = "#!/bin/sh\nprintf 'x\\n' >> .git/guard-calls\n[ -f .git/guard-now ] && exit 0\ntouch .git/guard-started\nexec sleep 30\n";
+    let calls = |s: &Scenario| -> usize {
+        std::fs::read_to_string(s.top.join(".git/guard-calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let ci_config = |command: &str| {
+        json!({
+            "test": {"command": command, "selection": "configured", "broadTests": "ci", "ciChecks": ["tests (ubuntu-latest)"]},
+            "staticChecks": {"rust/check": "true"}
+        })
+        .to_string()
+    };
+    let left_records = |s: &Scenario| -> Vec<Value> {
+        std::fs::read(s.state.join(LEFT_TO_CI_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| value["entries"].as_array().cloned())
+            .unwrap_or_default()
+    };
+    // A timed-out review rerun, then a second done on the same tree: no second run, and the
+    // command is recorded as left to CI.
+    {
+        let s = Scenario::new("guard-review-rerun", false, "./check");
+        s.script(slow);
+        std::fs::write(s.top.join(".adlc/config.json"), ci_config("./check")).unwrap();
+        support::commit_config(&s.top);
+        assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let _advance = support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+        let first = adlc_packs::command::recording_groups_in(&s.state, || {
+            steps::review_tests(&s.ctx(), "review", &["./check".to_string()])
+        });
+        assert!(first.is_err(), "the first review rerun times out");
+        std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+        let second = adlc_packs::command::recording_groups_in(&s.state, || {
+            steps::review_tests(&s.ctx(), "review", &["./check".to_string()])
+        });
+        assert!(second.is_ok(), "the second done goes on: {second:?}");
+        assert_eq!(calls(&s), 1, "the timed-out command ran again");
+        let records = left_records(&s);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["step"], "review");
+        assert_eq!(records[0]["reason"], "timeout");
+        assert_eq!(records[0]["ciChecks"], json!(["tests (ubuntu-latest)"]));
+        assert_eq!(records[0]["command"], "./check");
+    }
+
+    // Table rows for a first run, a local ask after a timeout, a new commit, a larger
+    // budget, a fit check and static-checks.
+    for name in [
+        "first-run",
+        "local-second-done-asks",
+        "new-commit-runs-again",
+        "larger-budget-runs-again",
+        "fit-check-left-to-ci",
+        "static-checks-left-to-ci",
+    ] {
+        let s = Scenario::new(&format!("guard-build-{name}"), false, "./check");
+        s.script(slow);
+        if name != "first-run"
+            && name != "local-second-done-asks"
+            && name != "new-commit-runs-again"
+            && name != "larger-budget-runs-again"
+        {
+            std::fs::write(s.top.join(".adlc/config.json"), ci_config("./check")).unwrap();
+            support::commit_config(&s.top);
+        }
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        match name {
+            "first-run" => {
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 1, "{name}");
+                assert!(left_records(&s).is_empty(), "{name}");
+            }
+            "local-second-done-asks" => {
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                let (second, trace) = adlc_packs::trace::recording(|| {
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()))
+                });
+                assert!(
+                    matches!(second, Verdict::NotReady { .. }),
+                    "{name}: {second:?}"
+                );
+                assert!(
+                    trace.causes.contains(&NOT_STARTED_CAUSE),
+                    "{name}: {:?}",
+                    trace.causes
+                );
+                assert_eq!(calls(&s), 1, "{name}");
+                assert!(left_records(&s).is_empty(), "{name}");
+            }
+            "new-commit-runs-again" => {
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                std::fs::write(s.top.join("src/change.rs"), "pub fn changed() {}\n").unwrap();
+                support::commit(&s.top);
+                let second =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert_eq!(second, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 2, "{name}");
+                assert!(left_records(&s).is_empty(), "{name}");
+            }
+            "larger-budget-runs-again" => {
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let _advance =
+                    support::AdvanceAfter::new(&clock, s.top.join(".git/guard-started"), BUDGET);
+                let first =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert!(
+                    matches!(first, Verdict::NotReady { .. }),
+                    "{name}: {first:?}"
+                );
+                let timeout = std::fs::read(s.state.join(TIMED_OUT_FILE)).unwrap();
+                let timeout: Value = serde_json::from_slice(&timeout).unwrap();
+                assert_eq!(
+                    timeout["entries"].as_array().unwrap().len(),
+                    1,
+                    "{name}: {timeout}"
+                );
+                let larger = Duration::from_secs(1600);
+                match test_command_guard::before_test_command(
+                    &s.top, &s.state, "build", "./check", larger, larger, true,
+                )
+                .unwrap()
+                {
+                    Guard::Run => {}
+                    other => panic!("{name}: a larger budget must clear the record: {other:?}"),
+                }
+                let cleared = std::fs::read(s.state.join(TIMED_OUT_FILE))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                assert!(
+                    cleared.as_ref().is_none_or(|record| record["entries"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)),
+                    "{name}: {cleared:?}"
+                );
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                let second =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert_eq!(second, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 2, "{name}");
+            }
+            "fit-check-left-to-ci" => {
+                std::fs::write(
+                    s.state.join(adlc_packs::command::running::TIMES_FILE),
+                    json!({"./check": {"ms": 5_000_000, "exit": 0, "at": 1}}).to_string(),
+                )
+                .unwrap();
+                let verdict =
+                    adlc_packs::command::recording_groups_in(&s.state, || steps::build(&s.ctx()));
+                assert_eq!(verdict, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 0, "{name}: the over-budget command started");
+                let records = left_records(&s);
+                assert_eq!(records.len(), 1, "{name}: {records:?}");
+                assert_eq!(records[0]["reason"], "fit");
+            }
+            "static-checks-left-to-ci" => {
+                std::fs::write(s.top.join(".git/guard-now"), "now\n").unwrap();
+                assert_eq!(
+                    steps::build(&s.ctx()),
+                    Verdict::Pass,
+                    "{name}: prepare build"
+                );
+                std::fs::write(s.top.join("src/change.rs"), "pub fn changed() {}\n").unwrap();
+                support::commit(&s.top);
+                let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+                let commit = support::git(&s.top, &["rev-parse", "HEAD"]);
+                assert_eq!(calls(&s), 1, "{name}");
+                test_command_guard::record_timeout(
+                    &s.top,
+                    &s.state,
+                    "static-checks",
+                    "./check",
+                    BUDGET,
+                    BUDGET,
+                    BUDGET,
+                );
+                let verdict = adlc_packs::command::recording_groups_in(&s.state, || {
+                    steps::static_checks(&s.ctx())
+                });
+                assert_eq!(verdict, Verdict::Pass, "{name}");
+                assert_eq!(calls(&s), 1, "{name}: the timed-out command ran again");
+                let record = test_command_guard::statement_left_to_ci(
+                    &s.state,
+                    "static-checks",
+                    &tree,
+                    &commit,
+                )
+                .unwrap()
+                .expect("left-to-ci evidence input");
+                assert_eq!(
+                    record["commands"][0]["reason"], "timeout",
+                    "{name}: {record}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related

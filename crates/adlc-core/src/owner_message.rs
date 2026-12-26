@@ -483,7 +483,8 @@ pub(crate) fn headline_for_cause(cause: Option<&str>) -> &'static str {
             | "environment-timed-out"
             | "budget-exhausted"
             | "base-proof-timeout"
-            | "mutation-runaway",
+            | "mutation-runaway"
+            | "test-command-not-started",
         ) => "ADLC stopped the run: a check timed out.",
         Some(
             "static-check-failed"
@@ -517,7 +518,8 @@ pub(crate) fn cause_line(cause: Option<&str>) -> &'static str {
             | "test-timed-out"
             | "environment-timed-out"
             | "budget-exhausted"
-            | "base-proof-timeout",
+            | "base-proof-timeout"
+            | "test-command-not-started",
         ) => "The checks stopped at their time limit.",
         Some(
             "static-check-failed"

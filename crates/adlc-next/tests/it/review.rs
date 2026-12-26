@@ -908,6 +908,154 @@ fn review_rerun_failure_counts_and_keeps_the_fixer() {
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
     assert_eq!(state.round, 1);
+    #[cfg(unix)]
+    review_rerun_timeout_rows();
+}
+
+/// The rows of the rule that a timed-out review rerun never runs again on the same tree:
+/// with `broadTests: "ci"` the second done leaves the command to CI and the review goes on;
+/// locally the second done asks the owner at once and spends no try.
+#[cfg(unix)]
+fn review_rerun_timeout_rows() {
+    use adlc_packs::test_command_guard::LEFT_TO_CI_FILE;
+    const COMMAND: &str = "./slow-review";
+    for (name, ci, expected_left) in [
+        ("review-rerun-timeout-ci", true, true),
+        ("review-rerun-timeout-local", false, false),
+    ] {
+        let repo = Repo::default();
+        let mut config = json!({
+            "signing":{"mode":"unsigned"},
+            "test":{"command":COMMAND,"selection":"configured","scopes":[{"paths":["src/**"],"command":COMMAND}]}
+        });
+        if ci {
+            config["test"]["broadTests"] = json!("ci");
+            config["test"]["ciChecks"] = json!(["tests (ubuntu-latest)"]);
+        }
+        repo.write(".adlc/config.json", &config.to_string());
+        repo.write(
+            "slow-review",
+            "#!/bin/sh\nprintf 'x\\n' >> .git/slow-calls\n[ -f .git/slow-now ] && exit 0\ntouch .git/slow-started\nexec sleep 30\n",
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            repo.top.join("slow-review"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        commit(&repo);
+        let engine = engine(&repo);
+        let run = start(&repo, &engine);
+        repo.write("src/a.rs", "changed\n");
+        commit(&repo);
+        assert_eq!(
+            ask(&engine, "done")["dispatch"]["role"],
+            "verifier",
+            "{name}"
+        );
+        verdict(&repo, &run, "confirmed");
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer", "{name}");
+        repo.write("src/a.rs", "fixed\n");
+        commit(&repo);
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let marker = repo.top.join(".git/slow-started");
+        let advance_clock = clock.clone();
+        let budget = adlc_packs::steps::STEP_BUDGET;
+        let waiter = std::thread::spawn(move || {
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !marker.exists() {
+                if std::time::Instant::now() >= limit {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            advance_clock.advance(budget);
+        });
+        let first = ask(&engine, "done");
+        waiter.join().unwrap();
+        assert_eq!(first["ok"], false, "{name}: {first}");
+        std::fs::write(repo.top.join(".git/slow-now"), "now\n").unwrap();
+        let calls = |repo: &Repo| -> usize {
+            std::fs::read_to_string(repo.top.join(".git/slow-calls"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        assert_eq!(calls(&repo), 1, "{name}");
+        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+        let second = ask(&engine, "done");
+        assert_eq!(
+            calls(&repo),
+            1,
+            "{name}: the timed-out command ran again: {second}"
+        );
+        if expected_left {
+            assert_eq!(second["ok"], true, "{name}: {second}");
+            assert!(
+                second["notice"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("left the test command `./slow-review` to CI"),
+                "{name}: {second}"
+            );
+            let record: Value =
+                serde_json::from_slice(&std::fs::read(dir.join(LEFT_TO_CI_FILE)).unwrap()).unwrap();
+            let entries = record["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{name}: {record}");
+            assert_eq!(entries[0]["step"], "review", "{name}");
+            assert_eq!(
+                entries[0]["ciChecks"],
+                json!(["tests (ubuntu-latest)"]),
+                "{name}"
+            );
+            let chain = adlc_evidence::read_chain(&repo.top, &run).unwrap();
+            let statement = chain
+                .iter()
+                .filter_map(|(_, bytes)| {
+                    serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
+                })
+                .rfind(|statement| statement.predicate.step == "review")
+                .expect("review statement");
+            let evidence = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == adlc_evidence::LEFT_TO_CI_EVIDENCE)
+                .expect("review statement carries left-to-ci evidence");
+            let record: Value = serde_json::from_slice(
+                &adlc_evidence::read_evidence(&repo.top, &run, evidence)
+                    .unwrap()
+                    .expect("left-to-ci evidence bytes"),
+            )
+            .unwrap();
+            assert_eq!(record["commands"][0]["command"], "./slow-review", "{name}");
+            assert_eq!(record["commands"][0]["step"], "review", "{name}");
+            let state = adlc_review::state::load(&dir).unwrap().unwrap();
+            assert_eq!(state.phase, adlc_review::state::Phase::Passed, "{name}");
+        } else {
+            assert_eq!(second["ok"], false, "{name}: {second}");
+            let next = second["refusal"]["next"].as_str().unwrap_or_default();
+            assert!(next.contains("handover-review"), "{name}: {second}");
+            let status = ask(&engine, "status");
+            assert_eq!(status["waitingFor"], "owner", "{name}: {status}");
+            let state = adlc_review::state::load(&dir).unwrap().unwrap();
+            assert_eq!(state.phase, adlc_review::state::Phase::Fixing, "{name}");
+            let before = ask(&engine, "status");
+            let tries = before["flail"]["count"].as_u64().unwrap_or(0);
+            let third = ask(&engine, "done");
+            assert_eq!(
+                third["refusal"]["code"], "waiting-for-owner",
+                "{name}: {third}"
+            );
+            let after = ask(&engine, "status");
+            assert_eq!(
+                after["flail"]["count"].as_u64().unwrap_or(0),
+                tries,
+                "{name}: {after}"
+            );
+        }
+    }
 }
 
 #[test]

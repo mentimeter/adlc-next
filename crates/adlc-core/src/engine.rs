@@ -2430,6 +2430,13 @@ impl Engine {
             retry,
             continue_text: None,
         };
+        if noted(adlc_packs::test_command_guard::NOT_STARTED_CAUSE) {
+            return Some(immediate(
+                "The test command timed out on this tree earlier in this run, or its recorded time does not fit the time left in the step budget. The core did not start it again, and the agent has nothing to fix.",
+                "- Commit a change to the tree, or increase `test.budgetSeconds` in `.adlc/config.json` on the base branch.\n- Lower the load on the machine, or narrow the test command with `test.scopes` on the base branch.",
+                "the agent calls done again, and the core starts the test command only when the tree, budget or command changed.",
+            ));
+        }
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
@@ -6203,6 +6210,15 @@ mod tests {
         ))
     }
 
+    fn test_command_not_started(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::test_command_guard::NOT_STARTED_CAUSE);
+        Outcome::NotReady {
+            message: "The test command `./cargo test` ran for 1497 s on this tree in this run, and the core stopped it at the step time limit (1500 s). The core did not start it again on the same tree with the same command and budget."
+                .into(),
+            next: "Do not change code for this: no test failed.".into(),
+        }
+    }
+
     fn test_first_times_out(_: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
         Outcome::NotReady {
@@ -7307,12 +7323,24 @@ mod tests {
             fn(&CheckCtx) -> Outcome,
             &'static str,
         );
-        let rows: [Row; 6] = [
+        let rows: [Row; 8] = [
             (
                 "build-test-timeout",
                 "build",
                 build_times_out,
                 "stopped at its time limit",
+            ),
+            (
+                "build-test-command-not-started",
+                "build",
+                test_command_not_started,
+                "did not start it again",
+            ),
+            (
+                "review-test-command-not-started",
+                "review",
+                test_command_not_started,
+                "1497 s",
             ),
             (
                 "test-first-test-timeout",

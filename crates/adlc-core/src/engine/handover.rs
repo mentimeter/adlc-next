@@ -99,7 +99,7 @@ pub(crate) fn settle(
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 22] = [
+const CAUSES: [(&str, &str); 23] = [
     // The build checks passed, and only the proof files do not match the approved records.
     (
         crate::file_reconcile::CAUSE,
@@ -112,6 +112,10 @@ const CAUSES: [(&str, &str); 22] = [
     (
         adlc_packs::steps::TIMED_OUT_CAUSE,
         "the core stopped the test command at its time limit before any test failed",
+    ),
+    (
+        adlc_packs::test_command_guard::NOT_STARTED_CAUSE,
+        "the test command timed out on this tree before, or its recorded time does not fit the time left",
     ),
     (
         adlc_packs::steps::BEFORE_CHANGE_CAUSE,
@@ -173,8 +177,9 @@ const CAUSES: [(&str, &str); 22] = [
 
 /// The causes whose refusal holds the output of a failed command. Their handover shows the
 /// failed tests, a short excerpt and the log, not every line of the message.
-const OUTPUT_CAUSES: [&str; 14] = [
+const OUTPUT_CAUSES: [&str; 15] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
+    adlc_packs::test_command_guard::NOT_STARTED_CAUSE,
     adlc_packs::steps::BEFORE_CHANGE_CAUSE,
     adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
     adlc_packs::steps::OWNER_AFTER_CAUSE,

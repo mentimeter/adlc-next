@@ -403,6 +403,22 @@ fn run_in_tree(
 ) -> Result<(RunResult, Option<String>, String), PackError> {
     let mut last = None;
     for (index, command) in commands.iter().enumerate() {
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        match crate::test_command_guard::before_test_command(
+            ctx.top,
+            ctx.run_dir,
+            step,
+            command,
+            remaining,
+            steps::step_budget(ctx.top, ctx.run_dir),
+            false,
+        )? {
+            crate::test_command_guard::Guard::Run => {}
+            crate::test_command_guard::Guard::LeftToCi => continue,
+            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        }
         let run_id = steps::command_id(id, index);
         let (result, first_stderr_line) = run_one_in_tree(ctx, step, tree, id, &run_id, command)?;
         let passed = result.exit == Exit::Code(0);
@@ -476,6 +492,17 @@ fn run_one_in_tree(
         (crate::test_results::FILES_ENV, files.into_os_string()),
     ];
     let (ran, first_stderr_line) = run_in_export(tree, command, &limits, &scope)?;
+    if ran.exit == Exit::TimedOut {
+        crate::test_command_guard::record_timeout(
+            ctx.top,
+            ctx.run_dir,
+            step,
+            command,
+            ran.took,
+            steps::step_budget(ctx.top, ctx.run_dir),
+            limits.timeout,
+        );
+    }
     crate::setup::fixture_not_run(
         &ran,
         &limits,
@@ -1416,6 +1443,27 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     proof.command = Some(selected.label());
     proof.scope = scrubbed_scope(&selected);
     let commands = selected.commands();
+    for command in &commands {
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
+        match crate::test_command_guard::before_test_command(
+            ctx.top,
+            ctx.run_dir,
+            "base-proof",
+            command,
+            remaining,
+            steps::step_budget(ctx.top, ctx.run_dir),
+            true,
+        )? {
+            crate::test_command_guard::Guard::Run => {}
+            crate::test_command_guard::Guard::LeftToCi => {
+                proof.kind = "left-to-ci";
+                return Ok(proof);
+            }
+            crate::test_command_guard::Guard::Ask(error) => return Err(error),
+        }
+    }
     // A test file that no selected command collects cannot prove anything. Refuse before
     // any export, and name the command, the file and the log.
     let collects = collect_globs(packs, &commands);
@@ -1458,7 +1506,27 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .all(|(narrow, full)| narrow != full);
         if every_narrowed {
             let mut passed = true;
+            let mut skipped = false;
             for (index, command) in narrowed_commands.iter().enumerate() {
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(adlc_base::clock::now());
+                match crate::test_command_guard::before_test_command(
+                    ctx.top,
+                    ctx.run_dir,
+                    "base-proof",
+                    command,
+                    remaining,
+                    steps::step_budget(ctx.top, ctx.run_dir),
+                    true,
+                )? {
+                    crate::test_command_guard::Guard::Run => {}
+                    crate::test_command_guard::Guard::LeftToCi => {
+                        skipped = true;
+                        break;
+                    }
+                    crate::test_command_guard::Guard::Ask(error) => return Err(error),
+                }
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
                 let ran =
@@ -1468,7 +1536,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                     break;
                 }
             }
-            if passed {
+            if passed && !skipped {
                 Decision::Refuse("base-proof-passes-at-head").accepted()?;
             }
         }
@@ -1487,7 +1555,27 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .all(|(narrow, full)| narrow != full);
         if every_narrowed {
             let mut failure: Option<(String, String, Exit)> = None;
+            let mut skipped = false;
             for (index, command) in narrowed_commands.iter().enumerate() {
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(adlc_base::clock::now());
+                match crate::test_command_guard::before_test_command(
+                    ctx.top,
+                    ctx.run_dir,
+                    "base-proof",
+                    command,
+                    remaining,
+                    steps::step_budget(ctx.top, ctx.run_dir),
+                    true,
+                )? {
+                    crate::test_command_guard::Guard::Run => {}
+                    crate::test_command_guard::Guard::LeftToCi => {
+                        skipped = true;
+                        break;
+                    }
+                    crate::test_command_guard::Guard::Ask(error) => return Err(error),
+                }
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
                 let ran =
@@ -1497,7 +1585,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                     break;
                 }
             }
-            let failed = failure.is_some();
+            let failed = failure.is_some() && !skipped;
             if repair_red_at_head(run_c, &after_head_tests, failed) {
                 if let Some((id, command, exit)) = &failure {
                     let named = matches!(exit, Exit::Code(code) if *code != 0)

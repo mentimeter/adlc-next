@@ -1556,7 +1556,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         run: ctx.run,
         folder: ctx.folder,
         run_dir: ctx.state_dir,
-        deadline: std::time::Instant::now() + steps::step_budget(ctx.top, ctx.state_dir),
+        deadline: adlc_base::clock::now() + steps::step_budget(ctx.top, ctx.state_dir),
         tests_required: false,
         config_only_no_test: false,
         frozen_at: None,
