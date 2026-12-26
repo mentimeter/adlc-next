@@ -1,0 +1,12 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-core/src/engine/adapter.rs",
+      "line": 384,
+      "risk": "missing-test",
+      "text": "`store_turn_wakes` and the contract rule in `docs/contract.md` (lines 21670-21671) state that when a `leader-notice` wake and a pending wake of another kind share the session, the reply returns whichever fires first with its remaining delay, and `prepare_turn_wake` (lines 438-440) drops a queued away wake when the question is no longer pending (`reply_wake_ms` is `None`). The `pending-wake` scenario in `crates/adlc-next/tests/owner/remote_run.rs` only sets a 5-minute away wake (`away_wake > wake_ms`) and leaves `D1` unanswered through all three leader notices, so neither the branch where the non-`leader-notice` wake has an earlier deadline nor the branch where `reply_wake_ms` is `None` during a `leader-notice` wake is exercised by a test."
+    }
+  ]
+}
