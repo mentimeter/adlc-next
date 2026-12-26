@@ -2397,6 +2397,354 @@ fn deleted_and_renamed_tests_are_overlaid() {
 
 #[cfg(unix)]
 #[test]
+fn moved_test_file_rows() {
+    let old_body = "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); }\n";
+    let compile_failure = |name: &str, file: &str| {
+        format!(
+            "if [ -f {file} ]; then\n  echo 'error: could not compile `synthetic-proof` (test `{name}`) due to 1 previous error' >&2\n  echo '  --> {file}:1:1' >&2\n  exit 101\nfi\n"
+        )
+    };
+    const CARGO_PASS: &str = "echo 'running 1 test'\necho 'test old ... ok'\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n";
+
+    // Pure move with unchanged tests: the old path passes on the base, so the moved file
+    // is not proof and a run with no other changed test is refused as pass-on-base.
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("`tests/moved.rs`: moved, passes on base, not proof"),
+        "{error}"
+    );
+    assert!(
+        error
+            .next
+            .starts_with("Strengthen the existing test in place"),
+        "{error}"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a-move-1.log"),
+        "test --offline --quiet --test old"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "test --offline --quiet --test moved"
+    );
+
+    // Mixed: another changed test fails in Run B, so the run proves and the moved file is
+    // labelled as moved, not proof.
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\nif [ -f tests/moved.rs ]; then\n  echo 'error: could not compile `synthetic-proof` (test `moved`) due to 1 previous error' >&2\n  echo '  --> tests/moved.rs:1:1' >&2\n  echo 'error: could not compile `synthetic-proof` (test `prove`) due to 1 previous error' >&2\n  echo '  --> tests/prove.rs:1:1' >&2\n  exit 101\nfi\n{CARGO_PASS}"
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    write(
+        &s.top,
+        "tests/prove.rs",
+        "#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    let results = proof["baseResults"].as_array().unwrap();
+    let moved = results
+        .iter()
+        .find(|entry| entry["path"] == "tests/moved.rs")
+        .unwrap();
+    assert_eq!(moved["result"], "passes", "{moved}");
+    assert_eq!(
+        moved["label"], "moved, passes on base, not proof",
+        "{moved}"
+    );
+    assert_eq!(moved["runBFailure"], "build-failure", "{moved}");
+    assert_eq!(
+        moved["rename"],
+        json!({"from": "tests/old.rs", "matched": 1}),
+        "{moved}"
+    );
+    let prove = results
+        .iter()
+        .find(|entry| entry["path"] == "tests/prove.rs")
+        .unwrap();
+    assert_eq!(prove["runBFailure"], "build-failure", "{prove}");
+    assert!(prove.get("label").is_none(), "{prove}");
+
+    // A move plus one new test keeps today's build-failure proof with the rename note.
+    let old_two = "#[test]\nfn old_one() { assert_eq!(synthetic_proof::answer(), 1); }\n#[test]\nfn old_two() { assert_eq!(synthetic_proof::answer(), 1); }\n";
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_two)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    write(
+        &s.top,
+        "tests/moved.rs",
+        &format!("{old_two}#[test]\nfn added() {{ assert_eq!(synthetic_proof::answer(), 2); }}\n"),
+    );
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    let moved = proof["baseResults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "tests/moved.rs")
+        .unwrap();
+    assert_eq!(moved["result"], "unknown", "{moved}");
+    assert_eq!(moved["runBFailure"], "build-failure", "{moved}");
+    assert_eq!(
+        moved["rename"],
+        json!({"from": "tests/old.rs", "matched": 2}),
+        "{moved}"
+    );
+    assert!(moved.get("label").is_none(), "{moved}");
+
+    // The old path fails on the base when run again: today's build-failure proof stands with
+    // the reason recorded.
+    let marker = s.state.join("old-failed-marker");
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\nif [ -f tests/moved.rs ]; then\n  echo 'error: could not compile `synthetic-proof` (test `moved`) due to 1 previous error' >&2\n  echo '  --> tests/moved.rs:1:1' >&2\n  exit 101\nfi\nif [ -f '{}' ]; then\n  echo 'error: could not compile `synthetic-proof` (test `old`) due to 1 previous error' >&2\n  echo '  --> tests/old.rs:1:1' >&2\n  exit 101\nfi\ntouch '{}'\n{CARGO_PASS}",
+        marker.display(),
+        marker.display()
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    let moved = proof["baseResults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "tests/moved.rs")
+        .unwrap();
+    assert_eq!(moved["result"], "unknown", "{moved}");
+    assert_eq!(moved["runBFailure"], "build-failure", "{moved}");
+    assert_eq!(
+        moved["rename"],
+        json!({"from": "tests/old.rs", "matched": 1, "reason": "old-path-failed"}),
+        "{moved}"
+    );
+
+    // The old path fails on the base already: today's Run A refusal stands and names the
+    // old path of the rename.
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\nif [ -f tests/old.rs ]; then\n  echo 'error: could not compile `synthetic-proof` (test `old`) due to 1 previous error' >&2\n  echo '  --> tests/old.rs:1:1' >&2\n  exit 101\nfi\n{CARGO_PASS}"
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(
+        matches!(
+            error.cause,
+            Some("base-proof-no-test-ran" | "base-proof-command-failed")
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("`tests/old.rs`, which failed on the base (old-path-failed)"),
+        "{error}"
+    );
+
+    // A runner that cannot run the old path keeps today's proof with the reason recorded.
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo test --offline --quiet -p other",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    let moved = proof["baseResults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "tests/moved.rs")
+        .unwrap();
+    assert_eq!(
+        moved["rename"],
+        json!({"from": "tests/old.rs", "matched": 1, "reason": "old-path-unrunnable"}),
+        "{moved}"
+    );
+
+    // A rename that git does not detect keeps today's behaviour and has no rename facts.
+    let old_big = (0..4)
+        .map(|index| {
+            format!(
+                "#[test]\nfn old_{index}() {{ assert_eq!(synthetic_proof::answer(), 1); /* {} */ }}\n",
+                "x".repeat(80)
+            )
+        })
+        .collect::<String>();
+    let new_big = format!(
+        "{}{}",
+        old_big
+            .lines()
+            .take(3)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+        (0..8)
+            .map(|index| {
+                format!(
+                    "#[test]\nfn added_{index}() {{ assert_eq!(other(), {index}); /* {} */ }}\n",
+                    "y".repeat(120)
+                )
+            })
+            .collect::<String>()
+    );
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_cargo_scenario(
+        &[("tests/old.rs", &old_big)],
+        "./cargo test --offline --quiet",
+        &script,
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    write(&s.top, "tests/moved.rs", &new_big);
+    support::commit(&s.top);
+    let proof = s.proof().evidence();
+    assert_eq!(proof["kind"], "no-test-report", "{proof}");
+    let moved = proof["baseResults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "tests/moved.rs")
+        .unwrap();
+    assert_eq!(moved["runBFailure"], "build-failure", "{moved}");
+    assert!(moved.get("rename").is_none(), "{moved}");
+
+    // Nextest: Run A and the old-path run narrow to the base binary, and Run B to the new one.
+    let script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_tool_scenario(
+        &[("tests/old.rs", old_body)],
+        "./cargo nextest run --offline",
+        &[("cargo", &script)],
+    );
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    let old_args = logged_args(&s.state, "base-proof", "run-a-move-1.log");
+    let run_b_args = logged_args(&s.state, "base-proof", "run-b.log");
+    assert!(old_args.contains("binary(=old)"), "{old_args}");
+    assert!(run_b_args.contains("binary(=moved)"), "{run_b_args}");
+
+    // Nextest module: the old path is resolved against the base tree, where its module
+    // declaration still exists, and runs the old module filter.
+    let module_script = format!(
+        "printf 'ARGS: %s\\n' \"$*\"\n{}{}",
+        compile_failure("moved", "tests/it/moved.rs"),
+        CARGO_PASS
+    );
+    let s = fake_tool_scenario(
+        &[
+            ("tests/it/main.rs", "mod old;\n"),
+            ("tests/it/old.rs", old_body),
+        ],
+        "./cargo nextest run --offline",
+        &[("cargo", &module_script)],
+    );
+    write(&s.top, "tests/it/main.rs", "mod moved;\n");
+    support::git(&s.top, &["mv", "tests/it/old.rs", "tests/it/moved.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("`tests/it/moved.rs`: moved, passes on base, not proof"),
+        "{error}"
+    );
+    let old_args = logged_args(&s.state, "base-proof", "run-a-move-1.log");
+    assert!(old_args.contains("binary(=it)"), "{old_args}");
+    assert!(old_args.contains("test(/^old::/)"), "{old_args}");
+
+    // One JavaScript runner: Vitest narrows Run A and the old-path run to the base file.
+    let vitest = |base_text: &str, moved_text: &str| {
+        let script = "printf 'ARGS: %s\\n' \"$*\"\nif [ -f tests/b.test.ts ]; then\n  printf 'FAIL tests/b.test.ts [ tests/b.test.ts ]\\nError: Failed to resolve import \"../src/new\"\\n Test Files  1 failed (1)\\n      Tests  no tests\\n'\n  exit 1\nfi\nprintf ' RUN  v3.2.4 /synthetic\\n Test Files  1 passed (1)\\n      Tests  1 passed (1)\\n   Duration  1ms\\n'\nexit 0\n";
+        let s = fake_tool_scenario(
+            &[
+                ("package.json", "{\"name\":\"synthetic\"}\n"),
+                ("tests/a.test.ts", base_text),
+            ],
+            "./vitest run",
+            &[("vitest", script)],
+        );
+        support::git(&s.top, &["mv", "tests/a.test.ts", "tests/b.test.ts"]);
+        write(&s.top, "tests/b.test.ts", moved_text);
+        support::commit(&s.top);
+        (s,)
+    };
+    let (s,) = vitest(
+        "test('old', () => { expect(answer()).toBe(1); });\n",
+        "test('old', () => { expect(answer()).toBe(1); });\n",
+    );
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-passes-on-base"), "{error}");
+    assert!(
+        error
+            .message
+            .contains("`tests/b.test.ts`: moved, passes on base, not proof"),
+        "{error}"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-a-move-1.log"),
+        "run tests/a.test.ts"
+    );
+    assert_eq!(
+        logged_args(&s.state, "base-proof", "run-b.log"),
+        "run tests/b.test.ts"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn uncommitted_test_content_cannot_be_frozen_as_the_proved_commit() {
     let s = scripted("if test -f tests/new.rs; then exit 1; fi");
     s.change();

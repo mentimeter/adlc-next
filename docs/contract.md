@@ -3603,10 +3603,11 @@ that the approved plan names, in those files. They check what the commits do: th
 base. Change only test files..." The step action in child session titles is `Write tests`.
 
 When Run A and Run B both pass, the refusal has cause `base-proof-passes-on-base`. Its message gives the command-level
-Run A exit code and the base result of each changed test file: `passes on base, not proof`, `fails on base` or
-`unknown`. A file gets a result only where the runner attributes it: a narrowed command selects the file, or the
-runner output names the file. Otherwise the file is `unknown`, and the evidence holds only the command-level result in
-`runA`. The refusal counts a try, and the step budget and Run A and Run B caching stay unchanged.
+Run A exit code and the base result of each changed test file: `passes on base, not proof`, `moved, passes on base,
+not proof`, `fails on base` or `unknown`. A file gets a result only where the runner attributes it: a narrowed command
+selects the file, or the runner output names the file. Otherwise the file is `unknown`, and the evidence holds only the
+command-level result in `runA`. The refusal counts a try, and the step budget and Run A and Run B caching stay
+unchanged.
 
 The builder brief for a pass-on-base refusal says, in this order: strengthen the existing test in place so that it
 fails on the base; otherwise add a test; each test that the agent adds or strengthens names the `Done when` line of the
@@ -3617,7 +3618,30 @@ per-file base result and the numbers each changed test file names.
 When the run proves and a changed test file passed on the base and Run B did not fail it, the proof stands. The
 evidence labels that file `passes on base, not proof`, and the pull request lists it with the same words. This is a
 label only. A file that passed on the base and whose changed test fails in Run B is part of the proof and gets no
-label.
+label. A moved file that is not proof has the label `moved, passes on base, not proof` and follows the same rules.
+
+**Renamed test files.** The core reads the rename-aware diff from the base to find a changed test file whose new
+path is a git rename of a path at the base. When Run B fails the new path only by a build or load failure, the core
+matches the tests of the new file against the tests of the old path by normalised body, as `existing-test-change` does
+(§5), ignoring whitespace and the test name. It runs the old path on the base with the narrowed command form of Run A
+below, resolved against the base tree. A nonzero exit, a timeout, a signal, a run that ran no tests, or a result that
+the runner does not attribute to the old path is not a pass.
+
+- When every test of the new file matches a test of the old file and the old path passes on the base, the file is
+  `moved, passes on base, not proof`. It joins the pass-on-base rules: when no other changed test proves, the refusal
+  is `base-proof-passes-on-base` with the directed repair. In a mixed change where another test proves, the evidence
+  and the pull request label the file `moved, passes on base, not proof`. The proof result does not change.
+- When some tests of the new file are new or changed, only those tests count toward proof. When the runner cannot
+  attribute the failure to a test, the file keeps the Run B build failure result (`build-failure`, `no-test-report`)
+  with the rename facts in its evidence.
+- When the old path fails or the runner cannot run it, or the runner cannot match a test body, the file keeps today's
+  result and the evidence records the reason: `old-path-failed`, `old-path-unrunnable` or `no-tests-matched`.
+- When git does not detect the rename, no rename facts apply and today's rules decide.
+
+The evidence records the rename facts in `rename`: `from`, the old path, and `matched`, the number of tests of the new
+file whose normalised body matches a test of the old file. When the old path cannot be used, `reason` gives the reason.
+The rename note is in the `baseResults` evidence for the `tests` reviewer. The `baseTests` stats count files labelled
+`moved, passes on base, not proof` in `movedNotProof`.
 
 - **Run A** uses the base alone. The core resolves its commands against the base tree, per target and test file. A
   changed test that the base has runs narrowed as "Supported narrowing" (§11.1) says. When the base has the target and
@@ -3632,9 +3656,9 @@ label.
      `base-lacks:<path>` in `testNarrowFallback`. It never uses build-only or `--passWithNoTests` alone for these
      runners.
 - **Run B** uses a fresh base export at the same path. It overlays the committed regular test files from HEAD, including
-  deletions. Its build folder and kept caches carry over from Run A, outside the export. It runs the changed test files,
-  narrowed at HEAD. On a red base, each Run B command runs the tests of its Run A command and the changed tests that
-  this Run A command stands for.
+  deletions. Its build folder and kept caches carry over from Run A, outside the export. It runs the changed test files
+  that exist at HEAD, narrowed at HEAD; a deleted or renamed-away path is not a Run B target. On a red base, each Run B
+  command runs the tests of its Run A command and the changed tests that this Run A command stands for.
 
 A passing Run A or C1 is kept for the next try of the step, in `output/base-proof/passed-runs.json`:
 
@@ -3732,6 +3756,7 @@ proof. Other intent sources never use Run C.
 |---|---|---|
 | Passes and ran at least one test | Fails with a reported test failure | Proof, `test-report` |
 | Passes and ran at least one test | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
+| Passes | Fails a renamed test file only by build or load, every test matches its old path, and the old path passes on the base | Not proof by that file: refused `base-proof-passes-on-base` with the directed repair when no other changed test proves; otherwise the proof row holds and the file is labelled `moved, passes on base, not proof` |
 | Passes and ran zero tests | Fails with a reported test failure | Proof, `test-report` |
 | Passes and ran zero tests | Fails without a reported test failure, and a build-only Run B fails where a build-only Run A passed | Proof that the tests need the change, `no-test-report` |
 | Passes and ran zero tests | Any other failure | Refused `base-proof-no-test-report`. The next action names the missing control and says to add a test to an existing test file that the command collects, or to keep a changed test file that the base has |
@@ -8623,12 +8648,15 @@ The `tests` reviewer's packet lists in `buildOnlyTests` the changed test files t
 - The core scrubs each path and leaves out a path that the scrubber would change.
 - The reviewer judges whether each file's tests check the approved behavior. It flags a file that only names a new
   symbol or type without a check, and cites the changed path and a new-side line.
+- A file whose evidence entry has `rename` facts is a moved test file; the `matched` count and, when present, `reason`
+  are in the evidence for the reviewer.
 - The list never changes the proof result or refuses the run.
 
 #### `tests` reviewer: `passOnBaseFiles`
 
 The `tests` reviewer's packet lists in `passOnBaseFiles` the changed test files that the last passing statement with
-`base-proof` evidence labels `passes on base, not proof`. The list is in `baseResults` order.
+`base-proof` evidence labels `passes on base, not proof` or `moved, passes on base, not proof`. The list is in
+`baseResults` order.
 
 - The field is absent when no statement records such a file, or when the core cannot read the chain or the evidence.
 - The core scrubs each path and leaves out a path that the scrubber would change.
@@ -17014,11 +17042,12 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   outcomes"). It holds counts only, never paths. It reads the `baseResults` of the last passing `base-proof`
   evidence, the refused pass-on-base tries in the log, the saved `tests` reviewer state and, when present, the removal
   record. It has:
-  - `results` with five counts. `failsByTestFailure` counts files that Run B failed with a reported test failure, or
+  - `results` with six counts. `failsByTestFailure` counts files that Run B failed with a reported test failure, or
     that failed Run A without a Run B failure kind. `failsByBuildOrLoad` counts files that Run B failed by build or
-    load. `passes` counts files that Run A passed with no Run B failure. `notRun` counts files with no attributed
-    result and no Run B failure. `unknown` counts files with an unexplained Run B failure. The five counts sum to the
-    number of changed test files in `baseResults`.
+    load. `passes` counts files that Run A passed with no Run B failure. `movedNotProof` counts files labelled
+    `moved, passes on base, not proof`, before their Run B failure kind. `notRun` counts files with no attributed result
+    and no Run B failure. `unknown` counts files with an unexplained Run B failure. The six counts sum to the number of
+    changed test files in `baseResults`.
   - `repairs` with three counts: `strengthened`, `added` and `removed`. When the log holds a refused pass-on-base try,
     each changed test file that the proving try fails on the base counts as `strengthened` when the refusal named its
     path, else `added`. `removed` counts removed branch tests from `test-removals.json` when that record is present.
@@ -25900,7 +25929,7 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `runATests` | Optional. Whether Run A ran at least one test, or null when Run A did not run |
 | `runAControl` | Optional. The Run A control tier: `narrowed`, `runnable-control`, `build-only` or `configured`; null when Run A did not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
-| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>,"runBFailure":<kind>}`. Omitted for `no-tests-required`, `config-only-no-test` and `preserved-behaviour` |
+| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>,"runBFailure":<kind>,"rename":{"from":<old path>,"matched":<count>,"reason":<reason>}}`. Omitted for `no-tests-required`, `config-only-no-test` and `preserved-behaviour` |
 | `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required`, `config-only-no-test` or `preserved-behaviour` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 | `headFailures` | Optional. The failed tests at the head that `build` must fix, scrubbed ([a red head](#base-proof-run-c)) |
@@ -25909,11 +25938,16 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 - In `baseResults`, `result` is `passes`, `fails` or `unknown`. A file is `unknown` when the runner does not attribute
   a result to it; the command-level result is then `runA`. `doneWhen` is present only when the file names one or more
   `Done when` lines in comments, as `Done when <n>` in the approved spec. `label` is present only when it is
-  `passes on base, not proof`, for a passing file that another changed test proves.
+  `passes on base, not proof`, for a passing file that another changed test proves, or `moved, passes on base, not proof`,
+  for a moved file whose tests all moved unchanged and whose old path passes on the base.
 - `runBFailure` is present only when Run B failed the file and the runner attributed the failure to it. It is
   `test-failure` for a failed test that the runner reports in the file, `build-failure` for a confirmed build or load
   failure, and `unexplained` for any other failure. It never claims an assertion failure unless the runner reports
   one.
+- `rename` is present only when the file is a git rename of a base test file and Run B failed it by build or load. It
+  has `from`, the old path, and `matched`, the number of tests of the file whose normalised body matches a test of the
+  old file. It has `reason` only when the old path failed, the runner could not run it, or no test matched:
+  `old-path-failed`, `old-path-unrunnable` or `no-tests-matched`.
 - Raw command output is not in this JSON.
 - A passing `base-proof` statement can also carry one `flaky-test` evidence entry when a red-base rerun made the
   base green (§6, "`base-proof`: a red base").

@@ -344,13 +344,16 @@ pub(crate) fn passes_on_base_lines(dir: &Path) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|entry| entry["label"].as_str() == Some("passes on base, not proof"))
-        .filter_map(|entry| entry["path"].as_str())
-        .map(|path| {
-            format!(
-                "`{}` (passes on base, not proof)",
-                adlc_evidence::scrub(path, &[])
-            )
+        .filter_map(|entry| {
+            let label = match entry["label"].as_str()? {
+                "passes on base, not proof" => "passes on base, not proof",
+                "moved, passes on base, not proof" => "moved, passes on base, not proof",
+                _ => return None,
+            };
+            Some(format!(
+                "`{}` ({label})",
+                adlc_evidence::scrub(entry["path"].as_str()?, &[])
+            ))
         })
         .collect();
     if files.is_empty() {

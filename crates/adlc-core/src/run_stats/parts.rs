@@ -31,6 +31,9 @@ pub(super) fn retroactive(st: &RunState) -> Option<Value> {
 
 /// The label of a changed test file that passes on the base and is not proof.
 const PASS_ON_BASE_LABEL: &str = "passes on base, not proof";
+/// The label of a renamed test file whose tests all moved unchanged and pass at its old
+/// path on the base; it counts as `movedNotProof` in the base-test stats.
+const MOVED_NOT_PROOF_LABEL: &str = "moved, passes on base, not proof";
 
 /// The base-test counts of a retroactive run (contract §7.2, "Run stats"). `None` when the
 /// run is not retroactive or its last passing base-proof evidence has no per-file results.
@@ -73,15 +76,19 @@ fn base_tests_from(
     }
     let mut counts = BTreeMap::<&'static str, u64>::new();
     for entry in results {
-        let category = match entry["runBFailure"].as_str() {
-            Some("test-failure") => "failsByTestFailure",
-            Some("build-failure") => "failsByBuildOrLoad",
-            Some(_) => "unknown",
-            None => match entry["result"].as_str() {
-                Some("passes") => "passes",
-                Some("fails") => "failsByTestFailure",
-                _ => "notRun",
-            },
+        let category = if entry["label"] == MOVED_NOT_PROOF_LABEL {
+            "movedNotProof"
+        } else {
+            match entry["runBFailure"].as_str() {
+                Some("test-failure") => "failsByTestFailure",
+                Some("build-failure") => "failsByBuildOrLoad",
+                Some(_) => "unknown",
+                None => match entry["result"].as_str() {
+                    Some("passes") => "passes",
+                    Some("fails") => "failsByTestFailure",
+                    _ => "notRun",
+                },
+            }
         };
         *counts.entry(category).or_default() += 1;
     }
@@ -105,6 +112,7 @@ fn base_tests_from(
         .iter()
         .filter(|entry| {
             entry["label"] == PASS_ON_BASE_LABEL
+                || entry["label"] == MOVED_NOT_PROOF_LABEL
                 || (entry["runBFailure"].is_null() && entry["result"] == "passes")
         })
         .filter_map(|entry| entry["path"].as_str())
@@ -126,6 +134,7 @@ fn base_tests_from(
             "failsByTestFailure": result("failsByTestFailure"),
             "failsByBuildOrLoad": result("failsByBuildOrLoad"),
             "passes": result("passes"),
+            "movedNotProof": result("movedNotProof"),
             "notRun": result("notRun"),
             "unknown": result("unknown"),
         }),
@@ -548,6 +557,7 @@ mod tests {
                 "failsByTestFailure": fails_by_test,
                 "failsByBuildOrLoad": build,
                 "passes": passes,
+                "movedNotProof": 0,
                 "notRun": not_run,
                 "unknown": unknown,
             })
@@ -611,6 +621,29 @@ mod tests {
                 classes: vec![],
                 removed: 0,
                 results: results(0, 0, 1, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "moved test file passes on the base at its old path",
+                proof: proof(json!([{
+                    "path":"tests/moved.rs",
+                    "result":"passes",
+                    "label":"moved, passes on base, not proof",
+                    "runBFailure":"build-failure",
+                    "rename":{"from":"tests/old.rs","matched":2}
+                }])),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: json!({
+                    "failsByTestFailure": 0,
+                    "failsByBuildOrLoad": 0,
+                    "passes": 0,
+                    "movedNotProof": 1,
+                    "notRun": 0,
+                    "unknown": 0,
+                }),
                 repairs: repairs(0, 0, 0),
                 class_counts: classes(0),
             },

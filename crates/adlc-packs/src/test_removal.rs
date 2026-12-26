@@ -435,6 +435,45 @@ fn test_entries(packs: &[Pack], path: &str, text: &str) -> Vec<TestEntry> {
     }
 }
 
+/// The result of matching the tests of a moved test file to those of its old path by
+/// normalised body: how many tests the new file has, and how many of them match a test of
+/// the old file, one for one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BodyMatch {
+    pub tests: usize,
+    pub matched: usize,
+}
+
+/// Match the tests of `new_path` at `new_text` against those of its old path `old_path` at
+/// `old_text` by normalised body, ignoring whitespace and the test name (contract §5,
+/// "`existing-test-change`"; contract §6, "`base-proof`").
+pub fn matched_test_bodies(
+    packs: &[Pack],
+    old_path: &str,
+    old_text: &str,
+    new_path: &str,
+    new_text: &str,
+) -> BodyMatch {
+    let old = test_entries(packs, old_path, old_text);
+    let new = test_entries(packs, new_path, new_text);
+    let mut used = vec![false; old.len()];
+    let mut matched = 0;
+    for next in &new {
+        if let Some(index) = old
+            .iter()
+            .enumerate()
+            .position(|(index, entry)| !used[index] && same_body(entry, next))
+        {
+            used[index] = true;
+            matched += 1;
+        }
+    }
+    BodyMatch {
+        tests: new.len(),
+        matched,
+    }
+}
+
 /// The test names in `text` for the pack that owns `path`, sorted and deduplicated.
 pub fn test_names(packs: &[Pack], path: &str, text: &str) -> Vec<String> {
     let names: BTreeSet<String> = test_entries(packs, path, text)
@@ -934,6 +973,86 @@ mod tests {
             &data,
         );
         assert!(renamed.is_empty(), "{renamed:?}");
+    }
+
+    #[test]
+    fn matched_test_bodies_ignore_whitespace_and_test_name() {
+        let packs = packs();
+        let rows: [(&str, &str, &str, &str, &str, BodyMatch); 6] = [
+            (
+                "rust pure move with renamed test",
+                "tests/old.rs",
+                "#[test]\nfn old_name() {\n    assert_eq!(answer(), 42);\n}\n",
+                "tests/new.rs",
+                "#[test]\nfn new_name() { assert_eq!(answer(), 42); }\n",
+                BodyMatch {
+                    tests: 1,
+                    matched: 1,
+                },
+            ),
+            (
+                "rust partial move with one new test",
+                "tests/old.rs",
+                "#[test]\nfn old() { assert_eq!(answer(), 42); }\n",
+                "tests/new.rs",
+                "#[test]\nfn old() { assert_eq!(answer(), 42); }\n#[test]\nfn added() { assert_eq!(other(), 7); }\n",
+                BodyMatch {
+                    tests: 2,
+                    matched: 1,
+                },
+            ),
+            (
+                "rust changed body is not matched",
+                "tests/old.rs",
+                "#[test]\nfn old() { assert_eq!(answer(), 42); }\n",
+                "tests/new.rs",
+                "#[test]\nfn old() { assert_eq!(answer(), 7); }\n",
+                BodyMatch {
+                    tests: 1,
+                    matched: 0,
+                },
+            ),
+            (
+                "typescript pure move keeps the body",
+                "tests/a.test.ts",
+                "it('old', () => {\n  expect(answer()).toBe(42);\n});\n",
+                "tests/b.test.ts",
+                "it('new', () => { expect(answer()).toBe(42); });\n",
+                BodyMatch {
+                    tests: 1,
+                    matched: 1,
+                },
+            ),
+            (
+                "nextest duplicate body matches one old test",
+                "tests/a.rs",
+                "#[test]\nfn old() { assert_eq!(answer(), 42); }\n",
+                "tests/b.rs",
+                "#[test]\nfn first() { assert_eq!(answer(), 42); }\n#[test]\nfn second() { assert_eq!(answer(), 42); }\n",
+                BodyMatch {
+                    tests: 2,
+                    matched: 1,
+                },
+            ),
+            (
+                "python pure move keeps the body",
+                "tests/test_a.py",
+                "def test_old():\n    assert answer() == 42\n",
+                "tests/test_b.py",
+                "def test_new():\n    assert answer() == 42\n",
+                BodyMatch {
+                    tests: 1,
+                    matched: 1,
+                },
+            ),
+        ];
+        for (name, old_path, old, new_path, new, expected) in rows {
+            assert_eq!(
+                matched_test_bodies(&packs, old_path, old, new_path, new),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     fn record(path: &str, test: &str, kind: ReasonKind, replacement: Option<TestRef>) -> Removal {

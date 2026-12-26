@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The label of a changed test file that passes on the base and is not proof.
 pub(crate) const NOT_PROOF: &str = "passes on base, not proof";
+/// The label of a renamed test file whose tests all moved unchanged and pass at its old
+/// path on the base (contract §6, "`base-proof`: outcomes").
+pub(crate) const MOVED_NOT_PROOF: &str = "moved, passes on base, not proof";
 
 /// The result of Run A on one changed test file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,18 @@ impl RunBFailure {
     }
 }
 
+/// The facts of a renamed test file whose old path was tried on the base (contract §6,
+/// "`base-proof`: outcomes"; §9.2, "Base proof evidence").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameFacts {
+    /// The old path of the file at the base.
+    pub(crate) from: String,
+    /// How many tests of the new file match a test of the old file by normalised body.
+    pub(crate) matched: usize,
+    /// Why the old path could not be used to show the tests pass on the base.
+    pub(crate) reason: Option<&'static str>,
+}
+
 /// One changed test file's base result and the `Done when` lines its tests name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileResult {
@@ -60,6 +75,9 @@ pub(crate) struct FileResult {
     pub(crate) label: Option<&'static str>,
     /// How Run B failed on the file, when Run B attributed a failure to it.
     pub(crate) run_b_failure: Option<RunBFailure>,
+    /// The rename facts, when the file is a git rename of a base test file and Run B
+    /// failed it by a build or load failure.
+    pub(crate) rename: Option<RenameFacts>,
 }
 
 /// One Run A command that ran, with its output when the log is whole.
@@ -137,6 +155,7 @@ pub(crate) fn attribute(
             done_when: Vec::new(),
             label: None,
             run_b_failure: None,
+            rename: None,
         })
         .collect()
 }
@@ -167,6 +186,7 @@ pub(crate) fn cached(
             done_when: Vec::new(),
             label: None,
             run_b_failure: None,
+            rename: None,
         })
         .collect()
 }
@@ -381,7 +401,10 @@ pub(crate) fn label_not_proof(results: &mut [FileResult], failing: &BTreeSet<Str
         return;
     }
     for entry in results {
-        if entry.result == BaseFileStatus::Passes && !failing.contains(&normalize(&entry.path)) {
+        if entry.result == BaseFileStatus::Passes
+            && !failing.contains(&normalize(&entry.path))
+            && entry.label.is_none()
+        {
             entry.label = Some(NOT_PROOF);
         }
     }
@@ -398,6 +421,7 @@ mod tests {
             done_when: Vec::new(),
             label: None,
             run_b_failure: None,
+            rename: None,
         }
     }
 
