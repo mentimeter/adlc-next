@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 mod deps;
 mod files;
+mod rename;
 mod run_a;
 mod tree;
 /// A raw export of a base commit with the checkout's installed dependencies.
@@ -353,6 +354,16 @@ impl Proof {
                         if let Some(failure) = entry.run_b_failure {
                             value["runBFailure"] = json!(failure.as_str());
                         }
+                        if let Some(rename) = &entry.rename {
+                            let mut facts = json!({
+                                "from": scrub(&rename.from),
+                                "matched": rename.matched,
+                            });
+                            if let Some(reason) = rename.reason {
+                                facts["reason"] = json!(reason);
+                            }
+                            value["rename"] = facts;
+                        }
                         value
                     })
                     .collect::<Vec<_>>()
@@ -449,6 +460,9 @@ pub(crate) fn test_first(
             b_mapping: &b_command_files,
             build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: None,
+            selected,
+            base_commit: &base,
+            renames: &[],
         },
     )?;
     tree.validate_tests(tests)?;
@@ -827,6 +841,9 @@ struct AbCommands<'a> {
     b_mapping: &'a [files::CommandFiles],
     build_only: bool,
     cached_a: Option<&'a RunCache>,
+    selected: &'a config::SelectedTest,
+    base_commit: &'a str,
+    renames: &'a [rename::Rename],
 }
 
 fn run_ab(
@@ -844,6 +861,9 @@ fn run_ab(
         b_mapping,
         build_only,
         cached_a,
+        selected,
+        base_commit,
+        renames,
     } = runs;
     if let Some(cache) = cached_a
         && let Some(ran_tests) = cache.passed()
@@ -864,23 +884,37 @@ fn run_ab(
             no_test_ran: false,
             ran_tests,
         };
-        let decision = decide(
-            true,
-            tests.len(),
-            a,
-            b,
-            Named::default(),
-            ZeroTest {
-                ran_tests,
-                build_differs,
-            },
-        );
         let mut base_results = files::cached(tests, ran_tests, a_mapping);
+        let mut failing = files::record_run_b(&mut base_results, &b_run.commands, b_mapping);
+        let moved = apply_renames(
+            ctx,
+            step,
+            tree,
+            selected,
+            base_commit,
+            renames,
+            &mut base_results,
+            &mut failing,
+        )?;
+        let decision = if !moved.is_empty() && failing.is_empty() {
+            Decision::Refuse("base-proof-passes-on-base")
+        } else {
+            decide(
+                true,
+                tests.len(),
+                a,
+                b,
+                Named::default(),
+                ZeroTest {
+                    ran_tests,
+                    build_differs,
+                },
+            )
+        };
         if decision == Decision::Refuse("base-proof-passes-on-base") {
             return Err(passes_on_base_error(&base_results, exit_code(a.exit)));
         }
         let kind = decision.accepted()?;
-        let failing = files::record_run_b(&mut base_results, &b_run.commands, b_mapping);
         files::label_not_proof(&mut base_results, &failing);
         return Ok(Runs {
             a,
@@ -899,6 +933,30 @@ fn run_ab(
     let first_stderr_line = a_run.first_stderr_line.clone();
     let a_id = a_run.last_id.clone();
     let a_records = a_run.commands;
+    let rename_failed_note = a_records.iter().find_map(|record| {
+        if record.exit == Exit::Code(0) {
+            return None;
+        }
+        let covered = a_mapping.get(record.index)?;
+        renames.iter().find_map(|rename| {
+            covered
+                .files
+                .iter()
+                .any(|file| file == &rename.old_path)
+                .then(|| {
+                    format!(
+                        " Renamed test file `{}` has old path `{}`, which failed on the base (old-path-failed).",
+                        rename.new_path, rename.old_path
+                    )
+                })
+        })
+    });
+    let add_rename_note = |mut error: PackError| -> PackError {
+        if let Some(note) = &rename_failed_note {
+            error.message.push_str(note);
+        }
+        error
+    };
     if build_only {
         a.ran_tests = false;
     }
@@ -923,14 +981,14 @@ fn run_ab(
         if no_test_ran || decision == Decision::Refuse("base-proof-command-failed") {
             // When tests ran, the test-first base check keeps its existing fallback behavior.
             if step == "test-first" && !no_test_ran {
-                return Err(base_red(
+                return Err(add_rename_note(base_red(
                     ctx,
                     step,
                     &a_id,
                     commands,
                     Decision::Refuse("base-proof-base-red"),
                     false,
-                ));
+                )));
             }
             let mut error = decision.accepted().unwrap_err();
             let path = ctx
@@ -967,7 +1025,7 @@ fn run_ab(
                 error.message.push_str(&reason);
                 error.next = next;
             }
-            return Err(error);
+            return Err(add_rename_note(error));
         }
         let a_command = commands
             .iter()
@@ -1007,7 +1065,9 @@ fn run_ab(
         }
         if failed_a.is_none() {
             if decision == Decision::Refuse("base-proof-base-red") {
-                return Err(base_red(ctx, step, &a_id, commands, decision, false));
+                return Err(add_rename_note(base_red(
+                    ctx, step, &a_id, commands, decision, false,
+                )));
             }
             if step != "base-proof" {
                 decision.accepted()?;
@@ -1042,7 +1102,7 @@ fn run_ab(
                             seconds(recorded),
                             seconds(remaining)
                         ));
-                        return Err(error);
+                        return Err(add_rename_note(error));
                     }
                     let full_id = format!("{a_id}-full");
                     let whole_passed = run_in_tree(ctx, step, tree, &full_id, &[whole.as_str()])
@@ -1073,7 +1133,9 @@ fn run_ab(
         } else if !warn_known || !outside_a {
             // The exported base check at `test-first` refuses a red base unless every failed
             // base test is outside the change and the setting warns.
-            return Err(base_red(ctx, step, &a_id, commands, decision, false));
+            return Err(add_rename_note(base_red(
+                ctx, step, &a_id, commands, decision, false,
+            )));
         }
     }
     let new_red_rule = failed_a.is_some() && warn_known && {
@@ -1201,8 +1263,22 @@ fn run_ab(
         }
     }
     let mut base_results = files::attribute(tests, &a_records, a_mapping);
-    let b_failing = if failed_a.is_none() {
+    let mut b_failing = if failed_a.is_none() {
         files::record_run_b(&mut base_results, &b_records, b_mapping)
+    } else {
+        BTreeSet::new()
+    };
+    let moved = if failed_a.is_none() {
+        apply_renames(
+            ctx,
+            step,
+            tree,
+            selected,
+            base_commit,
+            renames,
+            &mut base_results,
+            &mut b_failing,
+        )?
     } else {
         BTreeSet::new()
     };
@@ -1217,19 +1293,25 @@ fn run_ab(
         build_differs,
         base_results: Vec::new(),
     };
-    let decision = decide(
-        true,
-        tests.len(),
-        a,
-        b,
-        runs.named(),
-        ZeroTest {
-            ran_tests: a.ran_tests,
-            build_differs,
-        },
-    );
+    let decision = if !moved.is_empty() && b_failing.is_empty() {
+        Decision::Refuse("base-proof-passes-on-base")
+    } else {
+        decide(
+            true,
+            tests.len(),
+            a,
+            b,
+            runs.named(),
+            ZeroTest {
+                ran_tests: a.ran_tests,
+                build_differs,
+            },
+        )
+    };
     if decision == Decision::Refuse("base-proof-base-red") {
-        return Err(base_red(ctx, step, &a_id, commands, decision, true));
+        return Err(add_rename_note(base_red(
+            ctx, step, &a_id, commands, decision, true,
+        )));
     }
     if decision == Decision::Refuse("base-proof-no-test-report") {
         let mut error = decision.accepted().unwrap_err();
@@ -1254,13 +1336,151 @@ fn run_ab(
     Ok(runs)
 }
 
+/// Record the rename facts of renamed test files that Run B failed by a build or load
+/// failure, try each old path on the base, and mark a pure move whose old path passes as
+/// not proof (contract §6, "`base-proof`": Renamed test files). Returns the new paths that
+/// stopped counting as proof.
+#[allow(clippy::too_many_arguments)]
+fn apply_renames(
+    ctx: &Ctx,
+    step: &str,
+    tree: &mut tree::Tree,
+    selected: &config::SelectedTest,
+    base_commit: &str,
+    renames: &[rename::Rename],
+    results: &mut [files::FileResult],
+    failing: &mut BTreeSet<String>,
+) -> Result<BTreeSet<String>, PackError> {
+    use std::collections::BTreeMap;
+    if renames.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let by_new: BTreeMap<&str, &rename::Rename> = renames
+        .iter()
+        .map(|entry| (entry.new_path.as_str(), entry))
+        .collect();
+    let mut candidates: Vec<(usize, &rename::Rename)> = Vec::new();
+    for (index, entry) in results.iter_mut().enumerate() {
+        if entry.run_b_failure != Some(files::RunBFailure::BuildFailure) {
+            continue;
+        }
+        let Some(rename) = by_new.get(entry.path.as_str()) else {
+            continue;
+        };
+        entry.rename = Some(files::RenameFacts {
+            from: rename.old_path.clone(),
+            matched: rename.matched,
+            reason: None,
+        });
+        candidates.push((index, rename));
+    }
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let runnable: Vec<(usize, &rename::Rename)> = candidates
+        .iter()
+        .filter(|(_, rename)| rename.tests > 0)
+        .copied()
+        .collect();
+    for (index, _) in &candidates {
+        if results[*index]
+            .rename
+            .as_ref()
+            .is_some_and(|facts| facts.reason.is_none())
+            && !runnable.iter().any(|(at, _)| at == index)
+            && let Some(facts) = results[*index].rename.as_mut()
+        {
+            facts.reason = Some("no-tests-matched");
+        }
+    }
+    if runnable.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let export = adlc_base::clock::now();
+    tree.fresh()?;
+    record_export_time(ctx, step, "run-a-move", adlc_base::clock::since(export));
+    let mut moved = BTreeSet::new();
+    for (position, (index, rename)) in runnable.into_iter().enumerate() {
+        let old_tests = vec![rename.old_path.clone()];
+        // Resolve the old path against the base tree, where the old file exists, with the
+        // runner forms and control rules of Run A.
+        let base_root = tree.path();
+        let base_files = tree.base_files();
+        let resolved = run_a::resolve(
+            &base_root,
+            &base_root,
+            &base_files,
+            selected,
+            &old_tests,
+            base_commit,
+            &[],
+        )?;
+        let set_reason = |results: &mut [files::FileResult], reason: &'static str| {
+            if let Some(facts) = results[index].rename.as_mut() {
+                facts.reason = Some(reason);
+            }
+        };
+        if resolved.groups.is_empty() {
+            set_reason(results, "old-path-unrunnable");
+            continue;
+        }
+        let known_not_narrowed = resolved.groups.iter().any(|group| {
+            !group.narrowed
+                && steps::selected_runner(&group.a) != crate::related_results::Runner::Other
+        });
+        if known_not_narrowed {
+            set_reason(results, "old-path-unrunnable");
+            continue;
+        }
+        let commands: Vec<&str> = resolved
+            .groups
+            .iter()
+            .map(|group| group.a.as_str())
+            .collect();
+        let mapping: Vec<files::CommandFiles> = resolved
+            .groups
+            .iter()
+            .map(|group| files::CommandFiles {
+                files: group.files.clone(),
+                narrowed: group.narrowed,
+            })
+            .collect();
+        let id = format!("run-a-move-{}", position + 1);
+        let run = run_in_tree_recorded(ctx, step, tree, &id, &commands)?;
+        let old_results = files::attribute(&old_tests, &run.commands, &mapping);
+        let status = old_results[0].result;
+        let narrowed = resolved.groups.iter().any(|group| group.narrowed);
+        let exit = run.last.exit;
+        let passed = exit == Exit::Code(0)
+            && run.last.ran_tests
+            && (!narrowed || status == files::BaseFileStatus::Passes);
+        if !passed {
+            let reason = if matches!(exit, Exit::Code(code) if code != 0) {
+                "old-path-failed"
+            } else {
+                "old-path-unrunnable"
+            };
+            set_reason(results, reason);
+            continue;
+        }
+        if rename.matched == rename.tests {
+            results[index].result = files::BaseFileStatus::Passes;
+            results[index].label = Some(files::MOVED_NOT_PROOF);
+            failing.remove(&rename.new_path);
+            moved.insert(rename.new_path.clone());
+        }
+    }
+    tree.verify_tree(&[], false)?;
+    Ok(moved)
+}
+
 /// The pass-on-base refusal with the per-file base results and the directed repair next.
 fn passes_on_base_error(results: &[files::FileResult], exit: Option<i32>) -> PackError {
     let listing = results
         .iter()
         .map(|entry| {
             let detail = match entry.result {
-                files::BaseFileStatus::Passes => files::NOT_PROOF,
+                files::BaseFileStatus::Passes => entry.label.unwrap_or(files::NOT_PROOF),
                 files::BaseFileStatus::Fails => "fails on base",
                 files::BaseFileStatus::Unknown => "unknown",
             };
@@ -1861,18 +2081,18 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .collect();
         }
     }
-    let diff = adlc_signals::diff_between(ctx.top, &proof.base, &proof.head)
+    let diff = adlc_signals::diff_between_renames(ctx.top, &proof.base, &proof.head)
         .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))?;
     let has_live_test = diff.files.iter().any(|file| {
         file.status != adlc_signals::Status::Deleted
             && crate::test_data::is_test_or_data(packs, &data, &file.path)
     });
     let mut paths = BTreeSet::new();
-    for file in diff.files {
-        if let adlc_signals::Status::Renamed { from } = file.status {
-            paths.insert(from);
+    for file in &diff.files {
+        if let adlc_signals::Status::Renamed { from } = &file.status {
+            paths.insert(from.clone());
         }
-        paths.insert(file.path);
+        paths.insert(file.path.clone());
     }
     let paths: Vec<_> = paths.into_iter().collect();
     steps::refuse_unsafe_test_data(packs, &data, &paths, false)?;
@@ -2041,11 +2261,24 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         }
     }
     // Run B and Run C2 roll the changed test files over the tree. The test command runs
-    // only those files when the runner can narrow to them.
+    // only those files when the runner can narrow to them. A deleted or renamed-away path
+    // is absent at HEAD and cannot be a Run B target.
+    let head_live: BTreeSet<String> = diff
+        .files
+        .iter()
+        .filter(|file| file.status != adlc_signals::Status::Deleted)
+        .map(|file| file.path.clone())
+        .collect();
+    let head_tests: Vec<String> = proof
+        .tests
+        .iter()
+        .filter(|path| head_live.contains(*path))
+        .cloned()
+        .collect();
     let (narrowed, b_mapping) = crate::test_targets::for_changed_tests_mapped_at(
         ctx.top,
         &selected,
-        &proof.tests,
+        &head_tests,
         &proof.base,
     );
     let narrowed_commands = narrowed.commands();
@@ -2060,6 +2293,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     let export = adlc_base::clock::now();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     record_export_time(ctx, "base-proof", "run-a", adlc_base::clock::since(export));
+    let renames = rename::collect(&diff, packs, &data, &tree.base_files());
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
     // A command that edits the tests it runs cannot prove them.
@@ -2117,6 +2351,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             b_mapping: &b_command_files,
             build_only: resolved.control == run_a::Control::BuildOnly,
             cached_a: Some(&cache_a),
+            selected: &selected,
+            base_commit: &proof.base,
+            renames: &renames,
         },
     )?;
     let (a, b) = (runs.a, runs.b);

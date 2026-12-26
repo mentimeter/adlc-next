@@ -922,7 +922,12 @@ impl Packet {
             last = Some(
                 results
                     .iter()
-                    .filter(|entry| entry["label"] == "passes on base, not proof")
+                    .filter(|entry| {
+                        matches!(
+                            entry["label"].as_str(),
+                            Some("passes on base, not proof" | "moved, passes on base, not proof")
+                        )
+                    })
                     .filter_map(|entry| entry["path"].as_str())
                     .filter(|path| scrub(path) == *path)
                     .map(str::to_owned)

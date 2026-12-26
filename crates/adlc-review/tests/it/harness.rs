@@ -1620,12 +1620,14 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
     commit(&repo, "tests/base.rs", "base test\n");
     repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
     commit(&repo, "tests/pass.rs", "passing branch test\n");
+    commit(&repo, "tests/moved.rs", "moved branch test\n");
     commit(&repo, "src/a.rs", "built\n");
     let proof = json!({
         "schema": "adlc.base-proof/1",
         "kind": "test-report",
         "baseResults": [
             {"path": "tests/pass.rs", "result": "passes", "label": "passes on base, not proof"},
+            {"path": "tests/moved.rs", "result": "passes", "label": "moved, passes on base, not proof", "runBFailure": "build-failure", "rename": {"from": "tests/old.rs", "matched": 2}},
             {"path": "tests/proves.rs", "result": "unknown", "runBFailure": "test-failure"}
         ]
     });
@@ -1649,7 +1651,11 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
         let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
         if id == "tests" {
-            assert_eq!(data["passOnBaseFiles"], json!(["tests/pass.rs"]), "{data}");
+            assert_eq!(
+                data["passOnBaseFiles"],
+                json!(["tests/pass.rs", "tests/moved.rs"]),
+                "{data}"
+            );
             assert!(instructions.contains(rule), "{instructions}");
         } else {
             assert!(data.get("passOnBaseFiles").is_none(), "{data}");

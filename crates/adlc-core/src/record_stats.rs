@@ -528,6 +528,7 @@ const BASE_TEST_GROUPS: [(&str, &[&str]); 3] = [
             "failsByTestFailure",
             "failsByBuildOrLoad",
             "passes",
+            "movedNotProof",
             "notRun",
             "unknown",
         ],
