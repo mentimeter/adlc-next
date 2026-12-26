@@ -124,6 +124,39 @@ pub(crate) fn reports_load_failure(output: &str) -> bool {
     pytest_counts(&lines).is_some_and(|counts| counts.failed == 0 && counts.errors > 0)
 }
 
+/// Whether `output` confirms that a build or load failed before a test in the file could
+/// fail. A reported test failure wins over this check.
+pub(crate) fn confirms_build_or_load_failure(output: &str) -> bool {
+    if reports_load_failure(output) {
+        return true;
+    }
+    let lines: Vec<String> = output.lines().map(strip_csi).collect();
+    let vitest_suite_failed = lines
+        .iter()
+        .any(|line| line.trim().starts_with("Test Files ") && line.contains("failed"))
+        && !reports_failed_test(output);
+    vitest_suite_failed
+        || lines.iter().any(|raw| {
+            let line = raw.trim();
+            line.starts_with("error[E")
+                || line.starts_with("error: could not compile")
+                || line.starts_with("error: aborting due to")
+                || line.starts_with("error: failed to compile")
+                || line.starts_with("error: linking with")
+                || line.contains("Failed Suites ")
+                || (line.starts_with("Type Errors ") && line.contains("failed"))
+                || line.contains("[build failed]")
+                || line.contains("An error occurred while loading")
+                || line.contains("cannot load such file")
+                || line.contains("LoadError")
+                || line.contains("ModuleNotFoundError")
+                || line.contains("ImportError")
+                || line.contains("ERR_MODULE_NOT_FOUND")
+                || LOAD_ERRORS.iter().any(|error| line.contains(error))
+                || JEST_LOAD_ERRORS.iter().any(|error| line.contains(error))
+        })
+}
+
 /// The counts of the summary line of pytest.
 struct PytestCounts {
     failed: u64,
@@ -676,7 +709,10 @@ pub(crate) fn strip_csi(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{executed_files, failed_files, killing_file, passed_files, reports_failed_test};
+    use super::{
+        confirms_build_or_load_failure, executed_files, failed_files, killing_file, passed_files,
+        reports_failed_test,
+    };
     use adlc_mutator::TestFile;
 
     fn file(file: &str, project: Option<&str>) -> TestFile {
@@ -913,6 +949,50 @@ mod tests {
         }
         let grouped = "RUN  v3.2.4\nFailed Tests 2\nFAIL  example.test.ts > first\nFAIL  example.test.ts > second\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  2 failed (2)";
         assert!(reports_failed_test(grouped));
+    }
+
+    /// Each row: output and whether it confirms a build or load failure.
+    #[test]
+    fn build_or_load_failures_need_runner_evidence() {
+        let rows: &[(&str, bool)] = &[
+            (
+                "\x1b[1merror[E0433]\x1b[0m: failed to resolve: use of undeclared crate or module `new_api`\n  --> tests/new.rs:2:5\nerror: could not compile `synthetic` (test `new`) due to 1 previous error\n",
+                true,
+            ),
+            (
+                "RUN  v3.2.4 /synthetic\n\n Failed Suites 1\n\n FAIL  tests/new.test.ts [ tests/new.test.ts ]\nError: Failed to resolve import \"../src/new\"\n Test Files  1 failed (1)\n      Tests  no tests\n",
+                true,
+            ),
+            (
+                "FAIL tests/new.test.ts\n  ● Test suite failed to run\n\n    Cannot find module '../src/new'\n\nTest Suites: 1 failed, 1 total\nTests:       0 failed, 0 total\n",
+                true,
+            ),
+            (
+                "==== ERROR collecting tests/test_new.py ====\nModuleNotFoundError: No module named 'new_api'\n==== 1 error in 0.05s ====\n",
+                true,
+            ),
+            (
+                "FAIL\texample [build failed]\n./new_test.go:5:2: undefined: NewAPI\n",
+                true,
+            ),
+            (
+                "An error occurred while loading ./spec/new_spec.rb.\nLoadError: cannot load such file -- new_api\n",
+                true,
+            ),
+            (
+                "running 1 test\ntest added ... FAILED\nfailures:\n    added\ntest result: FAILED. 0 passed; 1 failed\nerror: test failed, to rerun pass `--test new`\n",
+                false,
+            ),
+            ("Error: synthetic runtime failure\n", false),
+            ("fatal: synthetic startup failed\n", false),
+        ];
+        for (output, expected) in rows {
+            assert_eq!(
+                confirms_build_or_load_failure(output),
+                *expected,
+                "{output:?}"
+            );
+        }
     }
 
     #[test]

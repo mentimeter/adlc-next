@@ -29,6 +29,28 @@ impl BaseFileStatus {
     }
 }
 
+/// How Run B failed on one changed test file (contract §6, "`base-proof`: outcomes";
+/// §9.2, "Base proof evidence").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunBFailure {
+    /// The runner reported a failed test in the file.
+    TestFailure,
+    /// The output confirms a build or load failure for the file.
+    BuildFailure,
+    /// The command failed on the file without either sign.
+    Unexplained,
+}
+
+impl RunBFailure {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::TestFailure => "test-failure",
+            Self::BuildFailure => "build-failure",
+            Self::Unexplained => "unexplained",
+        }
+    }
+}
+
 /// One changed test file's base result and the `Done when` lines its tests name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileResult {
@@ -36,6 +58,8 @@ pub(crate) struct FileResult {
     pub(crate) result: BaseFileStatus,
     pub(crate) done_when: Vec<usize>,
     pub(crate) label: Option<&'static str>,
+    /// How Run B failed on the file, when Run B attributed a failure to it.
+    pub(crate) run_b_failure: Option<RunBFailure>,
 }
 
 /// One Run A command that ran, with its output when the log is whole.
@@ -112,6 +136,7 @@ pub(crate) fn attribute(
                 .unwrap_or(BaseFileStatus::Unknown),
             done_when: Vec::new(),
             label: None,
+            run_b_failure: None,
         })
         .collect()
 }
@@ -141,6 +166,7 @@ pub(crate) fn cached(
             },
             done_when: Vec::new(),
             label: None,
+            run_b_failure: None,
         })
         .collect()
 }
@@ -264,24 +290,89 @@ pub(crate) fn named_done_when(text: &str, count: usize) -> Vec<usize> {
     lines.into_iter().collect()
 }
 
-/// The changed test files of the commands that failed in a Run B.
-pub(crate) fn failed_in(runs: &[CommandRun], mapping: &[CommandFiles]) -> BTreeSet<String> {
-    let mut failed = BTreeSet::new();
+/// Record how Run B failed on each changed test file that it attributes a failure to, and
+/// return those files for the `passes on base, not proof` label.
+pub(crate) fn record_run_b(
+    results: &mut [FileResult],
+    runs: &[CommandRun],
+    mapping: &[CommandFiles],
+) -> BTreeSet<String> {
+    let mut kinds: BTreeMap<String, RunBFailure> = BTreeMap::new();
     for run in runs {
-        if matches!(run.exit, Exit::Code(0) | Exit::TimedOut | Exit::Signal) {
+        if !matches!(run.exit, Exit::Code(code) if code != 0) {
             continue;
         }
         let Some(covered) = mapping.get(run.index) else {
             continue;
         };
-        let named = failed_files(&run.command, &run.output, &covered.files);
-        if !named.is_empty() {
-            failed.extend(named);
-        } else if covered.narrowed && covered.files.len() == 1 {
-            failed.insert(normalize(&covered.files[0]));
+        if covered.files.is_empty() {
+            continue;
+        }
+        let files: Vec<String> = covered.files.iter().map(|file| normalize(file)).collect();
+        let reported = failed_files(&run.command, &run.output, &covered.files);
+        for file in &reported {
+            record(&mut kinds, file, RunBFailure::TestFailure);
+        }
+        let build = crate::mutation::test_report::confirms_build_or_load_failure(&run.output);
+        if build {
+            let mut attributed: Vec<String> = files
+                .iter()
+                .filter(|file| output_names_file(&run.output, file))
+                .cloned()
+                .collect();
+            if attributed.is_empty() && covered.narrowed && files.len() == 1 {
+                attributed.push(files[0].clone());
+            }
+            for file in attributed {
+                if !reported.contains(&file) {
+                    record(&mut kinds, &file, RunBFailure::BuildFailure);
+                }
+            }
+        }
+        if reported.is_empty() && !build && covered.narrowed && files.len() == 1 {
+            record(&mut kinds, &files[0], RunBFailure::Unexplained);
         }
     }
-    failed
+    for entry in results.iter_mut() {
+        entry.run_b_failure = kinds.get(&normalize(&entry.path)).copied();
+    }
+    kinds.into_keys().collect()
+}
+
+fn record(kinds: &mut BTreeMap<String, RunBFailure>, file: &str, next: RunBFailure) {
+    let current = kinds.get(file).copied();
+    let merged = match (current, next) {
+        (Some(RunBFailure::TestFailure), _) | (_, RunBFailure::TestFailure) => {
+            RunBFailure::TestFailure
+        }
+        (Some(RunBFailure::BuildFailure), _) | (_, RunBFailure::BuildFailure) => {
+            RunBFailure::BuildFailure
+        }
+        _ => RunBFailure::Unexplained,
+    };
+    kinds.insert(file.to_owned(), merged);
+}
+
+/// Whether the output names `file`, which is already normalized, as a path token.
+fn output_names_file(output: &str, file: &str) -> bool {
+    output.lines().any(|raw| {
+        let line = crate::mutation::test_report::strip_csi(raw).replace('\\', "/");
+        line.split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\'' | '`' | '<' | '>'
+                )
+        })
+        .any(|token| {
+            let token = token.strip_prefix("./").unwrap_or(token);
+            token.match_indices(file).any(|(at, _)| {
+                let before = at == 0 || token[..at].ends_with('/');
+                let after = &token[at + file.len()..];
+                before && (after.is_empty() || after.starts_with(':'))
+            })
+        })
+    })
 }
 
 /// Marks each passing file that is not proven by a Run B failure, when Run B attributed one.
@@ -292,6 +383,129 @@ pub(crate) fn label_not_proof(results: &mut [FileResult], failing: &BTreeSet<Str
     for entry in results {
         if entry.result == BaseFileStatus::Passes && !failing.contains(&normalize(&entry.path)) {
             entry.label = Some(NOT_PROOF);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(path: &str) -> FileResult {
+        FileResult {
+            path: path.into(),
+            result: BaseFileStatus::Unknown,
+            done_when: Vec::new(),
+            label: None,
+            run_b_failure: None,
+        }
+    }
+
+    fn run(output: &str) -> CommandRun {
+        CommandRun {
+            index: 0,
+            command: "cargo test --offline --quiet".into(),
+            exit: Exit::Code(101),
+            ran_tests: false,
+            output: output.into(),
+        }
+    }
+
+    struct Row<'a> {
+        name: &'a str,
+        covered: &'a [&'a str],
+        narrowed: bool,
+        output: &'a str,
+        expected: &'a [(&'a str, Option<&'a str>)],
+    }
+
+    /// Each row: a Run B command, its covered files, and the failure kind per file.
+    #[test]
+    fn run_b_failures_are_recorded_per_attributed_file() {
+        let report = "RUN  v3.2.4\nFailed Tests 1\nFAIL  tests/a.test.ts > fails\nAssertionError: unequal\nTest Files  1 failed (2)\nTests  1 failed (2)";
+        let compile = "error[E0433]: failed to resolve: use of undeclared crate or module `new_api`\n  --> tests/b.rs:2:5\nerror: could not compile `synthetic` (test `it`) due to 1 previous error\n";
+        let load = "FAIL tests/b.test.ts [ tests/b.test.ts ]\nError: Failed to resolve import \"../src/new\"\n Test Files  1 failed (2)\n      Tests  no tests\n";
+        let rows = [
+            Row {
+                name: "reported test failure names one file",
+                covered: &["tests/a.test.ts", "tests/b.test.ts"],
+                narrowed: true,
+                output: report,
+                expected: &[
+                    ("tests/a.test.ts", Some("test-failure")),
+                    ("tests/b.test.ts", None),
+                ],
+            },
+            Row {
+                name: "build diagnostic names one file of a multi-file command",
+                covered: &["tests/a.rs", "tests/b.rs"],
+                narrowed: true,
+                output: compile,
+                expected: &[("tests/a.rs", None), ("tests/b.rs", Some("build-failure"))],
+            },
+            Row {
+                name: "load failure names one file",
+                covered: &["tests/a.test.ts", "tests/b.test.ts"],
+                narrowed: true,
+                output: load,
+                expected: &[
+                    ("tests/a.test.ts", None),
+                    ("tests/b.test.ts", Some("build-failure")),
+                ],
+            },
+            Row {
+                name: "narrowed single file has build-failure without a path",
+                covered: &["tests/new.rs"],
+                narrowed: true,
+                output: "error: could not compile `synthetic` (test `new`) due to 1 previous error\n",
+                expected: &[("tests/new.rs", Some("build-failure"))],
+            },
+            Row {
+                name: "narrowed single file has unexplained failure",
+                covered: &["tests/new.rs"],
+                narrowed: true,
+                output: "fatal: synthetic startup failed\n",
+                expected: &[("tests/new.rs", Some("unexplained"))],
+            },
+            Row {
+                name: "unattributed multi-file failure records no kind",
+                covered: &["tests/a.rs", "tests/b.rs"],
+                narrowed: true,
+                output: "fatal: synthetic startup failed\n",
+                expected: &[("tests/a.rs", None), ("tests/b.rs", None)],
+            },
+            Row {
+                name: "unattributed non-narrowed failure records no kind",
+                covered: &["tests/a.rs"],
+                narrowed: false,
+                output: "fatal: synthetic startup failed\n",
+                expected: &[("tests/a.rs", None)],
+            },
+        ];
+        for row in rows {
+            let mut results: Vec<FileResult> =
+                row.covered.iter().map(|path| result(path)).collect();
+            let mapping = vec![CommandFiles {
+                files: row.covered.iter().map(|file| (*file).to_owned()).collect(),
+                narrowed: row.narrowed,
+            }];
+            let runs = vec![run(row.output)];
+            let failed = record_run_b(&mut results, &runs, &mapping);
+            for (path, kind) in row.expected {
+                let entry = results.iter().find(|entry| entry.path == *path).unwrap();
+                assert_eq!(
+                    entry.run_b_failure.map(RunBFailure::as_str),
+                    *kind,
+                    "{}: {path}",
+                    row.name
+                );
+                assert_eq!(
+                    failed.contains(*path),
+                    kind.is_some(),
+                    "{}: {path}",
+                    row.name
+                );
+            }
         }
     }
 }

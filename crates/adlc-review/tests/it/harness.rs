@@ -1570,6 +1570,49 @@ fn tests_reviewer_packet_names_a_flaky_pass_at_build() {
             assert!(!instructions.contains("flakyTests"), "{instructions}");
         }
     }
+    // The tests reviewer also sees the changed test files that failed on the base only by
+    // build or load, and no other reviewer sees them.
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "tests/new.rs", "new test\n");
+    commit(&repo, "src/a.rs", "built\n");
+    let proof = json!({
+        "schema": "adlc.base-proof/1",
+        "kind": "no-test-report",
+        "baseResults": [
+            {"path": "tests/new.rs", "result": "unknown", "runBFailure": "build-failure"},
+            {"path": "tests/old.rs", "result": "unknown", "runBFailure": "test-failure"},
+            {"path": "tests/scripted.rs", "result": "unknown", "runBFailure": "unexplained"}
+        ]
+    });
+    let mut entry = put_evidence(
+        &repo.top,
+        RUN,
+        EvidenceKind::TestOutput,
+        proof.to_string().as_bytes(),
+    )
+    .unwrap();
+    entry.name = "base-proof".into();
+    pass_statement_with(&repo, "base-proof", vec![entry]);
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let rule = "Each file in `buildOnlyTests` is a changed test file that failed on the base only to build or load";
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if id == "tests" {
+            assert_eq!(data["buildOnlyTests"], json!(["tests/new.rs"]), "{data}");
+            assert!(instructions.contains(rule), "{instructions}");
+        } else {
+            assert!(data.get("buildOnlyTests").is_none(), "{data}");
+            assert!(!instructions.contains("buildOnlyTests"), "{instructions}");
+        }
+    }
 }
 
 #[test]

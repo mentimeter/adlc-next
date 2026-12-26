@@ -3685,6 +3685,13 @@ proof. Other intent sources never use Run C.
 When a proof row holds and a changed test file passed on the base, the evidence and the pull request label that file
 `passes on base, not proof` unless Run B failed tests in that file. The label never changes the proof result.
 
+When Run A passes, Run B records the kind of failure for each changed test file that it attributes a failure to. The
+kind is `test-failure` when the runner reports a failed test in that file, `build-failure` when the output confirms a
+build or load failure for it, and `unexplained` for any other failure. A file gets a kind only where the runner attributes the
+failure: a narrowed command selects the file, or the runner output names it. A build or load failure still proves the
+change when a green Run A holds, with kind `no-test-report`. The core never claims an assertion failure unless the
+runner reports one. The kind never changes a proof result or a refusal.
+
 A failed test is a **known base failure** when it is outside the change and the run's known-base-failure record names it by target and name. The record keeps each test that the core saw fail on the exact run base in this run, with its target, name, step, log and failure lines. Its sources are Run A of `base-proof` on each try, the exported base check at `test-first` and the base runs of `build` and `static-checks`. One failure on the run base is enough, and the failure lines do not have to match. The setting `test.onFailure` selects `flag` (the default) or `ask`; `test.knownBaseFailures` reads `warn` as `flag` and `ask` as `ask`. With `ask`, each case keeps the earlier behaviour.
 
 On a red base whose base failures are outside the change, the core first runs the red-base rerun below before Run B. Its result is the outcome in the table. When it makes the base green, Run B follows the green-base rows.
@@ -8517,15 +8524,26 @@ order. An entry that equals the entry before it appears one time. The list keeps
 The check is `tests_reviewer_packet_names_tests_of_test_first_not_proven_at_build` in
 [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
+#### `tests` reviewer: `buildOnlyTests`
+
+The `tests` reviewer's packet lists in `buildOnlyTests` the changed test files that the last passing statement with
+`base-proof` evidence records with `runBFailure` as `build-failure`. The list is in `baseResults` order.
+
+- The field is absent when no statement records such a file, or when the core cannot read the chain or the evidence.
+- The core scrubs each path and leaves out a path that the scrubber would change.
+- The reviewer judges whether each file's tests check the approved behavior. It flags a file that only names a new
+  symbol or type without a check, and cites the changed path and a new-side line.
+- The list never changes the proof result or refuses the run.
+
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests`, `flakyTests` or `mutationExplanations` is present, the round records a second
-`review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other
-reviewers' packets and their recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`,
-`mutationTests`, `mutationExplanations` or `flakyTests`.
+When `testNeighbors`, `changedTests`, `flakyTests`, `mutationExplanations` or `buildOnlyTests` is present, the round
+records a second `review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked
+`"reviewer": "tests"`. Other reviewers' packets and their recorded packet hash never carry `testNeighbors`,
+`changedTests`, `testMoveCandidates`, `mutationTests`, `mutationExplanations`, `flakyTests` or `buildOnlyTests`.
 
-`unprovenTests` follows the same two rules. The round records the second entry when it is present, and no other
-reviewer's packet carries it.
+`unprovenTests` and `buildOnlyTests` follow the same two rules. The round records the second entry when it is present,
+and no other reviewer's packet carries it.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -25737,7 +25755,7 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `runATests` | Optional. Whether Run A ran at least one test, or null when Run A did not run |
 | `runAControl` | Optional. The Run A control tier: `narrowed`, `runnable-control`, `build-only` or `configured`; null when Run A did not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
-| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>}`. Omitted for `no-tests-required` and `config-only-no-test` |
+| `baseResults` | Optional. One entry for each changed test file, in `testPaths` order, at most 200: `{"path":<path>,"result":<result>,"doneWhen":[<line>,…],"label":<label>,"runBFailure":<kind>}`. Omitted for `no-tests-required` and `config-only-no-test` |
 | `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
 | `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 | `headFailures` | Optional. The failed tests at the head that `build` must fix, scrubbed ([a red head](#base-proof-run-c)) |
@@ -25747,6 +25765,10 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
   a result to it; the command-level result is then `runA`. `doneWhen` is present only when the file names one or more
   `Done when` lines in comments, as `Done when <n>` in the approved spec. `label` is present only when it is
   `passes on base, not proof`, for a passing file that another changed test proves.
+- `runBFailure` is present only when Run B failed the file and the runner attributed the failure to it. It is
+  `test-failure` for a failed test that the runner reports in the file, `build-failure` for a confirmed build or load
+  failure, and `unexplained` for any other failure. It never claims an assertion failure unless the runner reports
+  one.
 - Raw command output is not in this JSON.
 - A passing `base-proof` statement can also carry one `flaky-test` evidence entry when a red-base rerun made the
   base green (§6, "`base-proof`: a red base").

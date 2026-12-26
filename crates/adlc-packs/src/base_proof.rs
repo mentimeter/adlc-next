@@ -347,6 +347,9 @@ impl Proof {
                         if let Some(label) = entry.label {
                             value["label"] = json!(label);
                         }
+                        if let Some(failure) = entry.run_b_failure {
+                            value["runBFailure"] = json!(failure.as_str());
+                        }
                         value
                     })
                     .collect::<Vec<_>>()
@@ -874,7 +877,7 @@ fn run_ab(
             return Err(passes_on_base_error(&base_results, exit_code(a.exit)));
         }
         let kind = decision.accepted()?;
-        let failing = files::failed_in(&b_run.commands, b_mapping);
+        let failing = files::record_run_b(&mut base_results, &b_run.commands, b_mapping);
         files::label_not_proof(&mut base_results, &failing);
         return Ok(Runs {
             a,
@@ -1196,7 +1199,7 @@ fn run_ab(
     }
     let mut base_results = files::attribute(tests, &a_records, a_mapping);
     let b_failing = if failed_a.is_none() {
-        files::failed_in(&b_records, b_mapping)
+        files::record_run_b(&mut base_results, &b_records, b_mapping)
     } else {
         BTreeSet::new()
     };

@@ -372,6 +372,71 @@ fn load_failure_is_recorded_as_no_test_report() {
     support::commit(&s.top);
     assert_eq!(s.proof().evidence()["kind"], "no-test-report");
 }
+
+#[test]
+fn base_proof_records_how_run_b_failed() {
+    let rows = [
+        (
+            "only names a new symbol",
+            "pub fn answer() -> u32 { 1 }\npub fn new_api() -> u32 { 2 }\n",
+            "#[test]\nfn added() { let _ = synthetic_proof::new_api(); }\n",
+            "no-test-report",
+            "build-failure",
+        ),
+        (
+            "new API with a real assertion",
+            "pub fn answer() -> u32 { 1 }\npub fn new_api() -> u32 { 2 }\n",
+            "#[test]\nfn added() { assert_eq!(synthetic_proof::new_api(), 2); }\n",
+            "no-test-report",
+            "build-failure",
+        ),
+        (
+            "assertion failure after a green base",
+            "pub fn answer() -> u32 { 2 }\n",
+            "#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+            "test-report",
+            "test-failure",
+        ),
+    ];
+    for (name, lib, test, kind, failure) in rows {
+        let s = Scenario::new(CARGO, true);
+        write(&s.top, "src/lib.rs", lib);
+        write(&s.top, "tests/new.rs", test);
+        support::commit(&s.top);
+        let evidence = s.proof().evidence();
+        assert_eq!(evidence["kind"], kind, "{name}: {evidence}");
+        let entry = evidence["baseResults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == "tests/new.rs")
+            .unwrap_or_else(|| panic!("{name}: {evidence}"));
+        assert_eq!(entry["runBFailure"], failure, "{name}: {evidence}");
+    }
+    // A narrowed single-file command whose output names no failed test and no build or
+    // load error records an unexplained failure.
+    #[cfg(unix)]
+    {
+        let s = fake_cargo_scenario(
+            &[("tests/old.rs", "#[test]\nfn old() {}\n")],
+            "./cargo test --offline --quiet",
+            &format!(
+                "{FAKE_CARGO_LOG}if [ -f tests/new.rs ]; then\necho 'fatal: synthetic startup failed' >&2\nexit 1\nfi\necho 'running 1 test'\necho 'test result: ok. 1 passed'\nexit 0\n"
+            ),
+        );
+        write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+        support::commit(&s.top);
+        let evidence = s.proof().evidence();
+        assert_eq!(evidence["kind"], "no-test-report", "{evidence}");
+        let entry = evidence["baseResults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == "tests/new.rs")
+            .unwrap_or_else(|| panic!("{evidence}"));
+        assert_eq!(entry["runBFailure"], "unexplained", "{evidence}");
+    }
+}
 #[cfg(unix)]
 #[test]
 fn overlay_refuses_symlink_test_files_and_symlinked_parents() {
