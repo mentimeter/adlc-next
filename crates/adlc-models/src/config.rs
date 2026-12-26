@@ -317,6 +317,23 @@ impl ModelsConfig {
     pub fn sets_role(&self, name: &str) -> bool {
         self.roles.contains_key(name)
     }
+
+    /// The explicit fallback model that the repository configures for `role`, or `None`.
+    /// A role that names a strength or model string without a model-id `fallback` has no
+    /// fallback reviewer for a time limit.
+    pub fn role_fallback_model(&self, role: &Role) -> Option<ModelId> {
+        let setting = self.roles.get(&role.as_str()).or_else(|| {
+            if matches!(role, Role::Reviewer(_)) {
+                self.roles.get("reviewer")
+            } else {
+                None
+            }
+        });
+        match &setting?.fallback {
+            RoleFallback::Model(model) => Some(model.clone()),
+            _ => None,
+        }
+    }
 }
 
 fn strengths(value: &Value) -> Result<BTreeMap<Strength, Vec<ModelId>>, ConfigError> {

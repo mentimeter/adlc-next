@@ -196,13 +196,25 @@ fn approved_fixture_edit_selects_tests_even_without_test_signals() {
 #[test]
 fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
     // `expect_tests`: the later change changes an approved test, so the `tests` packet carries
-    // its reason. The `tests` reviewer also runs on every other row, because the diff of each
-    // change raises `behavior-change`.
-    for (changed, operation, has_plan, expect_tests) in [
-        ("tests/z.rs", "edit", true, true),
-        ("tests/z.rs", "rename", true, true),
-        ("src/a.rs", "edit", true, false),
-        ("tests/z.rs", "edit", false, false),
+    // its reason. A test-only change reopens only the `tests` reviewer; a source change keeps
+    // the reviewers of its signals.
+    for (changed, operation, has_plan, expect_tests, reviewers) in [
+        ("tests/z.rs", "edit", true, true, &["tests"][..]),
+        (
+            "tests/z.rs",
+            "rename",
+            true,
+            true,
+            &["correctness", "tests"][..],
+        ),
+        (
+            "src/a.rs",
+            "edit",
+            true,
+            false,
+            &["correctness", "tests"][..],
+        ),
+        ("tests/z.rs", "edit", false, false, &["tests"][..]),
     ] {
         let (repo, approved) = existing_test_edit(CHANGED_TESTS);
         repo.write("src/a.rs", "initial change\n");
@@ -232,9 +244,8 @@ fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!(
-            state.reviewers,
-            ["correctness", "tests"],
-            "{changed}, {has_plan}"
+            state.reviewers, reviewers,
+            "{changed}, {operation}, {has_plan}"
         );
         if expect_tests {
             let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
@@ -259,8 +270,10 @@ fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
                     .iter()
                     .any(|file| file["path"] == changed)
             );
-            answer(&repo, 2, "correctness", json!({"findings":[]}));
-            support::waits_for(advance(&ctx), "tests");
+            if state.reviewers.iter().any(|id| id == "correctness") {
+                answer(&repo, 2, "correctness", json!({"findings":[]}));
+                support::waits_for(advance(&ctx), "tests");
+            }
             answer(
                 &repo,
                 2,
@@ -1863,4 +1876,148 @@ fn checks_changed_after_approval_reach_every_review_packet() {
             }
         }
     }
+}
+
+/// Contract §6, "Review: the later-round packet": a reopened review round leaves run data
+/// and earlier verdicts out of its diff, while the verifier and the dismissal check still
+/// get the round's findings and dismissal reasons.
+#[test]
+fn a_reopened_round_leaves_out_run_data_and_earlier_verdicts_but_the_verifier_keeps_its_work() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    let advance = || step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| Ok(()));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    for id in &state.reviewers {
+        answer(&repo, 1, id, json!({"findings": []}));
+    }
+    assert_eq!(advance().unwrap(), Action::Pass);
+    // The record, verdicts, review answer and fix reply commits land before the reopened round.
+    repo.write(
+        &format!(".adlc/changes/{RUN}/run-record.json"),
+        &json!({"schema": "adlc.run-record/2", "followUps": [{"text": "EARLIER VERDICT TEXT"}]})
+            .to_string(),
+    );
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-verdicts.json"),
+        &json!({"verdicts": [{"id": "R1", "verdict": "dismissed", "reason": "EARLIER VERDICT TEXT"}]})
+            .to_string(),
+    );
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-r1-correctness.json"),
+        r#"{"findings":[],"complete":true,"note":"EARLIER ANSWER TEXT"}"#,
+    );
+    repo.write(
+        &format!(".adlc/changes/{RUN}/review-fixes.json"),
+        r#"{"notFixed":[{"id":"R1","reason":"needs-owner","detail":"EARLIER FIX TEXT"}]}"#,
+    );
+    repo.write(".adlc/specs/auth.md", "# Auth\n");
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &[
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "Record and review answers",
+        ],
+    );
+    repo.write("src/a.rs", "second change\n");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 2);
+    assert!(
+        state.reviewers.contains(&"correctness".to_string()),
+        "{:?}",
+        state.reviewers
+    );
+    for id in &state.reviewers {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let value: serde_json::Value = serde_json::from_str(data).unwrap();
+        let files = value["files"].as_array().unwrap();
+        for file in files {
+            let path = file["path"].as_str().unwrap();
+            assert!(
+                !path.starts_with(".adlc/") || path.starts_with(".adlc/specs/"),
+                "{id}: {path}"
+            );
+        }
+        assert!(
+            files
+                .iter()
+                .any(|file| file["path"] == ".adlc/specs/auth.md"),
+            "{id}: {value}"
+        );
+        assert!(
+            files.iter().any(|file| file["path"] == "src/a.rs"),
+            "{id}: {value}"
+        );
+        for leak in [
+            "EARLIER VERDICT TEXT",
+            "EARLIER ANSWER TEXT",
+            "EARLIER FIX TEXT",
+        ] {
+            assert!(!packet.contains(leak), "{id}: {leak} leaked");
+        }
+    }
+    // The step timing log reports the diff, context and instruction bytes of each packet.
+    let log = std::fs::read_to_string(repo.dir.join("log.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| {
+            entry["event"] == "review-packet"
+                && entry["round"] == 2
+                && entry["reviewer"] == "correctness"
+        })
+        .expect("a round-2 packet timing event");
+    let bytes = &event["bytes"];
+    for key in ["total", "diff", "context", "instructions"] {
+        assert!(
+            bytes[key].as_u64().is_some_and(|value| value > 0),
+            "{key}: {event}"
+        );
+    }
+    assert_eq!(
+        bytes["diff"].as_u64().unwrap()
+            + bytes["context"].as_u64().unwrap()
+            + bytes["instructions"].as_u64().unwrap(),
+        bytes["total"].as_u64().unwrap(),
+        "{event}"
+    );
+    answer(
+        &repo,
+        2,
+        "correctness",
+        json!({"findings": [{"severity": "high", "path": "src/a.rs", "line": 1, "text": "Later verdict bug"}]}),
+    );
+    answer(&repo, 2, "tests", json!({"findings": []}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+    assert_eq!(handoff.role, "verifier");
+    assert!(
+        handoff.brief.contains("review-findings.json"),
+        "{}",
+        handoff.brief
+    );
+    let findings = std::fs::read_to_string(repo.dir.join("review-findings.json")).unwrap();
+    assert!(findings.contains("Later verdict bug"), "{findings}");
+    // The verifier dismissed it. The dismissal check still gets the verifier's reason.
+    support::confirm(&repo, "dismissed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+    assert_eq!(handoff.role, "reviewer.dismissal");
+    let packet = std::fs::read_to_string(&handoff.file).unwrap();
+    assert!(packet.contains("Later verdict bug"), "{packet}");
+    assert!(
+        packet.contains("Checked the synthetic behavior."),
+        "{packet}"
+    );
+    assert!(!packet.contains("EARLIER VERDICT TEXT"), "{packet}");
+    support::check_dismissals(&repo, "review", true);
+    assert_eq!(advance().unwrap(), Action::Pass);
 }

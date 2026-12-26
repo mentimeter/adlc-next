@@ -18,6 +18,12 @@ pub struct Settings {
     /// `review.largeFileLines`: the limit of non-blank lines for the large-file note, or
     /// `None` when the config does not set it (contract §6, "Review: large files that grow").
     pub large_file_lines: Option<u64>,
+    /// `review.maxReopens`: the most times a review-like step may reopen after it passed, and
+    /// the most fix-review passes in one round. Default 2 (contract §6, "Review: rounds").
+    pub max_reopens: u8,
+    /// `review.timeoutSeconds`: the time limit of a reviewer role that has a fallback model,
+    /// in seconds. Default 600 (contract §6, "Review: routes for reviewers").
+    pub timeout_seconds: u64,
 }
 /// The `review.autofix` level: the lowest severity that the verifier checks and the fixer
 /// fixes. Findings below it become follow-ups (contract §6, "Review: rounds").
@@ -80,6 +86,8 @@ pub fn parse(value: &Value) -> Result<Settings> {
         autofix: None,
         reviewers: BTreeMap::new(),
         large_file_lines: None,
+        max_reopens: 2,
+        timeout_seconds: 600,
     };
     let root = value
         .as_object()
@@ -98,6 +106,9 @@ pub fn parse(value: &Value) -> Result<Settings> {
             "lintRules",
             "evalMaxCost",
             "largeFileLines",
+            "maxReopens",
+            "timeoutSeconds",
+            "reviewerTimeoutSeconds",
         ]
         .contains(&key.as_str())
         {
@@ -129,6 +140,22 @@ pub fn parse(value: &Value) -> Result<Settings> {
                     invalid("review.largeFileLines", "Use an integer from 1 to 1000000")
                 })?,
         );
+    }
+    if let Some(reopens) = review.get("maxReopens") {
+        settings.max_reopens = reopens
+            .as_u64()
+            .filter(|n| *n <= 20)
+            .ok_or_else(|| invalid("review.maxReopens", "Use an integer from 0 to 20"))?
+            as u8;
+    }
+    let timeout = review
+        .get("timeoutSeconds")
+        .or_else(|| review.get("reviewerTimeoutSeconds"));
+    if let Some(seconds) = timeout {
+        settings.timeout_seconds = seconds
+            .as_u64()
+            .filter(|n| (1..=86_400).contains(n))
+            .ok_or_else(|| invalid("review.timeoutSeconds", "Use an integer from 1 to 86400"))?;
     }
     settings.autofix = autofix(value)?;
     let Some(reviewers) = review.get("reviewers") else {

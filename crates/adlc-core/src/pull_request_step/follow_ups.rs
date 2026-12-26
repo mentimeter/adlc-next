@@ -16,6 +16,8 @@ use std::{collections::BTreeMap, path::Path};
 const MAX_PATH_CHARS: usize = 120;
 /// The most bytes of a diff that ADLC reads to move one line.
 const MAX_DIFF_BYTES: usize = 1 << 20;
+/// The note on a follow-up that the reopen cap left in the final round.
+pub(crate) const FINAL_ROUND_NOTE: &str = "Found in the final round; no reviewer checked a fix.";
 /// The file types that GitHub renders. A link to one needs `?plain=1` to show its lines.
 const RENDERED: &[&str] = &["md", "rst", "adoc", "ipynb", "svg", "csv"];
 
@@ -444,7 +446,15 @@ fn list(
         let finding = &entry.finding;
         let severity = crate::review_findings::severity_label(finding.severity);
         let at = located_list(&located(top, certified, entry));
-        out.push_str(&format!("- **{}** ({severity}): {at}\n", entry.id));
+        let top_note = if entry.found_in_final_round {
+            format!(" ({FINAL_ROUND_NOTE})")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "- **{}** ({severity}): {at}{top_note}\n",
+            entry.id
+        ));
         if compact.is_some() && finding.severity == Severity::Low {
             omitted = true;
             continue;
@@ -1439,6 +1449,26 @@ mod tests {
         assert_eq!(strip(&got), kept);
     }
 
+    #[test]
+    fn a_follow_up_found_in_the_final_round_is_marked_in_the_record_and_pull_request() {
+        let dir = crate::testutil::temp_dir("final-round-follow-up");
+        crate::review_findings::tests::write_state(
+            &dir,
+            "review",
+            &[("R1", "follow-up", "high", "The final bug.", None)],
+        );
+        let file = dir.join("review.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["unfixed"][0]["found_in_final_round"] = serde_json::json!(true);
+        std::fs::write(&file, state.to_string()).unwrap();
+        let record = crate::review_findings::record_entries(&dir, false);
+        assert_eq!(record[0]["foundInFinalRound"], true, "{record:?}");
+        let groups = crate::review_findings::grouped(&dir);
+        let part = follow_ups_part(Path::new("."), &groups, None, None, None);
+        assert!(part.contains(FINAL_ROUND_NOTE), "{part}");
+        assert!(part.contains("**R1** (🔴 high)"), "{part}");
+    }
     #[test]
     fn each_severity_has_its_label_and_an_unknown_one_is_plain() {
         for (severity, label) in [

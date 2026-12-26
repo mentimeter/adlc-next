@@ -652,3 +652,68 @@ fn reviewer_calls_that_name_no_packet_count_once_each_in_reviewer_order() {
         }
     }
 }
+
+/// Contract §6, "Review: choosing reviewers": a reopened round runs only the reviewers whose
+/// area the new diff touches, plus `tests` for a test change, not every reviewer chosen at
+/// start. Its packet holds no earlier diff of a file that the new diff does not change.
+#[test]
+fn a_reopened_round_chooses_only_the_reviewers_of_its_new_diff() {
+    let config = ModelsConfig::builtin();
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write("src/b.rs", "older file\n");
+    repo.write("src/view.tsx", "<button>Save</button>\n");
+    repo.write("api/openapi.yaml", "openapi: 3.0.0\n");
+    let provider = StandIn::default();
+    let mut ctx = context(&repo, &config, Some(&provider));
+    ctx.reviewers = vec!["accessibility".into()];
+    ctx.signals = vec!["behavior-change".into(), "sensitive-code".into()];
+    let advance = || step::advance_with_tests(&ctx, Kind::Review, true, &|_, _| Ok(())).unwrap();
+    assert_eq!(advance(), Action::Pass);
+    let before = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    for id in [
+        "accessibility",
+        "contract",
+        "correctness",
+        "security",
+        "tests",
+    ] {
+        assert!(
+            before.reviewers.iter().any(|value| value == id),
+            "{id}: {:?}",
+            before.reviewers
+        );
+    }
+    let calls = provider.requests.lock().unwrap().len();
+    // Round 2 changes only a test. The old security, contract and accessibility areas are
+    // untouched, so only `tests` runs. `src/b.rs` was not changed in round 2 and keeps no
+    // earlier diff.
+    repo.write("tests/a.rs", "#[test]\nfn new_case() {}\n");
+    assert_eq!(advance(), Action::Pass);
+    let after = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(after.round, 2);
+    assert_eq!(after.reviewers, ["tests"]);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len() - calls, 1);
+    let request = requests.last().unwrap();
+    assert!(
+        request.system.contains("reviewer.tests"),
+        "{}",
+        request.system
+    );
+    let packet: serde_json::Value =
+        serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
+    let earlier = packet["earlier"].as_array().unwrap();
+    let old = earlier
+        .iter()
+        .find(|entry| entry["path"] == "src/b.rs")
+        .unwrap();
+    assert!(old.get("diff").is_none(), "{old}");
+    assert!(
+        packet["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["path"] != "src/b.rs")
+    );
+}

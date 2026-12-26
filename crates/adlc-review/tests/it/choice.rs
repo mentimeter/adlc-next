@@ -174,6 +174,14 @@ fn reviewer_settings_validation_names_the_key_and_next_action() {
             "review.reviewers.accessibility.paths",
         ),
         (json!({"reviewers":{"tests":{}}}), "review.reviewers.tests"),
+        (json!({"maxReopens":21}), "review.maxReopens"),
+        (json!({"maxReopens":"two"}), "review.maxReopens"),
+        (json!({"timeoutSeconds":0}), "review.timeoutSeconds"),
+        (
+            json!({"reviewerTimeoutSeconds":86401}),
+            "review.timeoutSeconds",
+        ),
+        (json!({"unknownKey":true}), "review.unknownKey"),
     ] {
         repo.write(".adlc/config.json", &json!({"review":value}).to_string());
         let error = adlc_review::config::rounds(&repo.top).unwrap_err();

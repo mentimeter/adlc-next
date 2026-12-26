@@ -248,7 +248,8 @@ pub fn run(inputs: &Run) -> Result<Step> {
                     id,
                     &answer_path(inputs.run, n),
                     eval::CITE_RULE,
-                )?,
+                )?
+                .0,
             ));
             batch.push(Slot {
                 n,

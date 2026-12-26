@@ -141,6 +141,9 @@ fn view(step: &str, entry: &Unfixed) -> Value {
     if let Some(round) = entry.kept_in_round {
         value["keptInRound"] = json!(round);
     }
+    if entry.found_in_final_round {
+        value["foundInFinalRound"] = json!(true);
+    }
     value
 }
 

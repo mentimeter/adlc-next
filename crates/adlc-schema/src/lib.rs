@@ -3596,6 +3596,61 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/reopen.jsonl",
+        id_prefix: "reopen.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&[
+                    "reopened-reviewers",
+                    "reopened-packet",
+                    "reopen-cap",
+                    "fallback",
+                    "fallback-limit",
+                ]),
+            ),
+            opt("maxReopens", Ty::Count),
+            opt("timeoutSeconds", Ty::Count),
+            opt("fallback", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("reviewers", Ty::StrList),
+                    opt("runDataInDiff", Ty::Bool),
+                    opt("livingSpecInDiff", Ty::Bool),
+                    opt("earlierDiffForUnchanged", Ty::Bool),
+                    opt("verifierGetsFinding", Ty::Bool),
+                    opt("dismissalGetsReason", Ty::Bool),
+                    opt("finalRound", Ty::Count),
+                    opt("finalFollowUps", Ty::StrList),
+                    opt("foundInFinalRound", Ty::Bool),
+                    opt("capStopsReopen", Ty::Bool),
+                    opt("prListsFollowUp", Ty::Bool),
+                    opt("roleTimesOut", Ty::Bool),
+                    opt("fallbackAnswers", Ty::Bool),
+                    opt("fallbackTimesOut", Ty::Bool),
+                ],
+                "expect",
+            )?;
+            if v["scenario"] == "reopen-cap" && v["maxReopens"].as_u64().is_none() {
+                return Err("reopen-cap needs maxReopens".into());
+            }
+            for key in ["timeoutSeconds", "fallback"] {
+                if v["scenario"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("fallback"))
+                    && v.get(key).is_none()
+                {
+                    return Err(format!("{} needs {}", v["id"], key));
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[

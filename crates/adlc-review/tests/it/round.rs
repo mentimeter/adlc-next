@@ -245,20 +245,18 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
     support::answer_fix(&repo, 1, 1, json!([]));
     assert_eq!(advance().unwrap(), Action::Pass);
     assert_eq!(calls.get(), 1);
-    // A later change to the listed test reopens one round, with the tests reviewer.
+    // A later change to the listed test reopens one round, with only the tests reviewer.
     write_test(&repo, "checks_expected_sum");
     assert_eq!(advance().unwrap(), Action::Continue);
-    assert_eq!(dispatch(), "reviewer.correctness");
+    assert_eq!(dispatch(), "reviewer.tests");
     assert_eq!(
         step::reviewer_dispatches_kind(&repo.dir, step::Kind::Review)
             .unwrap()
             .iter()
             .map(|h| h.role.as_str())
             .collect::<Vec<_>>(),
-        ["reviewer.correctness", "reviewer.tests"]
+        ["reviewer.tests"]
     );
-    answer(2, "correctness", json!({"findings":[]}));
-    support::waits_for(advance(), "tests");
     answer(2, "tests", json!({"findings":[]}));
     assert_eq!(advance().unwrap(), Action::Pass);
     assert_eq!(calls.get(), 1);
@@ -2255,6 +2253,13 @@ fn reviewer_data_and_rounds_are_validated() {
     );
     let repo = Repo::default();
     assert_eq!(adlc_review::config::rounds(&repo.top).unwrap(), 2);
+    let defaults = adlc_review::config::parse(&json!({})).unwrap();
+    assert_eq!((defaults.max_reopens, defaults.timeout_seconds), (2, 600));
+    let custom = adlc_review::config::parse(
+        &json!({"review":{"maxReopens":4,"timeoutSeconds":120,"reviewerTimeoutSeconds":120}}),
+    )
+    .unwrap();
+    assert_eq!((custom.max_reopens, custom.timeout_seconds), (4, 120));
     for rounds in [0, 6] {
         repo.write(
             ".adlc/config.json",
@@ -3229,4 +3234,197 @@ fn generated_diffs_of_any_size_become_a_stub_next_to_their_source() {
         assert!(!stub.contains(&format!("+{content}")), "{path}: {stub}");
     }
     assert!(diff(&packet, "src/a.rs").contains("+source change"));
+}
+
+/// Contract §6, "Review: rounds": `review.maxReopens` caps reopened rounds and the fix-review
+/// loop. Findings still open in the final round become follow-ups at every severity, marked as
+/// found in the final round.
+#[test]
+fn the_reopen_cap_stops_review_rounds_and_turns_final_findings_into_follow_ups() {
+    use adlc_review::state::Group;
+    for (cap, final_round) in [(1u8, 2u8), (2, 3)] {
+        let mut repo = Repo::default();
+        repo.write(
+            ".adlc/config.json",
+            &json!({"signing":{"mode":"unsigned"},"review":{"maxReopens": cap}}).to_string(),
+        );
+        support::git(&repo.top, &["add", ".adlc/config.json"]);
+        support::git(
+            &repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "Reopen cap"],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        repo.write("src/a.rs", "first change\n");
+        let provider = StandIn {
+            finding: true,
+            ..Default::default()
+        };
+        let sizer = |_from: &str, _to: &str| minimal_fix_size(_from, _to);
+        let config = ModelsConfig::builtin();
+        let ctx = Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: Some(&sizer),
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config: &config,
+            provider: Some(&provider),
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        };
+        let advance = |reopen: bool| {
+            step::advance_with_tests(&ctx, step::Kind::Review, reopen, &|_, _| Ok(())).unwrap()
+        };
+        // Complete each non-final round: reviewers, verifier, fixer with a minimal fix.
+        let complete = |round: u8| {
+            assert_eq!(advance(true), Action::Continue, "cap {cap} round {round}");
+            support::confirm(&repo, "confirmed");
+            assert_eq!(advance(true), Action::Continue, "cap {cap} round {round}");
+            assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+            repo.write("src/a.rs", &format!("fixed in round {round}\n"));
+            assert_eq!(advance(true), Action::Pass, "cap {cap} round {round}");
+        };
+        for round in 1..final_round {
+            complete(round);
+            repo.write("src/a.rs", &format!("change before round {}\n", round + 1));
+        }
+        // The final allowed round converts its high finding into a follow-up and passes.
+        assert_eq!(
+            advance(true),
+            Action::Pass,
+            "cap {cap} final round {final_round}"
+        );
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.round, final_round, "cap {cap}");
+        assert_eq!(state.phase, adlc_review::state::Phase::Passed, "cap {cap}");
+        let entry = state
+            .unfixed
+            .iter()
+            .find(|entry| entry.group == Group::FollowUp)
+            .unwrap_or_else(|| panic!("cap {cap}: a follow-up"));
+        assert_eq!(
+            entry.finding.severity,
+            adlc_review::findings::Severity::High,
+            "cap {cap}"
+        );
+        assert!(entry.found_in_final_round, "cap {cap}: {entry:?}");
+        assert!(
+            state
+                .results
+                .iter()
+                .all(|result| result.findings.is_empty())
+                || !state
+                    .verdicts
+                    .iter()
+                    .any(|verdict| { verdict.id == format!("R{final_round}-correctness-1") }),
+            "cap {cap}: the final finding was not verified"
+        );
+        // A later change does not reopen another round after the cap.
+        let requests = provider.requests.lock().unwrap().len();
+        repo.write("src/a.rs", "a later change\n");
+        assert_eq!(advance(true), Action::Pass, "cap {cap}: capped reopen");
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.round, final_round, "cap {cap}: round stays capped");
+        assert_eq!(
+            provider.requests.lock().unwrap().len(),
+            requests,
+            "cap {cap}: no reviewer ran after the cap"
+        );
+    }
+}
+
+/// Contract §6, "Review: the fix review": the fix-review loop stops at `review.maxReopens`
+/// too, and its final findings become follow-ups marked as found in the final round.
+#[test]
+fn the_fix_review_loop_stops_at_the_reopen_cap_and_keeps_final_findings_as_follow_ups() {
+    use adlc_review::state::Group;
+    for cap in [1u8, 2] {
+        let mut repo = Repo::default();
+        repo.write(
+            ".adlc/config.json",
+            &json!({"signing":{"mode":"unsigned"},"review":{"maxReopens": cap}}).to_string(),
+        );
+        support::git(&repo.top, &["add", ".adlc/config.json"]);
+        support::git(
+            &repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "Reopen cap"],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        repo.write("src/a.rs", "first change\n");
+        let finding = json!({"severity":"high","path":"src/a.rs","line":1,"text":"Fix review bug"});
+        let provider = StandIn {
+            finding: true,
+            fix_replies: support::StandIn::default().fix_replies,
+            ..Default::default()
+        };
+        *provider.fix_replies.lock().unwrap() = vec![json!([finding.clone()]), json!([finding])];
+        let config = ModelsConfig::builtin();
+        let ctx = Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            plan_warnings: vec![],
+            deferred_checks: vec![],
+            fix_size: None,
+            eval: false,
+            signals: vec!["behavior-change".into()],
+            config: &config,
+            provider: Some(&provider),
+            autofix: Default::default(),
+            covered: None,
+            production: None,
+        };
+        let advance =
+            || step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| Ok(())).unwrap();
+        assert_eq!(advance(), Action::Continue);
+        support::confirm(&repo, "confirmed");
+        assert_eq!(advance(), Action::Continue);
+        repo.write("src/a.rs", "fixed once\n");
+        let action = advance();
+        if cap == 1 {
+            // The only allowed fix-review pass is the final pass: its finding becomes a
+            // follow-up and the step passes inside this advance.
+            assert_eq!(action, Action::Pass, "cap {cap}: final fix review");
+        } else {
+            // The first fix-review finding goes through the verifier and fixer.
+            assert_eq!(action, Action::Continue, "cap {cap}: fix review starts");
+            support::confirm(&repo, "confirmed");
+            assert_eq!(advance(), Action::Continue, "cap {cap}: fixer after pass 1");
+            repo.write("src/a.rs", "fixed twice\n");
+            assert_eq!(
+                advance(),
+                Action::Pass,
+                "cap {cap}: final fix review pass 2"
+            );
+        }
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.phase, adlc_review::state::Phase::Passed, "cap {cap}");
+        assert_eq!(state.fix_passes, cap, "cap {cap}");
+        let entry = state
+            .unfixed
+            .iter()
+            .find(|entry| entry.group == Group::FollowUp && entry.finding.text == "Fix review bug")
+            .unwrap_or_else(|| panic!("cap {cap}: final fix-review follow-up"));
+        assert_eq!(
+            entry.finding.severity,
+            adlc_review::findings::Severity::High
+        );
+        assert!(entry.found_in_final_round, "cap {cap}");
+    }
 }

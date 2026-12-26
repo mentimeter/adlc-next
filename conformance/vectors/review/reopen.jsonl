@@ -1,0 +1,7 @@
+{"id":"reopen.chooses-new-diff-reviewers","section":"6","issue":2920,"scenario":"reopened-reviewers","expect":{"reviewers":["tests"]}}
+{"id":"reopen.packet-leaves-run-data-and-earlier-verdicts-out","section":"6","issue":2917,"scenario":"reopened-packet","expect":{"runDataInDiff":false,"livingSpecInDiff":true,"earlierDiffForUnchanged":false,"verifierGetsFinding":true,"dismissalGetsReason":true}}
+{"id":"reopen.cap-turns-every-severity-into-follow-ups","section":"6","issue":2920,"scenario":"reopen-cap","maxReopens":1,"expect":{"finalRound":2,"finalFollowUps":["critical","high","low","medium"],"foundInFinalRound":true,"capStopsReopen":true,"prListsFollowUp":true,"verifierGetsFinding":false}}
+{"id":"reopen.team-setting-raises-the-cap","section":"6","issue":2920,"scenario":"reopen-cap","maxReopens":2,"expect":{"finalRound":3,"finalFollowUps":["critical","high","low","medium"],"foundInFinalRound":true,"capStopsReopen":true,"prListsFollowUp":true,"verifierGetsFinding":false}}
+{"id":"reopen.fallback-times-out-and-answers","section":"6","issue":2920,"scenario":"fallback","timeoutSeconds":60,"fallback":true,"expect":{"roleTimesOut":true,"fallbackAnswers":true,"fallbackTimesOut":false}}
+{"id":"reopen.no-fallback-never-times-out","section":"6","issue":2920,"scenario":"fallback","timeoutSeconds":60,"fallback":false,"expect":{"roleTimesOut":false,"fallbackAnswers":false}}
+{"id":"reopen.fallback-has-no-time-limit","section":"6","issue":2920,"scenario":"fallback-limit","timeoutSeconds":60,"fallback":true,"expect":{"roleTimesOut":true,"fallbackTimesOut":false}}
