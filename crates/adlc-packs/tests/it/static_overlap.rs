@@ -464,32 +464,43 @@ fn a_static_check_that_timed_out_beside_build_is_not_kept() {
     let s = Scenario::new("overlap-timeout", false, "./.git/step-check", json!({}));
     let (runs_file, _) = synthetic_tsc(&s);
     s.change_source("\nexport const count: number = 1;\n");
-    // Each build check and the test command count their start and end. The last one
-    // writes `steps-finished`, so the manual clock moves only after they have all ended.
-    let done = s.state.join("steps-done");
-    let finished = s.state.join("steps-finished");
-    let script = format!(
-        "#!/bin/sh\necho run >> '{done}'\nif [ \"$(wc -l < '{done}')\" -ge 3 ]; then touch '{finished}'; fi\nexit 0\n",
-        done = done.display(),
-        finished = finished.display(),
-    );
     let helper = s.top.join(".git/step-check");
-    crate::evidence_repo::write_executable(&helper, &script, 0o755);
+    crate::evidence_repo::write_executable(&helper, "#!/bin/sh\nexit 0\n", 0o755);
     s.spec("./.git/step-check", "./.git/step-check");
     std::fs::write(s.state.join("tsc-slow"), "").unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let _ = std::fs::remove_file(&done);
-    let _ = std::fs::remove_file(&finished);
     let clock = adlc_base::clock::Manual::new();
     let _clock = clock.install();
-    let _advance = support::AdvanceAfterAll::new(
-        &clock,
-        vec![s.state.join("tsc-slow.started"), finished],
-        std::time::Duration::from_secs(8),
-    );
+    // The two done-when checks and the test command finish first, and the core records each
+    // finished command. Move the manual clock only after those records exist and the slow
+    // static check has started, so only the static check reaches the time limit.
+    let state = s.state.clone();
+    let tsc_started = s.state.join("tsc-slow.started");
+    let manual = clock.clone();
+    let advance = std::thread::spawn(move || {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let quick_finished = std::fs::read_to_string(state.join("check-command.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|record| record["finished"].as_array().map(Vec::len))
+                .unwrap_or(0)
+                >= 3;
+            if quick_finished && tsc_started.exists() {
+                manual.advance(std::time::Duration::from_secs(8));
+                return;
+            }
+            if std::time::Instant::now() >= limit {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
     let mut short = s.ctx();
     short.deadline = adlc_base::clock::now() + std::time::Duration::from_secs(8);
-    assert_eq!(steps::build(&short), Verdict::Pass);
+    let verdict = adlc_packs::command::recording_groups_in(&s.state, || steps::build(&short));
+    let _ = advance.join();
+    assert_eq!(verdict, Verdict::Pass);
     assert_eq!(runs(&runs_file), 1);
     assert!(!s.state.join("static-overlap.json").exists());
     std::fs::remove_file(s.state.join("tsc-slow")).unwrap();

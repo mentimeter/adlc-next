@@ -2154,10 +2154,19 @@ impl Engine {
                         Some((message, _, at)) => {
                             early_refused_spent_nudges_text(step.id, &message, at, now)
                         }
-                        None => format!(
-                            "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
-                            step.id
-                        ),
+                        None => {
+                            let details = format!(
+                                "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                                step.id
+                            );
+                            crate::owner_message::OwnerNote::new("ADLC needs your decision.")
+                                .line(crate::owner_message::cause_line(None))
+                                .line(crate::owner_message::safe_line())
+                                .reply("retry")
+                                .detail(details)
+                                .finish("handover.nudge")
+                                .render()
+                        }
                     },
                 };
                 // After planning, spent reminders get a round, then an end (contract §7.2).
@@ -3833,6 +3842,14 @@ mod done_running_tests {
         use adlc_packs::command::{self, Kind, Limits};
         use std::os::unix::fs::PermissionsExt;
         let (top, engine, dir, run) = started("done-running-status");
+        // Use a title rule with {status}, so the progress of the running check shows in the title.
+        let settings = top.join("settings.json");
+        let _settings = crate::settings::test_settings(&settings);
+        std::fs::write(
+            &settings,
+            r#"{"session":{"titleRule":"{phase-value} · {status} · {title}"}}"#,
+        )
+        .unwrap();
         let target = "tests/report.rs (target/debug/deps/report-0a1b)";
         // The first run ends at once. The second one waits until the test releases it.
         let script = top.join("cargo");

@@ -77,8 +77,10 @@ pub fn temporary(path: &Path) -> bool {
         PathBuf::from("/private/tmp"),
         PathBuf::from("/var/folders"),
         PathBuf::from("/private/var/folders"),
+        // scratch: allow: production code reads the system temporary folder to find temporary repositories.
         std::env::temp_dir(),
     ];
+    // scratch: allow: production code reads the system temporary folder to find temporary repositories.
     if let Ok(real) = std::env::temp_dir().canonicalize() {
         roots.push(real);
     }
@@ -307,6 +309,7 @@ mod tests {
             return;
         };
         let other = PathBuf::from("/synthetic/other/repos.json");
+        // scratch: allow: names a path under the system temporary folder; it makes no folder.
         let temp = std::env::temp_dir().join("synthetic-eval/.git");
         // (shared git folder, the personal list, kept)
         for (path, is_own, expected) in [

@@ -51,10 +51,7 @@ pub const INTERNAL: &[(&str, &str)] = &[
 /// The planner brief's line. It names the words only; a hint gives the phrase.
 pub fn brief_line() -> String {
     let words: Vec<&str> = INTERNAL.iter().map(|(word, _)| *word).collect();
-    format!(
-        "Owner text: avoid adlc-next's internal words ({}).",
-        words.join(", ")
-    )
+    format!("Avoid internal words ({}).", words.join(", "))
 }
 
 /// `text` without code fences and code spans, which keep their words.

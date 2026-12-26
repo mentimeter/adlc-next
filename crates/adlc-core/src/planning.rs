@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; example(state+input); exact numeric boundaries; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scope-only→scopeOnly:true; single-answer: don't ask."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; example(state+input); numeric boundaries; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scope-only→scopeOnly:true; single-answer: skip."
     };
 }
 pub(crate) use standard_questions;
@@ -40,7 +40,7 @@ macro_rules! asked_route {
 /// The planner form of [`adlc_review::core_only`]: the planner briefs are at their word limit.
 macro_rules! core_only {
     () => {
-        "Core packets only; ignore other agent lifecycles; no evidence files."
+        "Core packets only; ignore other lifecycles; no evidence files."
     };
 }
 pub(crate) use core_only;
@@ -58,7 +58,7 @@ pub(crate) const PLANNER_CONTINUE: &str = "Continue as the planner in this sessi
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
+        " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: reason. New tests only in {testFiles}."
     };
 }
 pub(crate) use predict_test_edits;
@@ -242,7 +242,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(build_route!(), SHORT_BUILD_ROUTE, 1)
         .replacen(settled_choice!(), "", 1);
     format!(
-        "{brief}\nOutside dependency? ## Outside states: list reachable states; otherwise omit the section. One line per state, no tables:\n- <dependency> — <state>: <behavior>. Test: `<file>`\n- <dependency> — <state>: <behavior>. Cannot happen: <reason>\nPaths: pack testFiles or test.dataFiles globs; use / separators."
+        "{brief}\nOutside dependency? ## Outside states: list states; otherwise omit the section. One line per state, no tables:\n- <dependency> — <state>: <behavior>. Test: `<file>`\n- <dependency> — <state>: <behavior>. Cannot happen: <reason>\nPaths: pack testFiles or test.dataFiles globs; use / separators."
     )
 }
 
@@ -292,7 +292,7 @@ Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json as needed 
     build_route!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one distinct Check N, runnable from repo root, under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
+Keep one distinct Check N, runnable from repo root, under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep other paths/commands/code below ---. {textLimits}
 "#,
     spec_order!(),
     r#"
@@ -309,7 +309,7 @@ Update .adlc/changes/{folder}/ticket.json, spec.md and practices.json. Preserve 
     request_check_plan!(),
     r#"
 ### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
-One distinct Check N, runnable from repo root, per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
+One distinct Check N, runnable from repo root, per Done-when line under ### Checks; other paths/commands/code below ---. Absence-only? Test retained behavior. Don't test docs. Each ### Changes file names `Check N` or `No check: <why>`. Name roles by config name (`verifier`) or glossary. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
 "#,
     spec_order!(),
     r#"

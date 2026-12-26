@@ -7012,7 +7012,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     assert_eq!(
         started["sizeNotices"],
         json!([
-            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
+            "**This run is short: ADLC skips some checks.**\n- ADLC skips the risk check and the first test.\n- Then it builds your change. Nothing is needed from you."
         ]),
         "{started}"
     );
@@ -7029,7 +7029,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     assert_eq!(
         reply["sizeNotices"],
         json!([
-            "⬆️ **This run now needs more checks: quick → full.** A person approves the plan once.\n  - **Adds:** a plan, plan approval, a premortem, a failing test first, a build step, mutation checks, review, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change."
+            "**This run now needs more checks.**\n- ADLC raised the level of checks for this run.\n- A person approves the plan once.\n\n<details>\n<summary>Details</summary>\n\nThe run moved from quick to full. A person approves the plan once.\n  - **Adds:** a plan, plan approval, a premortem, a failing test first, a build step, mutation checks, review, correctness review, security review, tests review\n  - **Why?:** The run has a behavior change.\n\n</details>"
         ]),
         "{reply}"
     );

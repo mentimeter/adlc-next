@@ -8523,8 +8523,12 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let first_stats = committed_record(&run)["stats"].clone();
     // The slim record leaves out `coveredUntil`: its only value is `finish`.
     assert!(first_stats.get("coveredUntil").is_none(), "{first_stats}");
-    // No setting that can add time is on, so the record names none.
-    assert!(first_stats.get("slowSettings").is_none(), "{first_stats}");
+    // The default planReview.diagram is on, so the record names it.
+    assert_eq!(
+        first_stats["slowSettings"],
+        json!([{"key": "planReview.diagram", "level": "complex"}]),
+        "{first_stats}"
+    );
     assert!(first_stats["steps"].is_array(), "{first_stats}");
     let phases: Vec<_> = first_stats["steps"]
         .as_array()
