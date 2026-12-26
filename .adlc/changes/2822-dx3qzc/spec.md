@@ -10,7 +10,7 @@ Owners act through the chat, and the agent runs the commands. Owner text should 
 2. The fix for tests that failed before the change says to ask the agent to move the run. Its vector excludes `adlc-next ` and `` `confirm` kind ``.
 3. The move check result and the `retry` choice say "Ask the agent to move it".
 4. A build failure that the core carries on past says to ask the agent to move the run.
-5. The end-of-run report ends with a plain next step and no command: "Next: resume the run to give the agent new tries at step `<step>`." The owner-note check accepts this third kind of next step.
+5. The end-of-run report ends with a plain next step and no command. It reads "Next: resume the run to give the agent new tries at step `<step>`." The owner-note check accepts this third kind of next step.
 6. Base test notices name no `adlc-next doctor` command.
 7. A stopped run's refusal and step instruction tell the agent to offer the resume page, and the terminal command only when the owner asks.
 8. Agent-facing next steps still name the exact routes, such as `adlc-next move`.
