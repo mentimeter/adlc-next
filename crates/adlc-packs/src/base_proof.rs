@@ -308,7 +308,13 @@ impl Proof {
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
             "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b,
             "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})),
-            "runATests":self.run_a_tests, "runAControl":self.run_a_control, "kind":self.kind});
+            "kind":self.kind});
+        if let Some(tests) = self.run_a_tests {
+            evidence["runATests"] = json!(tests);
+        }
+        if let Some(control) = self.run_a_control {
+            evidence["runAControl"] = json!(control);
+        }
         if self.kind == RED_BASE_KIND {
             evidence["baseFailures"] = self.base_failures.iter().map(|name| scrub(name)).collect();
         }

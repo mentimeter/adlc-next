@@ -329,6 +329,7 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
     let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
     assert_eq!(proof["kind"], "config-only-no-test");
     assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
+    assert!(proof.get("runATests").is_none() && proof.get("runAControl").is_none());
     assert_eq!(proof["testPathCount"], 0);
     assert!(!s.state.join("output/base-proof").exists());
     ctx.frozen_at = Some(head);
