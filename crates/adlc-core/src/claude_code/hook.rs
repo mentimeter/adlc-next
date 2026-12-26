@@ -393,7 +393,7 @@ fn pre_tool_use(
                 // carries no permission decision, so Claude Code's own check still applies.
                 return HookOutput::print(json!({"systemMessage": text}));
             }
-            // The core gave this subagent call a title. Replace the agent's description
+            // ADLC gave this subagent call a title. Replace the agent's description
             // without a permission decision, so Claude Code's own check still applies.
             if let Some(title) = reply
                 .get("title")

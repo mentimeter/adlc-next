@@ -18500,8 +18500,8 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
 - The agent never searches the model list. It never substitutes another model or variant, even when a search does
   not show the model.
 - If the harness refuses that model, the agent calls `next` and relays the refusal.
-- The adapter always uses the core's title as the subagent tool's `description`. The agent's own `description` never
-  wins. The core answers an allowed `task` or `subagent` call with `title` for the dispatch that the call matches,
+- The adapter always uses ADLC's title as the subagent tool's `description`. The agent's own `description` never
+  wins. ADLC answers an allowed `task` or `subagent` call with `title` for the dispatch that the call matches,
   and the adapter puts that title in `description` (§8, "Tool titles"). A follow-up that names a `sessionID` gets no
   title.
 - The title is `P<n> <Phase> · <action>`, from the step's phase and a short action for the step and role, such as
@@ -21262,7 +21262,7 @@ start" below. The adapter has these duties:
 #### Tool titles
 
 An allowed `tool-before` reply carries `title` when the call is a `task` or `subagent` dispatch that matches the
-latest packet or refusal of the session (§7.2, "Packet field: `dispatch`"). The core matches the call by the
+latest packet or refusal of the session (§7.2, "Packet field: `dispatch`"). ADLC matches the call by the
 dispatch's `brief` in the call's `prompt`. A call that names a `sessionID` is a follow-up and gets no title. The
 adapter puts `title` in the subagent tool's `description`:
 

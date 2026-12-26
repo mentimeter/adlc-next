@@ -1,5 +1,5 @@
-//! The titles that the core gave the latest dispatches of a session, so `tool-before` can
-//! put the core's title in a subagent call even when the agent wrote another description.
+//! The titles that ADLC gave the latest dispatches of a session, so `tool-before` can
+//! put ADLC's title in a subagent call even when the agent wrote another description.
 
 use crate::state;
 use serde::{Deserialize, Serialize};
@@ -154,7 +154,7 @@ fn title_from_entries(entries: &[Entry], prompt: &str) -> Option<String> {
     (entries.len() == 1).then(|| entries[0].title.clone())
 }
 
-/// The core's title for the subagent call that `args` describes, when the latest reply of
+/// ADLC's title for the subagent call that `args` describes, when the latest reply of
 /// `session` offered a dispatch that the call matches.
 pub(crate) fn title_for(
     common_dir: &Path,
