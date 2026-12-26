@@ -6,7 +6,7 @@ Tests still wait in real time for limits that product code reads from the system
 
 ## Done when
 
-1. Product code reads time only through the shared clock. A lint check refuses a new direct read, and each kept direct read names its reason.
+1. Product code reads time only through the shared clock. A lint check in CI refuses a new direct read, and each kept direct read names its reason.
 2. The diff reader still caches a file's hash only when its times are more than two seconds old. Its test moves a manual clock and does not sleep.
 3. The GitHub token lookup still stops `gh` at three seconds. Its test moves a manual clock and does not wait three real seconds.
 4. Tests that start the core as a separate process set short limits for the 15-second Git start check, the doctor probes and the zsh check.
@@ -18,7 +18,7 @@ Tests still wait in real time for limits that product code reads from the system
 ## Behavior choices
 
 - No new test: in production the shared clock returns the system clock, and every limit keeps its value. The converted tests cover the new seams.
-- Only a test build reads the short-limit setting. A release build has no code that reads it.
+- Short limits come from a test-build limit setting. A release build has no code that reads it.
 - A fake command that must wait writes a ready file and waits for a release file. It does not sleep for a limit.
 
 ## Out of scope

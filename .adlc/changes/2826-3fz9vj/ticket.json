@@ -6,6 +6,20 @@
       "id": "D1",
       "question": "The issue lists more work than one light change can hold, and part of it is already on main. Which part should this change ship?",
       "specSection": "Done when"
+    },
+    {
+      "answer": "Test-build limit setting",
+      "by": "owner",
+      "id": "D2",
+      "question": "Some tests start the core as a separate process, so a manual clock in the test cannot reach it. Example: the stuck-git start test waits the real 15-second Git start limit. How should those tests get a short limit?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Lint check in CI",
+      "by": "owner",
+      "id": "D3",
+      "question": "The issue accepts a source check or a review list for the clock reads that stay direct. Which should this change ship?",
+      "specSection": "Done when"
     }
   ],
   "id": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
