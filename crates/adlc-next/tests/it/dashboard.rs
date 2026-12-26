@@ -2476,18 +2476,18 @@ mod opencode_data {
         // A message page comes newest first, with the cursor of the older page.
         let mut server = opencode::Server::discover_at(&file).unwrap();
         server.patient();
-        let value = server.messages_page("s1", 20, None).unwrap();
+        let value = server.messages_page("s1", 200, None).unwrap();
         let chat = web_chat::from_opencode(&value).unwrap();
         let texts: Vec<&str> = chat.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, ["Fix it", "Done."]);
         assert_eq!(chat.older.as_deref(), Some("c 2"));
-        let value = server.messages_page("s1", 20, Some("c 2")).unwrap();
+        let value = server.messages_page("s1", 200, Some("c 2")).unwrap();
         let chat = web_chat::from_opencode(&value).unwrap();
         assert!(chat.messages.is_empty());
         assert_eq!(chat.older, None);
         // An id that is not plain is never sent.
-        assert!(server.messages_page("s1/../x", 20, None).is_none());
-        assert!(server.messages_page("", 20, None).is_none());
+        assert!(server.messages_page("s1/../x", 200, None).is_none());
+        assert!(server.messages_page("", 200, None).is_none());
         assert!(
             !heads
                 .lock()
@@ -2503,12 +2503,12 @@ mod opencode_data {
         for session in ["slow", "big"] {
             let mut server = opencode::Server::discover_at(&file).unwrap();
             assert!(
-                server.messages_page(session, 20, None).is_none(),
+                server.messages_page(session, 200, None).is_none(),
                 "{session}: the list reader gave up"
             );
             server.patient();
             assert!(
-                server.messages_page(session, 20, None).is_some(),
+                server.messages_page(session, 200, None).is_some(),
                 "{session}: the patient reader got no page"
             );
         }
@@ -2517,7 +2517,7 @@ mod opencode_data {
             let mut server = opencode::Server::discover_at(&file).unwrap();
             server.patient();
             assert!(
-                server.messages_page(session, 20, None).is_none(),
+                server.messages_page(session, 200, None).is_none(),
                 "{session}"
             );
         }
@@ -2526,6 +2526,7 @@ mod opencode_data {
 
 #[test]
 fn personal_list_skips_temporary_folders() {
+    // scratch: allow: names a path under the system temporary folder; it makes no folder.
     let temporary = std::env::temp_dir().join("synthetic-eval/.git");
     let home = Path::new("/synthetic/home/work/repo/.git");
     assert!(repos::temporary(&temporary));

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 mod advance;
 use adlc_conformance::fixture::Scratch;
-pub use advance::{AdvanceAfter, AdvanceAfterAll, AdvanceEach};
+pub use advance::{AdvanceAfter, AdvanceEach};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

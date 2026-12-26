@@ -3842,6 +3842,14 @@ mod done_running_tests {
         use adlc_packs::command::{self, Kind, Limits};
         use std::os::unix::fs::PermissionsExt;
         let (top, engine, dir, run) = started("done-running-status");
+        // Use a title rule with {status}, so the progress of the running check shows in the title.
+        let settings = top.join("settings.json");
+        let _settings = crate::settings::test_settings(&settings);
+        std::fs::write(
+            &settings,
+            r#"{"session":{"titleRule":"{phase-value} · {status} · {title}"}}"#,
+        )
+        .unwrap();
         let target = "tests/report.rs (target/debug/deps/report-0a1b)";
         // The first run ends at once. The second one waits until the test releases it.
         let script = top.join("cargo");

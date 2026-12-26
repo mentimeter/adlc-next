@@ -49,13 +49,16 @@ fn personal_settings_questions_and_round_trip() {
             .unwrap()
             .clone()
     };
-    assert_eq!(title(&reply)["current"], "{label}");
+    assert_eq!(
+        title(&reply)["current"],
+        "{flag}{ticket-id} · {phase-key} · {title}"
+    );
     assert_eq!(title(&reply)["source"], "default");
     let help = reply["questions"]["ask"]["session.titleRule"]["questions"][0]["question"]
         .as_str()
         .unwrap();
     assert!(
-        help.contains("{label}") && help.contains("turns off"),
+        help.contains("{flag}") && help.contains("{phase-key}") && help.contains("turns off"),
         "{help}"
     );
     assert_eq!(
@@ -98,7 +101,7 @@ fn personal_settings_questions_and_round_trip() {
         true
     );
     let off = run(&["settings", "set", "session.titleRule", ""]);
-    assert_eq!(off["from"], "{label}");
+    assert_eq!(off["from"], "{flag}{ticket-id} · {phase-key} · {title}");
     assert_eq!(off["to"], "");
     let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(saved["session"]["titleRule"], "");
