@@ -38,6 +38,16 @@
   },
   "run": "T-01MASBKEZSJ92XZ2CQ1MFR24T0",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "held_checks returns either the one compare-failed line or the changed checks, never both together. The existing test a_design_change_keeps_the_pull_request_a_draft covers a plan commit that the core cannot read, and the instruction test covers a compare-failed check without a changed check.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
