@@ -5,8 +5,7 @@
       "by": "owner",
       "id": "D1",
       "question": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?",
-      "specSection": null,
-      "noChange": true,
+      "specSection": "Done when",
       "confirms": true
     },
     {
@@ -14,8 +13,7 @@
       "by": "owner",
       "id": "D2",
       "question": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?",
-      "specSection": null,
-      "noChange": true,
+      "specSection": "Out of scope",
       "confirms": true
     }
   ],
