@@ -3,8 +3,8 @@
 //! The core decides whether a `/adlc-next <request>` is new work that should move. In OpenChamber,
 //! the agent moves the session with OpenChamber's own worktree action, and the core only prepares
 //! the checkout. Elsewhere the core creates or reuses a managed worktree, and the agent moves the
-//! session there. The reply keeps a command that opens the harness there, for an agent that
-//! cannot move a session.
+//! session there: OpenCode with its session move tool, Claude Code with `EnterWorktree`. The reply
+//! keeps a command that opens the harness there, for an agent that cannot move a session.
 
 use crate::harness_setup::Harness;
 use crate::retroactive::{local, merged::Merged};
@@ -1513,16 +1513,38 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> Str
         text.push(' ');
         text.push_str(notice);
     }
-    if harness == Harness::ClaudeCode {
-        text.push(' ');
-        text.push_str(&claude_code_steps(hand_off, request));
-        return text;
-    }
     text.push_str(&format!(
-        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, {}.\n\n",
+        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with {}.\n2. In {path}, {}.\n\n",
+        move_tool(harness, &hand_off.path),
         next_step(request)
     ));
-    match hand_off.open_command(request, harness) {
+    text.push_str(&match harness {
+        Harness::OpenCode => opencode_fallback(hand_off, request),
+        Harness::ClaudeCode => claude_code_fallback(hand_off, request),
+    });
+    let setup = hand_off
+        .refresh_tracking
+        .map(|refresh| fresh_start_setup(true, refresh))
+        .unwrap_or_default();
+    text.push_str(&start_there(request, &setup));
+    text
+}
+
+/// How the agent moves the session to `path` under `harness`.
+fn move_tool(harness: Harness, path: &Path) -> String {
+    match harness {
+        Harness::OpenCode => "your session move tool, such as OpenCode's session.move".into(),
+        Harness::ClaudeCode => format!(
+            "Claude Code's EnterWorktree tool, with `path` set to {}",
+            path.display()
+        ),
+    }
+}
+
+/// What an OpenCode agent that cannot move the session does instead.
+fn opencode_fallback(hand_off: &HandOff, request: &str) -> String {
+    let mut text = String::new();
+    match hand_off.open_command(request, Harness::OpenCode) {
         Some((command, _)) if request.is_empty() => text.push_str(&format!(
             "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there:\n\n{command}\n\n"
         )),
@@ -1539,29 +1561,26 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> Str
             "If you cannot move this session, tell the owner to open that folder in OpenCode and send /adlc-next with the same request there, and stop.\n\n",
         ),
     }
-    let setup = hand_off
-        .refresh_tracking
-        .map(|refresh| fresh_start_setup(true, refresh))
-        .unwrap_or_default();
-    text.push_str(&start_there(request, &setup));
     text
 }
 
 /// The reply for a managed worktree on a PR branch. No checkout changes are carried.
 pub fn pr_hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> String {
     let path = hand_off.path.display();
-    if harness == Harness::ClaudeCode {
-        return format!(
-            "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. {}",
-            hand_off.branch,
-            claude_code_steps(hand_off, request)
-        );
-    }
+    let tool = match harness {
+        Harness::OpenCode => "your session move tool".to_string(),
+        Harness::ClaudeCode => move_tool(harness, &hand_off.path),
+    };
     let mut text = format!(
-        "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with your session move tool.\n2. In {path}, {}.\n\n",
+        "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with {tool}.\n2. In {path}, {}.\n\n",
         hand_off.branch,
         next_step(request)
     );
+    if harness == Harness::ClaudeCode {
+        text.push_str(&claude_code_fallback(hand_off, request));
+        text.push_str(&start_there(request, ""));
+        return text;
+    }
     match hand_off.open_command(request, harness) {
         Some((command, true)) => text.push_str(&format!(
             "If you cannot move this session, give the owner this command and stop:\n\n{command}\n\n"
@@ -1574,30 +1593,30 @@ pub fn pr_hand_off_text(hand_off: &HandOff, request: &str, harness: Harness) -> 
     text
 }
 
-/// The steps of a Claude Code hand-off. A Claude Code session cannot move to another folder,
-/// so the owner opens a new session in the worktree with the command.
-fn claude_code_steps(hand_off: &HandOff, request: &str) -> String {
+/// What a Claude Code agent that cannot move the session does instead: the owner opens a new
+/// Claude Code session in the worktree. `EnterWorktree` refuses, for example, when the session
+/// is already in a worktree outside `.claude/worktrees`.
+fn claude_code_fallback(hand_off: &HandOff, request: &str) -> String {
     let path = hand_off.path.display();
     let prompt = hand_off.prompt(request);
-    let mut text = "This Claude Code session cannot move to another folder, so the work continues in a new Claude Code session there. Do not call start here.\n\n".to_string();
+    let lead = "If you cannot move this session";
     match hand_off.open_command(request, Harness::ClaudeCode) {
-        Some((command, _)) if prompt.is_empty() => text.push_str(&format!(
-            "Give the owner this command word for word, and stop. It opens Claude Code in {path}, where the owner sends the next request:\n\n{command}"
-        )),
-        Some((command, true)) => text.push_str(&format!(
-            "Give the owner this command word for word, and stop. It opens Claude Code in {path} with the request:\n\n{command}"
-        )),
-        Some((command, false)) => text.push_str(&format!(
-            "Give the owner this command and the message after it, word for word, and stop. The command opens Claude Code in {path}. A command line cannot carry the request, so the owner sends the message there.\n\n{command}\n\n{prompt}"
-        )),
-        None if prompt.is_empty() => text.push_str(&format!(
-            "Tell the owner to open Claude Code in {path} and send the next request there, and stop."
-        )),
-        None => text.push_str(&format!(
-            "Tell the owner to open Claude Code in {path} and send this message there, word for word, and stop.\n\n{prompt}"
-        )),
+        Some((command, _)) if prompt.is_empty() => format!(
+            "{lead}, give the owner this command word for word instead, and stop. It opens Claude Code in {path}, where the owner sends the next request:\n\n{command}\n\n"
+        ),
+        Some((command, true)) => format!(
+            "{lead}, give the owner this command word for word instead, and stop. It opens Claude Code in {path} with the request:\n\n{command}\n\n"
+        ),
+        Some((command, false)) => format!(
+            "{lead}, give the owner this command and the message after it, word for word, instead, and stop. The command opens Claude Code in {path}. A command line cannot carry the request, so the owner sends the message there.\n\n{command}\n\n{prompt}\n\n"
+        ),
+        None if prompt.is_empty() => format!(
+            "{lead}, tell the owner to open Claude Code in {path} and send the next request there, and stop.\n\n"
+        ),
+        None => format!(
+            "{lead}, tell the owner to open Claude Code in {path} and send this message there, word for word, and stop.\n\n{prompt}\n\n"
+        ),
     }
-    text
 }
 
 /// The reply for an OpenChamber move to an existing PR branch.
