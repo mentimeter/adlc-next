@@ -445,6 +445,8 @@ pub const SPECS: &[Spec] = &[
                     "claude-code",
                     "planner-handback",
                     "pending-wake",
+                    "pending-wake-away-first",
+                    "pending-wake-answered",
                 ]),
             ),
             req("expect", Ty::Obj),
@@ -494,13 +496,33 @@ pub const SPECS: &[Spec] = &[
                     ],
                     "expect",
                 ),
-                Some("resend-idle" | "pending-wake") => check_fields(
+                Some("resend-idle") => check_fields(
                     expect,
                     &[
                         req("wakeMs", Ty::Count),
                         req("notices", Ty::Count),
                         req("exhaustedEvent", Ty::NonEmptyStr),
                     ],
+                    "expect",
+                ),
+                Some("pending-wake") => check_fields(
+                    expect,
+                    &[
+                        req("wakeMs", Ty::Count),
+                        req("awayMs", Ty::Count),
+                        req("notices", Ty::Count),
+                        req("exhaustedEvent", Ty::NonEmptyStr),
+                    ],
+                    "expect",
+                ),
+                Some("pending-wake-away-first") => check_fields(
+                    expect,
+                    &[req("wakeMs", Ty::Count), req("awayMs", Ty::Count)],
+                    "expect",
+                ),
+                Some("pending-wake-answered") => check_fields(
+                    expect,
+                    &[req("wakeMs", Ty::Count), req("duplicate", Ty::Bool)],
                     "expect",
                 ),
                 Some("delivery-failed") => check_fields(

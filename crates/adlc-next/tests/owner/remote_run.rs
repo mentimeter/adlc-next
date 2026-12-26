@@ -58,6 +58,13 @@ fn edit_state(repo: &Path, run: &str, edit: impl FnOnce(&mut Value)) {
     std::fs::write(state_path(repo, run), value.to_string()).unwrap();
 }
 
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 fn ask_question(repo: &Path, run: &str, id: &str, options: &[&str]) {
     edit_state(repo, run, |st| {
         st["questions"]
@@ -2871,13 +2878,36 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     ".git/personal/settings.json",
                     support::planning::asking_first(json!({"owner":{"away":"5m"}})),
                 )]);
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_ms = expect["awayMs"].as_u64().unwrap();
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] =
+                        json!(epoch_ms().saturating_sub(300_000u64.saturating_sub(away_ms)));
+                });
                 let first = child_turn_ended(&mut model, "holder", "turn-pending-1", "opencode");
                 let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
-                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
                 let away_wake = first["wakeAfterMs"].as_u64().unwrap();
                 assert!(
-                    away_wake > wake_ms,
+                    away_wake > wake_ms && away_wake <= away_ms,
                     "{}: the away wake starts after the leader resend: {first}",
+                    case.at()
+                );
+                let original = state(&model.repo, &run);
+                let original_deadline = original["turn_wakes"]["holder"]["deadline"]
+                    .as_u64()
+                    .unwrap();
+                assert_eq!(
+                    original["turn_wakes"]["holder"]["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake keeps its identity in state: {original}",
+                    case.at()
+                );
+                assert_eq!(
+                    original["turn_wakes"]["holder"]["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation in state: {original}",
                     case.at()
                 );
                 let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
@@ -2885,6 +2915,39 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     delivery["wakeAfterMs"],
                     wake_ms,
                     "{}: the leader resend is armed before the away wake: {delivery}",
+                    case.at()
+                );
+                assert_eq!(
+                    delivery["wakeId"],
+                    "leader-notice",
+                    "{}: the leader resend fires first: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake keeps its identity behind the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation behind the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["deadline"],
+                    json!(original_deadline),
+                    "{}: the away wake keeps its original deadline: {saved}",
                     case.at()
                 );
                 let mut armed = delivery;
@@ -2898,9 +2961,47 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                         "{}: {resent}",
                         case.at()
                     );
+                    assert_eq!(
+                        resent["wakeId"],
+                        away_id.as_str(),
+                        "{}: the away wake keeps its identity after a leader resend: {resent}",
+                        case.at()
+                    );
+                    assert_eq!(
+                        resent["wakeGeneration"],
+                        json!(away_generation),
+                        "{}: the away wake keeps its generation after a leader resend: {resent}",
+                        case.at()
+                    );
+                    let remaining = resent["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                        panic!(
+                            "{}: the away wake is still armed after a leader resend: {resent}",
+                            case.at()
+                        )
+                    });
                     assert!(
-                        resent.get("wakeAfterMs").is_some(),
-                        "{}: the away wake is still armed after a leader resend: {resent}",
+                        remaining > wake_ms && remaining <= away_wake,
+                        "{}: the away wake keeps its original deadline: {resent}",
+                        case.at()
+                    );
+                    let saved = state(&model.repo, &run);
+                    let tracked = &saved["turn_wakes"]["holder"];
+                    assert_eq!(
+                        tracked["turnId"],
+                        away_id.as_str(),
+                        "{}: the away wake is the next wake in state: {saved}",
+                        case.at()
+                    );
+                    assert_eq!(
+                        tracked["generation"],
+                        json!(away_generation),
+                        "{}: the away wake keeps its generation in state: {saved}",
+                        case.at()
+                    );
+                    let tracked_deadline = tracked["deadline"].as_u64().unwrap();
+                    assert!(
+                        tracked_deadline.abs_diff(original_deadline) <= 1_000,
+                        "{}: the away wake keeps its original deadline: {saved}",
                         case.at()
                     );
                     last_resent = resent;
@@ -2911,6 +3012,12 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                             next_delivery["wakeAfterMs"],
                             wake_ms,
                             "{}: {next_delivery}",
+                            case.at()
+                        );
+                        assert_eq!(
+                            next_delivery["wakeId"],
+                            "leader-notice",
+                            "{}: the leader resend fires before the away wake: {next_delivery}",
                             case.at()
                         );
                         armed = next_delivery;
@@ -2958,6 +3065,211 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     saved["answers"][0]["by"],
                     json!("away"),
                     "{}: {saved}",
+                    case.at()
+                );
+            }
+            "pending-wake-away-first" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_ms = expect["awayMs"].as_u64().unwrap();
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] =
+                        json!(epoch_ms().saturating_sub(300_000u64.saturating_sub(away_ms)));
+                });
+                let first = child_turn_ended(&mut model, "holder", "turn-away-first-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > 0 && away_wake <= away_ms && away_wake < wake_ms,
+                    "{}: the away wake starts before the leader resend: {first}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeId"],
+                    away_id.as_str(),
+                    "{}: the earlier away wake is returned: {delivery}",
+                    case.at()
+                );
+                assert_eq!(
+                    delivery["wakeGeneration"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its identity: {delivery}",
+                    case.at()
+                );
+                let remaining = delivery["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                    panic!(
+                        "{}: the away wake carries its remaining delay: {delivery}",
+                        case.at()
+                    )
+                });
+                assert!(
+                    remaining > 0 && remaining <= away_wake && remaining < wake_ms,
+                    "{}: the earlier wake keeps its remaining delay: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend stays armed: {saved}",
+                    case.at()
+                );
+                assert!(
+                    queued["deadline"].as_u64().unwrap() > primary["deadline"].as_u64().unwrap(),
+                    "{}: the leader resend keeps its later deadline: {saved}",
+                    case.at()
+                );
+                edit_state(&model.repo, &run, |st| {
+                    st["asked"]["D1"] = json!(1);
+                });
+                let away = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert!(
+                    away["nudge"]
+                        .as_str()
+                        .is_some_and(|nudge| nudge.contains("D1: CSV")),
+                    "{}: the away wake records the owner's answer: {away}",
+                    case.at()
+                );
+                assert_eq!(
+                    away["wakeId"],
+                    "leader-notice",
+                    "{}: the leader resend stays armed after the away wake fires: {away}",
+                    case.at()
+                );
+                let leader_remaining = away["wakeAfterMs"].as_u64().unwrap_or_else(|| {
+                    panic!(
+                        "{}: the leader resend keeps its remaining delay: {away}",
+                        case.at()
+                    )
+                });
+                assert!(
+                    leader_remaining > 0 && leader_remaining <= wake_ms,
+                    "{}: the leader resend keeps its delay: {away}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert_eq!(
+                    saved["answers"][0]["by"],
+                    json!("away"),
+                    "{}: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    saved["turn_wakes"]["holder"]["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend remains tracked: {saved}",
+                    case.at()
+                );
+            }
+            "pending-wake-answered" => {
+                let (mut model, run) =
+                    leader_model(&format!("leader-wait-{}", case.line), None, None);
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    support::planning::asking_first(json!({"owner":{"away":"5m"}})),
+                )]);
+                let first = child_turn_ended(&mut model, "holder", "turn-answered-1", "opencode");
+                let wait = first["leaderNotice"]["wait"].as_str().unwrap().to_owned();
+                let wake_ms = expect["wakeMs"].as_u64().unwrap();
+                let away_id = first["wakeId"].as_str().unwrap().to_owned();
+                let away_generation = first["wakeGeneration"].as_u64().unwrap();
+                let away_wake = first["wakeAfterMs"].as_u64().unwrap();
+                assert!(
+                    away_wake > wake_ms,
+                    "{}: the away wake starts after the leader resend: {first}",
+                    case.at()
+                );
+                let delivery = report_wake_delivery(&mut model, "holder", &wait, true);
+                assert_eq!(
+                    delivery["wakeAfterMs"],
+                    wake_ms,
+                    "{}: the leader resend is armed before the away wake: {delivery}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                let primary = &saved["turn_wakes"]["holder"];
+                assert_eq!(
+                    primary["turnId"],
+                    "leader-notice",
+                    "{}: the leader resend is first in state: {saved}",
+                    case.at()
+                );
+                let queued = &primary["queued"];
+                assert_eq!(
+                    queued["turnId"],
+                    away_id.as_str(),
+                    "{}: the away wake is queued with the leader resend: {saved}",
+                    case.at()
+                );
+                assert_eq!(
+                    queued["generation"],
+                    json!(away_generation),
+                    "{}: the away wake keeps its generation: {saved}",
+                    case.at()
+                );
+                let answered = model.one(Call::send_with(
+                    "answer",
+                    json!({"session":"holder","question":"D1","text":"CSV"}),
+                ));
+                assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+                let wake = run_scheduled_wake(&mut model, "holder", &delivery);
+                assert!(
+                    wake.get("leaderNotice").is_none_or(Value::is_null),
+                    "{}: the answered wait adds no leader notice: {wake}",
+                    case.at()
+                );
+                assert!(
+                    wake.get("wakeAfterMs").is_none()
+                        && wake.get("wakeId").is_none()
+                        && wake.get("wakeGeneration").is_none(),
+                    "{}: the answered wait drops the queued away wake: {wake}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert!(
+                    saved["turn_wakes"].get("holder").is_none(),
+                    "{}: no wake remains for the answered question: {saved}",
+                    case.at()
+                );
+                let stale = model.one(Call::send_with(
+                    "turn-ended",
+                    json!({"session":"holder","harness":"opencode","wake":true,"turnId":away_id,"wakeGeneration":away_generation}),
+                ));
+                assert_eq!(
+                    stale["duplicate"],
+                    expect["duplicate"],
+                    "{}: the dropped away wake is not accepted: {stale}",
+                    case.at()
+                );
+                assert!(
+                    stale.get("wakeAfterMs").is_none(),
+                    "{}: the dropped away wake is no longer armed: {stale}",
+                    case.at()
+                );
+                let saved = state(&model.repo, &run);
+                assert!(
+                    saved["answers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|answer| answer["by"] != json!("away")),
+                    "{}: no away answer was recorded: {saved}",
                     case.at()
                 );
             }

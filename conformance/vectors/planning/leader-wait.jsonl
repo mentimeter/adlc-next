@@ -9,4 +9,6 @@
 {"id":"leader-wait.repeat-turn-suppressed","section":"8","issue":2893,"scenario":"repeat-turn","expect":{"duplicate":true,"duplicateNotice":false}}
 {"id":"leader-wait.claude-code-no-resend","section":"8","issue":2893,"scenario":"claude-code","expect":{"wake":false}}
 {"id":"leader-wait.planner-handback","section":"12","issue":2893,"scenario":"planner-handback","expect":{"noticeSession":"remote","noticeIncludes":["waits for the owner","status"]}}
-{"id":"leader-wait.pending-wake","section":"8","issue":2893,"scenario":"pending-wake","expect":{"wakeMs":60000,"notices":3,"exhaustedEvent":"leader-notice-exhausted"}}
+{"id":"leader-wait.pending-wake","section":"8","issue":2893,"scenario":"pending-wake","expect":{"wakeMs":60000,"awayMs":180000,"notices":3,"exhaustedEvent":"leader-notice-exhausted"}}
+{"id":"leader-wait.pending-wake-away-first","section":"8","issue":2893,"scenario":"pending-wake-away-first","expect":{"wakeMs":60000,"awayMs":30000}}
+{"id":"leader-wait.pending-wake-answered","section":"8","issue":2893,"scenario":"pending-wake-answered","expect":{"wakeMs":60000,"duplicate":true}}
