@@ -25,6 +25,24 @@ fn skip_without_pytest(test: &str) -> bool {
     )
 }
 
+/// Whether `python3 -m pytest` actually runs. `skip_without_pytest` only checks that
+/// `python3` starts; a Python without pytest is also a machine without pytest.
+fn skip_without_pytest_module(test: &str) -> bool {
+    let runs = std::process::Command::new("python3")
+        .args(["-m", "pytest", "--version"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if runs {
+        return false;
+    }
+    adlc_conformance::test_env::skip(
+        test,
+        "Python 3 with pytest",
+        "Install Python 3 with pytest, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+    );
+    true
+}
+
 /// Copy the files of `from` below `to`, without caches.
 fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
@@ -99,13 +117,19 @@ fn warm_mypy_cache(top: &Path) {
 
 /// A run with `command` as its test command, in a repository that holds the Rust fixture and
 /// the Python workspace. The run base holds both.
-fn scenario(label: &str, command: &str) -> Scenario {
+fn plain_scenario(label: &str, command: &str) -> Scenario {
     let s = Scenario::new(label, true, command);
     copy_tree(&workspace(), &s.top);
     // The root ignore file of the Rust fixture is replaced by the one of the workspace.
     std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
+    s
+}
+
+/// [`plain_scenario`] with the mypy cache of the workspace, for a row that runs real mypy.
+fn scenario(label: &str, command: &str) -> Scenario {
+    let s = plain_scenario(label, command);
     warm_mypy_cache(&s.top);
     s
 }
@@ -116,15 +140,49 @@ const TEST: &str = "packages/billing/tests/test_refund.py";
 /// A test that imports the missing code in its own body, so it fails when it runs.
 const FAILS_IN_ITS_BODY: &str = "import pytest\n\n\n@pytest.mark.parametrize(\"amount\", [100, 250])\ndef test_refund_returns_the_amount(amount: int) -> None:\n    from billing.refund import refund\n\n    assert refund(amount) == amount\n";
 
+/// A stand-in for `python3 -m pytest` that prints the recorded outcomes of the pytest cases of
+/// the Python pack: it reads the changed test file to pick the summary that pytest prints.
+const FAKE_PYTHON3_PYTEST: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.12.0"
+  exit 0
+fi
+case " $* " in *" -I "*) exit 0 ;; esac
+file="packages/billing/tests/test_refund.py"
+if [ ! -f "$file" ]; then exit 5; fi
+text=$(cat "$file")
+case "$text" in
+  *"def check_refund"*) echo "collected 0 items"; exit 5 ;;
+esac
+if printf '%s' "$text" | grep -q 'pytest.mark.skip('; then exit 0; fi
+if printf '%s' "$text" | grep -q 'xfail(strict=True)'; then
+  echo "FAILED $file::test_refund - [XPASS(strict)]"
+  exit 1
+fi
+if printf '%s' "$text" | grep -q 'pytest.mark.xfail'; then exit 0; fi
+if printf '%s' "$text" | grep -q '^from billing.refund import refund'; then
+  echo "ERROR $file - ImportError: cannot import name 'refund'"
+  exit 2
+fi
+if printf '%s' "$text" | grep -q 'def test_refund(customer: str)'; then
+  echo "ERROR $file::test_refund - fixture 'customer' not found"
+  exit 1
+fi
+echo "FAILED $file::test_refund_returns_the_amount[100] - AssertionError: assert 0 == 100"
+echo "FAILED $file::test_refund_returns_the_amount[250] - AssertionError: assert 0 == 250"
+exit 1
+"#;
+
 #[test]
 fn test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof() {
-    if skip_without_pytest(
-        "python_step::test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof",
-    ) {
+    if support::with_fake_tools(
+        "steps::python_step::test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof",
+        &[("python3", FAKE_PYTHON3_PYTEST)],
+    )
+    .is_none()
+    {
         return;
     }
-    let cache = mypy_cache_template();
-    let cache_before = cache.as_ref().map(|cache| template::digest(&cache.path));
     for (label, test, expected) in [
         ("pytest-fails-in-body", FAILS_IN_ITS_BODY, None),
         (
@@ -163,7 +221,7 @@ fn test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof() {
         } else {
             "python3 -m pytest".to_string()
         };
-        let s = scenario(label, &command);
+        let s = plain_scenario(label, &command);
         std::fs::write(s.top.join(TEST), test).unwrap();
         match (steps::test_first(&s.ctx()), expected) {
             (Verdict::Pass, None) => {}
@@ -173,26 +231,62 @@ fn test_first_takes_only_a_failed_pytest_test_of_the_run_as_proof() {
             (verdict, _) => panic!("{label}: {verdict:?}"),
         }
     }
-    // The rows work in copies; the cache template stays as the build left it.
-    assert_eq!(
-        cache.map(|cache| template::digest(&cache.path)),
-        cache_before,
-        "a row wrote into the mypy cache template"
-    );
 }
+
+/// A stand-in for `python3 -m pytest` that fails while the missing code is absent and writes
+/// the recorded JUnit XML that pytest writes when it runs at `build`.
+const FAKE_PYTHON3_JUNIT: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.12.0"
+  exit 0
+fi
+case " $* " in *" -I "*) exit 0 ;; esac
+junit=""
+for arg in "$@"; do
+  case "$arg" in --junitxml=*) junit="${arg#--junitxml=}" ;; esac
+done
+file="packages/billing/tests/test_refund.py"
+if [ ! -f packages/billing/src/billing/refund.py ]; then
+  echo "FAILED $file::test_refund_returns_the_amount[100] - AssertionError: assert 0 == 100"
+  exit 1
+fi
+if [ -z "$junit" ]; then exit 0; fi
+mode=$(cat .git/fake-pytest-mode 2>/dev/null || echo pass)
+case "$mode" in
+  ignored)
+    cat > "$junit" <<EOF
+<testsuites><testsuite name="pytest"><testcase classname="tests.test_checkout" name="test_checkout" file="tests/test_checkout.py"/></testsuite></testsuites>
+EOF
+    ;;
+  skipped)
+    cat > "$junit" <<EOF
+<testsuites><testsuite name="pytest"><testcase classname="packages.billing.tests.test_refund" name="test_refund" file="$file"><skipped/></testcase></testsuite></testsuites>
+EOF
+    ;;
+  *)
+    cat > "$junit" <<EOF
+<testsuites><testsuite name="pytest"><testcase classname="packages.billing.tests.test_refund" name="test_refund_returns_the_amount[100]" file="$file"/><testcase classname="packages.billing.tests.test_refund" name="test_refund_returns_the_amount[250]" file="$file"/></testsuite></testsuites>
+EOF
+    ;;
+esac
+exit 0
+"#;
 
 #[test]
 fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
-    if skip_without_pytest(
-        "python_step::build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest",
-    ) {
+    if support::with_fake_tools(
+        "steps::python_step::build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest",
+        &[("python3", FAKE_PYTHON3_JUNIT)],
+    )
+    .is_none()
+    {
         return;
     }
     let code = "def refund(amount: int) -> int:\n    return amount\n";
     // The configured command, through a prefix and with a path: the core asks pytest for
     // JUnit results, and each parametrized case of the test of test-first passed.
     for command in ["python3 -m pytest", "python3 -m pytest packages/billing -q"] {
-        let s = scenario(&format!("pytest-build-{}", command.len()), command);
+        let s = plain_scenario(&format!("pytest-build-{}", command.len()), command);
         std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{command}");
         std::fs::write(s.top.join("packages/billing/src/billing/refund.py"), code).unwrap();
@@ -201,7 +295,7 @@ fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
     }
     // A change that makes pytest leave the test of test-first out refuses, whatever the exit
     // code says.
-    let s = scenario("pytest-build-ignored", "python3 -m pytest");
+    let s = plain_scenario("pytest-build-ignored", "python3 -m pytest");
     std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     std::fs::write(s.top.join("packages/billing/src/billing/refund.py"), code).unwrap();
@@ -211,6 +305,7 @@ fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
         format!("{conftest}\n\ncollect_ignore_glob = [\"{TEST}\"]\n"),
     )
     .unwrap();
+    std::fs::write(s.top.join(".git/fake-pytest-mode"), "ignored").unwrap();
     let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
         panic!("a test of test-first that pytest did not run must refuse");
     };
@@ -226,17 +321,37 @@ fn build_proves_the_tests_of_test_first_from_the_junit_results_of_pytest() {
         format!("{conftest}\n\ndef pytest_collection_modifyitems(items: list[pytest.Item]) -> None:\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n"),
     )
     .unwrap();
+    std::fs::write(s.top.join(".git/fake-pytest-mode"), "skipped").unwrap();
     let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
         panic!("a skipped test of test-first must refuse");
     };
     assert!(message.contains("was skipped or filtered out"), "{message}");
 }
 
+/// A stand-in for `python3 -m pytest` that fails until the code exists and then passes. It
+/// writes no results file, because the core did not ask for one.
+const FAKE_PYTHON3_PLAIN: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.12.0"
+  exit 0
+fi
+case " $* " in *" -I "*) exit 0 ;; esac
+if [ -f packages/billing/src/billing/refund.py ]; then
+  echo "1 passed"
+  exit 0
+fi
+echo "FAILED packages/billing/tests/test_refund.py::test_refund_returns_the_amount[100] - AssertionError"
+exit 1
+"#;
+
 #[test]
 fn build_records_a_pytest_command_form_that_the_core_does_not_know() {
-    if skip_without_pytest(
-        "python_step::build_records_a_pytest_command_form_that_the_core_does_not_know",
-    ) {
+    if support::with_fake_tools(
+        "steps::python_step::build_records_a_pytest_command_form_that_the_core_does_not_know",
+        &[("python3", FAKE_PYTHON3_PLAIN)],
+    )
+    .is_none()
+    {
         return;
     }
     // A wrapper script and a pytest command that sets its own JUnit file keep the exit code,
@@ -262,7 +377,6 @@ fn build_records_a_pytest_command_form_that_the_core_does_not_know() {
         );
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
-        warm_mypy_cache(&s.top);
         std::fs::write(s.top.join(TEST), FAILS_IN_ITS_BODY).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
         std::fs::write(
@@ -322,28 +436,19 @@ struct Row {
     refused: Option<&'static str>,
 }
 
+/// Recorded outputs for the Python tools of the static-check table. One row per tool runs
+/// the real program; the other rows read what these print.
+const FAKE_MYPY: &str = "#!/bin/sh\nif [ -f .git/fake-mypy-fail ]; then\n  file=$(cat .git/fake-mypy-target)\n  printf '%s:1:1: error: Incompatible type  [misc]\n' \"$file\"\n  exit 1\nfi\nexit 0\n";
+const FAKE_RUFF_FORMAT: &str = "#!/bin/sh\nfile=$(cat .git/fake-ruff-target)\nif [ -f .git/fake-ruff-format-fail ]; then\n  printf 'Would reformat: %s\n' \"$file\"\n  exit 1\nfi\nexit 0\n";
+const FAKE_RUFF_CHECK: &str = "#!/bin/sh\nfile=$(cat .git/fake-ruff-target)\nif [ -f .git/fake-ruff-check-fail ]; then\n  printf '%s:1:1: F401 os imported but unused\n' \"$file\"\n  exit 1\nfi\nexit 0\n";
+
+/// The test command of the simulated red run of a row that does not use real pytest.
+const FAKE_RED: &str = "git diff --no-index --quiet -- .git/green .git/green";
+
 #[test]
 fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
-    let test = "python_step::python_static_checks_run_only_when_the_run_base_configures_their_tool";
-    if skip_without_pytest(test) {
-        return;
-    }
-    if adlc_conformance::test_env::skip_without_program(
-        test,
-        "mypy",
-        &["--version"],
-        "Install mypy, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
-    ) {
-        return;
-    }
-    if adlc_conformance::test_env::skip_without_program(
-        test,
-        "ruff",
-        &["--version"],
-        "Install Ruff, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
-    ) {
-        return;
-    }
+    let test =
+        "steps::python_step::python_static_checks_run_only_when_the_run_base_configures_their_tool";
     const SOURCE: &str = "packages/billing/src/billing/refund.py";
     const MYPY_TEXT: &str = "def test_refund() -> None:\n    total: int = \"100\"\n    assert total\n    assert False\n";
     const RUFF_LINT: &str = "import os\n\n\ndef test_refund() -> None:\n    from billing.refund import refund\n\n    assert refund(100) == 100\n";
@@ -513,7 +618,42 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         refused,
     } in rows
     {
-        let s = Scenario::new(label, true, "python3 -m pytest");
+        // Keep one real row for each Python tool; the other rows use recorded output.
+        let real = match label {
+            "py-static-type" => Some("mypy"),
+            "py-test-first-clean" => Some("pytest"),
+            "py-test-first-ruff-lint" => Some("ruff"),
+            _ => None,
+        };
+        if real == Some("mypy")
+            && adlc_conformance::test_env::skip_without_program(
+                test,
+                "mypy",
+                &["--version"],
+                "Install mypy, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+            )
+        {
+            continue;
+        }
+        if real == Some("pytest") && skip_without_pytest_module(test) {
+            continue;
+        }
+        if real == Some("ruff")
+            && adlc_conformance::test_env::skip_without_program(
+                test,
+                "ruff",
+                &["--version"],
+                "Install Ruff, for example with `bash scripts/python-tools.sh <folder>`, and put its bin folder first on PATH.",
+            )
+        {
+            continue;
+        }
+        let command = if matches!(step, Step::TestFirst) && real != Some("pytest") {
+            FAKE_RED
+        } else {
+            "python3 -m pytest"
+        };
+        let s = Scenario::new(label, true, command);
         copy_tree(&workspace(), &s.top);
         std::fs::write(s.top.join(".gitignore"), "/target\n__pycache__/\n.venv/\n").unwrap();
         if base == Base::Unconfigured {
@@ -521,22 +661,56 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
             let text = std::fs::read_to_string(&path).unwrap();
             std::fs::write(&path, without_tool_tables(&text)).unwrap();
         }
-        let mut config = serde_json::json!({"test": {"command": "python3 -m pytest"}});
+        evidence_repo::write_executable(&s.top.join(".git/fake-mypy"), FAKE_MYPY, 0o755);
+        evidence_repo::write_executable(
+            &s.top.join(".git/fake-ruff-format"),
+            FAKE_RUFF_FORMAT,
+            0o755,
+        );
+        evidence_repo::write_executable(
+            &s.top.join(".git/fake-ruff-check"),
+            FAKE_RUFF_CHECK,
+            0o755,
+        );
+        let target = change[0].0;
+        std::fs::write(s.top.join(".git/fake-mypy-target"), target).unwrap();
+        std::fs::write(s.top.join(".git/fake-ruff-target"), target).unwrap();
+        let fake_mypy_fail = label == "py-test-first-mypy";
+        let fake_ruff_format_fail = label == "py-test-first-ruff-format";
+        let fake_ruff_check_fail = false;
+        if fake_mypy_fail {
+            std::fs::write(s.top.join(".git/fake-mypy-fail"), "").unwrap();
+        }
+        if fake_ruff_format_fail {
+            std::fs::write(s.top.join(".git/fake-ruff-format-fail"), "").unwrap();
+        }
+        if fake_ruff_check_fail {
+            std::fs::write(s.top.join(".git/fake-ruff-check-fail"), "").unwrap();
+        }
+        let mut config = serde_json::json!({"test": {"command": command}});
         if let Some((key, command)) = override_ {
             config["staticChecks"] = serde_json::json!({key: command});
+        } else if base == Base::Configured && runs.contains(&"python-mypy") && real != Some("mypy")
+        {
+            config["staticChecks"] = serde_json::json!({"python/mypy": "./.git/fake-mypy"});
         }
         if ruff {
+            let (format, check) = if real == Some("ruff") {
+                ("ruff format --check {files}", "ruff check {files}")
+            } else {
+                ("./.git/fake-ruff-format", "./.git/fake-ruff-check")
+            };
             config["repositoryChecks"] = serde_json::json!([
                 {
                     "name": "ruff-format",
                     "kind": "format",
-                    "command": "ruff format --check {files}",
+                    "command": format,
                     "paths": ["**/*.py"],
                 },
                 {
                     "name": "ruff-check",
                     "kind": "lint",
-                    "command": "ruff check {files}",
+                    "command": check,
                     "paths": ["**/*.py"],
                 },
             ]);
@@ -545,7 +719,9 @@ fn python_static_checks_run_only_when_the_run_base_configures_their_tool() {
         support::commit_config(&s.top);
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
-        warm_mypy_cache(&s.top);
+        if real == Some("mypy") {
+            warm_mypy_cache(&s.top);
+        }
         for (path, text) in change {
             std::fs::write(s.top.join(path), text).unwrap();
         }
@@ -649,11 +825,41 @@ fn mutation_runs_the_member_tests_and_stops_at_the_first_failed_test() {
     );
 }
 
+/// A stand-in for `python3 -m pytest` that is red until `.git/refund-ready` exists at build,
+/// and then writes the recorded JUnit results for the narrowed command.
+const FAKE_PYTHON3_RELATED: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Python 3.12.0"
+  exit 0
+fi
+case " $* " in *" -I "*) exit 0 ;; esac
+file="packages/billing/tests/test_refund.py"
+junit=""
+for arg in "$@"; do
+  case "$arg" in --junitxml=*) junit="${arg#--junitxml=}" ;; esac
+done
+if [ ! -f .git/refund-ready ]; then
+  echo "FAILED $file::test_refund_is_ready - AssertionError: assert False"
+  exit 1
+fi
+if [ -z "$junit" ]; then
+  echo "1 passed"
+  exit 0
+fi
+cat > "$junit" <<EOF
+<testsuites><testsuite name="pytest"><testcase classname="packages.billing.tests.test_refund" name="test_refund_is_ready" file="$file"/></testsuite></testsuites>
+EOF
+exit 0
+"#;
+
 #[test]
 fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
-    if skip_without_pytest(
-        "python_step::related_build_narrows_a_pytest_command_to_the_changed_tests",
-    ) {
+    if support::with_fake_tools(
+        "steps::python_step::related_build_narrows_a_pytest_command_to_the_changed_tests",
+        &[("python3", FAKE_PYTHON3_RELATED)],
+    )
+    .is_none()
+    {
         return;
     }
     // The test fails until a file outside the change exists, so the change holds only the test.
@@ -720,7 +926,6 @@ fn related_build_narrows_a_pytest_command_to_the_changed_tests() {
         .unwrap();
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
-        warm_mypy_cache(&s.top);
         std::fs::write(s.top.join(TEST), test).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
         support::commit(&s.top);

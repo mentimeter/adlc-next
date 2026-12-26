@@ -2751,6 +2751,8 @@ fn run_checks_recording(
         None,
         Some(&mut passed),
         None,
+        None,
+        None,
     );
     (result, passed)
 }
@@ -4226,14 +4228,20 @@ fn run_checks_with(
     batches: Option<&crate::check_batch::Batches>,
     mut passed_static: Option<&mut Vec<crate::static_overlap::PassInput>>,
     mut reused_tests: Option<&mut Vec<crate::test_overlap::ReusedResult>>,
+    before_snapshot: Option<&serde_json::Value>,
+    mut pending_records: Option<&mut Vec<crate::test_overlap::PendingRecord>>,
 ) -> Result<(), PackError> {
     let test_commands: Vec<String> = checks
         .iter()
         .filter(|check| matches!(check.source, CheckSource::Test { .. }))
         .map(|check| check.command.clone())
         .collect();
+    let single_test = before_snapshot.is_some() && test_commands.len() <= 1;
     let settled = if selected_tree.is_none() && !test_commands.is_empty() {
-        crate::test_overlap::settle(ctx, step, &test_commands)
+        match before_snapshot {
+            Some(snapshot) => crate::test_overlap::settle_with(ctx, step, &test_commands, snapshot),
+            None => crate::test_overlap::settle(ctx, step, &test_commands),
+        }
     } else {
         crate::test_overlap::Settled::default()
     };
@@ -4362,7 +4370,11 @@ fn run_checks_with(
             && reused_test.is_none()
             && batch_result.is_none()
         {
-            changes::snapshot(ctx.top, ctx.run_dir).ok()
+            if single_test {
+                before_snapshot.cloned()
+            } else {
+                changes::snapshot(ctx.top, ctx.run_dir).ok()
+            }
         } else {
             None
         };
@@ -4482,16 +4494,17 @@ fn run_checks_with(
                 if reused_test.is_none()
                     && record_tests
                     && matches!(check.source, CheckSource::Test { .. })
-                    && let Some(before) = before_test.as_ref()
                 {
-                    crate::test_overlap::record(
-                        ctx,
-                        step,
-                        command,
-                        &check.id,
-                        u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX),
-                        before,
-                    );
+                    let ms = u64::try_from(ran.took.as_millis()).unwrap_or(u64::MAX);
+                    if single_test && let Some(pending) = pending_records.as_deref_mut() {
+                        pending.push(crate::test_overlap::PendingRecord {
+                            command: command.clone(),
+                            id: check.id.clone(),
+                            ms,
+                        });
+                    } else if let Some(before) = before_test.as_ref() {
+                        crate::test_overlap::record(ctx, step, command, &check.id, ms, before);
+                    }
                 }
                 if let (Some(reruns), Some((watched, stop))) = (reruns.as_deref_mut(), watched) {
                     // As the mutation baseline keeps them: a run that named a failed test or
@@ -5276,6 +5289,8 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         None,
         None,
         Some(&mut verify),
+        None,
+        None,
         None,
         None,
         None,
@@ -8182,6 +8197,11 @@ fn build_checked<'a>(
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
     trace_tree_of(ctx, &before);
+    // Read the tree once in the check's pre-command read phase, so the ledger does not
+    // need a later repository read after the checks.
+    let head_tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .ok()
+        .map(|subject| subject.git_tree);
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
     if plan.is_some() {
         reruns.before = None;
@@ -8227,6 +8247,7 @@ fn build_checked<'a>(
     };
     let mut passed_runs: Vec<CheckResultRun> = Vec::new();
     let mut reused_test_results: Vec<crate::test_overlap::ReusedResult> = Vec::new();
+    let mut pending_test_records: Vec<crate::test_overlap::PendingRecord> = Vec::new();
     let mut selected_counts =
         vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
     // Every checked step that runs test commands verifies failed tests on the run base,
@@ -8257,6 +8278,8 @@ fn build_checked<'a>(
             Some(&batches),
             None,
             Some(&mut reused_test_results),
+            Some(&before),
+            Some(&mut pending_test_records),
         );
         // Wait for the static commands too, so none outlives this check.
         let overlap = side.map_or_else(
@@ -8445,6 +8468,14 @@ fn build_checked<'a>(
             Some(ac) => ac,
             None => read_after_checks(ctx.top, ctx.run_dir, &before, &before_base)?,
         };
+        crate::test_overlap::record_pending(
+            ctx,
+            step,
+            &pending_test_records,
+            &before,
+            &ac.now,
+            head_tree.as_deref(),
+        );
         if normal_failure {
             let mut error = result.expect_err("normal failure is an error");
             let (section, static_unchanged) = if step == "build" {
@@ -8749,6 +8780,8 @@ fn run_overlap(
 /// The tree after the build commands, before and after declared check outputs are removed.
 struct AfterChecks<'a> {
     after: changes::ChangeSnapshot<'a>,
+    /// The raw snapshot after the checks, before declared outputs were removed.
+    now: serde_json::Value,
     /// The snapshot after declared outputs were removed, for the following static checks.
     current: serde_json::Value,
     paths: Vec<String>,
@@ -8775,6 +8808,7 @@ fn read_after_checks<'a>(
     };
     Ok(AfterChecks {
         after,
+        now,
         current,
         paths,
         changed,

@@ -182,7 +182,62 @@ impl TypeScriptScenario {
         Self::with_files(label, required, command, overrides, &[])
     }
     /// Like [`Self::new`], with `extra` files committed at the base.
+    ///
+    /// The test binary builds each distinct scenario once into a template, and each call
+    /// copies it.
     pub fn with_files(
+        _label: &str,
+        required: bool,
+        command: &str,
+        overrides: serde_json::Value,
+        extra: &[(&str, &str)],
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        required.hash(&mut hasher);
+        command.hash(&mut hasher);
+        overrides.to_string().hash(&mut hasher);
+        extra.hash(&mut hasher);
+        let source = typescript_repo();
+        let name = format!(
+            "typescript-scenario-{:016x}-{:016x}",
+            hasher.finish(),
+            adlc_conformance::template::digest(&source)
+        );
+        let template = adlc_conformance::template::prepared(&name, move |tree| {
+            let scenario =
+                Self::build_files("typescript-scenario", required, command, overrides, extra);
+            adlc_conformance::template::copy(&scenario.top.path, tree);
+            scenario
+                .top
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        });
+        let scratch = adlc_conformance::target_scratch!("typescript-scenario");
+        let top = &scratch.path;
+        adlc_conformance::template::copy(&template.path, top);
+        adlc_conformance::template::relocate(top, &template.note);
+        let refresh = adlc_conformance::test_env::git()
+            .args(["update-index", "-q", "--refresh"])
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(
+            refresh.status.success(),
+            "git update-index --refresh: {}",
+            String::from_utf8_lossy(&refresh.stderr)
+        );
+        Self {
+            state: top.join(".git/run"),
+            top: scratch,
+            required,
+        }
+    }
+
+    fn build_files(
         label: &str,
         required: bool,
         command: &str,
@@ -329,4 +384,44 @@ pub fn setup_refusal(verdict: adlc_packs::steps::Verdict, text: &str) -> String 
     assert!(message.contains(text), "{message}");
     assert!(!next.trim().is_empty());
     next
+}
+
+/// Runs the test `name` again in a child process with fake programs first on `PATH`.
+///
+/// The parent writes each `(program, script)` into a scratch folder and starts the same test
+/// binary with `ADLC_TEST_FAKE_TOOLS` set. The child gets `Some(folder)` and runs the test.
+/// The parent gets `None` after it checked that the child passed. A test that needs a real
+/// toolchain for one row does not call this.
+#[cfg(unix)]
+pub fn with_fake_tools(name: &str, tools: &[(&str, &str)]) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("ADLC_TEST_FAKE_TOOLS") {
+        return Some(PathBuf::from(dir));
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    let scratch = Scratch::new(&root, "fake-tools").unwrap();
+    let bin = scratch.path.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (program, body) in tools {
+        adlc_conformance::repo::write_executable(&bin.join(program), body, 0o755);
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&current))).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("PATH", &path)
+        .env("ADLC_TEST_FAKE_TOOLS", &scratch.path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "fake-tool scenario {name} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+        "fake-tool scenario {name} ran no test; pass the full name `<module>::<test>`"
+    );
+    None
 }
