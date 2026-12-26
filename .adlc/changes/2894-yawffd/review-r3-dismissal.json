@@ -1,0 +1,1 @@
+{"checks":[{"id":"R3-fix1-1","upheld":true,"reason":"The assertion checks the delivery report that creates the leader wake, not a later read of that timer. As the verifier describes, the report uses the same clock sample to create the deadline and compute the delay, so time between calls only reduces the already-armed away wake."}]}
