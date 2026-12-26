@@ -57,8 +57,6 @@ A run in its own worktree got a false draft hold: the turn-end reminder read the
 ### Test plan
 
 Test: `crates/adlc-next/tests/build/pull_request_step.rs`
-Test: `crates/adlc-core/src/pull_request_step.rs`
-Test: `crates/adlc-core/src/pull_request_step/follow_ups.rs`
 
 - Unchanged: these turn-end tests use a run in the checkout that the core runs in, so the run's checkout is the same top.
   - `crates/adlc-next/tests/cli/adapter_ops.rs`
