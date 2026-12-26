@@ -29056,16 +29056,23 @@ A file in a deeper folder of a target, such as `<crate>/tests/<name>/<folder>/<m
 a target. Only a file under `<crate>/tests/support/` takes the shared test file rule.
 
 Each covered test file narrows on its own. A file that maps to a target with no filter makes that target run whole
-(`--test <name>` with no filter for that target). It does not remove the filters of other targets. A file that the
-core cannot map at all, but whose package it can read, widens to that package only (`-p <package>`). Only a file
-whose package the core cannot read keeps the command as configured.
+(`--test <name>` with no filter). A file that the core cannot map at all, but whose package it can read, widens to
+that package only (`-p <package>`). Only a file whose package the core cannot read keeps the command as configured.
 
-When at least one covered file is limited to a filter, the command also gets `--` and one filter per module of those
-files, such as `cargo test --offline -p demo --test it -- worktree:: merged_branch::` or
-`cargo test --offline -p demo --lib --test it -- session_title:: full_lifecycle::`. libtest runs a test that matches any
-filter. One `--lib` and one `--test <name>` per target come before `--`. A filter that matches no failing test cannot
-pass the step: Cargo exits with 0, and `test-first` refuses because no test failed. The core never adds a filter whose
-module subtree holds no test.
+libtest applies every word after `--` to every test binary that one `cargo test` command builds. So one command
+never carries a filter for a target that runs whole or needs a different set of filters. The core makes one command
+for each filter set, and each command selects only the packages that own its files. Whole targets can share one
+command with no filter. A library filter set and an integration target name each get their own command, with
+`--lib` or `--test <name>` and its filters after `--`. For example, a whole `it` target and a library
+`practice_records::` filter give two commands: `cargo test --offline -p next --test it` and
+`cargo test --offline -p core --lib -- practice_records::`.
+
+A filtered command gets `--` and one filter per module that it covers, such as
+`cargo test --offline -p demo --test it -- worktree:: merged_branch::` or
+`cargo test --offline -p demo --lib -- session_title::`. libtest runs a test that matches any filter of that
+command. One `--lib` or one `--test <name>` comes before `--` for a filtered command. A filter that matches no
+failing test cannot pass the step: Cargo exits with 0, and `test-first` refuses because no test failed. The core
+never adds a filter whose module subtree holds no test.
 
 A changed test data file has no target of its own. At `test-first`, when changed pack tests or test modules allow
 narrowing the command, the core runs the narrowed command first and falls back to the configured command only if the
@@ -29542,7 +29549,7 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
 | Runner | Configured command | Narrowed command |
 |---|---|---|
-| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--lib` for library test modules, one `--test <name>` per integration target, and `-- <module>::` filters for test modules of a target, added modules of a changed harness, library test modules and shared test files. A test module that another file of its target names runs its whole target with `--test <name>` and no filter. Each file narrows on its own: a whole target drops only its own filters, and a file that maps to no target widens to its own package when the core can read it |
+| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One or more commands, each with one filter set and only the packages of its files. Whole targets share a command with `--test <name>` and no filter. A library test module gets `--lib` and its `<module>::` filters. An integration test module gets `--test <name>` and its `<module>::` filters. A test module that another file of its target names runs its whole target. A file that maps to no target widens to its own package when the core can read it |
 | cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset appended to the command, the OR of one clause for each covered target: `package(=<p>) & kind(=test) & binary(=<t>)` with `& (test(/^<module>::/))` for an integration test module (a whole target has no test filter), and `package(=<p>) & (kind(=lib) | kind(=proc-macro)) & (test(/^<module>::/))` for a library test module |
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
@@ -29869,9 +29876,10 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   include a changed shared test file, and Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
   `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to the workspace packages
   that hold those files ("Supported narrowing"). Each changed file narrows on its own: one file that maps to no test
-  target widens only its own target or package, never the whole command. The changed tests are the changed test and
-  test data files, the changed library source files with inline tests and the tests of test-first. A changed source
-  file with no tests of its own adds no target; CI runs its dependents.
+  target widens only its own target or package, never the whole command. A command never carries a filter for another
+  target, so targets that need different filters run in separate commands. The changed tests are the changed test
+  and test data files, the changed library source files with inline tests and the tests of test-first. A changed
+  source file with no tests of its own adds no target; CI runs its dependents.
 - When a `test.scopes` entry covers a changed test data file, the command of that entry runs as configured. Each other
   selected command still narrows on its own changed test files. A changed data file that the entry does not cover does
   not stop its narrowing.

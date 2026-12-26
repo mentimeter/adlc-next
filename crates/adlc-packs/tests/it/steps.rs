@@ -869,13 +869,14 @@ fn mixed_change_narrowing_cases() {
     let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
     let mut ctx = s.ctx();
     ctx.frozen_at = Some(frozen_at);
-    let narrowed =
-        "./cargo test --offline -p adlc-core -p adlc-next --lib --test it -- practice_records::";
+    let narrowed = "./cargo test --offline -p adlc-next --test it";
+    let library = "./cargo test --offline -p adlc-core --lib -- practice_records::";
     let planning = "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices";
-    // Build narrows the same mixed change.
+    // Build narrows the same mixed change. The whole target and the library filter run in
+    // separate commands, so one target's filter never applies to another target.
     assert_eq!(steps::build(&ctx), Verdict::Pass, "build");
     let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
-    let build_args = [narrowed, planning].map(|command| {
+    let build_args = [narrowed, library, planning].map(|command| {
         command
             .strip_prefix("./cargo ")
             .expect("the stub logs cargo's arguments")
@@ -892,7 +893,7 @@ fn mixed_change_narrowing_cases() {
         .unwrap();
     assert_eq!(
         selected.commands(),
-        [narrowed, planning],
+        [narrowed, library, planning],
         "review rerun commands"
     );
     match steps::review_selection(&s.ctx()).unwrap() {
