@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MAS5PTBS89RAX5E7WASVPYDT",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "https://github.com/mentimeter/adlc-next/issues/2869"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/statements.rs",
     "crates/adlc-core/src/pull_request_step.rs",
@@ -38,17 +38,20 @@
       "reason": "judge reply invalid; add conservatively"
     }
   ],
-  "size": "light",
+  "size": "full",
   "steps": [
     "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
     "build",
     "static-checks",
     "mutation",
     "review"
   ],
   "tests": {
-    "required": false,
-    "skipReason": "light change"
+    "required": true,
+    "skipReason": null
   },
   "title": "Show test proof in the run report with a one-line footer hint"
 }
