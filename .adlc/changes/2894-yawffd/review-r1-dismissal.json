@@ -1,1 +1,1 @@
-{"checks":[{"id":"R1-second-opinion-1","upheld":true,"reason":"The deletion runs synchronously in the abort handler, not when an older wake reply completes. The verifier held the abort reply across a newer wake and confirmed that the newer wake still armed its timer."}]}
+{"checks":[{"id":"R1-fix1-1","upheld":true,"reason":"The diff removes the caller-side guard, but the verifier identifies the synchronous ownership check inside arm() before any timer change and confirms that a stale report leaves the newer timer active."}]}
