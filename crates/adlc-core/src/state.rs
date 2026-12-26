@@ -1267,6 +1267,87 @@ pub fn select_run(common_dir: &Path, text: &str) -> Result<String, String> {
     }
 }
 
+/// Finds a run by id in the current repository, or else in the repositories of the configured
+/// list. Returns the working tree that has the run's branch checked out, or the clone's main
+/// working tree. Reads only.
+pub fn lookup_run(current: Option<&crate::git::Repo>, run: &str) -> Result<PathBuf, Refusal> {
+    if !crate::ids::is_ticket_id(run) {
+        return Err(Refusal::new(
+            "bad-request",
+            "The run id is not a ticket id.",
+            "Use the run id returned by start.",
+        ));
+    }
+    if let Some(repo) = current
+        && let Ok(st) = load(&repo.common_dir, run)
+    {
+        return Ok(working_tree_for(&repo.common_dir, st.branch.as_deref())
+            .unwrap_or_else(|| repo.top.clone()));
+    }
+    let list = crate::dashboard::repos::configured_path();
+    if let Some(list_path) = &list
+        && let Ok(repos) = crate::dashboard::repos::read(list_path)
+    {
+        for common_dir in repos {
+            if current.is_some_and(|repo| {
+                repo.common_dir
+                    .canonicalize()
+                    .ok()
+                    .zip(common_dir.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+            }) {
+                continue;
+            }
+            if let Ok(st) = load(&common_dir, run)
+                && let Some(top) = working_tree_for(&common_dir, st.branch.as_deref())
+            {
+                return Ok(top);
+            }
+        }
+    }
+    Err(lookup_refusal(current, list.as_deref(), run))
+}
+
+fn working_tree_for(common_dir: &Path, branch: Option<&str>) -> Option<PathBuf> {
+    let worktrees = crate::dashboard::worktrees(common_dir);
+    if let Some(branch) = branch
+        && let Some((path, _)) = worktrees
+            .iter()
+            .find(|(_, checked_out)| checked_out.as_deref() == Some(branch))
+    {
+        return Some(path.clone());
+    }
+    worktrees.into_iter().next().map(|(path, _)| path)
+}
+
+fn lookup_refusal(current: Option<&crate::git::Repo>, list: Option<&Path>, run: &str) -> Refusal {
+    let message = match (current, list) {
+        (Some(repo), Some(list)) => format!(
+            "There is no run {run} in {} or in the repositories listed in {}.",
+            repo.top.display(),
+            list.display()
+        ),
+        (Some(repo), None) => format!(
+            "There is no run {run} in {} (no repository list is configured).",
+            repo.top.display()
+        ),
+        (None, Some(list)) => {
+            format!(
+                "There is no run {run} in any repository listed in {}.",
+                list.display()
+            )
+        }
+        (None, None) => {
+            format!("There is no run {run} in a repository (no repository list is configured).")
+        }
+    };
+    Refusal::new(
+        "unknown-run",
+        message,
+        "Check the run id, or run adlc-next dashboard to list runs.",
+    )
+}
+
 /// The folder of `run` under `.adlc/changes/` in the tree of `commit`: the one folder whose
 /// ticket holds the run id. Without one, the run id names it, as for older runs.
 pub fn folder_in_tree(top: &Path, commit: &str, run: &str) -> String {

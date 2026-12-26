@@ -1,0 +1,250 @@
+{
+  "decisions": [
+    {
+      "answer": "All listed commands",
+      "answeredAt": 1798306717928,
+      "askedAt": 1798306400535,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "All listed commands",
+        "Stop only",
+        "Stop and read-only commands"
+      ],
+      "question": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?",
+      "source": "owner"
+    },
+    {
+      "answer": "Leave archive as is",
+      "answeredAt": 1798306728491,
+      "askedAt": 1798306400535,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Leave archive as is",
+        "Add local archive"
+      ],
+      "question": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798306815805,
+      "id": "approval-a3351ccea9d9",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 2,
+      "lightLines": 50,
+      "lines": 200,
+      "modules": 2
+    },
+    "final": "full",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MASPDP12PMTE6A108R8KNYTZ",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "No Done-when check defines behavior for an unreadable list, repository, or state file. The lookup skips unreadable candidates and reports unknown-run with the places searched.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The spec does not say what to do when the repository list, a listed repository, or a candidate state file cannot be read. Returning unknown-run could incorrectly claim the run was not found after an incomplete search; failing immediately could prevent finding it in a later repository. The desired failure and search behavior needs a decision."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "askedByAgent": true,
+        "id": "D1",
+        "options": [
+          {
+            "effect": "stop, status, why, report, resume, reopen and artifacts all find a run by its id from any folder. They share one lookup.",
+            "label": "All listed commands"
+          },
+          {
+            "effect": "Only stop finds a run from any folder. The other commands keep today's refusals and wait for a later change.",
+            "label": "Stop only"
+          },
+          {
+            "effect": "stop, status, why, report and artifacts find a run from any folder. resume and reopen wait, because they change the run's branch.",
+            "label": "Stop and read-only commands"
+          }
+        ],
+        "reason": "The issue's done-when needs every command, and one shared lookup covers them at little extra cost.",
+        "recommended": "All listed commands",
+        "scopeOnly": true,
+        "text": "The issue names seven commands that should find a run by its id from any folder. Which of them must this change ship, and which can wait?"
+      },
+      {
+        "askedByAgent": true,
+        "id": "D2",
+        "options": [
+          {
+            "effect": "archive keeps working only with --remote. The change adds no local archive command.",
+            "label": "Leave archive as is"
+          },
+          {
+            "effect": "A new local archive --run command archives a run from any folder. This adds a new owner command and its confirmation.",
+            "label": "Add local archive"
+          }
+        ],
+        "reason": "A local archive is a new command, not a lookup change; the --remote forms stay as they are.",
+        "recommended": "Leave archive as is",
+        "text": "The issue lists archive --run, but archive has no local form today: without --remote it refuses and points to the chat confirm. What should this change do with archive?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1310,
+          "path": "crates/adlc-core/src/state.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "`working_tree_for` selects the worktree with the run's branch checked out and falls back to the first worktree when none matches, but every lookup test in `crates/adlc-next/tests/cli/cli.rs` uses a repository with a single worktree on the run's branch, where both paths return the same folder. Add a test case with a linked worktree (and a case where the run's branch is not checked out) to verify both branches."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2871'",
+                "exit": 3
+              },
+              {
+                "command": "cargo nextest run -p adlc-next --test cli --test lifecycle -E 'test(stop_finds_a_run_from_) | test(read_verbs_find_a_run_from_another_repository) | test(resume_and_reopen_find_a_run_from_another_repository) | test(unknown_run_names_the_places_searched) | test(temporary_run_is_found_only_from_its_repository) | test(lookup_leaves_the_other_run_folder_unchanged) | test(lookup_outside_the_repository_takes_only_a_run_id) | test(resolves_this_branch_or_explicit_id_from_another_worktree)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2871-8knytz/spec.md",
+              ".adlc/changes/2871-8knytz/ticket.json",
+              "crates/adlc-core/src/state.rs",
+              "crates/adlc-core/src/dashboard/mod.rs",
+              "crates/adlc-next/src/cli.rs",
+              "crates/adlc-next/tests/cli/cli.rs",
+              "crates/adlc-next/tests/lifecycle/stop.rs",
+              "crates/adlc-next/tests/support/mod.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The contract and spec appendix require cross-repository lookup to return the worktree that checks out the run's branch, or the clone's main worktree if none matches. The successful CLI lookup fixtures start the run in a single worktree and leave it on that branch, so returning the first worktree unconditionally would give the same path. The negative cases do not test selection for a found run. The lifecycle test creates a linked worktree but calls stop::stop directly, bypassing the CLI lookup. All nine selected tests passed. The suggested test can distinguish the paths: start the run on a branch checked out in a linked worktree, look it up by id from a different repository and assert the returned path, then detach the linked worktree and assert that the lookup returns the main worktree. Calling state::lookup_run in a focused test makes the selected path directly observable without changing the CLI contract.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-next/tests/cli/cli.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "cores": [
+      {
+        "build": "0.1.0-alpha.6+commit.d19d7c7a813f774122618f7ef86d6a84a8b9f926",
+        "commitTime": 1798302280,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 7
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"coreMs":4392,"phase":1,"refusals":{"plan-rules":2},"startedAt":1798306198361,"step":"plan","testMs":0,"usage":[{"costUsd":1.0788359000000003,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1635463,"cacheWrite":76987,"input":3302,"output":15867,"reasoning":7208}}],"wallMs":202219},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"coreMs":5451,"ownerWaitMs":331518,"phase":1,"refusals":{"confirmation-required":1,"plan-rules":2,"waiting-for-owner":2},"startedAt":1798306400580,"step":"questions","testMs":0,"usage":[{"costUsd":0.5305640499999998,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":4931631,"cacheWrite":17081,"input":59671,"output":38713,"reasoning":1549}}],"wallMs":385098},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"coreMs":983,"ownerWaitMs":32232,"phase":1,"startedAt":1798306785678,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.06546977000000001,"role":"main","tokens":{"cacheRead":443252,"cacheWrite":5270,"input":4791,"output":4561,"reasoning":45}}],"wallMs":32232},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"coreMs":3281,"phase":1,"startedAt":1798306817910,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00432716,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":4,"ms":9482,"tokens":852},"tokens":{"cacheRead":613632,"input":1512,"output":881}},{"costUsd":0.023468250000000003,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6991,"tokens":378},"tokens":{"cacheRead":28735,"cacheWrite":16022,"input":9,"output":399}}],"wallMs":16471},
+      {"buildMs":35929,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"coreMs":93828,"phase":3,"refusals":{"bad-request":1,"static-failed":1},"startedAt":1798306834381,"step":"test-first","testMs":6060,"usage":[{"costUsd":0.19803622999999998,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":17226496,"input":205807,"output":60452}}],"wallMs":924644},
+      {"buildMs":42798,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"coreMs":160867,"phase":4,"rounds":[{"startedAt":1798307759025,"wallMs":310904},{"startedAt":1798308486732,"wallMs":60341}],"step":"build","testMs":44785,"usage":[{"costUsd":0.07237269999999998,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":27,"ms":310558,"tokens":26174},"tokens":{"cacheRead":7888640,"input":27022,"output":26174}}],"wallMs":371245},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":2,"otherChecks":1}},"coreMs":84704,"phase":4,"rounds":[{"startedAt":1798308069929,"wallMs":78502},{"startedAt":1798308547073,"wallMs":9905}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00178964,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":78437,"tokens":86},"tokens":{"cacheRead":310528,"input":604,"output":86}}],"wallMs":88407},
+      {"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"coreMs":14100,"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798308148431,"wallMs":26029},{"startedAt":1798308556978,"wallMs":52962}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00771465,"role":"main","tokens":{"cacheRead":1274880,"input":2421,"output":735}},{"costUsd":0.00206756,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3701,"tokens":321},"tokens":{"cacheRead":12996,"cacheWrite":14212,"input":6,"output":321}}],"wallMs":78991},
+      {"buildMs":5087,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":2,"otherChecks":0}},"coreMs":48680,"phase":5,"startedAt":1798308174460,"step":"review","testMs":21348,"usage":[{"costUsd":0.041136910000000006,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":34,"ms":86196,"tokens":16162},"tokens":{"cacheRead":1823232,"input":63435,"output":16162}},{"costUsd":0.02495264,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":14,"ms":75285,"tokens":4725},"tokens":{"cacheRead":3459328,"input":10696,"output":4982}},{"costUsd":0.06675350000000001,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":9,"ms":40454,"tokens":2492},"tokens":{"cacheRead":181745,"cacheWrite":36045,"input":30,"output":2516}},{"costUsd":0.004642009999999999,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":17014,"tokens":3692},"tokens":{"cacheRead":49152,"input":2725,"output":3715}},{"costUsd":0.17898160000000002,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":6,"ms":27654,"tokens":3055},"tokens":{"cacheRead":195071,"cacheWrite":51361,"input":16,"output":1129,"reasoning":1975}},{"costUsd":0.37195659999999997,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":6,"ms":97382,"tokens":5094},"tokens":{"cacheRead":130943,"input":60972,"output":5094}},{"costUsd":0.14079270000000002,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":9,"ms":35331,"tokens":2011},"tokens":{"cacheRead":267492,"cacheWrite":37279,"input":33,"output":2078}}],"wallMs":312272}
+    ]
+  }
+}
