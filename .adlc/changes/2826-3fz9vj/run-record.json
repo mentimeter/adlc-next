@@ -72,6 +72,16 @@
   },
   "run": "T-01MASSBK7P4D4ZZG6VQJ3FZ9VJ",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The Appendix fixes the mechanism: the limit functions read ADLC_NEXT_TEST_LIMITS only with the fixture-tables feature, which only the test dev-dependency enables; without it, a release build returns the constant and has no code that reads the variable. docs/contract.md 'Test-build limits' documents that release behaviour.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
