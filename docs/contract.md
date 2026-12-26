@@ -53,13 +53,23 @@ never renames it.
 | The request names | Handle | Folder |
 |---|---|---|
 | A Linear issue ([§7.2](#a-named-linear-issue)) | `ABC-12` | `ABC-12-k7q2mp` |
-| A GitHub issue (the first `#N` or issue link) | `#242` | `242-k7q2mp` |
+| A GitHub issue (the issue the request names) | `#242` | `242-k7q2mp` |
 | No issue | `t-k7q2mp` | `t-k7q2mp` |
 
 - A Linear issue wins over a GitHub issue.
-- A `#N` names no issue when a word for a pull request comes before it, such as `PR #12`, `pull request #12` or
-  `MR #12`. A `#N` in the request's out-of-scope parts names no issue either (§5, "Rules for the request scan"). The
-  session title follows the same rules.
+- A GitHub issue reference is a bare `#N`, an `owner/repo#N` reference or a GitHub issue URL.
+- A reference names no issue when a word for a pull request comes before it, such as `PR #12`, `pull request #12` or
+  `MR #12`.
+- A bare or repository reference names no issue when a cross-reference word comes before it in the sentence, such as
+  `related`, `refs`, `references`, `see`, `fixes`, `closes` or `follows`. The exception is a request that opens with
+  the reference, or with an issue verb before it, such as `Fixes #242: ...`.
+- A reference in a `Related`, `References` or `Out of scope` section names no issue. A section starts at a Markdown
+  heading with that name, or at a line that starts with that word, such as `Related: #243`.
+- When the request names more than one different issue and does not open with one, it names no issue. The folder
+  uses the run's code alone. For example, a pasted issue body with several issue numbers names no issue.
+- A `#N` in the request's out-of-scope parts names no issue either (§5, "Rules for the request scan"). The session
+  title follows the same rules.
+- The cases are in [issue-naming.jsonl](../conformance/vectors/planning/issue-naming.jsonl).
 - `start` skips a new id whose code a folder in the working tree or an existing run in the local run store already
   has.
 - `state.json` records the folder as `folder`. Run packets show `folder` and `handle`.
@@ -3567,8 +3577,10 @@ the same checkout holds the kept folder lock, ADLC uses a fresh ephemeral export
   it and makes the folder private. Under the lock, it rebuilds a kept folder that is not its own empty, sets it
   private (`0700` on Unix) and writes `owner.json` again. A folder that it cannot claim gives the ephemeral export.
 - `copies.env` sets environment variables for base-proof commands. `{build}` becomes the pack's build folder outside
-  the export, and `{dir}` becomes the export path. The build folder is a private real folder, never a link. The Rust
-  pack sets `CARGO_TARGET_DIR` to `{build}`.
+  the export, and `{dir}` becomes the export path. ADLC creates only the private parent folder `base/build`. It
+  removes a link or file at the build folder, and each tool creates its own build folder, so the folder is never a
+  link. A Cargo build then leaves its `CACHEDIR.TAG` in the target folder. The Rust pack sets `CARGO_TARGET_DIR` to
+  `{build}`.
 - `copies.keep` names cache folders next to each base file named in `nextTo`. For each such folder that the base does
   not track, ADLC keeps a copy at `base/caches/<pack>/<relative path>`. Before each command runs, ADLC moves
   each kept cache into the export and replaces any copy that came from the checkout. After each command, and when
@@ -3722,7 +3734,10 @@ ADLC refuses to copy, and runs no test command, when:
 
 The next action is the pack's `setup.fix`, done in that package folder. When Run A fails without a recognized test
 report and a base package has no dependency folder in the checkout, the refusal names that package folder. The next
-action is the pack's `setup.fix`, done in that folder in the checkout.
+action is the pack's `setup.fix`, done in that folder in the checkout. The refusal names a folder only when the failed
+command belongs to the pack that owns it: a part of the command starts with a program of the pack's test runners, such
+as `npm` or `vitest`, or the output holds a message of the pack's `setup.missing`. The refusal for a failed Cargo command
+never names a Node dependency folder.
 
 #### `base-proof`: Run C
 
@@ -3783,7 +3798,7 @@ proof. Other intent sources never use Run C.
 | Passes and ran zero tests | Any other failure | Refused `base-proof-no-test-report`. The next action names the missing control and says to add a test to an existing test file that the command collects, or to keep a changed test file that the base has |
 | Passes | Passes | Refused `base-proof-passes-on-base`; name each changed file's base result or `unknown`, with the Run A exit code. The next action directs the builder to strengthen the existing test in place first, else add a test, name its `Done when` line, and never delete or skip a test |
 | Fails with a reported test failure, and its whole log names the failed tests, then passes a rerun of those tests alone and a rerun of the failed Run A command | As for a passing Run A | Proof as for a passing Run A, with `flaky-test` evidence; see [a red base](#base-proof-a-red-base) |
-| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
+| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. With `test.onFailure: "flag"`, ADLC notes the failure and goes on ([a failed base run goes on](#base-proof-a-failed-base-run-goes-on)). With `"ask"`, the run opens `handover-base-proof` at once, with no try. The refusal and the question name each failed test of Run A, at most 200, its log, and say that no test run at HEAD changes this result |
 | Fails with a reported test failure, and its whole log names the failed tests outside the change | Fails at least one named test that the branch adds or edits and that is no known base failure, and each such test passes or does not exist alone on the plain base | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
 | Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
 | Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
@@ -3819,8 +3834,10 @@ one test; output whose runner report ADLC does not read counts as ran.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
-`no-test-report`. Run A also recognizes a Jest report with failed test suites and failed tests, unless a suite failed
-to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
+`no-test-report`. A nextest run is the exception: Run A and Run B read it from the whole log with the parser of §11.1,
+"Rerun of failed tests by name", because nextest prints its summary far from the end of the log. A whole log that names
+at least one failed test is a reported test failure. A log cut at its size limit is not read in full. Run A also
+recognizes a Jest report with failed test suites and failed tests, unless a suite failed to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
 the red-base rule below applies when every failed base test is outside the change and `test.onFailure` is `flag`; otherwise its refusal names the failed tests and says that no test run at HEAD changes this result.
@@ -3896,9 +3913,10 @@ one more failed test that is not a base failure. A test runner can stop at its f
 base failure, it ran no further than Run A. So the other failed test also ran on the base, and passed there, or the
 branch added it. ADLC compares names only.
 
-Any other Run B result refuses `base-proof-base-red`, and the run opens `handover-base-proof` at once. The refusal
-names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result, and
-says that Run B proves nothing. Next: "Commit a test that fails without the change and is
+Any other Run B result refuses `base-proof-base-red`. With `ask`, the run opens `handover-base-proof` at once. With
+`flag`, ADLC notes the failure and goes on ([a failed base run goes on](#base-proof-a-failed-base-run-goes-on)). The
+refusal names the base failures, at most 200, names the Run A log, says that no test run at HEAD changes this result,
+and says that Run B proves nothing. Next: "Commit a test that fails without the change and is
 not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run
 with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
 
@@ -3921,6 +3939,36 @@ The refusal adds the first error line, as above, and the path of the Run A log. 
 what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done." It never advises a
 rebase. When a base package has no dependency folder in the checkout, the next action is the pack's `setup.fix`, as
 above.
+
+#### `base-proof`: a failed base run goes on
+
+A base run that fails at `base-proof` never stops the run and never asks the owner when `test.onFailure` is `flag` (the
+default). This holds for the causes `base-proof-base-red`, `base-proof-command-failed`, `base-proof-no-test-ran`,
+`base-proof-timeout` and `base-proof-signal`, when the red-base rule gives no proof and the run is signal-driven with a
+`build` step after `base-proof`. ADLC does three things, in this order:
+
+1. **Note.** `base-proof` saves the note `base-proof-note.json` in the run folder. It holds the cause, the failed command,
+   its exit, its log and each failed test that the pack names. The named tests are also the head failures that `build`
+   must make pass. ADLC accepts the note, spends no try, dispatches no triage judge, asks no question and opens the next
+   step. It logs `base-proof-noted` with `by: "core"`. The run has no `base-proof` statement yet.
+2. **Repair in `build`.** The `build` packet names the noted command and each noted failed test. The builder makes each
+   noted test that fails at HEAD pass, and repairs the local, untracked tool setup that the command needs. After the
+   checks of `build` pass, ADLC runs the base proof once more. This second run saves no new note.
+3. **Flag.** The second base proof decides the `base-proof` statement. It is recorded before the statement of `build`.
+   - With a proof, the statement is `pass`, and ADLC logs `base-proof-proved`.
+   - With no proof, the statement is `fail` with `flagged: true` and one `build-failure-continued` evidence entry that
+     names the cause, the noted tests and the noted command. The gate stays red, and ADLC logs `failure-flagged`.
+   - When ADLC flags `build` itself ("Build failure: ADLC goes on"), because its tries and rounds are spent, ADLC flags
+     `base-proof` the same way and the run goes on.
+
+A blocker report about the noted failure goes to the check settler, not to the triage judge (§7.2, "Rules for `done`").
+With `test.onFailure: "ask"`, the questions of the earlier rules stay. A base run at `test-first` keeps the rule of
+"Build failure: ADLC goes on". A head run at `base-proof` that names no failed test (`base-proof-red-at-head`) is not part
+of this rule.
+
+[Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) pin the reading of a nextest log. The
+`a_failed_base_run_is_noted_repaired_in_build_and_then_flagged` table test in
+[`engine.rs`](../crates/adlc-core/src/engine.rs) pins the note, the repair, the second proof and the flag for each cause.
 
 #### `test-first` after `minimal`
 
@@ -5045,8 +5093,10 @@ statement has result `fail`, the gate stays red, and the pull request lists each
 One settler, [`settle`](../crates/adlc-core/src/engine/handover.rs), decides `Repair` or `ContinueFlagged` for every
 check cause. No other code opens a handover for a check under `flag`. The failed check causes are the timeouts, a
 failure before the change, a repeat on an unchanged tree, the owner time limit, a static check that failed on the
-base, a red base at `base-proof`, and the other failed test, check, static, lint, format, baseline and mutation check
-causes. `mutation-runaway` is a cost decision, not a failed check, and keeps its owner question.
+base, a red base at `test-first`, and the other failed test, check, static, lint, format, baseline and mutation check
+causes. A failed base run at `base-proof` first gets a note, a repair in `build` and a second base proof
+("`base-proof`: a failed base run goes on"); ADLC flags it only when that gives no proof. `mutation-runaway` is a
+cost decision, not a failed check, and keeps its owner question.
 
 ADLC flags the failure and continues when all of these hold:
 
@@ -5082,8 +5132,8 @@ When ADLC cannot record the failure, such as on a checkout that is not clean, it
 gets weaker: the step has no pass and the gate stays red.
 
 The `a_failed_check_after_plan_approval_is_flagged_and_the_next_step_opens` table test in
-[`engine.rs`](../crates/adlc-core/src/engine.rs) covers each check step after plan approval, the owner time limit,
-the statement, the log event and the first-only notice.
+[`engine.rs`](../crates/adlc-core/src/engine.rs) covers each check step after plan approval except `base-proof`, the
+owner time limit, the statement, the log event and the first-only notice.
 `a_build_failure_at_the_round_limit_goes_on_with_no_owner_question` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs) pins the build path.
 
@@ -8226,11 +8276,11 @@ Each finding is in one group:
 | Group | Name | Holds |
 | --- | --- | --- |
 | `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, design changes (see "Review: design changes"), and the findings that a stop kept before a review round checked them. |
-| `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
+| `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. The run keeps them for its statistics. People never see them: no view for people lists them. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
-Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
-verifier's reason. A not-fixed entry whose fix ADLC reverted also has `reason`: the check that the fix failed (see
+Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. It also has `problem`, `impact` and `fix`
+when the reviewer wrote them (see "Review: short fields"). A disputed entry also has `reason`: the verifier's reason. A not-fixed entry whose fix ADLC reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
 `needs-owner: <detail>` (see "Review: fixes"). A not-fixed entry that a stop kept, because no review round checked it,
 has `reason` `stopped: the run stopped before a review round checked this finding` (§7.1, "Stop a run:
@@ -8242,11 +8292,11 @@ finding has a risk kind also has `risk` (see "Review: duplicate findings"). In e
 
 | Where | What it shows |
 | --- | --- |
-| `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
+| `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. It is the run's record, so it also holds the disputed group. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that ADLC writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for the design changes with a decision, then one follow-ups list in the ADLC block with the other not-fixed findings and the follow-ups, in ADLC's footer block. The disputed findings show in the run report, or in their own section when the report is not published (§6, "`pull-request`: the follow-up sections"). |
+| The pull request description | One section for the design changes with a decision, then one follow-ups list in the ADLC block with the other not-fixed findings and the follow-ups, in ADLC's footer block. Each finding is a short card (§6, "`pull-request`: the follow-up sections"). The disputed findings are not in it. |
 | The run record | `followUps` (§7.2, "The run record"). |
-| The finished packet | `reviewFindings`, and an instruction to list the entries for the owner by id and group. Entries of one group with the same risk key are one item. |
+| The finished packet | An instruction that gives the owner each entry as a short card (id, severity, place, problem, why it matters and fix), by group, without the full text and without the disputed group. Entries of one group with the same risk key are one item. The packet has no `reviewFindings` key; `status` has it. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
 Each view reads ADLC's saved review records on each call. So a later certificate, such as after a feedback round,
@@ -8273,6 +8323,25 @@ The pinning tests are `groups_list_each_finding_by_its_id` and
 [`review_findings.rs`](../crates/adlc-core/src/review_findings.rs), and
 `a_dismissed_high_finding_passes_as_disputed_with_a_stable_id` in
 [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: short fields
+
+A reviewer writes each finding twice: the full `text` for agents, and three short fields for people. The reviewer
+answers with both in the same reply. ADLC makes no other model call for them.
+
+| Field | Holds |
+| --- | --- |
+| `problem` | What is wrong, in one plain sentence. |
+| `impact` | Why it matters, in one plain sentence. |
+| `fix` | What to do, in one plain sentence. |
+
+- Each field is about 120 characters, with no code names and no paths. The reviewer schema asks for all three.
+- ADLC does not retry and does not refuse a reply for a long or missing short field. It scrubs a field, puts it on
+  one line and cuts it to 140 characters: at the last whole sentence that fits, else at a word, with `…`.
+- A finding without a short field, such as one from an older run record, shows a best-effort short form of `text` as
+  its problem and has no other card line.
+- A person sees a finding as a card with these fields (§6, "`pull-request`: the follow-up sections"). Agents keep
+  reading `text`.
 
 #### Review: duplicate findings
 
@@ -8870,7 +8939,7 @@ them. ADLC cannot see who wrote a file. It applies these rules:
 | Finished answer | Every harness-route reviewer answer | `done` takes a reviewer answer only when it holds `"complete": true`. An empty findings list alone is not a review. |
 | Dismissal check | The harness reports `subagents` (§7.4) | A `reviewer.dismissal` subagent checks each dismissal. A dismissal stands only when the check upholds it. |
 | Fix review | A fix review runs (§6, "Review: the fix review") | A `reviewer.fix` subagent reads only the diff of the fix and its packet. Its answer file is run data. |
-| Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
+| Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and only the run's records and statistics hold it. |
 
 **Subagent call.** ADLC keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
@@ -9420,7 +9489,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups, the other not-fixed findings and the disputed findings. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line or list entry in a core follow-up section or in the folded follow-ups list names its id as a whole word. A table row does not count. A run with no such finding needs no group. When the run report is published for the certified commit, only a design change needs a line: the ADLC block links the report that lists the follow-ups and the other not-fixed findings. A disputed finding needs no line. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of ADLC's sections, `ADLC` included, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 | `mutation-not-passed` | The latest mutation is incomplete or has valid mutation-off evidence (§6, "Mutation: off"), and author prose explicitly says mutation passed. It reads folded prose too, but skips code, comments and ADLC's footer. It is a syntactic guard, not a semantic check of every possible claim. |
 | `mutation-stale-error` | An earlier valid mutation tool error is no longer current, but author prose describes it as current. Remove the claim or mark it as an earlier attempt. This is a syntactic guard, not a semantic check. |
@@ -9442,42 +9511,52 @@ their own check.
 ADLC, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
 findings the run does not fix"). They go in ADLC's footer block (see "`pull-request`: the footer block"). The
 display changes nothing in the groups: `status`, the run record and the review statement keep `notFixed`, `disputed`
-and `followUps`.
+and `followUps`. A disputed finding is not in the description.
 
 | What | Where in the description |
 |---|---|
 | Design changes (Not fixed, with `decision`), then the changed Appendix checks | The section `ADLC: needs your decision` |
 | The other Not fixed findings and the Follow-ups | One follow-ups list in the ADLC block (see "`pull-request`: the ADLC block") |
-| Disputed | Only in the run report. When the run report is not published for the certified commit, the section `ADLC: disputed` |
+| Disputed | Nowhere. The run records keep it for statistics |
 
 The first section title starts with 🧭. ADLC does not put a rule between its own sections. Each section folds its
 finding list and shows the severity counts in the summary.
 
 The follow-ups list holds the follow-ups and the not-fixed findings that are not design changes, highest severity
-first, then in id order. Each entry is a list item with a nested line for its text:
+first, then in id order. Each entry is a short card: a list item with the id, the severity and the link, then one
+nested line for each short field, then one line that folds the full text:
 
 ```markdown
 - **R7** (🟠 medium): [Chart.tsx:102](https://github.com/example/project/blob/<commit>/src/Chart.tsx#L102)
-    - The text of the finding. Reason: needs-owner: The plan has no retry setting.
+    - **Problem:** One plain sentence.
+    - **Why it matters:** One plain sentence.
+    - **Fix:** One plain sentence.
+    - **Reason:** needs-owner: The plan has no retry setting.
+    <details><summary>Full reviewer text</summary>The text of the finding.</details>
 ```
 
 - The summary counts only the findings of its list or section. It omits zero counts and orders the others critical,
   high, medium, low.
 - The follow-ups summary splits its counts into `defects: <counts>` and `suggestions: <counts>`, joined by ` · `, and
   leaves out an empty part, such as `ADLC follow-ups (defects: 🟠 1 medium · suggestions: 🟡 4 low)`. The
-  design-change and disputed summaries count by severity only.
+  design-change summary counts by severity only.
 - The severity has its label from "Review: findings the run does not fix".
 - The link label is the file name and the line. The link is a permalink at the certified commit. The path in it is
   percent-encoded: every byte except a letter, a digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
 - A path whose file type GitHub renders (`md`, `rst`, `adoc`, `ipynb`, `svg` and `csv`) gets `?plain=1` before `#L`, so
   the link shows the line.
 - An entry without a link shows the whole path and the line as plain text.
-- A not-fixed entry with a reason ends its nested line with `Reason:` and the reason, such as the check that a reverted
-  fix failed or `needs-owner: <detail>`. A disputed entry ends it with `Verifier reason:` and the reason.
-- The text and the reason are a reviewer's. ADLC includes them in full when the body fits and puts each on one
-  line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
+- A not-fixed entry with a reason has a `Reason:` line after the short fields, with the reason, such as the check that
+  a reverted fix failed or `needs-owner: <detail>`.
+- The short fields come from the finding's `problem`, `impact` and `fix`. A finding without `problem` shows a best-effort
+  short form of its text as `Problem`, and has no `Why it matters` and no `Fix` line. The fold holds the full text on
+  one line, with HTML escaped.
+- The text, the short fields and the reason are a reviewer's. ADLC puts each on one line. It replaces whitespace and
+  control characters with spaces and escapes Markdown and HTML in them.
+- A compact footer (when the description does not fit) keeps the card of each finding without its fold. A low finding
+  keeps only its first line.
 - The follow-ups list has one hint, with its first id: `<small>To act on a follow-up, ask your agent to "fix
-  <id>".</small>`. The entries, not the hint, name every id. The disputed section has no hint.
+  <id>".</small>`. The entries, not the hint, name every id.
 - A design change keeps its one-line entry, `- **R1** (🔴 high) [src/a.rs:120](<permalink>): <text> Reason: <reason>`,
   and has four lines below it: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the field of its
   `decision`. When `kept_in_round` is set, it adds the line `Kept by the owner in feedback round <n>.` A compact
@@ -9872,9 +9951,8 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 | Summary part | Source |
 |---|---|
 | Run level, with its meter of four dots, such as `full ●●●○` | ADLC's current run level |
-| Follow-ups (counts): the hint, then the follow-ups list, as nested lists. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Follow-ups (counts): the hint `Nothing is needed from you. To act on one, ask your agent to "fix <id>".`, then one card for each finding. A card has a heading line with the id, a badge with the severity, and the link, then the labels `Problem`, `Why it matters`, `Fix` and, when there is one, `Reason`, and a folded `Full reviewer text`. At 720 pixels wide or less, a label and its text stack. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
 | Flagged failures (n): each failed check that ADLC flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: ADLC goes on") |
-| Disputed (n severity): a folded list of each disputed finding as the follow-ups list shows it, with `Verifier reason:` and the reason. The summary names the counts by severity, such as `Disputed (1 medium)` | The review records |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
 | Test proof: a counts line and a folded per-file table, with the path, the base result, the Run B failure, the `Done when` lines and the moved note. A preserved-behaviour run shows the route, the kept behaviours and the tests reviewer's result in place of the table. A run without a `base-proof` statement has no section | The latest passing `base-proof` statement's evidence, the `baseTests` stats, the spec's `- Keeps:` lines, the tests reviewer's result and the run log. See "The Test proof section" below |
@@ -9943,7 +10021,7 @@ folder:
 | No file, and the chain has a `premortem` statement | `Premortem: no record` |
 | No file, and no `premortem` statement | No row |
 
-A promise or a reason longer than 160 characters is cut, with `…`. A row never says more than its record: the table
+A reason longer than 160 characters is cut, with `…`. A promise is never cut: it shows in full, on one line. A row never says more than its record: the table
 never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
 the rows and the ADLC block line.
 
@@ -9976,7 +10054,7 @@ After the summary, the page holds its **detail** when the level wants it: always
 
 - a changed file outside the planned scope;
 - a step whose statement is not a pass, other than a step that is off. A step shows once for each result;
-- a review finding that the run did not fix, or that is disputed;
+- a review finding that the run did not fix;
 - a mutant that survived;
 - a large source file that the change makes longer (§6, "Review: large files that grow").
 
@@ -10247,7 +10325,7 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 | `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
 | `review-comment` | A comment on a line of the diff | It has words |
 | `comment` | A comment on the pull request | It has words |
-| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
+| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed or Follow-ups group (§6, "Review: findings the run does not fix"). A disputed finding is not an item |
 
 - Each item has a `group`. Checks and statuses are in `ci`.
 - A review, review comment or comment from a bot is in `bot`.
@@ -10266,12 +10344,13 @@ A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It a
 
 | Field | Value |
 |---|---|
-| `state` | The finding's group: `not-fixed`, `disputed` or `follow-up`. |
+| `state` | The finding's group: `not-fixed` or `follow-up`. |
 | `step` | `review` or `second-opinion`. |
 | `severity` | The finding's severity. |
 | `author` | The reviewer that raised the finding. |
 | `path`, `line` | Where the finding points. |
 | `text` | The reviewer's text. |
+| `problem`, `impact`, `fix` | The short fields of the finding's card, or `null`. `problem` is a best-effort short form of `text` for a finding that has none. A person sees a finding as a card from these fields, not as `text`. |
 | `designChange` | `true` for a not-fixed finding that the verifier gave `design-change`, with an accepted witness or not (§6, "Review: design changes"). Absent otherwise. |
 
 ADLC reads findings only from its own review records, never from the pull request or its description. So an
@@ -10508,8 +10587,8 @@ decision. The checks of the round are the checks of a build after review:
 
 A picked `finding` item reopens the run for one of its own review findings. The owner's pick is the verdict:
 
-- The finding goes to the round's builder with the other items. No verifier judges it again, also when it is disputed
-  or a follow-up.
+- The finding goes to the round's builder with the other items. No verifier judges it again, also when it is
+  a follow-up.
 - The fix goes through the round's checks, as above. Review checks the new diff once, and its new findings get the
   next ids.
 - When ADLC writes the round's certificate, each picked finding leaves its group. Its id is never given again.
@@ -13116,7 +13195,7 @@ request, it asks the owner for the next request after the move. It does not tell
 reply has no `request`, so the adapter clears the session's saved text. It holds:
 
 - `text`: the agent's instruction. It ends with the message for the new session if there is a request (§7.1, "New work
-  in a worktree"), or with `command` under Claude Code.
+  in a worktree").
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
@@ -13137,7 +13216,7 @@ characters. It is null when nothing is left. The text names it as the move's `wo
 | Harness | `command` | `text` |
 |---|---|---|
 | OpenCode | `cd '<path>' && opencode --prompt '/adlc-next <request>'` | Move the session with the harness's session move tool, such as OpenCode's `session.move`. When the agent cannot move it, give the owner `command`, word for word. |
-| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` | A Claude Code session cannot move to another folder. Do not call `start` here. Give the owner `command`, word for word, and stop. |
+| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` | Move the session with Claude Code's `EnterWorktree`, with `path` set to the worktree. When the agent cannot move it, give the owner `command`, word for word, and stop. `EnterWorktree` refuses, for example, when the session is already in a worktree outside `.claude/worktrees`. |
 
 Each value is single-quoted. On Windows it is a PowerShell `Set-Location -LiteralPath` command. When the request holds
 a control character other than a newline or a tab, `command` opens the harness without the request, and the text tells
@@ -16826,10 +16905,11 @@ Follow-ups in the record:
 
 - `followUps` lists each review finding that the run does not fix (§6, "Review: findings the run does not fix"), so a
   reader in a clone with no run folder can resolve a finding id such as `R1`. It is a list in group order (Not fixed,
-  Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
+  Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The list keeps the disputed findings
+  for the statistics; no view for people shows them. The key is absent when the list is
   empty.
 - Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
-  and `text`, as the groups of `status` have them, `reason` for a disputed finding or a reverted fix, and `risk` when
+  and `text`, as the groups of `status` have them, `problem`, `impact` and `fix` when the reviewer wrote them, `reason` for a disputed finding or a reverted fix, and `risk` when
   the finding has a risk kind. A design
   change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
@@ -21747,8 +21827,10 @@ A reply can schedule a wake:
 
 #### Guarded sessions
 
-On resume, ADLC adopts the new session. Every holder, its recorded ancestors and their subagents stay guarded
-until the run finishes or stops (§7.1). Ancestors learned later count too.
+On resume, ADLC adopts the new session. Every holder, its root session, the parent ancestors between them and their
+subagents stay guarded until the run finishes or stops (§7.1). A leader link learned later counts too. A lead chat
+is the session that the harness records as the holder's leader link (§12, "Leader answers"). The lead chat obeys
+that child run only for writes inside the child's worktree.
 
 A `start` from outside the run's session tree can be refused because that branch has an open run. If its nonblank request
 differs from the run's request after trimming, ADLC records a block for that session. This is an exact text
@@ -21770,13 +21852,19 @@ comparison, not a judgment of the requests' meaning.
 - Eval runs block the same resume. They cannot use chat confirmation; continue in the holder session or stop the eval.
 - A call admitted before the block was saved can still finish. Later calls see the saved policy.
 
-- The guard checks every distinct open run that any session in the caller's whole parent chain belongs to.
-- All those runs must allow the call. The first denial supplies the reason and the next action.
+- A run guards its own session tree: the holder, sessions that belong to it, its root session and the parent
+  ancestors between the holder and that root session, their subagents, and sessions that `next` adopted.
+- A session in a run's tree obeys only the runs it belongs to. A sibling run under the same lead does not govern it.
+- A lead chat is the session that the run holder or root session records as its leader link. The lead obeys each
+  child run only for writes inside that child's worktree. Elsewhere no child run governs the lead. A subagent of the
+  lead whose parent chain includes the lead obeys the same rule. It does so only when it has no run of its own.
+- For a write inside the child's worktree, the child run's step rules apply at that worktree. A read-only command, an
+  opaque tool call or a GitHub command that writes no path inside that worktree is not governed by the child run.
+- All runs that govern the call must allow it. The first denial supplies the reason and the next action.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
 
-A run guards only its own session tree: the holder, the recorded ancestors, their subagents, and sessions that `next`
-adopted. A session outside that tree is not guarded by the run. It can read and write. It can also change branches and
+A session outside every run's tree is not guarded by any run. It can read and write. It can also change branches and
 run `git pull`, whatever step the run has open. Examples of such a session are a Claude Code session after `/clear` or
 in a second terminal, and a new OpenCode chat in the same folder.
 
@@ -21789,8 +21877,9 @@ in a second terminal, and a new OpenCode chat in the same folder.
   step's normal rules then apply.
 
 The `claude-code.other-session-passes` and `claude-code.unknown-step-guards-only-the-run-tree`
-[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-passes`
-[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
+[vectors](../conformance/vectors/adapter/claude-code.jsonl), and the `serve.unrelated-session-passes` and
+`serve.lead-obeys-a-child-run-only-inside-its-worktree` [vectors](../conformance/vectors/adapter/serve.jsonl) pin
+these rules.
 
 #### When ADLC cannot start
 

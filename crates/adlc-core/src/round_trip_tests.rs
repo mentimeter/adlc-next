@@ -148,10 +148,16 @@ fn footer_rows() -> Vec<String> {
             .map(String::as_str)
             .filter(|line| !full.contains(line))
             .collect();
-        if findings.len() != ids.len()
-            || !full.contains(follow_ups::FOOTER_START) && !ids.is_empty()
-        {
+        // A disputed finding is in the run records and never in the footer.
+        let shown = findings.iter().filter(|f| f.1 != "disputed").count();
+        if shown != ids.len() || !full.contains(follow_ups::FOOTER_START) && !ids.is_empty() {
             missing.push("the findings or the footer start");
+        }
+        if full.contains("Overflow.") || full.contains("R1") {
+            failures.push(format!(
+                "{name}: the footer shows a disputed finding: {full}"
+            ));
+            continue;
         }
         if !missing.is_empty() {
             failures.push(format!("{name}: the footer lacks {missing:?}: {full}"));

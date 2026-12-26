@@ -99,6 +99,19 @@ fn ensure_private_dir(path: &Path) -> Result<(), PackError> {
         Err(e) => Err(error(format!("Cannot inspect the base-proof folder: {e}."))),
     }
 }
+/// Removes a link or a file at the build folder of a pack, so that the tool creates a real
+/// folder there. A real folder stays, with what an earlier command kept in it.
+fn clear_unsafe_build_dir(path: &Path) -> Result<(), PackError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+        Ok(_) => remove_path(path)
+            .map_err(|e| error(format!("Cannot replace the base-proof build folder: {e}."))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(error(format!(
+            "Cannot inspect the base-proof build folder: {e}."
+        ))),
+    }
+}
 /// Makes folders that a command left without write permission removable, without following links.
 #[cfg(unix)]
 fn make_removable(path: &Path) {
@@ -204,6 +217,39 @@ mod tests {
         }
     }
 
+    /// A Cargo build that sets `CARGO_TARGET_DIR` from the export's environment creates the
+    /// target folder itself, so Cargo leaves its `CACHEDIR.TAG` there.
+    #[test]
+    fn a_cargo_build_in_the_base_export_leaves_its_cache_tag() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        let repo = Repo::new("tree-cargo-tag");
+        let tree = Tree::new(&repo.top, &repo.base, &repo.head, &[]).unwrap();
+        let (_, target) = tree
+            .copy_env()
+            .into_iter()
+            .find(|(name, _)| name == "CARGO_TARGET_DIR")
+            .unwrap();
+        let krate = repo.root.join("crate");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"synthetic\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(krate.join("src/lib.rs"), "").unwrap();
+        let built = std::process::Command::new("cargo")
+            .args(["build", "--offline", "--quiet"])
+            .current_dir(&krate)
+            .env("CARGO_TARGET_DIR", &target)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let tag = std::fs::read_to_string(Path::new(&target).join("CACHEDIR.TAG")).unwrap();
+        assert!(tag.contains("cargo"), "{tag}");
+    }
+
     #[test]
     fn kept_base_export_reuses_its_path_build_and_caches() {
         if adlc_conformance::test_env::in_git_isolated_child() {
@@ -221,6 +267,11 @@ mod tests {
                 build.as_os_str().to_os_string()
             )]
         );
+        assert!(
+            !build.exists() && build.parent().unwrap().is_dir(),
+            "ADLC creates only the private parent of the build folder"
+        );
+        std::fs::create_dir_all(&build).unwrap();
         let marker = build.join("marker");
         std::fs::write(&marker, "kept").unwrap();
         drop(tree);
@@ -667,8 +718,11 @@ fn copy_env_for(work: &Path, path: &Path) -> Result<Vec<(String, OsString)>, Pac
             .iter()
             .any(|entry| entry.value.contains("{build}"))
         {
+            // ADLC creates only the private parent. Each tool creates its own build folder,
+            // so a tool that marks the folders it creates, such as Cargo with `CACHEDIR.TAG`,
+            // marks this one.
             ensure_private_dir(&work.join("build"))?;
-            ensure_private_dir(&build_dir)?;
+            clear_unsafe_build_dir(&build_dir)?;
         }
         let build = build_dir
             .to_str()
@@ -883,8 +937,12 @@ impl Tree {
         Ok(())
     }
     /// The reason and next action when a base package has no installed dependencies.
-    pub(super) fn missing_dependencies(&self) -> Result<Option<(String, String)>, PackError> {
-        super::deps::missing(&self.checkout, self.base.keys())
+    pub(super) fn missing_dependencies(
+        &self,
+        command: &str,
+        output: &str,
+    ) -> Result<Option<(String, String)>, PackError> {
+        super::deps::missing(&self.checkout, self.base.keys(), command, output)
     }
     /// Rebuilds the export at the same path for Run B. Its build and cache folders live
     /// outside the export, so they survive the rebuild.

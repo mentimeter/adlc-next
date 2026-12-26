@@ -95,9 +95,9 @@ impl Facts {
         facts.mutation_other_not_run = facts.mutation_error_superseded
             && crate::statements::current_mutation_not_run(top, run);
         facts.mutation_off = crate::statements::current_mutation_off(top, run).is_some();
-        // The published run report holds the follow-ups and the disputed findings, so the
-        // description only links them. The design changes stay for the owner (contract §6,
-        // "`pull-request`: the ADLC block").
+        // The published run report holds the follow-ups, so the description only links them.
+        // The design changes stay for the owner (contract §6, "`pull-request`: the ADLC
+        // block"). Disputed findings are never shown to people.
         let linked = facts
             .certified
             .as_deref()
@@ -105,7 +105,7 @@ impl Facts {
                 super::artifacts::published_url(dir, super::run_report::NAME, commit)
             })
             .is_some();
-        facts.finding_ids = crate::review_findings::grouped(dir)
+        facts.finding_ids = crate::review_findings::shown(dir)
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .filter(|(_, entry)| !linked || entry.decision.is_some())
@@ -683,7 +683,7 @@ pub(crate) fn body_with_footer(
     use adlc_review::findings::Severity;
     use std::collections::BTreeMap;
 
-    let groups = crate::review_findings::grouped(dir);
+    let groups = crate::review_findings::shown(dir);
     let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
     // A build that failed only in tests that fail the same way on the run base, and a build
     // failure that the owner continued (contract §6). The lines stay when the footer compacts.
@@ -778,7 +778,7 @@ pub(crate) fn body_with_footer(
     let measured = super::measure_report::fit_sections(&pages, &dropped);
     let with_footer = |compact: Option<(&str, &BTreeMap<String, footer_summary::Shortened>)>,
                        checks: &[crate::build_steps::HeldCheck]| {
-        let sections = follow_ups::sections(top, &groups, checks, certified, compact, report);
+        let sections = follow_ups::sections(top, &groups, checks, certified, compact);
         let part = follow_ups::follow_ups_part(top, &groups, certified, compact, report);
         let block = adlc_block(
             stats.as_ref(),
@@ -824,10 +824,8 @@ pub(crate) fn body_with_footer(
     let checks_too_long =
         !checks.is_empty() && compact_with(&[], &BTreeMap::new()).len() <= MAX_DESCRIPTION_BYTES;
 
-    // A published run report lists the disputed findings, so the footer holds none.
     let entries: Vec<_> = groups
         .iter()
-        .filter(|(group, _)| report.is_none() || *group != adlc_review::state::Group::Disputed)
         .flat_map(|(_, entries)| entries)
         .filter(|(_, entry)| entry.finding.severity != Severity::Low)
         .map(|(_, entry)| entry.clone())
@@ -956,7 +954,7 @@ pub(crate) fn save_description(
             body::list(&report.notices)
         )
     };
-    if !crate::review_findings::grouped(dir).is_empty() {
+    if !crate::review_findings::ids(dir).is_empty() {
         notices
             .push_str(" ADLC added the sections for the review findings that the run did not fix.");
     }
@@ -1627,7 +1625,7 @@ mod tests {
             "review",
             &[(
                 "R1",
-                "disputed",
+                "not-fixed",
                 "high",
                 "Overflow.",
                 Some("The value is capped."),

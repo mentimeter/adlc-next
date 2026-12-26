@@ -557,6 +557,44 @@ fn jest_reports_failed_test(output: &str) -> bool {
         && failed_count("Tests:")
 }
 
+/// Whether a failed command reported a test failure, for Run A (`base_id` `run-a`) and Run B.
+/// The end of the output gives the runner reports that fit in it. A nextest command is also
+/// read from the whole log with the parser of [`crate::nextest`], because nextest prints its
+/// summary far from the end of the log. A log cut at its size limit (`whole` is `None`) is not
+/// read in full.
+fn reads_test_failure(command: &str, tail: &str, whole: Option<&str>, base_id: &str) -> bool {
+    crate::mutation::test_report::reports_failed_test(tail)
+        || (base_id == "run-a" && jest_reports_failed_test(tail))
+        || (crate::nextest::is_nextest_run(command)
+            && whole.is_some_and(|output| {
+                crate::nextest::parse_output(output).is_some_and(|report| !report.failed.is_empty())
+            }))
+}
+
+/// What Run A or Run B reads from the whole log of a command.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LogRead {
+    /// The command reported a test failure.
+    pub reported_test_failure: bool,
+    /// The failed tests that the whole log names, in order.
+    pub failed: Vec<String>,
+}
+
+/// Reads the whole `output` of `command` as Run A (`run_id` `run-a`) or Run B reads its log:
+/// the report that the last 4 KiB of the output holds, or the whole log of a nextest run.
+pub fn read_log(command: &str, output: &str, run_id: &str) -> LogRead {
+    let mut start = output
+        .len()
+        .saturating_sub(command::Limits::default().tail_bytes);
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    LogRead {
+        reported_test_failure: reads_test_failure(command, &output[start..], Some(output), run_id),
+        failed: crate::failed_tests::names_of(command, output),
+    }
+}
+
 /// The result of the commands in a tree: the last command that ran, the log id of that
 /// command, and every command that ran.
 struct TreeRun {
@@ -712,9 +750,8 @@ fn run_one_in_tree(
         &format!("The test command `{command}` ({id})"),
         None,
     )?;
-    let reported_test_failure = crate::mutation::test_report::reports_failed_test(&ran.tail)
-        || (base_id == "run-a" && jest_reports_failed_test(&ran.tail));
     let output = whole_output(&limits);
+    let reported_test_failure = reads_test_failure(command, &ran.tail, output.as_deref(), base_id);
     let no_test_ran = !reported_test_failure
         && matches!(ran.exit, Exit::Code(code) if code != 0)
         && output
@@ -968,6 +1005,12 @@ fn run_ab(
     let mut failed_a = None;
     let mut flaky = Vec::new();
     let warn_known = known_warn(ctx)?;
+    // The command of the Run A group that ran last, which is the one that failed.
+    let a_command = commands
+        .iter()
+        .enumerate()
+        .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
+        .map_or(commands[0], |(_, command)| *command);
     if a.exit != Exit::Code(0) {
         let decision = decide(
             true,
@@ -1021,17 +1064,15 @@ fn run_ab(
                     .message
                     .push_str(&format!(" Full output: `{}`.", shown.display()));
             }
-            if let Some((reason, next)) = tree.missing_dependencies()? {
+            let log = command::read_regular(&path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            if let Some((reason, next)) = tree.missing_dependencies(a_command, &log)? {
                 error.message.push_str(&reason);
                 error.next = next;
             }
             return Err(add_rename_note(error));
         }
-        let a_command = commands
-            .iter()
-            .enumerate()
-            .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
-            .map_or(commands[0], |(_, command)| *command);
         let a_log = format!("output/{step}/{a_id}.log");
         let a_path = ctx.run_dir.join(&a_log);
         let a_output = command::read_regular(&a_path)
@@ -1887,7 +1928,72 @@ fn red_at_head_named_error(names: &[String], log: &str) -> PackError {
 }
 
 /// ADLC supplies its checked merge-base and the same context as test-first.
+///
+/// A base run that gives no proof for one of the causes of [`crate::base_note::CAUSES`] leaves
+/// a note (contract §6, "`base-proof`: a failed base run goes on"). The run that follows an
+/// accepted note, after `build`, leaves no new note: ADLC flags its failure instead.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
+    let again = crate::base_note::accepted(ctx.run_dir).is_some();
+    if !again {
+        crate::base_note::clear(ctx.run_dir);
+    }
+    let result = check_once(ctx, base);
+    if !again
+        && let Err(error) = &result
+        && let Some(cause) = error.cause.filter(|cause| crate::base_note::covers(cause))
+    {
+        note_failure(ctx, cause);
+    }
+    result
+}
+
+/// Saves the note of the failed base run that the trace of this request holds, and records
+/// its failed tests as the head failures that `build` must make pass.
+fn note_failure(ctx: &Ctx, cause: &str) {
+    let dir = ctx.run_dir.join("output").join("base-proof");
+    let failed = crate::trace::failed_runs()
+        .into_iter()
+        .find(|run| run.log.as_ref().is_some_and(|log| log.starts_with(&dir)));
+    let command = failed.as_ref().map_or("", |run| run.command.as_str());
+    let exit = match (&failed, cause) {
+        (_, "base-proof-timeout") => "a timeout".to_owned(),
+        (_, "base-proof-signal") => "a signal".to_owned(),
+        (Some(run), _) => steps::exit_text(run.exit),
+        (None, _) => "a failure".to_owned(),
+    };
+    let log_path = failed.as_ref().and_then(|run| run.log.clone());
+    let log = log_path
+        .as_ref()
+        .and_then(|path| path.strip_prefix(ctx.run_dir).ok())
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let output = log_path
+        .as_ref()
+        .and_then(|path| command::read_regular(path).ok())
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let tests = if cause == "base-proof-base-red" || cause == "base-proof-command-failed" {
+        crate::failed_tests::names_of(command, &output)
+    } else {
+        Vec::new()
+    };
+    crate::base_note::save(
+        ctx.run_dir,
+        &crate::base_note::Failure {
+            cause,
+            command,
+            exit: &exit,
+            log: &log,
+            tests: &tests,
+        },
+    );
+    if let Ok(head) = tree::resolve(ctx.top, "HEAD") {
+        crate::head_failures::save(ctx.run_dir, &head, command, &exit, &tests, &output, &log);
+    }
+}
+
+fn check_once(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     let ticket =

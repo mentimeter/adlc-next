@@ -2381,6 +2381,22 @@ impl Engine {
                     // record() refuses a Pass without a terminal review payload.
                     // A planner retraction must land before the statement records the signals.
                     crate::signals::retract_before_record(repo, st, &self.table, open.id)?;
+                    // The base run that failed at `base-proof` settles before `build` records.
+                    if open.id == "build"
+                        && matches!(
+                            pass,
+                            Outcome::Pass
+                                | Outcome::FailedOnBase { .. }
+                                | Outcome::ContinuedFailure { .. }
+                        )
+                    {
+                        self.settle_base_note(
+                            st,
+                            repo,
+                            !matches!(pass, Outcome::ContinuedFailure { .. }),
+                            clean.as_ref(),
+                        )?;
+                    }
                     let recorded = timing::phase("statement", || {
                         if failed_on_base {
                             crate::statements::record_failed_on_base(

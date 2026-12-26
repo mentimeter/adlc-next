@@ -39,7 +39,13 @@ fn a_parent_learned_after_start_guards_its_other_children() {
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
     let before = std::fs::read(&state_path).unwrap();
     let log_before = model.log(run);
-    let linked = tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
+    let linked = model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session":"s-1", "parentSession":"root", "leaderSession":"root",
+            "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}
+        }),
+    ));
     assert_eq!(linked["decision"], "deny", "{linked}");
     for (session, parent) in [
         ("root", None),
@@ -197,9 +203,16 @@ fn adopting_an_older_run_keeps_its_previous_holder_guarded() {
 #[test]
 fn a_sibling_of_the_holder_is_guarded() {
     let mut model = Model::new("tool-before-adopted-sibling");
-    // Learn the holder's ancestors before the run starts in the child.
+    // Learn the holder's ancestors and its lead before the run starts in the child.
     tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
-    tool_before(&mut model, "holder", Some("s-1"), "src/lib.rs");
+    let linked = model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session":"holder", "parentSession":"s-1", "leaderSession":"root",
+            "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}
+        }),
+    ));
+    assert_eq!(linked["decision"], "allow", "{linked}");
     let started = model.one(Call::send_with(
         "start",
         json!({"session":"holder", "request":"Add a note"}),

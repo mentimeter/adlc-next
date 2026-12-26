@@ -529,6 +529,18 @@ fn releases_holder_ancestors_and_subagents_but_not_another_runs_guard() {
     let (path, engine, run) = setup("stop-guard");
     let repo = git::discover(&path).unwrap();
     state::record_parent(&repo.common_dir, "holder", "root").unwrap();
+    let linked = support::handle(
+        &engine,
+        &json!({
+            "session": "holder",
+            "parentSession": "root",
+            "leaderSession": "root",
+            "op": "tool-before",
+            "tool": "read",
+            "args": {"filePath": "README.md"}
+        }),
+    );
+    assert_eq!(linked["decision"], "allow", "{linked}");
     for (session, parent) in [
         ("holder", None),
         ("root", None),

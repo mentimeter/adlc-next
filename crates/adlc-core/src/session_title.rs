@@ -323,70 +323,6 @@ pub(crate) fn title_tokens(open: Open, end: Option<End>, pull: Option<u64>) -> T
     }
 }
 
-pub(crate) fn issue_number(request: &str) -> Option<u64> {
-    let mut boundary = true;
-    for (index, ch) in request.char_indices() {
-        if boundary
-            && let Some(digits) = request[index..]
-                .strip_prefix('#')
-                .or_else(|| issue_url_digits(&request[index..]))
-        {
-            let (number, tail) =
-                digits.split_at(digits.bytes().take_while(u8::is_ascii_digit).count());
-            if !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                && !names_a_pull_request(&request[..index])
-                && let Ok(number) = number.parse::<u64>()
-                && number > 0
-            {
-                return Some(number);
-            }
-        }
-        boundary = !ch.is_alphanumeric() && !matches!(ch, '_' | '/' | '.' | '#');
-    }
-    None
-}
-
-/// Whether the text before a `#N` ends with a word for a pull request, such as `PR` or
-/// `pull request`. Such a number names no issue of the run.
-fn names_a_pull_request(before: &str) -> bool {
-    let words = before
-        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ':'))
-        .to_ascii_lowercase();
-    [
-        "pr",
-        "prs",
-        "pull request",
-        "pull requests",
-        "pull",
-        "merge request",
-        "mr",
-    ]
-    .iter()
-    .any(|word| {
-        words
-            .strip_suffix(word)
-            .is_some_and(|start| !start.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-    })
-}
-
-fn issue_url_digits(text: &str) -> Option<&str> {
-    let path = text
-        .strip_prefix("https://github.com/")
-        .or_else(|| text.strip_prefix("http://github.com/"))?;
-    let mut parts = path.splitn(4, '/');
-    for _ in 0..2 {
-        let slug = parts.next()?;
-        if slug.is_empty()
-            || !slug
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        {
-            return None;
-        }
-    }
-    (parts.next()? == "issues").then(|| parts.next()).flatten()
-}
-
 /// `prefix`, `label` and `suffix` in `width` characters: only the label is shortened, with `…`.
 fn fitted(width: usize, prefix: &str, label: &str, suffix: &str) -> String {
     let room = width.saturating_sub(prefix.chars().count() + suffix.chars().count());
@@ -586,6 +522,86 @@ mod tests {
                 "Start the export for #123.",
                 Err(()),
                 "Start the export for #123.",
+            ),
+            (
+                "Export rows in every format.\n\nRelated: #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format.\n\nReferences:\n- #243\n- #244",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format.\n\nRelated:\n- #243\n- #244\n\nDone.",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. Related #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. Refs #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. References #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. See #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. Fixes #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. Closes #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows in every format. Follows #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Export rows. See #242 and #243",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "The working tree needs both #242 and #243 checked before the export lands.\n\nThe exports both need work.",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "Fixes #242: export rows",
+                Ok(Some("Export rows")),
+                "#242 · Export rows",
+            ),
+            (
+                "#242 export rows",
+                Ok(Some("Export rows")),
+                "#242 · Export rows",
+            ),
+            (
+                "Do #17 then #18. The export still needs work in both places.",
+                Ok(Some("Export rows")),
+                "#17 · Export rows",
+            ),
+            (
+                "I see the bug and fix #242 now",
+                Ok(Some("Export rows")),
+                "#242 · Export rows",
             ),
         ] {
             let label = request_parts(request, || {
