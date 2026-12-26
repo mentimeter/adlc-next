@@ -183,14 +183,24 @@ fn ready_refusal(
         return None;
     }
     let what = decisions_text(ids, checks, on_base)?;
+    let failed = checks.iter().any(is_compare_failed);
+    let message = if failed {
+        format!("Pull request {number} is ready for review, but the run leaves {what}.")
+    } else {
+        format!(
+            "Pull request {number} is ready for review, but the run leaves {what} for the owner to decide."
+        )
+    };
     (on_base || !kept_as_built(dir, ids, checks)).then(|| {
         (
-            format!(
-                "Pull request {number} is ready for review, but the run leaves {what} for the owner to decide."
-            ),
+            message,
             format!("Run `gh pr ready {number} --undo` to keep it a draft, then call done."),
         )
     })
+}
+
+fn is_compare_failed(check: &HeldCheck) -> bool {
+    check.key == crate::build_steps::COMPARE_FAILED_KEY
 }
 
 /// The open decisions in words: the design changes by id, then the held checks, then the
@@ -201,11 +211,18 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck], on_base: bool) -> Option
     if !ids.is_empty() {
         parts.push(format!("design changes ({})", ids.join(", ")));
     }
-    let failed = checks
-        .iter()
-        .any(|check| check.key == crate::build_steps::COMPARE_FAILED_KEY);
+    let failed = checks.iter().any(is_compare_failed);
     if failed {
-        parts.push("Appendix checks that the core could not compare with the approved plan".into());
+        let lines: Vec<&str> = checks
+            .iter()
+            .filter(|check| is_compare_failed(check))
+            .map(|check| check.line.trim())
+            .filter(|line| !line.is_empty())
+            .collect();
+        parts.push(format!(
+            "Appendix checks that the core could not compare with the approved plan: {}. Next action: call `next` to compare the checks again, or restore the named state",
+            lines.join(" ")
+        ));
     } else if !checks.is_empty() {
         parts.push("Appendix checks that changed after the plan approval".into());
     }
@@ -224,6 +241,7 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck], on_base: bool) -> Option
 /// the owner already kept them as built.
 fn decision_sentence(dir: &Path, checks: &[HeldCheck], on_base: bool) -> Option<(String, bool)> {
     let ids = crate::review_findings::decision_ids(dir);
+    let failed = checks.iter().any(is_compare_failed);
     let what = decisions_text(&ids, checks, on_base)?;
     // A failed step is never kept as built: the gate stays red until a fix reaches the change.
     Some(if !on_base && kept_as_built(dir, &ids, checks) {
@@ -233,6 +251,13 @@ fn decision_sentence(dir: &Path, checks: &[HeldCheck], on_base: bool) -> Option<
             ),
             false,
         )
+    } else if failed {
+        (
+            format!(
+                " Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves {what}. Never run `gh pr ready`; the owner marks it ready."
+            ),
+            true,
+        )
     } else {
         (
             format!(
@@ -241,6 +266,28 @@ fn decision_sentence(dir: &Path, checks: &[HeldCheck], on_base: bool) -> Option<
             true,
         )
     })
+}
+
+/// The owner line of the finished message when the run leaves a draft hold: the hold, its
+/// reason and the owner's next action. `top` is the run's checkout. `None` when the run leaves
+/// no draft hold.
+pub(crate) fn draft_hold_line(top: &Path, dir: &Path, run: &str) -> Option<String> {
+    let ids = crate::review_findings::decision_ids(dir);
+    let checks = crate::build_steps::held_checks_in(top, dir, run);
+    let on_base = crate::statements::has_continued_failed_step(top, run);
+    let what = decisions_text(&ids, &checks, on_base)?;
+    if !on_base && kept_as_built(dir, &ids, &checks) {
+        return None;
+    }
+    let failed = checks.iter().any(is_compare_failed);
+    let next = if failed {
+        "The owner restores the named state or asks the agent to call `next` to compare the checks again, then marks the pull request ready."
+    } else {
+        "The owner decides each item, then marks the pull request ready."
+    };
+    Some(format!(
+        " The pull request stays a draft: the run leaves {what}. {next}"
+    ))
 }
 
 /// The `pull-request` instruction. `evidence` names what the description records for each
@@ -281,7 +328,7 @@ pub(crate) fn instruction(
     if let Some(sentence) = body::evidence_sentence(evidence) {
         text.push_str(&sentence);
     }
-    if let Some(sentence) = follow_ups::instruction(dir, !checks.is_empty()) {
+    if let Some(sentence) = follow_ups::instruction(dir, checks) {
         text.push_str(&sentence);
     }
     if let Some(sentence) = decisions {

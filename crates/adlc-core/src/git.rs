@@ -217,6 +217,30 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The worktree of the repository at `top` that has `branch` checked out, if any.
+pub(crate) fn checkout_of(top: &Path, branch: &str) -> Result<Option<PathBuf>, Refusal> {
+    let listed = git(top, &["worktree", "list", "--porcelain", "-z"])?;
+    let wanted = format!("branch refs/heads/{branch}");
+    let mut current: Option<&str> = None;
+    for field in listed.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            current = Some(path);
+        } else if field == wanted
+            && let Some(path) = current
+        {
+            return Ok(Some(PathBuf::from(path)));
+        }
+    }
+    Ok(None)
+}
+
+/// The checkout top of a run's branch when a worktree has it checked out, else `top`.
+pub(crate) fn run_checkout(top: &Path, branch: Option<&str>) -> PathBuf {
+    branch
+        .and_then(|branch| checkout_of(top, branch).ok().flatten())
+        .unwrap_or_else(|| top.to_path_buf())
+}
+
 /// An object or ref read through the trusted git lookup, as `discover` uses. The caller's
 /// environment, global config and replace objects do not apply. Use it for every read that
 /// a guard or gate decision depends on. It cannot read working-tree content.

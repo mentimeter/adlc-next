@@ -505,6 +505,9 @@ fn decision_lines(entry: &Unfixed) -> String {
 /// choices (contract §4, "Appendix checks at build").
 const CHECK_HINT: &str = "To keep a changed check as it is now, mark the pull request ready. To make it part of the plan, approve a revised plan. To build with the approved checks, start a new run.";
 
+/// The hint for the Appendix checks that the core could not compare with the approved plan.
+const COMPARE_FAILED_HINT: &str = "To compare the checks again, call `next`. To restore the named state, fix it, then call `next`.";
+
 /// The severities of `entries`, in list order.
 fn entry_severities(entries: &Entries) -> Vec<Severity> {
     entries
@@ -550,10 +553,20 @@ pub(crate) fn sections(
     let mut sections = Vec::new();
     if !decisions.is_empty() || !checks.is_empty() {
         let mut counts = summary_counts(&decisions);
-        match checks.len() {
+        let failed_count = checks
+            .iter()
+            .filter(|check| check.key == crate::build_steps::COMPARE_FAILED_KEY)
+            .count();
+        let changed_count = checks.len() - failed_count;
+        match changed_count {
             0 => {}
             1 => counts.push("1 changed check".into()),
             count => counts.push(format!("{count} changed checks")),
+        }
+        match failed_count {
+            0 => {}
+            1 => counts.push("1 compare failure".into()),
+            count => counts.push(format!("{count} compare failures")),
         }
         let counts = counts.join(", ");
         let mut section = format!(
@@ -568,10 +581,15 @@ pub(crate) fn sections(
             section.push('\n');
             section.push_str(&decision_lines(entry));
         }
-        // A changed check always keeps its line: the owner decides on it.
+        // A held check always keeps its line: the owner decides on it.
         for check in checks {
+            let label = if check.key == crate::build_steps::COMPARE_FAILED_KEY {
+                "Compare failure"
+            } else {
+                "Changed check"
+            };
             section.push_str(&format!(
-                "- **Changed check:** {}\n",
+                "- **{label}:** {}\n",
                 plain(&full_line(&check.line))
             ));
         }
@@ -583,8 +601,11 @@ pub(crate) fn sections(
                 first.id
             ));
         }
-        if !checks.is_empty() {
+        if changed_count > 0 {
             hints.push(CHECK_HINT.to_owned());
+        }
+        if failed_count > 0 {
+            hints.push(COMPARE_FAILED_HINT.to_owned());
         }
         section.push_str(&format!(
             "\n</details>\n\n<small>{}</small>\n",
@@ -706,24 +727,40 @@ pub(crate) fn follow_ups_part(
 
 /// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
 /// run has no finding that it does not fix and no held Appendix check (`checks`).
-pub(crate) fn instruction(dir: &Path, checks: bool) -> Option<String> {
+pub(crate) fn instruction(dir: &Path, checks: &[crate::build_steps::HeldCheck]) -> Option<String> {
     let ids = crate::review_findings::ids(dir);
+    let failed = checks
+        .iter()
+        .any(|check| check.key == crate::build_steps::COMPARE_FAILED_KEY);
+    let changed = checks
+        .iter()
+        .any(|check| check.key != crate::build_steps::COMPARE_FAILED_KEY);
+    let listed = match (changed, failed) {
+        (true, false) => "the Appendix checks that changed after the plan approval",
+        (false, true) => {
+            "the Appendix checks that the core could not compare with the approved plan"
+        }
+        (true, true) => {
+            "the Appendix checks that changed after the plan approval and the Appendix checks that the core could not compare with the approved plan"
+        }
+        (false, false) => "",
+    };
     if ids.is_empty() {
-        return checks.then(|| {
+        return (!checks.is_empty()).then(|| {
             format!(
-                " The core lists the Appendix checks that changed after the plan approval in the description, in the section \"{DECISION_TITLE}\". Do not write that section or list the checks yourself. The length rules skip it."
+                " The core lists {listed} in the description, in the section \"{DECISION_TITLE}\". Do not write that section or list the checks yourself. The length rules skip it."
             )
         });
     }
-    let place = if crate::review_findings::decision_ids(dir).is_empty() && !checks {
+    let place = if crate::review_findings::decision_ids(dir).is_empty() && checks.is_empty() {
         format!("the section \"{ADLC_TITLE}\"")
     } else {
         format!("the sections \"{DECISION_TITLE}\" and \"{ADLC_TITLE}\"")
     };
-    let what = if checks {
-        " and the Appendix checks that changed after the plan approval"
+    let what = if checks.is_empty() {
+        String::new()
     } else {
-        ""
+        format!(" and {listed}")
     };
     let disputed = crate::review_findings::grouped(dir)
         .iter()

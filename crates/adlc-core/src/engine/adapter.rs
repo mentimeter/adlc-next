@@ -2423,14 +2423,17 @@ impl Engine {
         if step.id == "plan-approval" {
             instruction = approval_text(repo, st, &instruction);
         }
+        let run_top = (step.id == "pull-request" && !st.eval)
+            .then(|| crate::git::run_checkout(&repo.top, st.branch.as_deref()));
         if step.id == "pull-request" && !st.eval {
+            let top = run_top.as_deref().unwrap_or(&repo.top);
             instruction = crate::pull_request_step::instruction(
                 dir,
                 instruction,
                 personal.is_some_and(|s| s.pull_request_draft),
-                &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
-                &crate::build_steps::held_checks_in(&repo.top, dir, &st.run),
-                crate::statements::has_continued_failed_step(&repo.top, &st.run),
+                &crate::pull_request_step::evidence_records(top, st.folder()),
+                &crate::build_steps::held_checks_in(top, dir, &st.run),
+                crate::statements::has_continued_failed_step(top, &st.run),
             );
         }
         // #569: an expired record does not prove the child stopped.
@@ -2459,7 +2462,7 @@ impl Engine {
             && !st.eval
             && let Some(settings) = personal
             && let Ok(tail) = crate::pull_request_step::tail(
-                &repo.top,
+                run_top.as_deref().unwrap_or(&repo.top),
                 dir,
                 &st.run,
                 settings,

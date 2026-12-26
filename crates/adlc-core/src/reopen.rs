@@ -820,8 +820,9 @@ pub(crate) fn reopen_from(
         round["draftAtReopen"] = json!(draft);
     }
     round["decisionsAtReopen"] = json!(crate::review_findings::decision_ids(&dir));
+    let run_top = crate::git::run_checkout(&repo.top, st.branch.as_deref());
     round["checksAtReopen"] = crate::pull_request_step::checks_at_reopen(
-        &crate::build_steps::held_checks_in(&repo.top, &dir, &st.run),
+        &crate::build_steps::held_checks_in(&run_top, &dir, &st.run),
     );
     if let Some((replay, tip)) = &replay {
         round["replay"] = json!(replay);

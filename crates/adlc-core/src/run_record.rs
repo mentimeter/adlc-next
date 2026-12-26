@@ -1,7 +1,6 @@
 //! The core-owned record of a run's decisions (contract 7.2, "The run record").
 //!
 //! The record is derived from the answers in run state. Agents never write it.
-use crate::git::git;
 use crate::refusal::Refusal;
 use crate::state::{Answer, AnswerBy, RunState, RunStatus};
 use adlc_evidence::run_data::RUN_RECORD;
@@ -904,23 +903,6 @@ fn line(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// The worktree of the clone that has `branch` checked out, if any.
-fn checkout_of(top: &Path, branch: &str) -> Result<Option<std::path::PathBuf>, Refusal> {
-    let listed = git(top, &["worktree", "list", "--porcelain", "-z"])?;
-    let wanted = format!("branch refs/heads/{branch}");
-    let mut current: Option<&str> = None;
-    for field in listed.split('\0') {
-        if let Some(path) = field.strip_prefix("worktree ") {
-            current = Some(path);
-        } else if field == wanted
-            && let Some(path) = current
-        {
-            return Ok(Some(std::path::PathBuf::from(path)));
-        }
-    }
-    Ok(None)
-}
-
 /// Puts the record's bytes into a checkout's working tree. Every folder on the way must be a
 /// real folder, and the file, when present, a regular file.
 fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
@@ -1233,7 +1215,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     } else {
         None
     };
-    let checkout = checkout_of(top, &branch)?;
+    let checkout = crate::git::checkout_of(top, &branch)?;
     if let Some(checkout) = &checkout {
         check_checkout_copy(
             top,
