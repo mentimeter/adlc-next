@@ -52,6 +52,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "pullRequest.issueComment",
             "pullRequest.artifacts",
             "planReview.diagram",
+            "planReview.showSpec",
             "pullRequest.description",
             "pullRequest.titleRule",
             "pullRequest.descriptionRule",
@@ -75,6 +76,33 @@ fn settings_lists_all_defaults_and_matching_questions() {
     assert_eq!(settings[3]["current"], false);
     assert_eq!(settings[4]["key"], "approval.express");
     assert_eq!(settings[4]["current"], false);
+    let show_spec = settings
+        .iter()
+        .find(|setting| setting["key"] == "planReview.showSpec")
+        .unwrap();
+    assert_eq!(show_spec["title"], "📄 Spec at plan approval");
+    assert_eq!(show_spec["default"], "off");
+    assert_eq!(show_spec["current"], "off");
+    let show_spec_options: Vec<(&str, &str)> = show_spec["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| {
+            (
+                option["value"].as_str().unwrap(),
+                option["label"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        show_spec_options,
+        [
+            ("off", "Prompt only"),
+            ("chat", "Chat"),
+            ("file", "Open file"),
+            ("both", "Chat and file"),
+        ]
+    );
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -345,6 +373,34 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             json!("complex"),
             "most",
             json!("most"),
+            "all",
+        ),
+        (
+            "planReview.showSpec",
+            json!("off"),
+            "off",
+            json!("off"),
+            "all",
+        ),
+        (
+            "planReview.showSpec",
+            json!("off"),
+            "chat",
+            json!("chat"),
+            "all",
+        ),
+        (
+            "planReview.showSpec",
+            json!("off"),
+            "file",
+            json!("file"),
+            "all",
+        ),
+        (
+            "planReview.showSpec",
+            json!("off"),
+            "both",
+            json!("both"),
             "all",
         ),
         (
@@ -1708,6 +1764,7 @@ fn settings_carry_their_view_group_search_words_and_examples() {
         ("pullRequest.draft", "P5", "P5 • Review"),
         ("pullRequest.hold", "P5", "P5 • Review"),
         ("approval.express", "P1", "P1 • Plan"),
+        ("planReview.showSpec", "P1", "P1 • Plan"),
         ("mutation.mode", "P4", "P4 • Build"),
         ("commit.subjectRule", "P0", "P0 • Start"),
         ("worktree.mode", "P0", "P0 • Start"),
@@ -1749,6 +1806,8 @@ fn settings_carry_their_view_group_search_words_and_examples() {
         ("render", "planReview.diagram"),
         ("map", "pullRequest.artifacts"),
         ("map", "planReview.diagram"),
+        ("spec", "planReview.showSpec"),
+        ("editor", "planReview.showSpec"),
     ] {
         assert!(
             setting(&reply, key)["tags"]

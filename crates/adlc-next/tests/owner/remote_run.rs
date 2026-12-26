@@ -2305,13 +2305,7 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     "{}: {status}",
                     case.at()
                 );
-                assert!(
-                    status["openSpec"]["path"]
-                        .as_str()
-                        .is_some_and(|path| path.ends_with("spec.md")),
-                    "{}: {status}",
-                    case.at()
-                );
+                assert!(status.get("openSpec").is_none(), "{}: {status}", case.at());
                 for field in expect["present"].as_array().unwrap() {
                     let field = field.as_str().unwrap();
                     assert!(
@@ -2337,13 +2331,40 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                         case.at()
                     );
                 }
+                assert!(
+                    !instruction.contains("Post questions["),
+                    "{}: {instruction}",
+                    case.at()
+                );
+                assert!(
+                    instruction.contains("approvalNotices"),
+                    "{}: {instruction}",
+                    case.at()
+                );
                 assert!(status["forward"].is_string(), "{}: {status}", case.at());
+                // Open file is the choice that asks the core to open the spec file.
+                std::fs::write(
+                    model.repo.join(".git/personal/settings.json"),
+                    r#"{"planReview":{"showSpec":"file"}}"#,
+                )
+                .unwrap();
+                let opened = model.one(Call::send_with(
+                    "status",
+                    json!({"session":"remote","run":run,"capabilities":{"questions":true,"approvalPrompt":true}}),
+                ));
+                assert!(
+                    opened["openSpec"]["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("spec.md")),
+                    "{}: {opened}",
+                    case.at()
+                );
                 let approved = chat_in_table(
                     &model.repo,
                     &model.repo,
                     json!({"session":"remote","tool":"question",
-                        "input":status["approvalPrompt"]["args"],
-                        "answers":[["Approve"]],"nonces":[status["forward"]]}),
+                        "input":opened["approvalPrompt"]["args"],
+                        "answers":[["Approve"]],"nonces":[opened["forward"]]}),
                     "planning",
                 );
                 assert_eq!(approved["ok"], true, "{}: {approved}", case.at());

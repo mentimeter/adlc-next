@@ -107,7 +107,8 @@ fn setup_with_start(
         &repo,
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
-    let engine = Engine::new(repo.path.clone(), table);
+    let engine = Engine::new(repo.path.clone(), table)
+        .with_settings(Some(repo.join(".git/personal/settings.json")));
     let mut start = start;
     start["request"] = json!("Synthetic change");
     let run = ask(&engine, "start", start)["run"]
@@ -1415,7 +1416,7 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
         prompt["id"],
         format!("approval-{}-1", &covered.hash()[7..19])
     );
-    assert_eq!(reply["openSpec"], json!({"path": spec.to_string_lossy()}));
+    assert!(reply.get("openSpec").is_none(), "{reply}");
     // The spec path in the link holds the run id; the text the person reads does not.
     let visible = text.split("](").next().unwrap();
     assert!(!visible.contains(&run), "no run id: {text}");
@@ -1430,7 +1431,17 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
         .map(|o| o["label"].clone())
         .collect();
     assert_eq!(labels, [json!("Approve"), json!("Change")]);
-    assert_eq!(ask(&engine, "next", json!({}))["approvalPrompt"], *prompt);
+    // Open file asks the core to open the spec with the prompt.
+    let settings = repo.join(".git/personal/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"planReview":{"showSpec":"file"}}"#).unwrap();
+    let opened = ask(&engine, "next", json!({}));
+    assert_eq!(
+        opened["openSpec"],
+        json!({"path": spec.to_string_lossy()}),
+        "{opened}"
+    );
+    assert_eq!(opened["approvalPrompt"], *prompt);
 }
 
 #[test]
