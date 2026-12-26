@@ -12,6 +12,12 @@ use std::path::PathBuf;
 pub(crate) use crate::pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+enum BaseTest {
+    None,
+    Red,
+    Flaky,
+    BrokenLegacy,
+}
 pub struct Run {
     pub repo: Repo,
     pub base: String,
@@ -20,6 +26,8 @@ pub struct Run {
     /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
     pub judge: std::cell::RefCell<adlc_conformance::core::HarnessJudge>,
     pub tail: bool,
+    /// Use the real cargo instead of the stand-in that prints recorded test output.
+    pub real_cargo: bool,
     host: pull_server::Server,
 }
 impl Run {
@@ -33,32 +41,108 @@ impl Run {
         scoped: bool,
         request: Option<&str>,
     ) -> Self {
+        let base = if base_red {
+            BaseTest::Red
+        } else {
+            BaseTest::None
+        };
         Self::open_options(
-            behavior, base_red, hollow, scoped, request, false, true, false, false, false, false,
-            false, None,
+            behavior, base, hollow, scoped, request, false, true, false, false, false, false,
+            false, false, None,
         )
     }
     pub fn open_config_only(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, true, approve, false, false, false, false, false, None,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            true,
+            approve,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+        )
+    }
+    /// A retroactive run whose base has one test that fails once and then passes.
+    pub fn open_flaky_base() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::Flaky,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
         )
     }
     /// A behavior change with no test in `B..H`, and a plan that names a repair test.
     pub fn open_untested(approve: bool) -> Self {
         Self::open_options(
-            true, false, false, false, None, false, approve, true, true, false, false, false, None,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            approve,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            None,
         )
     }
     /// A behavior change with no test in `B..H`, plan files committed without a repair test.
     pub fn open_untested_plan_refused() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, false, true, false, true, true, false, None,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            false,
+            true,
+            false,
+            true,
+            true,
+            false,
+            false,
+            None,
         )
     }
     /// A retroactive run with an enforced practice that has a plan record.
     pub fn open_with_practice() -> Self {
         Self::open_options(
-            true, false, false, false, None, false, true, false, false, false, false, true, None,
+            true,
+            BaseTest::None,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            None,
         )
     }
     /// A retroactive run at `plan`, before its first `done`: the enforced practice lists
@@ -66,7 +150,7 @@ impl Run {
     pub fn open_with_require_new(require_new: &str) -> Self {
         Self::open_options(
             true,
-            false,
+            BaseTest::None,
             false,
             false,
             None,
@@ -77,13 +161,52 @@ impl Run {
             true,
             false,
             true,
+            false,
             Some(require_new),
+        )
+    }
+    /// Commits break one existing test that passes on the base, so build sees `passes-on-base`.
+    pub fn open_broken_legacy() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::BrokenLegacy,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+        )
+    }
+    /// Extra work at base-proof, with the commits' own test failing at the recorded head.
+    pub fn open_extra_red_head() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::None,
+            false,
+            false,
+            Some("Also return seven from an extra answer"),
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
     fn open_options(
         behavior: bool,
-        base_red: bool,
+        base: BaseTest,
         hollow: bool,
         scoped: bool,
         request: Option<&str>,
@@ -94,6 +217,7 @@ impl Run {
         stop_before_plan_done: bool,
         auto_approval: bool,
         practice: bool,
+        red_head: bool,
         require_new: Option<&str>,
     ) -> Self {
         let repo = Repo::new();
@@ -108,11 +232,31 @@ impl Run {
         );
         repo.commit(".gitignore", "/target/\n");
         repo.commit("src/lib.rs", "pub fn answer() -> u32 { 0 }\n");
-        if base_red {
-            repo.commit(
-                "tests/base.rs",
-                "#[test]\nfn broken() { panic!(\"base is red\"); }\n",
-            );
+        let broken_legacy = matches!(base, BaseTest::BrokenLegacy);
+        match base {
+            BaseTest::None => {}
+            BaseTest::Red => {
+                repo.commit(
+                    "tests/base.rs",
+                    "#[test]\nfn broken() { panic!(\"base is red\"); }\n",
+                );
+            }
+            BaseTest::Flaky => {
+                repo.commit(
+                    "tests/flaky.rs",
+                    "#[test]\nfn flaky_once() {\n    let marker = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"flaky-once\");\n    if !marker.exists() {\n        std::fs::write(&marker, \"\").unwrap();\n        panic!(\"synthetic flaky failure\");\n    }\n}\n",
+                );
+            }
+            BaseTest::BrokenLegacy => {
+                repo.commit(
+                    "src/lib.rs",
+                    "pub fn answer() -> u32 { 0 }\npub fn legacy() -> u32 { 0 }\n",
+                );
+                repo.commit(
+                    "tests/legacy.rs",
+                    "#[test]\nfn legacy() { assert_eq!(synthetic_answer::legacy(), 0); }\n",
+                );
+            }
         }
         let test = if config_only {
             json!({"command":"git --version", "selection":"configured", "scopes":[{"paths":[".prettierignore"],"command":"git --version"}]})
@@ -170,7 +314,15 @@ impl Run {
             repo.commit(
                 "src/lib.rs",
                 if request.is_some() {
-                    "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+                    if red_head {
+                        "pub fn answer() -> u32 { 41 }\npub fn extra() -> u32 { 0 }\n"
+                    } else {
+                        "pub fn answer() -> u32 { 42 }\npub fn extra() -> u32 { 0 }\n"
+                    }
+                } else if red_head {
+                    "pub fn answer() -> u32 { 41 }\n"
+                } else if broken_legacy {
+                    "pub fn answer() -> u32 { 42 }\npub fn legacy() -> u32 { 1 }\n"
                 } else {
                     "pub fn answer() -> u32 { 42 }\n"
                 },
@@ -241,6 +393,7 @@ impl Run {
             judge: std::cell::RefCell::new(judge),
             host,
             tail: false,
+            real_cargo: false,
         };
         let reply = run.call_request(&["start"], request);
         assert_eq!(reply["step"], "plan", "{reply}");
@@ -349,19 +502,29 @@ impl Run {
             json!({"pullRequest":{"hold":!self.tail}}).to_string(),
         )
         .unwrap();
+        let path = if self.real_cargo {
+            None
+        } else {
+            Some(support::fake_cargo::path_env())
+        };
+        let model_url = self.models.url();
+        let mut env = vec![
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_AI_GATEWAY_URL", model_url.as_str()),
+            ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
+            ("GH_TOKEN", "synthetic-host-value"),
+            ("GITHUB_API_URL", &self.host.url),
+            // The push URL is a local mirror, so name the repository explicitly.
+            ("GITHUB_REPOSITORY", "example/project"),
+        ];
+        if let Some(path) = path.as_deref() {
+            env.push(("PATH", path));
+        }
         let mut serve = adlc_conformance::core::Serve::start_with_env(
             std::path::Path::new(support::BIN),
             &self.repo.0,
-            &[
-                ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
-                ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                ("ADLC_AI_GATEWAY_URL", &self.models.url()),
-                ("AI_GATEWAY_API_KEY", "synthetic-model-value"),
-                ("GH_TOKEN", "synthetic-host-value"),
-                ("GITHUB_API_URL", &self.host.url),
-                // The push URL is a local mirror, so name the repository explicitly.
-                ("GITHUB_REPOSITORY", "example/project"),
-            ],
+            &env,
         )
         .unwrap();
         let mut packet =

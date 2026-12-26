@@ -18,6 +18,16 @@ cargo clippy -p adlc-next --tests -- -D warnings
 The core runs the commands in `.adlc/config.json` itself and puts the result in the run
 record.
 
+## Time limits in tests
+
+Product code reads time through [clock.rs](../crates/adlc-base/src/clock.rs). Production uses the system clock.
+A test installs a `clock::Manual` clock and moves it forward. A helper thread advances the clock after a command
+writes its start marker. This starts a budget at its command, so setup time cannot spend it.
+
+A command that waits writes a ready file and waits for a release file. It does not sleep for a time limit.
+Keep one real test for each process mechanism, such as a killed process group, a detached child, a core kill and a
+slot. These tests finish in about 100-300 ms.
+
 ## Where tests live
 
 | Test kind | Where |

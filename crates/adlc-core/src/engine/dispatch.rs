@@ -49,8 +49,14 @@ pub(super) fn mutation_blocker_reason(report: &str) -> Option<String> {
     (!reason.trim().is_empty()).then_some(reason)
 }
 
-/// The legacy text of a question, without the five-part wrapper when it has one.
+/// The details of a question, from a folded owner note or an older five-part wrapper.
 fn legacy_text(question: &state::Question) -> &str {
+    const SUMMARY: &str = "<summary>Details</summary>\n\n";
+    const END: &str = "\n\n</details>";
+    if let Some(start) = question.text.find(SUMMARY) {
+        let rest = &question.text[start + SUMMARY.len()..];
+        return rest.strip_suffix(END).unwrap_or(rest);
+    }
     question
         .text
         .split_once("\nDetails:\n")
@@ -1354,7 +1360,7 @@ impl Engine {
         let notify = settings
             .as_ref()
             .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
-        let notifications = notifier::Transition::before(&dir, &st, notify);
+        let notifications = notifier::Transition::before(&st, notify);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             // An answer keeps its own questions from the away answer, one or a whole batch.
             let except: Vec<&str> = if op == "answer" {
@@ -1862,7 +1868,9 @@ impl Engine {
             let counted = std::mem::replace(&mut st, original);
             // A refused close must not revive the previous pass on rollback.
             st.close = close;
-            if op == "done" {
+            // A blocker report with a saved refusal does not accept a done, so a rolled-back
+            // judge dispatch keeps the refusal for its next packet.
+            if op == "done" && !obj.contains_key("reason") {
                 st.counted_refusal = None;
             }
             let step = self.open_step(&st, &repo).map(|step| step.id);

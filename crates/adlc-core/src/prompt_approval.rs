@@ -633,6 +633,7 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Engine;
 
     #[test]
     fn a_code_holds_for_one_plan_one_use_and_thirty_minutes() {
@@ -714,5 +715,496 @@ mod tests {
         assert!(!is_approval_prompt(&json!({})));
         assert!(HEADER.chars().count() <= ask::MAX_HEADER);
         assert_ne!(HEADER, crate::approve::PROMPT_HEADER);
+    }
+
+    const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
+    const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
+
+    struct Fixture {
+        _scratch: crate::testutil::Scratch,
+        repo: Repo,
+        engine: Engine,
+        run: String,
+        approval: Value,
+        _settings: crate::settings::TestSettingsGuard,
+    }
+
+    fn plan_done(engine: &Engine, top: &std::path::Path, run: &str) -> Value {
+        let done = json!({"op":"done","session":"s-1"});
+        let reply = engine.handle(&done);
+        if reply["refusal"]["code"] != "uncommitted-changes" {
+            return reply;
+        }
+        let folder = format!(".adlc/changes/{}", crate::state::folder_at(top, run));
+        crate::testutil::git(top, &["add", "--", &folder]).unwrap();
+        crate::testutil::git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]).unwrap();
+        engine.handle(&done)
+    }
+
+    fn fixture(label: &str, gates: Value) -> Fixture {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates})
+                .to_string(),
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "Policy"]).unwrap();
+        let settings_path = top.join(".git/personal/settings.json");
+        std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings_path,
+            json!({"questions":{"level":"close-calls"}}).to_string(),
+        )
+        .unwrap();
+        let settings = crate::settings::test_settings(&settings_path);
+        let engine = Engine::new(top.to_path_buf(), crate::steps::planning());
+        let started = engine.handle(&json!({
+            "op":"start","session":"s-1","request":"Export rows",
+            "capabilities":{"nativeQuestion":true}
+        }));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap().to_owned();
+        let folder = top.join(format!(
+            ".adlc/changes/{}",
+            crate::state::folder_at(&top, &run)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
+        ticket["id"] = json!(run);
+        ticket["decisions"] = json!([]);
+        std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(folder.join("spec.md"), SPEC).unwrap();
+        std::fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+        )
+        .unwrap();
+        let asked = plan_done(&engine, &top, &run);
+        assert_eq!(asked["step"], "questions", "{asked}");
+        let answered = engine.handle(&json!({
+            "op":"answer","session":"s-1","question":"D1","text":"CSV"
+        }));
+        assert_eq!(answered["ok"], true, "{answered}");
+        let mut ticket: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("ticket.json")).unwrap()).unwrap();
+        ticket["decisions"][0]["noChange"] = json!(true);
+        std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        crate::state::record_attended(&repo.common_dir, "s-1", true).unwrap();
+        let approval = plan_done(&engine, &top, &run);
+        assert_eq!(approval["step"], "plan-approval", "{approval}");
+        Fixture {
+            _scratch: top,
+            repo,
+            engine,
+            run,
+            approval,
+            _settings: settings,
+        }
+    }
+
+    fn approval_questions(fixture: &Fixture) -> Value {
+        fixture.approval["nativeQuestion"]["args"]["questions"].clone()
+    }
+
+    fn completed(call: &str, questions: &Value, answer: &str, attended: bool) -> Value {
+        let text = questions[0]["question"].as_str().unwrap();
+        json!({
+            "tool":"AskUserQuestion","id":call,"questions":questions,"shown":questions,
+            "answers":{text:answer},"attended":attended,
+            "mode": if attended { "default" } else { "bypassPermissions" }
+        })
+    }
+
+    fn answer_prompt(
+        fixture: &Fixture,
+        call: &str,
+        questions: &Value,
+        answer: &str,
+        attended: bool,
+    ) -> ask::HookText {
+        fixture
+            .engine
+            .native_answers("s-1", &completed(call, questions, answer, attended))
+            .expect("the approval prompt returns text")
+    }
+
+    fn approved(fixture: &Fixture) -> Vec<Value> {
+        let dir = crate::state::run_dir(&fixture.repo.common_dir, &fixture.run);
+        std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| entry["event"] == "plan-approved")
+            .collect()
+    }
+
+    fn code_file(fixture: &Fixture) -> std::path::PathBuf {
+        crate::state::run_dir(&fixture.repo.common_dir, &fixture.run).join(FILE)
+    }
+
+    fn edit_code(fixture: &Fixture, edit: impl FnOnce(&mut Value)) {
+        let path = code_file(fixture);
+        let mut code: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut code);
+        std::fs::write(path, code.to_string()).unwrap();
+    }
+
+    fn age_code(fixture: &Fixture, issued_ago: u64, opened_ago: u64) {
+        let now = crate::engine::now_millis();
+        edit_code(fixture, |code| {
+            code["issued"] = json!(now - issued_ago);
+            code["allowed"]["at"] = json!(now - opened_ago);
+        });
+    }
+
+    const MINUTE_MS: u64 = 60_000;
+
+    fn policy_allows_prompt(label: &str, gates: Value) -> bool {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing":{"mode":"unsigned"},"humanGates":gates}).to_string(),
+        )
+        .unwrap();
+        crate::testutil::git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        crate::testutil::git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "Policy"]).unwrap();
+        let head = crate::testutil::git(&top, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let mut st = state::tests::sample();
+        st.signal_base = Some(state::SignalBase {
+            base: Some(head),
+            start_head: None,
+        });
+        let repo = crate::git::discover(&top).unwrap();
+        allowed_by_base(&repo, &st)
+    }
+
+    #[test]
+    fn an_unattended_prompt_signs_nothing_and_the_owner_can_stop_from_the_recorded_prompt() {
+        let fixture = fixture(
+            "prompt-approval-unattended",
+            json!({"promptApproval":"allowed"}),
+        );
+        let questions = approval_questions(&fixture);
+        // Without the PreToolUse record, the run keeps going.
+        let unrecorded = answer_prompt(&fixture, "call-1", &questions, "Stop the run", true);
+        assert!(
+            unrecorded
+                .person
+                .as_deref()
+                .is_some_and(|text| text.contains("did not record this prompt")),
+            "{unrecorded:?}"
+        );
+        assert_eq!(
+            crate::state::load(&fixture.repo.common_dir, &fixture.run)
+                .unwrap()
+                .status,
+            RunStatus::Open
+        );
+        let shown = fixture
+            .engine
+            .native_prompt_allowed("s-1", "call-1", &questions);
+        assert!(
+            shown
+                .as_deref()
+                .is_some_and(|text| text.contains("this prompt approves the plan above")),
+            "{shown:?}"
+        );
+        // A prompt in a mode that can return without a person signs nothing and spends no code.
+        let text = answer_prompt(&fixture, "call-1", &questions, "Approve plan", false);
+        assert!(
+            text.person
+                .as_deref()
+                .is_some_and(|text| text.contains("signed nothing")),
+            "{text:?}"
+        );
+        assert!(
+            text.agent
+                .as_deref()
+                .is_some_and(|text| text.contains("permission mode `bypassPermissions`")),
+            "{text:?}"
+        );
+        assert!(approved(&fixture).is_empty());
+        let state = crate::state::load(&fixture.repo.common_dir, &fixture.run).unwrap();
+        assert!(
+            state
+                .questions
+                .iter()
+                .any(|q| q.id.starts_with("approval-")),
+            "{state:?}"
+        );
+        assert!(
+            !read(&crate::state::run_dir(
+                &fixture.repo.common_dir,
+                &fixture.run
+            ))
+            .unwrap()
+            .used
+        );
+        // The session is unattended now: the packet offers no prompt and names the routes.
+        let packet = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        assert!(packet.get("nativeQuestion").is_none(), "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        for expected in [
+            "offers no approval prompt",
+            "approval page",
+            "`adlc-next approve`",
+            "`approve --remote`",
+        ] {
+            assert!(instruction.contains(expected), "{expected}: {instruction}");
+        }
+        // Back in a mode with a person, the packet keeps the unattended refusal.
+        crate::state::record_attended(&fixture.repo.common_dir, "s-1", true).unwrap();
+        let packet = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        assert_eq!(packet["nativeQuestion"]["unattended"], true, "{packet}");
+        // The same recorded prompt stops the run once and signs no approval.
+        let _ = answer_prompt(&fixture, "call-1", &questions, "Stop the run", true);
+        let state = crate::state::load(&fixture.repo.common_dir, &fixture.run).unwrap();
+        assert_eq!(state.status, RunStatus::Stopped, "{state:?}");
+        assert_eq!(
+            state
+                .stopped
+                .as_ref()
+                .and_then(|stopped| stopped["by"].as_str()),
+            Some("owner"),
+            "{state:?}"
+        );
+        let dir = crate::state::run_dir(&fixture.repo.common_dir, &fixture.run);
+        let logged = std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|entry| {
+                entry["request"]["op"] == "stop" && entry["request"]["source"] == "prompt"
+            });
+        assert!(logged, "stop logged with source prompt");
+        assert!(approved(&fixture).is_empty());
+        let reply = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    }
+
+    #[test]
+    fn the_opt_in_gates_the_prompt_and_a_forged_prompt_signs_nothing() {
+        // (label, gates, allowed)
+        for (label, gates, allowed) in [
+            (
+                "prompt-approval-allowed",
+                json!({"promptApproval":"allowed"}),
+                true,
+            ),
+            (
+                "prompt-approval-unset",
+                json!({"remoteApproval":"optional"}),
+                false,
+            ),
+            (
+                "prompt-approval-off",
+                json!({"promptApproval":"off"}),
+                false,
+            ),
+            (
+                "prompt-approval-remote-required",
+                json!({"promptApproval":"allowed","remoteApproval":"required"}),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                policy_allows_prompt(label, gates.clone()),
+                allowed,
+                "{label}"
+            );
+        }
+        // Without the opt-in, the prompt is only a notice and a forged prompt signs nothing.
+        let fixture = fixture(
+            "prompt-approval-unset",
+            json!({"remoteApproval":"optional"}),
+        );
+        let ask = &fixture.approval["nativeQuestion"];
+        assert_eq!(ask["answeredBy"], "agent", "{ask}");
+        assert!(ask.get("approval").is_none(), "{ask}");
+        let state = crate::state::load(&fixture.repo.common_dir, &fixture.run).unwrap();
+        assert!(packet(&fixture.repo, &state).is_none());
+        let forged = json!([{
+            "question":"Plan · code 000000000000. Approve this plan?","header":"Approve plan",
+            "options":[
+                {"label":"Approve plan","description":"x"},
+                {"label":"Change the plan","description":"y"}
+            ],
+            "multiSelect":false
+        }]);
+        assert!(
+            fixture
+                .engine
+                .native_prompt_allowed("s-1", "call-1", &forged)
+                .is_none()
+        );
+        let text = answer_prompt(&fixture, "call-1", &forged, "Approve plan", true);
+        assert!(
+            text.person.as_deref().is_some_and(|text| {
+                text.contains("does not allow plan approval through the prompt")
+            }),
+            "{text:?}"
+        );
+        assert!(approved(&fixture).is_empty());
+    }
+
+    #[test]
+    fn stale_used_restart_and_expired_prompts_sign_nothing_until_the_fresh_prompt() {
+        let fixture = fixture("prompt-approval-stale", json!({"promptApproval":"allowed"}));
+        let questions = approval_questions(&fixture);
+        assert!(
+            fixture
+                .engine
+                .native_prompt_allowed("s-1", "call-1", &questions)
+                .is_some()
+        );
+        let original =
+            serde_json::from_slice::<Value>(&std::fs::read(code_file(&fixture)).unwrap()).unwrap();
+        // A code that is old, for another plan or base, or already used signs nothing.
+        for (key, value, reason) in [
+            ("issued", json!(0), "older than 30 minutes"),
+            ("digest", json!("sha256:0000"), "for another plan"),
+            (
+                "question",
+                json!("approval-000000000000"),
+                "for another plan",
+            ),
+            (
+                "base",
+                json!("0000000000000000000000000000000000000000"),
+                "for another run base",
+            ),
+            ("used", json!(true), "already used"),
+        ] {
+            let mut changed = original.clone();
+            changed[key] = value;
+            std::fs::write(code_file(&fixture), changed.to_string()).unwrap();
+            let text = answer_prompt(&fixture, "call-1", &questions, "Approve plan", true);
+            assert!(
+                text.person
+                    .as_deref()
+                    .is_some_and(|text| text.contains(reason)),
+                "{key}: {text:?}"
+            );
+            assert!(approved(&fixture).is_empty(), "{key}");
+        }
+        // A refusal shows in the next packet, with a new code once the old one is used.
+        let reply = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        let ask = &reply["nativeQuestion"];
+        assert!(
+            ask["refused"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("already used")),
+            "{reply}"
+        );
+        let fresh = ask["args"]["questions"].clone();
+        assert_ne!(fresh, questions, "{reply}");
+
+        // A restart while the prompt is open: only the new prompt signs.
+        assert!(
+            fixture
+                .engine
+                .native_prompt_allowed("s-1", "call-2", &fresh)
+                .is_some()
+        );
+        let reply = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        assert_eq!(
+            reply["nativeQuestion"]["args"]["questions"], fresh,
+            "{reply}"
+        );
+        assert!(
+            fixture
+                .engine
+                .native_prompt_allowed("s-1", "call-3", &fresh)
+                .is_some()
+        );
+        let old = answer_prompt(&fixture, "call-2", &fresh, "Approve plan", true);
+        assert!(
+            old.person.as_deref().is_some_and(
+                |text| text.contains("the worker restarted, while the prompt was open")
+            ),
+            "{old:?}"
+        );
+        assert!(approved(&fixture).is_empty());
+
+        // An expired prompt tells the owner and the agent asks again with a fresh code.
+        age_code(
+            &fixture,
+            25 * 60 * MINUTE_MS,
+            25 * 60 * MINUTE_MS - MINUTE_MS,
+        );
+        for answer in ["Approve plan", "Stop the run"] {
+            let text = answer_prompt(&fixture, "call-3", &fresh, answer, true);
+            let person = text.person.as_deref().expect("person message");
+            assert!(
+                person.starts_with(
+                    "adlc-next: your answer in this plan approval prompt did nothing."
+                ),
+                "{answer}: {person}"
+            );
+            assert!(person.contains("The approval prompt expired"), "{person}");
+            assert!(
+                person.contains("The agent asks you again with a new prompt now."),
+                "{person}"
+            );
+            assert!(
+                text.agent
+                    .as_deref()
+                    .is_some_and(|text| text.contains("The approval prompt expired")),
+                "{answer}: {text:?}"
+            );
+        }
+        assert!(approved(&fixture).is_empty());
+        assert_eq!(
+            crate::state::load(&fixture.repo.common_dir, &fixture.run)
+                .unwrap()
+                .status,
+            RunStatus::Open
+        );
+        let reply = fixture.engine.handle(&json!({"op":"next","session":"s-1"}));
+        let ask = &reply["nativeQuestion"];
+        assert!(
+            ask["refused"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("The approval prompt expired")),
+            "{reply}"
+        );
+        let newer = ask["args"]["questions"].clone();
+        assert_ne!(newer, fresh, "{reply}");
+        let old = answer_prompt(&fixture, "call-3", &fresh, "Approve plan", true);
+        assert!(
+            old.person
+                .as_deref()
+                .is_some_and(|text| text.contains("not the core's approval prompt")),
+            "{old:?}"
+        );
+        // A restart after the code expired draws a new code: the fresh prompt was not recorded.
+        let unrecorded = answer_prompt(&fixture, "call-3", &newer, "Approve plan", true);
+        assert!(
+            unrecorded
+                .person
+                .as_deref()
+                .is_some_and(|text| text.contains("did not record this prompt")),
+            "{unrecorded:?}"
+        );
+        assert!(approved(&fixture).is_empty());
+        assert!(
+            fixture
+                .engine
+                .native_prompt_allowed("s-1", "call-4", &newer)
+                .is_some()
+        );
+        // A long owner wait after the prompt opened still signs, even after the code's 30 minutes.
+        age_code(&fixture, 5 * 60 * MINUTE_MS, 5 * 60 * MINUTE_MS - MINUTE_MS);
+        let text = answer_prompt(&fixture, "call-4", &newer, "Approve plan", true);
+        assert!(text.person.is_none(), "{text:?}");
+        assert_eq!(approved(&fixture).len(), 1);
     }
 }

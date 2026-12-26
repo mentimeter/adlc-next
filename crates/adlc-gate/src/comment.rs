@@ -80,6 +80,7 @@ const COMMENT_NEXT: &str =
 const INVALID_COMMENT_NEXT: &str =
     "Rerun the job; if it fails again, check the GitHub API response.";
 const RATE_LIMIT_NEXT: &str = "Wait for the GitHub API rate limit to reset, then rerun the job.";
+const MAX_COMMENT_PAGES: u32 = 1000;
 
 fn comment_error(e: Error) -> Error {
     if e.message.starts_with(adlc_evidence::RATE_LIMIT_MESSAGE) {
@@ -94,31 +95,10 @@ fn comment_error(e: Error) -> Error {
 }
 
 pub struct GitHubComments(pub GitHub);
-impl Comments for GitHubComments {
-    fn author(&self) -> Result<Option<String>, Error> {
-        // Job tokens may not call /user. Comment metadata identifies bots without
-        // assuming a fixed login. User tokens return their own login. A rate
-        // limit is also HTTP 403, but it says nothing about the token, so it
-        // stays an error instead of turning on the bot fallback.
-        match self.0.api_call("GET", "/user", None) {
-            Ok(user) => user["login"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .map(Some)
-                .ok_or_else(|| {
-                    error(
-                        "GitHub returned no comment author; check the job token.",
-                        COMMENT_NEXT,
-                    )
-                }),
-            Err(e) if e.message == "GitHub returned HTTP 403; check access and retry." => Ok(None),
-            Err(e) => Err(comment_error(e)),
-        }
-    }
-    fn list(&self, pr: u64) -> Result<Vec<Comment>, Error> {
+impl GitHubComments {
+    fn list_with_cap(&self, pr: u64, max_pages: u32) -> Result<Vec<Comment>, Error> {
         let mut comments = vec![];
-        for page in 1..=1000 {
+        for page in 1..=max_pages {
             let value = self
                 .0
                 .api_call(
@@ -162,6 +142,32 @@ impl Comments for GitHubComments {
             "Too many comments to locate the status safely; remove old status comments and retry.",
             "Remove old status comments, then rerun the job.",
         ))
+    }
+}
+impl Comments for GitHubComments {
+    fn author(&self) -> Result<Option<String>, Error> {
+        // Job tokens may not call /user. Comment metadata identifies bots without
+        // assuming a fixed login. User tokens return their own login. A rate
+        // limit is also HTTP 403, but it says nothing about the token, so it
+        // stays an error instead of turning on the bot fallback.
+        match self.0.api_call("GET", "/user", None) {
+            Ok(user) => user["login"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .map(Some)
+                .ok_or_else(|| {
+                    error(
+                        "GitHub returned no comment author; check the job token.",
+                        COMMENT_NEXT,
+                    )
+                }),
+            Err(e) if e.message == "GitHub returned HTTP 403; check access and retry." => Ok(None),
+            Err(e) => Err(comment_error(e)),
+        }
+    }
+    fn list(&self, pr: u64) -> Result<Vec<Comment>, Error> {
+        self.list_with_cap(pr, MAX_COMMENT_PAGES)
     }
     fn create(&self, pr: u64, body: &str) -> Result<(), Error> {
         self.0
@@ -354,7 +360,7 @@ mod tests {
                 100
             ])
             .unwrap();
-            for page in 1..=1000 {
+            for page in 1..=2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = String::new();
                 BufReader::new(&stream).read_line(&mut request).unwrap();
@@ -375,7 +381,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let error = client.list(7).err().unwrap();
+        let error = client.list_with_cap(7, 2).err().unwrap();
         assert_eq!(
             error.message,
             "Too many comments to locate the status safely; remove old status comments and retry."

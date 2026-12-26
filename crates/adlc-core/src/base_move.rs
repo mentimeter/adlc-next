@@ -533,7 +533,7 @@ pub(crate) fn prepare(
         return Err(refuse(
             "rebase-retroactive",
             "A retroactive run proves its commits against their recorded merge-base, so it cannot move onto a newer base.",
-            RESTART,
+            crate::rebase::RETROACTIVE_RESTART_NEXT,
         ));
     }
     let step = state::step_id(dir, st.open).unwrap_or_default();
@@ -1619,6 +1619,7 @@ fn finish(
         st.build_failure_ms = 0;
         let _ = std::fs::remove_file(dir.join(crate::base_tests::FILE));
         let _ = std::fs::remove_file(dir.join(crate::base_ci::FILE));
+        let _ = adlc_packs::base_failures::clear_known(dir);
         st.planning_dirty = None;
         st.minimal_head = None;
         st.minimal_head_advanced = false;

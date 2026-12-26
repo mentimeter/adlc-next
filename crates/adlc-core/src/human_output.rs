@@ -37,6 +37,14 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
     }
 
     let mut out = String::new();
+    if verb == "status" {
+        out.push_str(&width::clean(&status_note(reply).chat()));
+        out.push('\n');
+    }
+    if verb == "why" {
+        out.push_str(&width::clean(&why_note(reply).chat()));
+        out.push('\n');
+    }
     let preferred: &[&str] = match verb {
         "status" => &[
             "run",
@@ -119,6 +127,45 @@ pub fn stop_summary(
     out
 }
 
+/// The short owner note of a status reply, rendered by the same owner-note renderer.
+fn status_note(reply: &Value) -> crate::owner_message::OwnerNote {
+    let status = reply["status"].as_str().unwrap_or("open");
+    let waiting = reply["waitingFor"].as_str().unwrap_or_default();
+    let note = match (status, waiting) {
+        ("stopped", _) => crate::owner_message::OwnerNote::new("ADLC stopped the run.")
+            .line("Your commits and the run folder stay on the branch.")
+            .line("Nothing was removed."),
+        ("finished", _) => crate::owner_message::OwnerNote::new("ADLC finished the run.")
+            .line("The change passed its checks and its pull request is open.")
+            .line("Nothing is needed from you."),
+        (_, "owner") => crate::owner_message::OwnerNote::new("ADLC is waiting for you.")
+            .line("The run is open and needs your reply.")
+            .line(crate::owner_message::safe_line()),
+        _ => crate::owner_message::OwnerNote::new("The run is open.")
+            .line("ADLC is working on the change.")
+            .line("Nothing is needed from you."),
+    };
+    note.finish("human_output.status")
+}
+
+/// The short owner note of a why reply, rendered by the same owner-note renderer.
+fn why_note(reply: &Value) -> crate::owner_message::OwnerNote {
+    let present = reply["present"].as_bool().unwrap_or(false);
+    let line = if reply.get("signal").is_some() {
+        if present {
+            "The signal is present in this run."
+        } else {
+            "The signal is not present in this run."
+        }
+    } else {
+        "The reason for this run's checks is below."
+    };
+    crate::owner_message::OwnerNote::new("ADLC explains this run's checks.")
+        .line(line)
+        .line("Nothing is needed from you.")
+        .finish("human_output.why")
+}
+
 fn refusal(reply: &Value, style: Style) -> Option<String> {
     let obj = reply.get("refusal")?.as_object()?;
     let message = width::clean(obj.get("message")?.as_str()?);
@@ -149,6 +196,15 @@ fn notice(out: &mut String, text: &str, style: Style) {
     out.push('\n');
     let cleaned = width::clean(text);
     let bullet = if style.emoji { "•" } else { "-" };
+    if crate::owner_message::split_rendered(&cleaned).is_some() {
+        for line in cleaned.lines() {
+            let line = line.trim();
+            if !line.is_empty() {
+                out.push_str(&format!("  {bullet} {line}\n"));
+            }
+        }
+        return;
+    }
     // The core writes sentences separated by a period and a space. Keep each
     // sentence verbatim, including paths and the conditional certificate warning.
     for sentence in cleaned.split_inclusive(". ") {
@@ -349,6 +405,32 @@ mod tests {
         assert!(output.contains("…"));
         assert!(!output.contains(&request));
         assert!(!output.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn every_status_note_fits_the_owner_note_shape() {
+        for reply in [
+            json!({"ok":true,"status":"open","waitingFor":"agent"}),
+            json!({"ok":true,"status":"open","waitingFor":"owner"}),
+            json!({"ok":true,"status":"finished","waitingFor":"agent"}),
+            json!({"ok":true,"status":"stopped","waitingFor":"agent"}),
+        ] {
+            let note = status_note(&reply);
+            assert!(note.is_valid(), "{reply}: {:?}", note.validate());
+            assert!(crate::owner_message::validate_rendered(&note.render()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_why_note_fits_the_owner_note_shape() {
+        for reply in [
+            json!({"ok":true,"step":"build","why":"Checks ran."}),
+            json!({"ok":true,"signal":"behavior-change","present":true,"why":"Why."}),
+            json!({"ok":true,"signal":"behavior-change","present":false,"why":"Why."}),
+        ] {
+            let note = why_note(&reply);
+            assert!(note.is_valid(), "{reply}: {:?}", note.validate());
+        }
     }
 
     #[test]

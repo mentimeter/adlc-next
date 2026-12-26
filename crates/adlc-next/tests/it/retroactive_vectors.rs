@@ -1,5 +1,10 @@
-use adlc_core::retroactive::{entry, intent, owner, repairs};
-use serde_json::Value;
+use crate::fixture::{Repo, git};
+use adlc_core::{
+    engine::Engine,
+    retroactive::{entry, intent, owner, repairs},
+    steps::signals_fixture,
+};
+use serde_json::{Value, json};
 
 fn vectors(name: &str) -> Vec<Value> {
     std::fs::read_to_string(format!(
@@ -164,6 +169,65 @@ fn quality_repairs_vectors_pass() {
                 }
             }
             other => panic!("{id}: unknown step {other}"),
+        }
+    }
+}
+
+struct NoConfirm;
+impl adlc_core::base_move::Confirm for NoConfirm {
+    fn confirm(&mut self, _: &str) -> bool {
+        panic!("a retroactive move refuses before it asks the owner")
+    }
+}
+
+fn retroactive_run() -> (Repo, Engine, String) {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let _remote = repo.bare();
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&repo.0, &["fetch", "--quiet", "origin"]);
+    git(&repo.0, &["remote", "set-head", "origin", "main"]);
+    git(&repo.0, &["switch", "--quiet", "-c", "work"]);
+    repo.commit("work.md", "Synthetic finished work\n");
+    let engine = Engine::new(repo.0.clone(), signals_fixture());
+    let started = engine.handle(&json!({"session":"refusal-test","op":"start"}));
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    (repo, engine, run)
+}
+
+#[test]
+fn refusal_vectors_pass() {
+    for v in vectors("refusal") {
+        let id = v["id"].as_str().unwrap();
+        if let Err(problem) =
+            adlc_conformance::schema::check_vector("retroactive/refusal.jsonl", &v)
+        {
+            panic!("{id}: {problem}");
+        }
+        match v["case"].as_str().unwrap() {
+            "move" => {
+                let (repo, _engine, run) = retroactive_run();
+                let reply = adlc_core::base_move::run(&repo.0, Some(&run), &mut NoConfirm)
+                    .unwrap_or_else(|refusal| refusal.to_json());
+                assert_eq!(
+                    reply["refusal"]["code"], v["expect"]["code"],
+                    "{id}: {reply}"
+                );
+                assert_eq!(
+                    reply["refusal"]["next"], v["expect"]["next"],
+                    "{id}: {reply}"
+                );
+            }
+            other => panic!("{id}: unknown case {other}"),
         }
     }
 }

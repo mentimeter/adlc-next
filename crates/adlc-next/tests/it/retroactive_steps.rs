@@ -249,16 +249,27 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
     {
         return;
     }
-    for label in ["passes on base", "repair missing", "repair red at head"] {
+    for label in [
+        "passes on base",
+        "repair missing",
+        "repair red at head",
+        "repair red unnamed",
+    ] {
         let run = match label {
             "passes on base" => Run::open(true, false, true, false),
             _ => Run::open_untested(true),
         };
-        if label == "repair red at head" {
-            run.repo.commit(
-                "tests/repair.rs",
-                "#[test]\nfn repair() { assert_eq!(synthetic_answer::answer(), 99); }\n",
-            );
+        match label {
+            "repair red at head" => {
+                run.repo.commit(
+                    "tests/repair.rs",
+                    "#[test]\nfn repair() { assert_eq!(synthetic_answer::answer(), 99); }\n",
+                );
+            }
+            "repair red unnamed" => {
+                run.repo.commit("tests/repair.rs", "not valid rust\n");
+            }
+            _ => {}
         }
         let reply = run.call(&["done"]);
         match label {
@@ -296,6 +307,35 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
                     "Write and commit the planned repair tests, then call done."
                 );
             }
+            "repair red at head" => {
+                assert_eq!(reply["step"], "build", "{reply}");
+                let (_, names, log) =
+                    adlc_packs::head_failures::summary(&run.dir()).expect("head failure record");
+                assert_eq!(names, ["repair"]);
+                assert!(
+                    log.ends_with("output/base-proof/head-precheck.log"),
+                    "{log}"
+                );
+                let refused = run.call(&["done"]);
+                assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+                assert!(
+                    refused["refusal"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("head failures of the commits"),
+                    "{refused}"
+                );
+                run.repo
+                    .commit("src/lib.rs", "pub fn answer() -> u32 { 99 }\n");
+                let passed = run.call(&["done"]);
+                assert!(passed["refusal"].is_null(), "{passed}");
+                assert_ne!(passed["step"], "build", "{passed}");
+                let state: adlc_core::state::RunState =
+                    serde_json::from_value(run.state()).unwrap();
+                let record = adlc_core::run_record::build(&state);
+                assert_eq!(record["headFailures"][0]["test"], "repair", "{record}");
+                continue;
+            }
             _ => {
                 assert_eq!(
                     reply["refusal"]["code"], "base-proof-repair-red-at-head",
@@ -313,6 +353,68 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
         }
         assert_eq!(run.state()["flail"]["base-proof"], 1, "{label}");
     }
+}
+
+/// A failed base test that passes alone and then passes a whole rerun keeps the base green:
+/// `base-proof` passes with its `flaky-test` record, the run goes on, and no owner question
+/// opens (contract §6, "`base-proof`: a red base").
+#[test]
+fn base_proof_records_a_flaky_base_pass_and_goes_on() {
+    if fixture::isolated("retroactive_steps::base_proof_records_a_flaky_base_pass_and_goes_on") {
+        return;
+    }
+    let run = Run::open_flaky_base();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert!(reply["refusal"].is_null(), "{reply}");
+    assert!(
+        reply["questions"].as_array().is_none_or(Vec::is_empty),
+        "{reply}"
+    );
+    assert!(
+        reply["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("records a flaky pass")),
+        "{reply}"
+    );
+    let statement = run
+        .chain()
+        .into_iter()
+        .find(|statement| statement.predicate.step == "base-proof")
+        .unwrap();
+    assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == adlc_evidence::FLAKY_EVIDENCE),
+        "{statement:?}"
+    );
+    let flaky = run.evidence("base-proof", adlc_evidence::FLAKY_EVIDENCE);
+    assert_eq!(flaky["schema"], adlc_evidence::FLAKY_SCHEMA);
+    assert_eq!(flaky["step"], "base-proof");
+    let [rerun] = flaky["reruns"].as_array().unwrap().as_slice() else {
+        panic!("one flaky command: {flaky}");
+    };
+    assert_eq!(rerun["failed"], json!(["flaky_once"]));
+    assert_eq!(rerun["exit"], 101);
+    assert!(
+        rerun["rerun"]
+            .as_str()
+            .is_some_and(|command| command.contains("--exact flaky_once")),
+        "{rerun}"
+    );
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "test-report", "{proof}");
+    assert_eq!(proof["runA"], 0);
+    assert_ne!(proof["runB"], 0);
+    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc_core::run_record::build(&state);
+    let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(flaky.len(), 1, "{record}");
+    assert_eq!(flaky[0]["step"], "base-proof", "{record}");
+    assert_eq!(flaky[0]["failed"], json!(["flaky_once"]), "{record}");
 }
 
 #[test]
@@ -576,7 +678,9 @@ fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
     ) {
         return;
     }
-    let run = Run::open(true, false, false, false);
+    let mut run = Run::open(true, false, false, false);
+    // The one real-cargo path for a retroactive base proof.
+    run.real_cargo = true;
     run.prove();
     run.repo.commit(
         "tests/expected.rs",
@@ -590,6 +694,55 @@ fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
     assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+
+    // An untouched test that passes on the run base asks no owner on an unchanged tree, and
+    // the packet dispatches the builder with the proof.
+    let run = Run::open_broken_legacy();
+    run.prove();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("The base verdict is `passes-on-base`")
+            && message.contains("this change can cause them"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Fix the change, not the test"),
+        "{reply}"
+    );
+    let state = run.state();
+    assert!(
+        state["questions"].as_array().is_none_or(Vec::is_empty),
+        "{state}"
+    );
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    let again = run.call(&["done"]);
+    assert_eq!(again["refusal"]["code"], "not-ready", "{again}");
+    let message = again["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("The base verdict is `passes-on-base`")
+            && again["refusal"]["next"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Fix the change, not the test"),
+        "{again}"
+    );
+    let state = run.state();
+    assert!(
+        state["questions"].as_array().is_none_or(Vec::is_empty),
+        "{state}"
+    );
+    run.repo.commit(
+        "src/lib.rs",
+        "pub fn answer() -> u32 { 42 }\npub fn legacy() -> u32 { 0 }\n",
+    );
     assert_eq!(run.call(&["done"])["step"], "static-checks");
 }
 

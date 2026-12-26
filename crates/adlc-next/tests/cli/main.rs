@@ -9,7 +9,6 @@ mod support;
 pub use adlc_conformance::template;
 
 mod adapter_ops;
-mod affected_tests;
 mod artifacts_command;
 mod claude_chat_approval;
 mod claude_code_hook;
@@ -26,7 +25,6 @@ mod gate_cli;
 mod init;
 mod opencode_adapter;
 mod opencode_lifecycle;
-mod planning_conformance;
 mod repo_config;
 mod settings;
 mod test_environment;

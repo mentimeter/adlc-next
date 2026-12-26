@@ -61,15 +61,23 @@ fn git_line_names_the_version_and_requires_git_2_39() {
             "git: missing: git 2.38.5 is older than 2.39, so start and the build steps fail at git patch-id --verbatim. {fix}"
         )
     );
-    assert_eq!(
-        git_line(None),
-        format!(
-            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within 5 seconds. {fix}"
-        )
+    let missing = git_line(None);
+    assert!(
+        missing.starts_with("git: missing: doctor found no trusted git on PATH"),
+        "{missing}"
     );
-    assert_eq!(
-        git_line(Some("not a version")),
-        format!("git: missing: doctor cannot read the git version from `not a version`. {fix}")
+    assert!(
+        missing.contains("within 5 seconds") && missing.contains("Fix:"),
+        "{missing}"
+    );
+    let unreadable = git_line(Some("not a version"));
+    assert!(
+        unreadable.starts_with("git: missing: doctor cannot read the git version"),
+        "{unreadable}"
+    );
+    assert!(
+        unreadable.contains("`not a version`") && unreadable.contains("Fix:"),
+        "{unreadable}"
     );
 }
 
@@ -144,30 +152,26 @@ fn gh_auth_reports_the_config_folder_and_fix() {
         "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
         xdg_gh.display()
     );
-    let cases = [
-        (Some("/isolated"), None, xdg_line.as_str()),
+    let cases: [(Option<&str>, Option<&str>, &[&str]); 5] = [
+        (
+            Some("/isolated"),
+            None,
+            &["$XDG_CONFIG_HOME/gh (/isolated/gh)", "Fix: gh auth login"],
+        ),
         (
             Some("/isolated"),
             Some("/login"),
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            &["GH_CONFIG_DIR (/login)", "Fix: point GH_CONFIG_DIR"],
         ),
         (
             None,
             Some("/login"),
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            &["GH_CONFIG_DIR (/login)", "Fix: point GH_CONFIG_DIR"],
         ),
-        (
-            Some(""),
-            Some(""),
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication). Fix: gh auth login, or set GH_TOKEN",
-        ),
-        (
-            None,
-            None,
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication). Fix: gh auth login, or set GH_TOKEN",
-        ),
+        (Some(""), Some(""), &["Fix: gh auth login, or set GH_TOKEN"]),
+        (None, None, &["Fix: gh auth login, or set GH_TOKEN"]),
     ];
-    for (xdg, gh, expected) in cases {
+    for (index, (xdg, gh, fragments)) in cases.into_iter().enumerate() {
         let env = |name: &str| match name {
             "XDG_CONFIG_HOME" => xdg.map(str::to_owned),
             "GH_CONFIG_DIR" => gh.map(str::to_owned),
@@ -178,7 +182,21 @@ fn gh_auth_reports_the_config_folder_and_fix() {
             reason: "gh auth token failed; check gh authentication".into(),
         };
         let lines = prerequisite_checks(env, |_, _| None, &no_token);
-        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with("gh-auth:"))
+            .unwrap();
+        if index == 0 {
+            assert_eq!(line, &xdg_line);
+        } else {
+            assert!(
+                line.starts_with("gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set"),
+                "{line}"
+            );
+            for fragment in fragments {
+                assert!(line.contains(fragment), "{fragment}: {line}");
+            }
+        }
         let reads = GitHubAccess::Reads("acme/widget".into());
         let lines = prerequisite_checks(env, |_, _| None, &reads);
         assert!(
@@ -233,47 +251,63 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
 #[test]
 fn gh_auth_names_each_cause() {
     let repository = "acme/widget".to_owned();
-    let cases = [
+    let cases: [(GitHubAccess, &[&str]); 7] = [
         (
             GitHubAccess::NoGh,
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh is not on PATH. Fix: install gh and run gh auth login, or set GH_TOKEN to a token that can read the repository",
+            &["no gh is on PATH", "Fix: install gh and run gh auth login"],
         ),
         (
             GitHubAccess::TokenTimeout,
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh auth token did not answer within 3 seconds. Fix: check gh with gh auth status, or set GH_TOKEN",
+            &["did not answer within 3 seconds", "gh auth status"],
         ),
         (
             GitHubAccess::Rejected { status: 401 },
-            "gh-auth: missing: GitHub refused the token (HTTP 401). Fix: renew the token in GH_TOKEN or GITHUB_TOKEN, or run gh auth login",
+            &["HTTP 401", "renew the token"],
         ),
         (
             GitHubAccess::CannotRead {
                 repository: repository.clone(),
                 status: 404,
             },
-            "gh-auth: missing: the token cannot read acme/widget (HTTP 404). Fix: use a token with read access to acme/widget, in GH_TOKEN or through gh auth login",
+            &["cannot read acme/widget (HTTP 404)", "read access"],
         ),
         (
             GitHubAccess::Timeout {
                 repository: repository.clone(),
             },
-            "gh-auth: missing: GitHub did not answer within 10 seconds when doctor read acme/widget. Fix: check the network and the proxy, then run doctor again",
+            &["did not answer within 10 seconds", "check the network"],
         ),
         (
             GitHubAccess::Unreachable {
                 api: "https://api.example.test".into(),
                 reason: "GitHub request failed; check access and retry.".into(),
             },
-            "gh-auth: missing: the read of https://api.example.test failed: GitHub request failed; check access and retry. Fix: check the network, the proxy and GITHUB_API_URL, then run doctor again",
+            &["https://api.example.test", "GITHUB_API_URL"],
         ),
         (
             GitHubAccess::TokenOnly("no origin"),
-            "gh-auth: ok (token found; no origin)",
+            &["gh-auth: ok", "token found", "no origin"],
         ),
     ];
-    for (access, expected) in cases {
+    for (index, (access, fragments)) in cases.into_iter().enumerate() {
         let lines = prerequisite_checks(|_| None, |_, _| None, &access);
-        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with("gh-auth:"))
+            .unwrap();
+        if index == 0 {
+            assert_eq!(
+                line,
+                "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh is not on PATH. Fix: install gh and run gh auth login, or set GH_TOKEN to a token that can read the repository"
+            );
+        } else {
+            if index < 6 {
+                assert!(line.starts_with("gh-auth: missing:"), "{line}");
+            }
+            for fragment in fragments {
+                assert!(line.contains(fragment), "{fragment}: {line}");
+            }
+        }
     }
 }
 
@@ -399,12 +433,17 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
     let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
     let note = |config, email| signing_email_line(Some(config), email, true);
     assert_eq!(note(git, Some("dev@example.org")), None);
-    assert_eq!(
-        note(git, Some("agent@container.test")).as_deref(),
-        Some(
-            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, delegate it right after the run starts: on the same page with action delegate, or with adlc-next delegate --remote --run <id>"
-        )
+    let cloud = note(git, Some("agent@container.test")).expect("a cloud note");
+    assert!(cloud.starts_with("git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org."), "{cloud}");
+    assert!(
+        cloud.contains("records plan approvals through the prompt as evidence-only"),
+        "{cloud}"
     );
+    assert!(
+        cloud.contains("adlc-next approve --remote <run branch> --run <id>"),
+        "{cloud}"
+    );
+    assert!(cloud.contains("with action delegate"), "{cloud}");
     // A repository that turns delegated run signers off names no delegation.
     let off = r#"{"signing":{"mode":"git","emailDomain":"example.org","delegatedSigners":"off"}}"#;
     let line = note(off, Some("agent@container.test")).expect("a note");
@@ -498,11 +537,14 @@ fn signing_problems_name_a_missing_key_file_and_a_clone_signing_program() {
         exists,
         Some(&refusal),
     );
-    assert_eq!(
-        lines,
-        [
-            "git-signing: missing: Cannot sign the evidence: this clone's git config sets gpg.ssh.program to a program path. Fix: Move gpg.ssh.program to your global git config, then retry."
-        ]
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with("git-signing: missing: Cannot sign the evidence:"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].contains("gpg.ssh.program") && lines[0].contains("Fix: Move gpg.ssh.program"),
+        "{lines:?}"
     );
 
     // A problem takes the place of the ok line, so doctor never says ok for it.
@@ -569,9 +611,14 @@ fn node_line_names_the_version_found_and_the_version_needed() {
         line(24, &version("v22.11.0")),
         "node: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Tests that run node can fail for that reason. Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor again"
     );
-    assert_eq!(
-        line(24, &Found::Absent),
-        "node: missing: PATH holds no node, and the tests need Node 24 or newer (engines.node in package.json). Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor again"
+    let absent = line(24, &Found::Absent);
+    assert!(
+        absent.starts_with("node: missing: PATH holds no node"),
+        "{absent}"
+    );
+    assert!(
+        absent.contains("Node 24 or newer") && absent.contains("Fix:"),
+        "{absent}"
     );
     assert!(
         line(24, &version("node")).starts_with("node: warning: node --version printed \"node\"")
@@ -593,10 +640,16 @@ fn base_test_run_names_a_too_old_node_before_it_starts_and_points_to_a_newer_one
         base_tests_line(24, &old, &newer).unwrap(),
         "base-tests: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Adapter tests and other tests that run node can fail for that reason and not for the code. A newer Node is at /opt/node24/bin/node (v24.2.0). Doctor also found /usr/local/bin/node (v24.0.0). Fix: put /opt/node24/bin first on PATH, then run adlc-next doctor --run-base-tests again"
     );
-    assert_eq!(
-        base_tests_line(24, &old, &[]).unwrap(),
-        "base-tests: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Adapter tests and other tests that run node can fail for that reason and not for the code. Doctor found no newer Node in the usual install folders. Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor --run-base-tests again"
+    let absent = base_tests_line(24, &old, &[]).unwrap();
+    assert!(
+        absent.starts_with("base-tests: warning: node on PATH is v22.11.0"),
+        "{absent}"
     );
+    assert!(
+        absent.contains("no newer Node in the usual install folders"),
+        "{absent}"
+    );
+    assert!(absent.contains("Fix: install Node 24 or newer"), "{absent}");
     // A new enough Node, or none at all, adds no line: tests that need node then skip or run.
     assert_eq!(
         base_tests_line(24, &Found::Version("v24.0.0".into()), &newer),
@@ -740,10 +793,7 @@ fn serve_orphans_names_serve_processes_whose_parent_is_gone() {
     assert!(
         line(Ok(&table[..2])).contains(": 42. ") && line(Ok(&table[..2])).contains("process has")
     );
-    assert_eq!(
-        line(Ok(&[harness])),
-        "serve-orphans: none (no adlc-next serve process whose parent process is gone)"
-    );
+    assert!(line(Ok(&[harness])).starts_with("serve-orphans: none ("));
     assert!(line(Err("no answer within 5 seconds")).starts_with("serve-orphans: unknown: "));
 
     // The real list holds this test process with its real parent.

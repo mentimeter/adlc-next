@@ -421,7 +421,19 @@ pub fn check_statements(
         {
             return Err(invalid(
                 "bad-result",
-                "base-test-failures requires one reference on a passing build or a failing mutation statement",
+                "base-test-failures requires one reference on a passing build or static-checks statement, or a failing mutation statement",
+            ));
+        }
+        if st
+            .predicate
+            .evidence
+            .iter()
+            .any(|entry| entry.name == crate::KNOWN_BASE_FAILURES_EVIDENCE)
+            && !crate::known_base_failures::valid_reference(&st)
+        {
+            return Err(invalid(
+                "bad-result",
+                "known-base-failures requires one reference on a passing build or static-checks statement, or a failing mutation statement",
             ));
         }
         if st

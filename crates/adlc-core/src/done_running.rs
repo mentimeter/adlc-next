@@ -800,6 +800,18 @@ pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if ready() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what} after 5 s");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn dir(label: &str) -> crate::testutil::Scratch {
         crate::testutil::temp_dir(&format!("done-running-{label}"))
     }
@@ -1744,13 +1756,24 @@ mod tests {
             "the socket was not removed before guard drop returned"
         );
         #[cfg(target_os = "macos")]
-        assert_eq!(
-            std::net::TcpStream::connect_timeout(&live, std::time::Duration::from_millis(100))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::ConnectionRefused,
-            "normal guard drop left a listener"
-        );
+        {
+            wait_until("the released marker listener must stop", || {
+                matches!(
+                    std::net::TcpStream::connect_timeout(
+                        &live,
+                        std::time::Duration::from_millis(100)
+                    ),
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
+                )
+            });
+            assert_eq!(
+                std::net::TcpStream::connect_timeout(&live, std::time::Duration::from_millis(100))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::ConnectionRefused,
+                "normal guard drop left a listener"
+            );
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let linked = dir("liveness-link");

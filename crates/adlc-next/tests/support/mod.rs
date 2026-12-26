@@ -2,6 +2,7 @@
 //! The test binary loads this module once, in `tests/it/main.rs`. See [disk measurements](README.md).
 #![allow(dead_code)]
 
+pub mod fake_cargo;
 pub mod model;
 pub mod notifier;
 pub mod planning;
@@ -191,7 +192,8 @@ pub fn held_settings() -> &'static std::path::Path {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("held-settings");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let text = r#"{"pullRequest":{"hold":true}}"#;
+        // Notifications are on by default; in-process engines read this file, so it turns them off.
+        let text = r#"{"pullRequest":{"hold":true},"notify":{"waiting":false}}"#;
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
             // Write a private file, then rename it, so a reader never sees a partial file.
             let staged = dir.join(format!("settings-{}.json", std::process::id()));

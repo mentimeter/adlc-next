@@ -32,6 +32,9 @@ pub const RED_BASE_KIND: &str = "new-failure-on-red-base";
 pub struct Named<'a> {
     pub run_a: Option<&'a [String]>,
     pub run_b: Option<&'a [String]>,
+    /// When set, the branch failed tests that passed the plain-base guard. The new red-base
+    /// rule applies and accepts only these; when `None`, the earlier rule applies.
+    pub red_new: Option<&'a [String]>,
 }
 impl Named<'_> {
     /// Whether Run A names its failed tests, so Run B runs on the red base.
@@ -48,6 +51,33 @@ impl Named<'_> {
         !a.is_empty()
             && a.iter().all(|name| b.contains(name))
             && b.iter().any(|name| !a.contains(name))
+    }
+    fn red_failure(self) -> bool {
+        match self.red_new {
+            Some(names) => !names.is_empty(),
+            None => self.new_failure(),
+        }
+    }
+}
+
+/// The failed tests that Run C names for its two runs: C1 at the recorded head and C2 with
+/// the new tests overlaid.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeadNamed<'a> {
+    pub base: Option<&'a [String]>,
+    pub with_tests: Option<&'a [String]>,
+}
+impl HeadNamed<'_> {
+    fn named_base(self) -> bool {
+        self.base.is_some_and(|names| !names.is_empty())
+    }
+    fn new_failure(self) -> bool {
+        let (Some(base), Some(with_tests)) = (self.base, self.with_tests) else {
+            return false;
+        };
+        !base.is_empty()
+            && base.iter().all(|name| with_tests.contains(name))
+            && with_tests.iter().any(|name| !base.contains(name))
     }
 }
 
@@ -129,21 +159,33 @@ pub fn decide_with_head(
     b: RunResult,
     c: Option<(RunResult, RunResult)>,
     named: Named,
+    head_named: HeadNamed,
 ) -> Decision {
     let decision = decide(tests_required, test_count, a, b, named);
     if !matches!(decision, Decision::Proof(_)) {
         return decision;
     }
     if let Some((base, with_tests)) = c {
-        for (index, run) in [base, with_tests].into_iter().enumerate() {
+        for run in [base, with_tests] {
             match run.exit {
                 Exit::TimedOut => return Decision::Refuse("base-proof-timeout"),
                 Exit::Signal => return Decision::Refuse("base-proof-signal"),
                 Exit::Code(_) => {}
             }
-            if index == 0 && base.exit != Exit::Code(0) {
+        }
+        if base.exit != Exit::Code(0) {
+            if !head_named.named_base() {
                 return Decision::Refuse("base-proof-red-at-head");
             }
+            if with_tests.exit == Exit::Code(0) {
+                return Decision::Refuse("base-proof-passes-at-head");
+            }
+            // A head failure is never proof for a new test. Run C proves the new tests only
+            // when C2 fails each head failure and also one more named test.
+            if !head_named.new_failure() {
+                return Decision::Refuse("base-proof-red-at-head");
+            }
+            return decision;
         }
         if with_tests.exit == Exit::Code(0) {
             return Decision::Refuse("base-proof-passes-at-head");
@@ -188,7 +230,7 @@ pub fn decide(
         }
     }
     if a.exit != Exit::Code(0) {
-        return if b.exit != Exit::Code(0) && named.new_failure() {
+        return if b.exit != Exit::Code(0) && named.red_failure() {
             Decision::Proof(RED_BASE_KIND)
         } else {
             Decision::Refuse("base-proof-base-red")
@@ -220,6 +262,10 @@ pub struct Proof {
     kind: &'static str,
     /// The failed tests of Run A, for a proof on a red base.
     base_failures: Vec<String>,
+    /// The failed tests at the head, for work that `build` must repair.
+    head_failures: Vec<String>,
+    /// The log of the head failure.
+    head_failure_log: Option<String>,
 }
 impl Proof {
     pub fn evidence(&self) -> Value {
@@ -232,6 +278,10 @@ impl Proof {
             "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind});
         if self.kind == RED_BASE_KIND {
             evidence["baseFailures"] = self.base_failures.iter().map(|name| scrub(name)).collect();
+        }
+        if !self.head_failures.is_empty() {
+            evidence["headFailures"] = self.head_failures.iter().map(|name| scrub(name)).collect();
+            evidence["headFailureLog"] = json!(self.head_failure_log.as_deref().map(scrub));
         }
         evidence
     }
@@ -299,7 +349,13 @@ pub(crate) fn test_first(
         run_b: exit_code(runs.b.exit),
         run_c: None,
         kind: runs.kind,
-        base_failures: Vec::new(),
+        base_failures: if runs.kind == RED_BASE_KIND {
+            runs.failed_a.unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        head_failures: Vec::new(),
+        head_failure_log: None,
     })
 }
 
@@ -454,6 +510,19 @@ fn whole_output(limits: &command::Limits) -> Option<String> {
     (bytes.len() < command::LOG_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A duration in seconds for a refusal.
+fn seconds(duration: std::time::Duration) -> String {
+    format!("{:.1}", duration.as_secs_f64())
+}
+
+/// The end of the log of command `id` at `step`, at most 64 KiB, for a flaky-pass record.
+fn flaky_log(ctx: &Ctx, step: &str, id: &str) -> String {
+    let path = steps::log_path(ctx, step, id);
+    command::read_regular(&path)
+        .map(|bytes| adlc_evidence::flaky_log(&bytes))
+        .unwrap_or_default()
+}
+
 /// The results of Run A and Run B, with the failed tests that each names in full.
 struct Runs {
     a: RunResult,
@@ -461,18 +530,47 @@ struct Runs {
     kind: &'static str,
     failed_a: Option<Vec<String>>,
     failed_b: Option<Vec<String>>,
+    /// The flaky pass that proved the base green, when Run A failed and then passed.
+    flaky: Vec<adlc_evidence::FlakyRerun>,
+    /// The branch failed tests that passed the plain-base guard on a red base.
+    red_new: Option<Vec<String>>,
 }
 impl Runs {
     fn named(&self) -> Named<'_> {
         Named {
             run_a: self.failed_a.as_deref(),
             run_b: self.failed_b.as_deref(),
+            red_new: self.red_new.as_deref(),
         }
     }
 }
 
 /// The failed tests that the log of command `id` at `step` names, when the log is whole and
 /// names fewer tests than the record keeps (contract §6, "`base-proof`: a red base").
+/// The command that reruns only the failed tests `names` of `command`; a nextest command
+/// uses the targets of `observed` to build its exact filterset.
+fn named_rerun_observed(
+    command: &str,
+    names: &[String],
+    observed: &[adlc_evidence::BaseFailedTest],
+) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let tests: Vec<crate::test_targets::FailedTest> = observed
+            .iter()
+            .filter(|test| !test.target.is_empty())
+            .map(|test| crate::test_targets::FailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+            })
+            .collect();
+        if tests.is_empty() {
+            return None;
+        }
+        return crate::failed_tests::named_rerun_tests(command, &tests);
+    }
+    crate::failed_tests::named_rerun(command, names)
+}
+
 fn named_in_full(ctx: &Ctx, step: &str, id: &str) -> Option<Vec<String>> {
     let path = ctx
         .run_dir
@@ -528,19 +626,23 @@ fn run_ab(
             kind: "",
             failed_a: None,
             failed_b: None,
+            flaky: Vec::new(),
+            red_new: None,
         };
         return Ok(Runs {
             kind: decide(true, tests.len(), a, b, Named::default()).accepted()?,
             ..runs
         });
     }
-    let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
+    let (mut a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
     if a.exit == Exit::Code(0)
         && let Some(cache) = cached_a
     {
         cache.record();
     }
     let mut failed_a = None;
+    let mut flaky = Vec::new();
+    let warn_known = known_warn(ctx)?;
     if a.exit != Exit::Code(0) {
         let decision = decide(true, tests.len(), a, a, Named::default());
         let no_test_ran = decision == Decision::Refuse("base-proof-no-test-ran");
@@ -593,22 +695,142 @@ fn run_ab(
             }
             return Err(error);
         }
-        // The exported base check at `test-first` names the failed base tests and its log as
-        // `base-proof` does, but never runs Run B on a red base (contract §6, "`base-proof`:
-        // outcomes").
-        if step != "base-proof" {
-            if decision == Decision::Refuse("base-proof-base-red") {
-                return Err(base_red(ctx, step, &a_id, commands, decision, false));
-            }
-            decision.accepted()?;
-        }
+        let a_command = commands
+            .iter()
+            .enumerate()
+            .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
+            .map_or(commands[0], |(_, command)| *command);
+        let a_log = format!("output/{step}/{a_id}.log");
+        let a_path = ctx.run_dir.join(&a_log);
+        let a_output = command::read_regular(&a_path)
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let observed_a = a_output
+            .as_deref()
+            .map(|output| {
+                crate::base_failures::observed_tests(
+                    a_command,
+                    output,
+                    &crate::base_failures::roots(ctx.top),
+                )
+            })
+            .unwrap_or_default();
+        let _ = crate::base_failures::record_known(ctx.run_dir, step, &a_log, &observed_a);
+        let outside_a = !observed_a.is_empty()
+            && observed_a.iter().all(|test| {
+                steps::test_outside_change(
+                    ctx,
+                    tests,
+                    &crate::test_targets::FailedTest {
+                        target: test.target.clone(),
+                        name: test.name.clone(),
+                    },
+                )
+            });
         if decision == Decision::Refuse("base-proof-base-red") {
             failed_a = named_in_full(ctx, step, &a_id);
         }
         if failed_a.is_none() {
+            if decision == Decision::Refuse("base-proof-base-red") {
+                return Err(base_red(ctx, step, &a_id, commands, decision, false));
+            }
+            if step != "base-proof" {
+                decision.accepted()?;
+            }
+        } else if step == "base-proof" {
+            // Before calling the base red, prove a flaky base failure green as `build`
+            // proves a flaky pass: rerun the failed tests alone, then the whole command
+            // once more.
+            if let Some(names) = failed_a.clone()
+                && let Some(alone) = named_rerun_observed(a_command, &names, &observed_a)
+            {
+                let rerun_id = format!("{a_id}-rerun");
+                let alone_passed = run_in_tree(ctx, step, tree, &rerun_id, &[alone.as_str()])
+                    .is_ok_and(|(result, _, _)| result.exit == Exit::Code(0));
+                if alone_passed {
+                    let whole = crate::test_targets::cargo_fewer_threads(
+                        a_command,
+                        crate::test_targets::fewer_test_threads(),
+                    );
+                    let recorded = crate::command::running::earlier(ctx.run_dir, &whole)
+                        .or_else(|| crate::command::running::earlier(ctx.run_dir, a_command))
+                        .map(|(ms, _)| std::time::Duration::from_millis(ms));
+                    let remaining = ctx
+                        .deadline
+                        .saturating_duration_since(adlc_base::clock::now());
+                    if let Some(recorded) = recorded
+                        && remaining < recorded
+                    {
+                        let mut error = base_red(ctx, step, &a_id, commands, decision, false);
+                        error.message.push_str(&format!(
+                            " The core skipped the whole test command once more (`{whole}`): its last run took {} s, and only {} s of the step budget was left.",
+                            seconds(recorded),
+                            seconds(remaining)
+                        ));
+                        return Err(error);
+                    }
+                    let full_id = format!("{a_id}-full");
+                    let whole_passed = run_in_tree(ctx, step, tree, &full_id, &[whole.as_str()])
+                        .is_ok_and(|(result, _, _)| result.exit == Exit::Code(0));
+                    if whole_passed {
+                        let mut failed = names;
+                        failed.sort();
+                        failed.dedup();
+                        let exit = exit_code(a.exit).unwrap_or(1);
+                        flaky.push(adlc_evidence::FlakyRerun {
+                            command: a_command.to_owned(),
+                            exit,
+                            failed,
+                            rerun: format!("{alone} && {whole}"),
+                            first_log: flaky_log(ctx, step, &a_id),
+                            rerun_log: flaky_log(ctx, step, &full_id),
+                        });
+                        a = RunResult {
+                            exit: Exit::Code(0),
+                            reported_test_failure: false,
+                            no_test_ran: false,
+                        };
+                        failed_a = None;
+                    }
+                }
+            }
+        } else if !warn_known || !outside_a {
+            // The exported base check at `test-first` refuses a red base unless every failed
+            // base test is outside the change and the setting warns.
             return Err(base_red(ctx, step, &a_id, commands, decision, false));
         }
     }
+    let new_red_rule = failed_a.is_some() && warn_known && {
+        let a_log = format!("output/{step}/{a_id}.log");
+        let a_command = commands
+            .iter()
+            .enumerate()
+            .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
+            .map_or(commands[0], |(_, command)| *command);
+        let a_output = command::read_regular(&ctx.run_dir.join(&a_log))
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        a_output.is_some_and(|output| {
+            let observed = crate::base_failures::observed_tests(
+                a_command,
+                &output,
+                &crate::base_failures::roots(ctx.top),
+            );
+            !observed.is_empty()
+                && observed.iter().all(|test| {
+                    steps::test_outside_change(
+                        ctx,
+                        tests,
+                        &crate::test_targets::FailedTest {
+                            target: test.target.clone(),
+                            name: test.name.clone(),
+                        },
+                    )
+                })
+        })
+    };
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
@@ -625,12 +847,75 @@ fn run_ab(
     let failed_b = (failed_a.is_some() && b_id.strip_prefix("run-b") == a_id.strip_prefix("run-a"))
         .then(|| named_in_full(ctx, step, &b_id))
         .flatten();
+    let mut red_new = None;
+    if failed_a.is_some() && new_red_rule {
+        let b_command = b_runs
+            .iter()
+            .enumerate()
+            .find(|(index, _)| steps::command_id("run-b", *index) == b_id)
+            .map_or(b_runs[0], |(_, command)| *command);
+        let b_log = format!("output/{step}/{b_id}.log");
+        let b_output = command::read_regular(&ctx.run_dir.join(&b_log))
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let observed_b = b_output
+            .as_deref()
+            .map(|output| {
+                crate::base_failures::observed_tests(
+                    b_command,
+                    output,
+                    &crate::base_failures::roots(ctx.top),
+                )
+            })
+            .unwrap_or_default();
+        let branch: Vec<crate::test_targets::FailedTest> = observed_b
+            .iter()
+            .filter(|test| {
+                steps::changed_test_kind(
+                    ctx,
+                    tests,
+                    &crate::test_targets::FailedTest {
+                        target: test.target.clone(),
+                        name: test.name.clone(),
+                    },
+                )
+                .1 && crate::base_failures::known_failure(ctx.run_dir, &test.target, &test.name)
+                    .is_none()
+            })
+            .map(|test| crate::test_targets::FailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+            })
+            .collect();
+        if !branch.is_empty() {
+            tree.fresh()?;
+            let guard = guard_branch_tests(
+                ctx,
+                step,
+                tree,
+                b_command,
+                &branch,
+                failed_a.as_deref().unwrap_or_default(),
+                tests,
+            );
+            tree.verify_tree(tests, false)?;
+            if guard {
+                let mut names: Vec<String> = branch.iter().map(|test| test.name.clone()).collect();
+                names.sort();
+                names.dedup();
+                red_new = Some(names);
+            }
+        }
+    }
     let runs = Runs {
         a,
         b,
         kind: "",
         failed_a,
         failed_b,
+        flaky,
+        red_new,
     };
     let decision = decide(true, tests.len(), a, b, runs.named());
     if decision == Decision::Refuse("base-proof-base-red") {
@@ -640,6 +925,75 @@ fn run_ab(
         kind: decision.accepted()?,
         ..runs
     })
+}
+
+/// The setting that lets a run go on past a known base failure warns by default; `ask`
+/// keeps the earlier behaviour.
+fn known_warn(ctx: &Ctx) -> Result<bool, PackError> {
+    Ok(!matches!(
+        crate::config::test_on_failure(ctx.top, crate::config::At::Run(ctx.run_dir))?,
+        crate::config::OnFailureSetting::Ask
+    ))
+}
+
+/// Guard the new red-base rule against a runner that stops at its first failed target. Runs
+/// the branch failed tests alone on the plain base and requires them to pass or not exist
+/// there.
+fn guard_branch_tests(
+    ctx: &Ctx,
+    step: &str,
+    tree: &tree::Tree,
+    command: &str,
+    branch: &[crate::test_targets::FailedTest],
+    failed_a: &[String],
+    tests: &[String],
+) -> bool {
+    let passes_or_missing =
+        |id: &str, result: &Result<(RunResult, Option<String>, String), PackError>| {
+            result.as_ref().is_ok_and(|(ran, _, _)| {
+                ran.exit == Exit::Code(0) || {
+                    let output = command::read_regular(
+                        &ctx.run_dir
+                            .join("output")
+                            .join(step)
+                            .join(format!("{id}.log")),
+                    )
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                    crate::failed_tests::names(&output).is_empty()
+                        && (output.contains("no test target named")
+                            || output.contains("no bin target named")
+                            || output.contains("no example target named")
+                            || output.contains("no bench target named"))
+                }
+            })
+        };
+    if let Some(alone) = crate::failed_tests::named_rerun_tests(command, branch) {
+        let result = run_in_tree(ctx, step, tree, "run-b-guard", &[alone.as_str()]);
+        return passes_or_missing("run-b-guard", &result);
+    }
+    let mut any = false;
+    for (index, test) in branch.iter().enumerate() {
+        if let Some(alone) =
+            crate::failed_tests::named_rerun_tests(command, std::slice::from_ref(test))
+        {
+            any = true;
+            let id = format!("run-b-guard-{}", index + 1);
+            let result = run_in_tree(ctx, step, tree, &id, &[alone.as_str()]);
+            if !passes_or_missing(&id, &result) {
+                return false;
+            }
+        }
+    }
+    if any {
+        return true;
+    }
+    // A runner that cannot rerun named tests: the branch failure was neither a failed test
+    // of Run A nor in a test file that the base has.
+    !tests.iter().any(|path| tree.has_base(path))
+        && branch
+            .iter()
+            .all(|test| !failed_a.iter().any(|name| name == &test.name))
 }
 
 /// The refusal when Run A failed with a reported test failure. It names the failed tests of
@@ -871,12 +1225,62 @@ fn diff_files(
         .map_err(|e| error(format!("Cannot read base-proof paths: {e}.")))
 }
 
+/// The path of command `id` at `step`, shown from the checkout root.
+fn shown_log(ctx: &Ctx, step: &str, id: &str) -> String {
+    let path = steps::log_path(ctx, step, id);
+    let shown = path.strip_prefix(ctx.top).unwrap_or(&path);
+    shown.display().to_string().replace('\\', "/")
+}
+
+/// The command of `commands` that ran under `id` for `base_id`.
+fn command_for(commands: &[&str], base_id: &str, id: &str) -> String {
+    commands
+        .iter()
+        .enumerate()
+        .find(|(index, _)| steps::command_id(base_id, *index) == id)
+        .map_or_else(
+            || commands.first().copied().unwrap_or_default().to_owned(),
+            |(_, c)| (*c).to_owned(),
+        )
+}
+
+/// The command output from its log, or empty when the log is missing or cut.
+fn log_output(ctx: &Ctx, step: &str, id: &str) -> String {
+    let path = steps::log_path(ctx, step, id);
+    command::read_regular(&path)
+        .ok()
+        .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        .map_or_else(String::new, |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+}
+
+/// The refusal `base-proof-red-at-head` when the pack named the head failures and Run C
+/// did not prove the new tests. The head failures are recorded, so the builder fixes them.
+fn red_at_head_named_error(names: &[String], log: &str) -> PackError {
+    let names = names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut error = PackError::new(
+        format!(
+            "The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs. Head failures: {names}. Log: `{log}`."
+        ),
+        "Make each new test fail on its own, apart from the head failures, commit, then call done. The head failures are recorded and step `build` must fix them.",
+    );
+    error.kind = crate::ErrorKind::Refusal("base-proof-red-at-head");
+    error
+}
+
 /// The core supplies its checked merge-base and the same context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     let ticket =
         adlc_ticket::ticket::load(&ctx.top.join(&ticket_path), ctx.run).map_err(steps::problems)?;
+    steps::clear_flaky(ctx.run_dir)?;
+    crate::head_failures::clear(ctx.run_dir)?;
     let packs = manifest::builtin()?;
     config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
     let data = steps::test_data_at_run_base(ctx)?;
@@ -893,6 +1297,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         run_c: None,
         kind: "no-tests-required",
         base_failures: Vec::new(),
+        head_failures: Vec::new(),
+        head_failure_log: None,
     };
     let head_run = if let Some(work) = &ctx.retroactive {
         if work.intent_source == "request" && work.extra_work {
@@ -1040,6 +1446,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     // Before the slow proof runs, try the new tests alone at HEAD. When they already pass,
     // the outcome is the same refusal in seconds instead of four full runs.
     let run_c = head_run.is_some();
+    let mut recorded_head_failure: Option<(Vec<String>, String)> = None;
     if let Some((_, head_tests)) = &head_run {
         let narrowed =
             crate::test_targets::for_changed_tests_at(ctx.top, &selected, head_tests, &proof.base);
@@ -1079,19 +1486,42 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 .zip(&commands)
                 .all(|(narrow, full)| narrow != full);
         if every_narrowed {
-            let mut failed = false;
+            let mut failure: Option<(String, String, Exit)> = None;
             for (index, command) in narrowed_commands.iter().enumerate() {
                 let id = steps::command_id("head-precheck", index);
                 let limits = steps::limits(ctx, "base-proof", &id)?;
                 let ran =
                     crate::trace::without_tree(|| steps::run_scoped_test(ctx, command, &limits))?;
                 if ran.exit != Exit::Code(0) {
-                    failed = true;
+                    failure = Some((id, (*command).to_owned(), ran.exit));
                     break;
                 }
             }
+            let failed = failure.is_some();
             if repair_red_at_head(run_c, &after_head_tests, failed) {
-                Decision::Refuse("base-proof-repair-red-at-head").accepted()?;
+                if let Some((id, command, exit)) = &failure {
+                    let named = matches!(exit, Exit::Code(code) if *code != 0)
+                        .then(|| named_in_full(ctx, "base-proof", id))
+                        .flatten();
+                    if let Some(names) = named {
+                        let output = log_output(ctx, "base-proof", id);
+                        let log = shown_log(ctx, "base-proof", id);
+                        crate::head_failures::save(
+                            ctx.run_dir,
+                            &proof.head,
+                            command,
+                            &steps::exit_text(*exit),
+                            &names,
+                            &output,
+                            &log,
+                        );
+                        recorded_head_failure = Some((names, log));
+                    } else {
+                        Decision::Refuse("base-proof-repair-red-at-head").accepted()?;
+                    }
+                } else {
+                    Decision::Refuse("base-proof-repair-red-at-head").accepted()?;
+                }
             }
         }
     }
@@ -1144,30 +1574,96 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
                 no_test_ran: false,
             }
         } else {
-            let (c1, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &c1_commands)?;
+            let (c1, _, c1_id) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &c1_commands)?;
             if c1.exit != Exit::Code(0) {
-                decide_with_head(
-                    true,
-                    proof.tests.len(),
-                    a,
-                    b,
-                    Some((c1, dummy)),
-                    runs.named(),
-                )
-                .accepted()?;
+                let named = named_in_full(ctx, "base-proof", &c1_id);
+                if let Some(names) = named {
+                    let command = command_for(&c1_commands, "run-c1", &c1_id);
+                    let output = log_output(ctx, "base-proof", &c1_id);
+                    let log = shown_log(ctx, "base-proof", &c1_id);
+                    let head_commit = tree::resolve(ctx.top, head)?;
+                    crate::head_failures::save(
+                        ctx.run_dir,
+                        &head_commit,
+                        &command,
+                        &steps::exit_text(c1.exit),
+                        &names,
+                        &output,
+                        &log,
+                    );
+                    recorded_head_failure = Some((names, log));
+                } else {
+                    decide_with_head(
+                        true,
+                        proof.tests.len(),
+                        a,
+                        b,
+                        Some((c1, dummy)),
+                        runs.named(),
+                        HeadNamed::default(),
+                    )
+                    .accepted()?;
+                }
             }
-            cache_c1.record();
+            if c1.exit == Exit::Code(0) {
+                cache_c1.record();
+            }
             tree.verify_tree(&tests, false)?;
             tree.fresh()?;
             c1
         };
         tree.overlay(&tests)?;
+        // On a red head, C2 runs the tests of the commits as well as the new tests, as Run B
+        // does on a red base, so the names can be compared.
+        let c2_paths: &[String] = if recorded_head_failure.is_some() {
+            &proof.tests
+        } else {
+            &tests
+        };
         let narrowed_c =
-            crate::test_targets::for_changed_tests_at(ctx.top, &selected, &tests, &proof.base);
-        let c_commands = narrowed_c.commands();
-        let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &c_commands)?;
+            crate::test_targets::for_changed_tests_at(ctx.top, &selected, c2_paths, &proof.base);
+        let c_commands: Vec<String> = narrowed_c
+            .commands()
+            .into_iter()
+            .map(|command| {
+                if recorded_head_failure.is_some() {
+                    crate::base_failures::no_fail_fast(command)
+                        .unwrap_or_else(|| command.to_owned())
+                } else {
+                    command.to_owned()
+                }
+            })
+            .collect();
+        let c_refs: Vec<&str> = c_commands.iter().map(String::as_str).collect();
+        let (c2, _, c2_id) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &c_refs)?;
         tree.verify_tree(&tests, true)?;
-        decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2)), runs.named()).accepted()?;
+        let c2_named = (c2.exit != Exit::Code(0))
+            .then(|| named_in_full(ctx, "base-proof", &c2_id))
+            .flatten();
+        let head_named = HeadNamed {
+            base: recorded_head_failure
+                .as_ref()
+                .map(|(names, _)| names.as_slice()),
+            with_tests: c2_named.as_deref(),
+        };
+        if let Err(error) = decide_with_head(
+            true,
+            proof.tests.len(),
+            a,
+            b,
+            Some((c1, c2)),
+            runs.named(),
+            head_named,
+        )
+        .accepted()
+        {
+            if let Some((names, log)) = &recorded_head_failure
+                && error.code() == "base-proof-red-at-head"
+            {
+                return Err(red_at_head_named_error(names, log));
+            }
+            return Err(error);
+        }
         tree.validate_tests(&tests)?;
         if let (Exit::Code(base), Exit::Code(with_tests)) = (c1.exit, c2.exit) {
             proof.run_c = Some((base, with_tests));
@@ -1175,11 +1671,20 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     tree.validate_tests(&proof.tests)?;
     frozen.unchanged(ctx.top, "base-proof")?;
+    if !runs.flaky.is_empty() {
+        steps::save_flaky(ctx, "base-proof", runs.flaky.clone())?;
+    }
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     proof.run_a = exit_code(a.exit);
     proof.run_b = exit_code(b.exit);
     if proof.kind == RED_BASE_KIND {
         proof.base_failures = runs.failed_a.unwrap_or_default();
+    }
+    if let Some((named, log)) = recorded_head_failure
+        .or_else(|| crate::head_failures::summary(ctx.run_dir).map(|(_, names, log)| (names, log)))
+    {
+        proof.head_failures = named;
+        proof.head_failure_log = Some(log);
     }
     Ok(proof)
 }

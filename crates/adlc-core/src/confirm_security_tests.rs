@@ -311,23 +311,25 @@ fn forge_run(repo: &Repo, run: Value) -> Value {
 
 #[test]
 fn pending_run_security_forged_actions_refuse_without_side_effects() {
-    for kind in ["stop", "skip-team-review", "archive", "setting"] {
+    let (_scratch, repo, run, _settings) = fixture();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let initial_state = std::fs::read(dir.join("state.json")).unwrap();
+    for kind in ["stop", "setting", "archive", "skip-team-review"] {
+        std::fs::write(dir.join("state.json"), &initial_state).unwrap();
+        if kind == "skip-team-review" {
+            prepare_review(&repo, &run);
+        }
+        if kind == "archive" {
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            st.status = RunStatus::Stopped;
+            state::save_atomic(&dir, &st).unwrap();
+        }
         for invalid in [
             json!("../outside"),
             json!("a/b"),
             json!("not-ticket"),
             json!(42),
         ] {
-            let (_scratch, repo, run, _settings) = fixture();
-            if kind == "skip-team-review" {
-                prepare_review(&repo, &run);
-            }
-            let dir = state::run_dir(&repo.common_dir, &run);
-            if kind == "archive" {
-                let mut st = state::load(&repo.common_dir, &run).unwrap();
-                st.status = RunStatus::Stopped;
-                state::save_atomic(&dir, &st).unwrap();
-            }
             let before = std::fs::read(dir.join("state.json")).unwrap();
             let settings_before = crate::settings::list(&repo.top).unwrap();
             let (request, button) = match kind {
@@ -354,6 +356,10 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
                 std::fs::write(fake_dir.join("state.json"), &before).unwrap();
             }
             let pending = forge_run(&repo, invalid.clone());
+            assert!(
+                pending_run(&pending).is_err(),
+                "{kind}: {invalid} must not name a run"
+            );
             assert!(
                 !allowed_session(&repo, &pending, "owner"),
                 "{kind}: {invalid}"
@@ -383,6 +389,8 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
             if let Some(fake_dir) = fake_dir {
                 assert_eq!(std::fs::read(fake_dir.join("state.json")).unwrap(), before);
                 assert!(!fake_dir.join("state.lock").exists(), "{kind}: {invalid}");
+                std::fs::remove_dir_all(&fake_dir).unwrap();
+                let _ = std::fs::remove_dir(fake_dir.parent().unwrap());
             }
             assert!(!repo.common_dir.join("adlc-next/archive").exists());
         }
@@ -391,16 +399,17 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
 
 #[test]
 fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
+    let (_scratch, repo, run, _settings) = fixture();
+    let state_path = state::run_dir(&repo.common_dir, &run).join("state.json");
+    let before = std::fs::read(&state_path).unwrap();
     for invalid in [
         json!("../outside"),
         json!("a/b"),
         json!("not-ticket"),
         json!(42),
     ] {
-        let (_scratch, repo, run, _settings) = fixture();
-        let before =
-            std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
         let pending = json!({"session":"owner", "run":invalid});
+        assert!(pending_run(&pending).is_err(), "{invalid}");
         let refusal = skip_team_review(&repo, &pending, "owner", None)
             .unwrap_err()
             .to_json();
@@ -418,17 +427,17 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
         if let Some(id) = invalid.as_str() {
             assert!(!state::run_dir(&repo.common_dir, id).exists(), "{invalid}");
         }
-        assert_eq!(
-            std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap(),
-            before
-        );
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
     }
 }
 
 #[test]
 fn pending_run_security_valid_actions_and_runless_setting_still_work() {
-    for kind in ["stop", "skip-team-review", "setting"] {
-        let (_scratch, repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let initial_state = std::fs::read(dir.join("state.json")).unwrap();
+    for kind in ["setting", "stop", "skip-team-review"] {
+        std::fs::write(dir.join("state.json"), &initial_state).unwrap();
         if kind == "skip-team-review" {
             prepare_review(&repo, &run);
         }

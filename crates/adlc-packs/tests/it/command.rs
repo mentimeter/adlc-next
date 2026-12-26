@@ -142,7 +142,7 @@ fn command_recording_is_capped_and_counts_dropped_commands() {
 
 #[test]
 fn detached_descendant_cannot_hold_output_readers_past_timeout() {
-    use std::{process::Command, time::Instant};
+    use std::process::Command;
     let top = support::scratch("detached");
     let lookup = adlc_ticket::program::Lookup::from_env(&top);
     let runtime = lookup.find("perl").ok().filter(|perl| {
@@ -180,7 +180,7 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
                     .status();
             }
         });
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         let result = run(
             &top,
             "./wait",
@@ -189,16 +189,16 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
                 ..Limits::default()
             },
         );
-        let elapsed = start.elapsed();
+        let elapsed = adlc_base::clock::since(start);
         // The child writes its pid right after the fork. Give a busy host time to get there.
-        let wait_for_pid = Instant::now() + Duration::from_secs(10);
+        let wait_for_pid = adlc_base::clock::now() + Duration::from_secs(10);
         let pid = loop {
             if let Ok(pid) = std::fs::read_to_string(&pid_file)
                 && !pid.trim().is_empty()
             {
                 break Some(pid.trim().to_owned());
             }
-            if Instant::now() >= wait_for_pid {
+            if adlc_base::clock::now() >= wait_for_pid {
                 break None;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -307,10 +307,10 @@ fn timeout_kills_the_process_group() {
         let stat = String::from_utf8_lossy(&out.stdout);
         stat.trim().is_empty() || stat.trim_start().starts_with('Z')
     };
-    let limit = std::time::Instant::now() + Duration::from_secs(20);
+    let limit = adlc_base::clock::now() + Duration::from_secs(20);
     while !gone() {
         assert!(
-            std::time::Instant::now() < limit,
+            adlc_base::clock::now() < limit,
             "the background child survived the kill"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -440,10 +440,10 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
     let script = top.join("wait");
     evidence_repo::write_executable(
         &script,
-        "#!/bin/sh\n(sleep 2 && touch escaped) &\nexit 0\n",
+        "#!/bin/sh\n(sleep 0.8 && touch escaped) &\nexit 0\n",
         0o755,
     );
-    let start = std::time::Instant::now();
+    let start = adlc_base::clock::now();
     let result = run(
         &top,
         "./wait",
@@ -452,10 +452,10 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
             ..Limits::default()
         },
     );
-    let elapsed = start.elapsed();
+    let elapsed = adlc_base::clock::since(start);
     // Wait even on the unfixed implementation, so the assertion also detects
     // the child's late write and leaves no live fixture process behind.
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(400));
     assert!(
         !top.join("escaped").exists(),
         "the output-holding child must be stopped"

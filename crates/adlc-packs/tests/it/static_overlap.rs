@@ -25,7 +25,7 @@ fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
     let script = format!(
         "const fs = require('fs');\n\
          fs.appendFileSync({runs}, process.cwd() + '\\n');\n\
-         if (fs.existsSync({slow})) {{ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }}\n\
+         if (fs.existsSync({slow})) {{ fs.writeFileSync({slow} + '.started', 'yes'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }}\n\
          if (fs.existsSync({writes})) {{ fs.writeFileSync('written.txt', 'synthetic output\\n'); }}\n\
          console.log('synthetic tsc ran');\n\
          if (fs.existsSync({fail})) {{\n\
@@ -455,13 +455,40 @@ fn a_beside_tests_check_covered_by_a_repository_check_is_skipped() {
 
 #[test]
 fn a_static_check_that_timed_out_beside_build_is_not_kept() {
-    let Some((s, runs_file, _)) = scenario("overlap-timeout", json!({})) else {
+    if !support::needs_node(
+        "static_overlap::a_static_check_that_timed_out_beside_build_is_not_kept",
+        false,
+    ) {
         return;
-    };
+    }
+    let s = Scenario::new("overlap-timeout", false, "./.git/step-check", json!({}));
+    let (runs_file, _) = synthetic_tsc(&s);
+    s.change_source("\nexport const count: number = 1;\n");
+    // Each build check and the test command count their start and end. The last one
+    // writes `steps-finished`, so the manual clock moves only after they have all ended.
+    let done = s.state.join("steps-done");
+    let finished = s.state.join("steps-finished");
+    let script = format!(
+        "#!/bin/sh\necho run >> '{done}'\nif [ \"$(wc -l < '{done}')\" -ge 3 ]; then touch '{finished}'; fi\nexit 0\n",
+        done = done.display(),
+        finished = finished.display(),
+    );
+    let helper = s.top.join(".git/step-check");
+    crate::evidence_repo::write_executable(&helper, &script, 0o755);
+    s.spec("./.git/step-check", "./.git/step-check");
     std::fs::write(s.state.join("tsc-slow"), "").unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let _ = std::fs::remove_file(&done);
+    let _ = std::fs::remove_file(&finished);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfterAll::new(
+        &clock,
+        vec![s.state.join("tsc-slow.started"), finished],
+        std::time::Duration::from_secs(8),
+    );
     let mut short = s.ctx();
-    short.deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    short.deadline = adlc_base::clock::now() + std::time::Duration::from_secs(8);
     assert_eq!(steps::build(&short), Verdict::Pass);
     assert_eq!(runs(&runs_file), 1);
     assert!(!s.state.join("static-overlap.json").exists());

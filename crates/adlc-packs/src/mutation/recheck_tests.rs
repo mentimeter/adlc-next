@@ -123,7 +123,7 @@ fn a_shifted_line_matches_and_plans_a_recheck_of_its_killing_file() {
             Path::new("."),
             &prepared,
             &mutants,
-            Instant::now() + Duration::from_secs(10),
+            adlc_base::clock::now() + Duration::from_secs(10),
             "current",
             &related_records,
             &mut records,
@@ -329,7 +329,11 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
             "related",
         ),
         ("passes", "exit 0".to_owned(), "related"),
-        ("timeout", "sleep 5".to_owned(), "related"),
+        (
+            "timeout",
+            "echo hit >> recheck-slow-started; exec sleep 5".to_owned(),
+            "related",
+        ),
     ];
     for (index, (name, recheck, decided)) in cases.into_iter().enumerate() {
         if name == "killing file and another file" {
@@ -346,13 +350,23 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
         );
         let (scratch, mut mutants) = runner_fixture(&format!("recheck-runner-{index}"), &script);
         let top = &scratch.path;
+        let clock = (name == "timeout").then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock.as_ref().map(|clock| {
+            crate::test_advance::AdvanceEach::new(
+                clock,
+                top.join("recheck-slow-started"),
+                Duration::from_secs(1),
+            )
+        });
         run_with_recheck(
             top,
             &mut mutants,
             Duration::from_secs(60),
-            Instant::now() + Duration::from_secs(120),
+            adlc_base::clock::now() + Duration::from_secs(120),
         )
         .unwrap();
+        drop(_advance);
         let mutant = &mutants[0];
         assert_eq!(mutant.outcome, "killed", "{name}");
         let calls = fs::read_to_string(top.join("calls")).unwrap();
@@ -375,16 +389,29 @@ fn only_a_verified_failure_of_the_killing_file_is_a_recheck_kill() {
 fn a_full_run_without_its_full_limit_stays_pending() {
     // The mutant starts with its full limit. The recheck times out and proves nothing, so the
     // full run gets less than its limit and is cut: the mutant stays pending, not `timeout`.
-    let script = "#!/bin/sh\nsleep 5\n";
+    let script = "#!/bin/sh\ntouch started-$1; exec sleep 5\n";
     let (scratch, mut mutants) = runner_fixture("recheck-runner-cut", script);
     let top = &scratch.path;
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _recheck = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("started-recheck"),
+        Duration::from_secs(1),
+    );
+    let _full = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        top.join("started-full"),
+        Duration::from_millis(2500),
+    );
     run_with_recheck(
         top,
         &mut mutants,
         Duration::from_secs(3),
-        Instant::now() + Duration::from_millis(3500),
+        adlc_base::clock::now() + Duration::from_millis(3500),
     )
     .unwrap();
+    drop((_recheck, _full));
     assert_eq!(
         mutants[0].timeout_ms, 3000,
         "the mutant started with its full limit"
@@ -486,7 +513,7 @@ fn a_recheck_of_a_killing_test_kills_only_when_that_test_fails_alone() {
                 .into_iter()
                 .collect(),
                 limit,
-                deadline: Some(Instant::now() + Duration::from_secs(120)),
+                deadline: Some(adlc_base::clock::now() + Duration::from_secs(120)),
                 ..Default::default()
             },
             decided_by: None,
@@ -499,7 +526,7 @@ fn a_recheck_of_a_killing_test_kills_only_when_that_test_fails_alone() {
             top,
             &top.join("state"),
             &mut mutants,
-            Instant::now() + Duration::from_secs(120),
+            adlc_base::clock::now() + Duration::from_secs(120),
             limit,
             &mut runner,
         )

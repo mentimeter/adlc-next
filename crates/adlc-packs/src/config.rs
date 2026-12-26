@@ -550,6 +550,57 @@ pub fn test_results_from(
     Ok(formats)
 }
 
+/// Repository `test.onFailure`: what the core does when a check fails after plan approval.
+/// `flag` (the default) records the failure and goes on; `ask` keeps every owner question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnFailureSetting {
+    #[default]
+    Flag,
+    Ask,
+}
+
+impl OnFailureSetting {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+/// Repository `test.onFailure`, with `test.knownBaseFailures` read as `flag` for `"warn"` and
+/// `ask` for `"ask"`. A config that sets both keys to different values is refused. The key is
+/// read even when `test.command` is absent.
+pub fn test_on_failure(top: &Path, at: At<'_>) -> Result<OnFailureSetting, PackError> {
+    let text = match config_text(top, at) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(OnFailureSetting::default()),
+        Err(e) => {
+            return Err(PackError::new(
+                format!(".adlc/config.json: Cannot read the file: {e}."),
+                "Make .adlc/config.json readable, then call done.",
+            ));
+        }
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|error| {
+        PackError::new(
+            format!(".adlc/config.json: Invalid JSON: {error}."),
+            "Fix .adlc/config.json, then call done.",
+        )
+    })?;
+    let Some(test) = value.get("test") else {
+        return Ok(OnFailureSetting::default());
+    };
+    let test = test.as_object().ok_or_else(|| {
+        PackError::new(
+            ".adlc/config.json: test must be an object.",
+            "Set test to an object, then call done.",
+        )
+    })?;
+    let _ = known_base_failures_of(test)?;
+    on_failure_of(test)
+}
+
 /// Repository `test.selection` (contract §11.1, "Related test selection").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestSelection {
@@ -566,6 +617,35 @@ impl TestSelection {
             Self::Related => "related",
         }
     }
+}
+
+/// Repository `test.knownBaseFailures`: what `build` does when every failed test is a
+/// known base failure that the base passes or fails with other lines in this check. `warn`
+/// (the default) passes the build with a warning; `ask` keeps today's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KnownBaseFailuresSetting {
+    #[default]
+    Warn,
+    Ask,
+}
+
+impl KnownBaseFailuresSetting {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+/// Repository `test.knownBaseFailures`. Absent means `warn`.
+pub fn test_known_base_failures(
+    top: &Path,
+    at: At<'_>,
+) -> Result<KnownBaseFailuresSetting, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| test.known_base_failures)
+        .unwrap_or_default())
 }
 
 /// Repository `test.selection`. A run reads this setting only from its config commit, even
@@ -637,10 +717,58 @@ pub fn test_git_config(top: &Path, at: At<'_>) -> Result<GitConfig, PackError> {
         .unwrap_or_default())
 }
 
+/// One configured `test.scopes` entry: its path globs and test command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestScopeEntry {
+    pub paths: Vec<String>,
+    pub command: String,
+}
+
+/// The configured `test.scopes` entries, in config order. Empty without a test config.
+pub fn test_scope_entries(top: &Path, at: At<'_>) -> Result<Vec<TestScopeEntry>, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| {
+            test.scopes
+                .into_iter()
+                .map(|scope| TestScopeEntry {
+                    paths: scope.paths,
+                    command: scope.command,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The paths of each `test.scopes` entry. Empty without a test config.
 pub fn test_scope_paths(top: &Path, at: At<'_>) -> Result<Vec<Vec<String>>, PackError> {
+    Ok(test_scope_entries(top, at)?
+        .into_iter()
+        .map(|scope| scope.paths)
+        .collect())
+}
+
+/// One configured `test.scopes` entry for test result reuse (contract §11.1, "Test results
+/// reuse"). `dependents` are indexes of entries that name this entry's command as a
+/// dependent, already resolved from names.
+pub(crate) struct ScopeRule {
+    pub paths: Vec<String>,
+    pub command: String,
+    pub dependents: Vec<usize>,
+}
+
+/// The configured `test.scopes` entries, in config order.
+pub(crate) fn test_scope_rules(top: &Path, at: At<'_>) -> Result<Vec<ScopeRule>, PackError> {
     Ok(test_config(top, at)?
-        .map(|test| test.scopes.into_iter().map(|scope| scope.paths).collect())
+        .map(|test| {
+            test.scopes
+                .into_iter()
+                .map(|scope| ScopeRule {
+                    paths: scope.paths,
+                    command: scope.command,
+                    dependents: scope.dependents,
+                })
+                .collect()
+        })
         .unwrap_or_default())
 }
 
@@ -789,6 +917,7 @@ struct TestSettings {
     command: String,
     scopes: Vec<ScopedCommand>,
     git_config: GitConfig,
+    known_base_failures: KnownBaseFailuresSetting,
 }
 
 fn greedy_cover(scopes: &[ScopedCommand], files: &[&String]) -> Vec<usize> {
@@ -1172,13 +1301,15 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "selection",
             "gitConfig",
             "broadCommand",
+            "knownBaseFailures",
+            "onFailure",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
                 ),
             ));
         }
@@ -1188,6 +1319,8 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     ci_checks_of(test)?;
     test_selection_of(test)?;
     broad_command_of(test)?;
+    let known_base_failures = known_base_failures_of(test)?;
+    let _ = on_failure_of(test)?;
     let git_config = git_config_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
@@ -1328,7 +1461,71 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         command,
         scopes,
         git_config,
+        known_base_failures,
     }))
+}
+
+fn known_base_failures_of(
+    test: &serde_json::Map<String, Value>,
+) -> Result<KnownBaseFailuresSetting, PackError> {
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set test.knownBaseFailures to \"warn\" or \"ask\", or remove it for the default of \"warn\", then call done.",
+        )
+    };
+    match test.get("knownBaseFailures") {
+        None => Ok(KnownBaseFailuresSetting::Warn),
+        Some(Value::String(value)) if value == "warn" => Ok(KnownBaseFailuresSetting::Warn),
+        Some(Value::String(value)) if value == "ask" => Ok(KnownBaseFailuresSetting::Ask),
+        Some(Value::String(value)) => Err(error(format!("test.knownBaseFailures is \"{value}\"."))),
+        Some(value) => Err(error(format!("test.knownBaseFailures is {value}."))),
+    }
+}
+
+/// Parse `test.onFailure` and check it against `test.knownBaseFailures`. `"warn"` means
+/// `flag` and `"ask"` means `ask`; setting both keys to different meanings is refused.
+fn on_failure_of(test: &serde_json::Map<String, Value>) -> Result<OnFailureSetting, PackError> {
+    let parse = |value: &Value| match value {
+        Value::String(value) if value == "flag" => Some(OnFailureSetting::Flag),
+        Value::String(value) if value == "ask" => Some(OnFailureSetting::Ask),
+        _ => None,
+    };
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            "Set test.onFailure to \"flag\" or \"ask\", or remove it for the default of \"flag\", then call done.",
+        )
+    };
+    let on_failure = match test.get("onFailure") {
+        None => None,
+        Some(value) => {
+            Some(parse(value).ok_or_else(|| error(format!("test.onFailure is {value}.")))?)
+        }
+    };
+    let known = match test.get("knownBaseFailures") {
+        None => None,
+        Some(Value::String(value)) if value == "warn" => Some(OnFailureSetting::Flag),
+        Some(Value::String(value)) if value == "ask" => Some(OnFailureSetting::Ask),
+        Some(_) => None,
+    };
+    if let (Some(on_failure), Some(known)) = (on_failure, known)
+        && on_failure != known
+    {
+        return Err(PackError::new(
+            format!(
+                ".adlc/config.json: test.onFailure is \"{}\" and test.knownBaseFailures is \"{}\", so the two settings disagree.",
+                on_failure.id(),
+                if known == OnFailureSetting::Ask {
+                    "ask"
+                } else {
+                    "warn"
+                }
+            ),
+            "Set both keys to the same setting: test.onFailure \"flag\" with test.knownBaseFailures \"warn\", or test.onFailure \"ask\" with test.knownBaseFailures \"ask\"; or remove one of them, then call done.",
+        ));
+    }
+    Ok(on_failure.or(known).unwrap_or_default())
 }
 
 fn broad_command_of(

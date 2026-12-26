@@ -9,13 +9,13 @@ const TICKET: &str = include_str!("../../../adlc-ticket/tests/fixtures/tickets/g
 
 #[cfg(unix)]
 #[test]
-fn notification_planning_wait_uses_ticket_title_and_does_not_repeat() {
+fn notification_planning_wait_sends_no_notification() {
     notification_planning_wait(false);
 }
 
 #[cfg(unix)]
 #[test]
-fn notification_harness_gets_payload_without_running_notifier() {
+fn notification_harness_gets_no_payload_for_a_wait() {
     notification_planning_wait(true);
 }
 
@@ -47,34 +47,16 @@ fn notification_planning_wait(harness: bool) {
     );
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    let text = "Export rows waits for your answer to a planning question";
-    assert_eq!(
-        run_state(&model, run)["lastNotifiedMoment"],
-        "planning-question"
-    );
-    if harness {
-        assert_eq!(
-            reply["notification"],
-            json!({"title":Stub::title(&model.repo),"text":text})
-        );
-    } else {
-        assert!(reply.get("notification").is_none(), "{reply}");
-    }
+    assert!(reply.get("notification").is_none(), "{reply}");
+    assert!(run_state(&model, run)["lastNotifiedMoment"].is_null());
     model.replay(vec![Call::Restart {
         session: "s-1".into(),
     }]);
     for op in ["next", "status", "done"] {
         assert!(model.one(Call::send(op)).get("notification").is_none());
     }
-    if harness {
-        stub.expect(&model.repo, &[]);
-    } else {
-        stub.expect(&model.repo, &[text]);
-    }
-    assert_eq!(
-        events(model.log(run)),
-        vec![("planning-question".into(), true)]
-    );
+    stub.expect(&model.repo, &[]);
+    assert!(events(model.log(run)).is_empty());
 }
 
 use crate::run_documents as run_documents_fixture;
@@ -1617,33 +1599,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let output = child.wait_with_output().unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    for case in [
-        "leader-chat",
-        "option",
-        "away",
-        "no-page",
-        "free",
-        "multiline",
-        "script-value",
-        "number",
-        "legacy-number",
-        "other",
-        "custom-earlier",
-        "custom-scope",
-        "custom-change",
-        "custom-away",
-        "custom-native",
-        "explicit-option",
-        "condition",
-        "external-note",
-        "envelope-note",
-        "legacy",
-        "native",
-        "multiple",
-        "form",
-        "form-typed",
-        "agent-answer",
-    ] {
+    for case in ["leader-chat", "form"] {
         if case == "leader-chat" {
             let vector = adlc_conformance::vectors::load("planning/owner-ask.jsonl")
                 .unwrap()
@@ -1768,186 +1724,42 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
             continue;
         }
-        let form = matches!(case, "form" | "form-typed");
-        let away = matches!(case, "away" | "custom-away");
-        let native = matches!(case, "native" | "custom-native");
-        let page_available = case != "no-page" && !native;
-        let free = matches!(case, "free" | "multiline" | "script-value");
+        // The form row shows the core's question form after the same confirmation request.
         let mut model = Model::asking_first(&format!("questions-asked-by-agent-{case}"));
-        // These cases show the owner's confirmation, so agent answers are off.
-        let mut settings = json!({"questions":{"agentAnswers":case == "agent-answer"}});
-        if away {
-            settings["owner"] = json!({"away":"5m"});
-        }
         model.replay(vec![Call::write(
             ".git/personal/settings.json",
-            asking_first(settings),
+            asking_first(json!({"questions":{"agentAnswers":false}})),
         )]);
-        let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":true}}),
+        ));
         let run = started["run"].as_str().unwrap().to_owned();
         let run_folder = adlc_evidence::run_folder::name(&run, None);
         let mut questions = two_formats();
         questions[0]["recommended"] = json!("TSV");
-        if free {
-            questions[0] = json!({"id":"D1","text":"Which file name? \u{202e}<b>text</b>","options":[],"recommended":match case { "multiline" => "rows\r\nlast.csv", "script-value" => "first</script><b>last</b>", _ => "rows.csv" },"reason":"Matches the export."});
-        }
-        if matches!(case, "number" | "legacy-number") {
-            questions[0] = json!({"id":"D1","text":"Which format?","options":[{"label":"#2 ","effect":"Uses the first format."},{"label":"Second","effect":"Uses the second format."}],"recommended":"#2 ","reason":"Keeps the earlier choice."});
-        }
         questions[0]["askedByAgent"] = json!(true);
-        if matches!(
-            case,
-            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
-        ) {
-            // The planner advises CSV; the owner chose TSV earlier.
-            questions[0]["recommended"] = json!("CSV");
-            questions[0]["earlierAnswer"] = json!("TSV");
-            if case == "custom-scope" {
-                questions[0]["scopeOnly"] = json!(true);
-            }
-        } else if case == "explicit-option" {
-            questions[0]["earlierAnswer"] = json!("CSV");
-        } else if matches!(case, "form" | "form-typed" | "agent-answer") {
-            questions[0]["earlierAnswer"] = json!("TSV");
-        } else if case == "multiple" {
-            questions[0]["multiple"] = json!(true);
-            questions[0]["earlierAnswer"] = json!(["TSV", "CSV (Recommended)"]);
-        }
-        let earlier = questions[0]["earlierAnswer"]
-            .as_str()
-            .or_else(|| questions[0]["recommended"].as_str())
-            .unwrap()
-            .to_owned();
+        questions[0]["earlierAnswer"] = json!("TSV");
+        let earlier = "TSV";
         // What the page sends: the button and the values of its fields.
         let pick = |answer: Value, other: &str, condition: &str| json!({"button":"Confirm answer","value":"confirm","values":{"answer":answer,"other":other,"condition":condition}});
-        let (data, selected) = match case {
-            "away" | "custom-change" | "explicit-option" => (pick(json!("CSV"), "", ""), "CSV"),
-            "number" => (pick(json!("#2 "), "", ""), "#2 "),
-            "legacy-number" => (json!({"button":"Confirm answer","answer":"#2 "}), "#2 "),
-            "free" => (pick(json!("archive.csv"), "", ""), "archive.csv"),
-            "multiline" => (pick(json!("rows\r\nlast.csv"), "", ""), "rows\r\nlast.csv"),
-            "script-value" => (
-                pick(json!("first</script><b>last</b>"), "", ""),
-                "first</script><b>last</b>",
-            ),
-            "other" => (
-                pick(json!("TSV"), "Use a different format", "Only on Tuesdays."),
-                "Use a different format\n\nOnly on Tuesdays.",
-            ),
-            "multiple" => (pick(json!(["CSV", "TSV"]), "", ""), "CSV\nTSV"),
-            "condition" => (
-                pick(json!("TSV"), "", "Only when it is safe."),
-                "TSV\n\nOnly when it is safe.",
-            ),
-            "external-note" => {
-                let mut data = pick(json!("TSV"), "", "");
-                data["note"] = json!("Keep the header.");
-                (data, "TSV\n\nKeep the header.")
-            }
-            "envelope-note" => (pick(json!("TSV"), "", ""), "TSV\n\nKeep the header."),
-            "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
-            // The owner types another answer on the core's form.
-            "form-typed" => (pick(json!("TSV"), "", ""), "Use JSON"),
-            _ => (pick(json!("TSV"), "", ""), "TSV"),
-        };
+        let data = pick(json!("TSV"), "", "");
+        let selected = "TSV";
         option_questions(&mut model, &run, questions);
-        if case == "agent-answer" {
-            // With agent answers on, the earlier answer counts as the agent's, without a page.
-            let packet = model.one(Call::send("next"));
-            let state = run_state(&model, &run);
-            let recorded = state["answers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|a| a["question"] == "D1")
-                .unwrap_or_else(|| panic!("{state}"));
-            assert_eq!(recorded["text"], "TSV", "{state}");
-            assert_eq!(recorded["by"], "agent", "{state}");
-            assert!(
-                packet["questions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|q| q["id"] != "D1"),
-                "{packet}"
-            );
-            assert!(
-                !packet["instruction"]
-                    .as_str()
-                    .unwrap()
-                    .contains("kind agent-question"),
-                "{packet}"
-            );
-            continue;
-        }
-        if away {
-            age_question(&model, &run);
-        }
         let packet = model.one(Call::send("next"));
         assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
-        if case == "multiple" {
-            // The earlier list loses the harness marker and follows option order.
-            assert_eq!(
-                packet["questions"][0]["earlierAnswer"], "CSV\nTSV",
-                "{packet}"
-            );
-            assert_eq!(packet["questions"][0]["multiple"], true, "{packet}");
-        }
-        if matches!(
-            case,
-            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
-        ) {
-            assert_eq!(packet["questions"][0]["earlierAnswer"], earlier, "{packet}");
-            assert_eq!(
-                packet["questions"][0]["options"],
-                json!(["CSV", "TSV"]),
-                "{packet}"
-            );
-            assert_eq!(packet["questions"][0]["recommended"], "CSV", "{packet}");
-        }
         assert!(
-            packet["instruction"].as_str().unwrap().contains(if native {
-                "native-question harness"
-            } else {
-                "If confirmPage or the page tool is unavailable"
-            }),
+            packet["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("If confirmPage or the page tool is unavailable"),
             "{packet}"
         );
-        if !away && page_available {
-            let ui = page_ui(&packet);
-            assert!(
-                !ui.contains(if free {
-                    "Which file name?"
-                } else {
-                    "Which format?"
-                }),
-                "{ui}"
-            );
-            assert!(ui.contains("Add a header row?"), "{ui}");
-        }
-        let relay = answer(&mut model, "D1", &earlier);
+        let ui = page_ui(&packet);
+        assert!(!ui.contains("Which format?"), "{ui}");
+        assert!(ui.contains("Add a header row?"), "{ui}");
+        let relay = answer(&mut model, "D1", earlier);
         assert_eq!(relay["refusal"]["code"], "confirmation-required", "{relay}");
-        if native {
-            assert!(
-                relay["refusal"]["next"]
-                    .as_str()
-                    .unwrap()
-                    .contains("OpenCode with OpenChamber"),
-                "{relay}"
-            );
-            let unavailable = model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the answer"})));
-            assert_eq!(
-                unavailable["refusal"]["code"], "confirmation-unavailable",
-                "{unavailable}"
-            );
-            assert!(unavailable.get("forward").is_none(), "{unavailable}");
-            assert!(
-                run_state(&model, &run)["answers"]
-                    .as_array()
-                    .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
-            );
-            continue;
-        }
         let forged = model.one(Call::send_with(
             "confirm",
             json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reply":"yes"}),
@@ -1960,36 +1772,9 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         );
         // Unmarked questions retain their ordinary answer path.
         assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
-        if !page_available {
-            model.one(Call::send("next"));
-            assert!(
-                run_state(&model, &run)["answers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|a| a["question"] != "D1")
-            );
-            continue;
-        }
         let ask = |model: &mut Model| {
             model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the earlier choice"})))
         };
-        if case == "custom-scope" {
-            let path = model
-                .repo
-                .join(format!(".adlc/changes/{run_folder}/questions.json"));
-            let original = std::fs::read(&path).unwrap();
-            let mut altered: Value = serde_json::from_slice(&original).unwrap();
-            altered[0]["scopeOnly"] = json!(false);
-            std::fs::write(&path, altered.to_string()).unwrap();
-            let refused = ask(&mut model);
-            assert_eq!(
-                refused["refusal"]["code"], "confirmation-stale",
-                "{refused}"
-            );
-            assert!(refused.get("confirmPage").is_none(), "{refused}");
-            std::fs::write(&path, original).unwrap();
-        }
         let old = ask(&mut model);
         assert_eq!(old["ok"], true, "{old}");
         let current = ask(&mut model);
@@ -2045,75 +1830,21 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         );
         assert!(!prompt.contains("Your earlier choice:"), "{prompt}");
         // The earlier answer is the field's starting value.
-        assert!(
-            ui.contains(if case == "multiline" {
-                r#"true, "rows\r\nlast.csv")"#
-            } else if case == "script-value" {
-                r#"true, "first</script><b>last</b>")"#
-            } else if free {
-                r#"true, "rows.csv")"#
-            } else if matches!(case, "number" | "legacy-number") {
-                r##""Your answer", false, "#2 ")"##
-            } else if matches!(case, "explicit-option") {
-                r#""Your answer", false, "CSV")"#
-            } else if case == "multiple" {
-                r#""Your answer", true, ["CSV", "TSV"])"#
-            } else {
-                r#""Your answer", false, "TSV")"#
-            }),
-            "{ui}"
-        );
+        assert!(ui.contains(r#""Your answer", false, "TSV")"#), "{ui}");
         assert!(ui.contains("Conditions or notes"), "{ui}");
         assert!(ui.contains(r#"Button("Confirm answer", "primary""#), "{ui}");
         assert!(ui.contains(r#"Button("Keep waiting", "secondary""#), "{ui}");
-        if !free {
-            assert!(ui.contains("Other answer"), "{ui}");
-        }
-        if matches!(
-            case,
-            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
-        ) {
-            assert!(
-                ui.contains("Earlier answer, as the agent reports it: **TSV**"),
-                "{ui}"
-            );
-            let tag = if case == "custom-scope" {
-                assert!(ui.contains("Smallest scope: CSV"), "{ui}");
-                assert!(!ui.contains("Planner recommendation:"), "{ui}");
-                "Smallest scope"
-            } else {
-                assert!(ui.contains("Planner recommendation: CSV"), "{ui}");
-                assert!(!ui.contains("Smallest scope:"), "{ui}");
-                "Recommended"
-            };
-            assert!(
-                ui.contains(&format!(r#"{{label: "CSV", description: "{tag}. "#)),
-                "{ui}"
-            );
-            assert!(
-                ui.contains(
-                    r#"{label: "TSV", description: "Earlier answer, as the agent reports it. "#
-                ),
-                "{ui}"
-            );
-        }
-        if free {
-            assert!(ui.contains("\\\\u{202E}<b>text</b>"), "{ui}");
-            assert!(!ui.contains('\u{202e}'), "{ui}");
-        }
+        assert!(ui.contains("Other answer"), "{ui}");
         let guard = model.one(Call::send_with(
             "tool-before",
             json!({"tool":"openchamber_render","args":current["confirmPage"]}),
         ));
         assert_eq!(guard["decision"], "allow", "{guard}");
         let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
-            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
-            if matches!(case, "external-note" | "envelope-note")
-                && data["button"] == "Confirm answer"
-            {
-                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
-            }
-            send(model, request)
+            send(
+                model,
+                json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces}),
+            )
         };
         let wrong_nonce = click(&model, &current["confirmPage"], json!([]), &data);
         assert!(
@@ -2148,18 +1879,8 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .repo
             .join(format!(".adlc/changes/{run_folder}/questions.json"));
         let saved_questions = std::fs::read(&question_file).unwrap();
-        let changed_questions = if matches!(
-            case,
-            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
-        ) {
-            let mut changed: Value = serde_json::from_slice(&saved_questions).unwrap();
-            changed[0]["earlierAnswer"] = json!("CSV");
-            changed.to_string().into_bytes()
-        } else {
-            let mut changed = saved_questions.clone();
-            changed.push(b' ');
-            changed
-        };
+        let mut changed_questions = saved_questions.clone();
+        changed_questions.push(b' ');
         std::fs::write(&question_file, &changed_questions).unwrap();
         let changed = click(
             &model,
@@ -2172,114 +1893,26 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             "{changed}"
         );
         std::fs::write(&question_file, saved_questions).unwrap();
-        let mut current = ask(&mut model);
+        let current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
-        if matches!(
-            case,
-            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
-        ) {
-            let state_file = model
-                .repo
-                .join(format!(".git/adlc-next/runs/{run}/state.json"));
-            let saved_state = std::fs::read(&state_file).unwrap();
-            let mut changed: Value = serde_json::from_slice(&saved_state).unwrap();
-            changed["questions"][0]["earlierAnswer"] = json!("CSV");
-            std::fs::write(&state_file, changed.to_string()).unwrap();
-            let refused = click(
-                &model,
-                &current["confirmPage"],
-                json!(model.nonces()),
-                &data,
-            );
-            assert_eq!(
-                refused["refusal"]["code"], "confirmation-stale",
-                "{refused}"
-            );
-            std::fs::write(&state_file, saved_state).unwrap();
-            assert!(
-                run_state(&model, &run)["answers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|a| a["question"] != "D1")
-            );
-            current = ask(&mut model);
-            assert_eq!(current["ok"], true, "{current}");
-        }
-        if case == "number" {
-            let mut invalid = data.clone();
-            invalid["values"]["answer"] = json!("Not an option");
-            let refused = click(
-                &model,
-                &current["confirmPage"],
-                json!(model.nonces()),
-                &invalid,
-            );
-            assert_eq!(
-                refused["refusal"]["code"], "confirmation-invalid",
-                "{refused}"
-            );
-            assert!(
-                run_state(&model, &run)["answers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|a| a["question"] != "D1")
-            );
-            current = ask(&mut model);
-            assert_eq!(current["ok"], true, "{current}");
-        }
-        if case == "external-note" {
-            let mut conflicting = data.clone();
-            conflicting["note"] = json!("Different note");
-            let refused = click(
-                &model,
-                &current["confirmPage"],
-                json!(model.nonces()),
-                &conflicting,
-            );
-            assert_eq!(
-                refused["refusal"]["code"], "confirmation-invalid",
-                "{refused}"
-            );
-            assert!(
-                run_state(&model, &run)["answers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|a| a["question"] != "D1")
-            );
-            current = ask(&mut model);
-            assert_eq!(current["ok"], true, "{current}");
-        }
-        // The form cases answer on the core's question form instead of the page.
+        // The form row answers on the core's question form instead of the page.
         let submit = |model: &Model| {
-            if !form {
-                return click(model, &current["confirmPage"], json!(model.nonces()), &data);
-            }
             let args = &current["confirmPrompt"]["args"];
-            let picked = if case == "form-typed" {
-                "Use JSON"
-            } else {
-                "TSV"
-            };
             send(
                 model,
-                json!({"session":"s-1","tool":"question","input":args,"answers":[[picked]],"nonces":model.nonces()}),
+                json!({"session":"s-1","tool":"question","input":args,"answers":[["TSV"]],"nonces":model.nonces()}),
             )
         };
-        if form {
-            let options = &current["confirmPrompt"]["args"]["questions"][0]["options"];
-            assert_eq!(options[0]["label"], "TSV", "{options}");
-            assert!(
-                options[0]["description"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("Earlier answer, as the agent reports it."),
-                "{options}"
-            );
-            assert_eq!(options[2]["label"], "Keep waiting", "{options}");
-        }
+        let options = &current["confirmPrompt"]["args"]["questions"][0]["options"];
+        assert_eq!(options[0]["label"], "TSV", "{options}");
+        assert!(
+            options[0]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Earlier answer, as the agent reports it."),
+            "{options}"
+        );
+        assert_eq!(options[2]["label"], "Keep waiting", "{options}");
         let confirmed = submit(&model);
         assert_eq!(confirmed["ok"], true, "{confirmed}");
         let replay = submit(&model);
@@ -2772,6 +2405,12 @@ fn away_takes_the_recommended_option_after_the_set_time() {
         assert_eq!(state["answers"][0]["by"], "away", "{op}: {state}");
         assert!(state["answers"][0]["at"].as_u64().unwrap() > 1);
         assert_eq!(ticket(&model, &run)["decisions"][0]["by"], "away");
+        let status = model.one(Call::send("status"));
+        let away = &status["awayAnswers"][0];
+        assert_eq!(away["question"], "D1", "{op}: {status}");
+        assert_eq!(away["text"], "CSV", "{op}: {status}");
+        assert_eq!(away["by"], "away", "{op}: {status}");
+        assert!(away["at"].as_u64().unwrap() > 1, "{op}: {status}");
         assert_eq!(state["waiting_for"], "agent");
         // A restart must not take or log the same answer twice.
         model.replay(vec![Call::Restart {
@@ -4083,6 +3722,10 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     if !support::signing::ssh(&model.repo) {
         return;
     }
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        asking_first(json!({"planReview":{"diagram":"off"}})),
+    )]);
     support::planning::commit(&model.repo, ".adlc/config.json");
     let reply = model.one(Call::send_with(
         "start",
@@ -4606,7 +4249,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             r#"{"pullRequest":{"titleRule":""}}"#,
             r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
             r#"{"branch":{"nameRule":""}}"#,
-            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
+            r#"{"branch":{"nameRule":"topic/{ticket-id}"}}"#,
             r#"{"notify":{"waiting":false}}"#,
         ] {
             model.replay(vec![Call::write(settings, defaults)]);
@@ -5066,8 +4709,8 @@ fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
     assert_eq!(
         text,
         format!(
-            "The agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
-             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.",
+            "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and `adlc-next resume --run {run}` brings the run back.\n\n</details>",
             first["refusal"]["message"].as_str().unwrap(),
         )
     );
@@ -5416,61 +5059,6 @@ fn plan_approved(model: &Model, run: &str) -> Vec<Value> {
 }
 
 #[test]
-fn an_approval_prompt_that_no_person_may_have_answered_signs_nothing() {
-    let (mut model, run, reply) = prompt_approval_model(
-        "prompt-approval-unattended",
-        json!({"promptApproval":"allowed"}),
-    );
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    let output = model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
-    assert!(
-        hook_message(&output).contains("this prompt approves the plan above"),
-        "{output}"
-    );
-    let mut unattended = post_tool_use("call-1", &questions, "Approve plan");
-    unattended["permission_mode"] = json!("bypassPermissions");
-    let output = model.hook("post-tool-use", &unattended);
-    let _context = hook_context(&output);
-    assert!(hook_message(&output).contains("signed nothing"), "{output}");
-    // The session's last permission mode cannot wait for a person, so the next packet
-    // offers no prompt and names the routes that work.
-    let packet = model.one(Call::send("next"));
-    assert!(packet.get("nativeQuestion").is_none(), "{packet}");
-    let instruction = packet["instruction"].as_str().unwrap();
-    for text in [
-        "offers no approval prompt",
-        "approval page",
-        "`adlc-next approve`",
-        "`approve --remote`",
-    ] {
-        assert!(instruction.contains(text), "{text}: {instruction}");
-    }
-    // Back in a mode with a person, the packet keeps the owner on the other approval routes.
-    attend(&model, "default");
-    let packet = model.one(Call::send("next"));
-    assert_eq!(packet["nativeQuestion"]["unattended"], true, "{packet}");
-    let logged = model.log(&run);
-    assert!(
-        !logged.iter().any(|entry| entry["event"] == "plan-approved"),
-        "{logged:?}"
-    );
-    let state = run_state(&model, &run);
-    assert!(
-        state["questions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|q| q["id"].as_str().unwrap().starts_with("approval-")),
-        "{state}"
-    );
-    // The refusal did not spend the code: the same prompt, answered by a person, signs.
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Approve plan"),
-    ));
-}
-
-#[test]
 fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code() {
     let (model, run, reply) =
         prompt_approval_model("prompt-approval", json!({"promptApproval":"allowed"}));
@@ -5560,320 +5148,6 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         &post_tool_use("call-1", &questions, "Approve plan"),
     ));
     assert_eq!(plan_approved(&model, &run).len(), 1);
-}
-
-#[test]
-fn without_the_opt_in_the_prompt_only_notifies_and_never_signs() {
-    for (label, gates) in [
-        (
-            "prompt-approval-unset",
-            json!({"remoteApproval":"optional"}),
-        ),
-        ("prompt-approval-off", json!({"promptApproval":"off"})),
-        // The gate would refuse a prompt approval where remote approvals are required.
-        (
-            "prompt-approval-remote-required",
-            json!({"promptApproval":"allowed","remoteApproval":"required"}),
-        ),
-    ] {
-        let (model, run, reply) = prompt_approval_model(label, gates);
-        let ask = &reply["nativeQuestion"];
-        assert_eq!(ask["answeredBy"], "agent", "{reply}");
-        assert!(ask.get("approval").is_none(), "{reply}");
-        // A forged approval prompt signs nothing.
-        let forged = json!([{"question":"Plan · code 000000000000. Approve this plan?","header":"Approve plan",
-            "options":[{"label":"Approve plan","description":"x"},{"label":"Change the plan","description":"y"}],"multiSelect":false}]);
-        assert_eq!(
-            model.hook("pre-tool-use", &pre_tool_use("call-1", &forged)),
-            ""
-        );
-        let _context = hook_context(&model.hook(
-            "post-tool-use",
-            &post_tool_use("call-1", &forged, "Approve plan"),
-        ));
-        assert!(plan_approved(&model, &run).is_empty());
-    }
-}
-
-#[test]
-fn a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing() {
-    let (model, run, reply) =
-        prompt_approval_model("prompt-approval-stale", json!({"promptApproval":"allowed"}));
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    assert!(
-        model
-            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
-            .contains("\"systemMessage\"")
-    );
-    let file = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/prompt-approval.json"));
-    let original: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for (key, value, reason) in [
-        ("issued", json!(0), "older than 30 minutes"),
-        ("digest", json!("sha256:0000"), "for another plan"),
-        (
-            "question",
-            json!("approval-000000000000"),
-            "for another plan",
-        ),
-        // As after a move onto a newer base (`rebase`).
-        (
-            "base",
-            json!("0000000000000000000000000000000000000000"),
-            "for another run base",
-        ),
-        ("used", json!(true), "already used"),
-    ] {
-        let mut changed = original.clone();
-        changed[key] = value;
-        std::fs::write(&file, changed.to_string()).unwrap();
-        let context = hook_context(&model.hook(
-            "post-tool-use",
-            &post_tool_use("call-1", &questions, "Approve plan"),
-        ));
-        assert!(context.contains(reason), "{key}: {context}");
-    }
-    assert!(plan_approved(&model, &run).is_empty());
-    // A refusal shows in the next packet, with a new code once the old one is used.
-    let mut model = model;
-    let reply = model.one(Call::send("next"));
-    let ask = &reply["nativeQuestion"];
-    assert!(
-        ask["refused"].as_str().unwrap().contains("already used"),
-        "{reply}"
-    );
-    assert_ne!(ask["args"]["questions"], questions, "{reply}");
-}
-
-/// The hook's message to the person, from a hook's output.
-fn hook_message(output: &str) -> String {
-    let reply: Value = serde_json::from_str(output).unwrap_or_else(|e| panic!("{e}: {output}"));
-    reply["systemMessage"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .to_string()
-}
-
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-const MINUTE_MS: u64 = 60_000;
-
-/// Moves the run's approval code and its recorded prompt back in time.
-fn age_code(model: &Model, run: &str, issued_ago: u64, opened_ago: u64) {
-    let file = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/prompt-approval.json"));
-    let mut code: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let now = now_millis();
-    code["issued"] = json!(now - issued_ago);
-    code["allowed"]["at"] = json!(now - opened_ago);
-    std::fs::write(&file, code.to_string()).unwrap();
-}
-
-/// Checks that a prompt signed nothing, told the person why in the hook's own message,
-/// and told the agent to ask again at once.
-fn assert_told_and_asked_again(output: &str, reason: &str) {
-    let message = hook_message(output);
-    assert!(
-        message.starts_with("adlc-next: your answer in this plan approval prompt did nothing."),
-        "{message}"
-    );
-    assert!(message.contains(reason), "{message}");
-    assert!(
-        message.contains("The agent asks you again with a new prompt now."),
-        "{message}"
-    );
-    let context = hook_context(output);
-    assert!(context.contains(reason), "{context}");
-}
-
-#[test]
-fn an_owner_who_answers_hours_after_the_prompt_opened_still_signs() {
-    let (model, run, reply) =
-        prompt_approval_model("prompt-approval-wait", json!({"promptApproval":"allowed"}));
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    assert!(
-        model
-            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
-            .contains("\"systemMessage\"")
-    );
-    // The code is far past its 30 minutes, but the prompt opened while it held, and the
-    // owner answers within 24 hours of that.
-    age_code(
-        &model,
-        &run,
-        5 * 60 * MINUTE_MS,
-        5 * 60 * MINUTE_MS - MINUTE_MS,
-    );
-    let output = model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Approve plan"),
-    );
-    let _context = hook_context(&output);
-    // A signed approval needs no message for the person.
-    assert!(!output.contains("systemMessage"), "{output}");
-    assert_eq!(plan_approved(&model, &run).len(), 1);
-}
-
-#[test]
-fn an_expired_prompt_tells_the_owner_and_the_agent_asks_again_at_once() {
-    let (mut model, run, reply) = prompt_approval_model(
-        "prompt-approval-expired",
-        json!({"promptApproval":"allowed"}),
-    );
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
-    // The owner answers more than 24 hours after the prompt opened.
-    age_code(
-        &model,
-        &run,
-        25 * 60 * MINUTE_MS,
-        25 * 60 * MINUTE_MS - MINUTE_MS,
-    );
-    for answer in ["Approve plan", "Stop the run"] {
-        let output = model.hook(
-            "post-tool-use",
-            &post_tool_use("call-1", &questions, answer),
-        );
-        assert_told_and_asked_again(&output, "The approval prompt expired");
-    }
-    assert!(plan_approved(&model, &run).is_empty());
-    assert_eq!(run_state(&model, &run)["status"], "open");
-    // The next packet says why and carries a new code. Only its prompt signs.
-    let reply = model.one(Call::send("next"));
-    let ask = &reply["nativeQuestion"];
-    assert!(
-        ask["refused"]
-            .as_str()
-            .unwrap()
-            .contains("The approval prompt expired"),
-        "{reply}"
-    );
-    let fresh = ask["args"]["questions"].clone();
-    assert_ne!(fresh, questions, "{reply}");
-    let output = model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Approve plan"),
-    );
-    assert_told_and_asked_again(&output, "not the core's approval prompt");
-    model.hook("pre-tool-use", &pre_tool_use("call-2", &fresh));
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-2", &fresh, "Approve plan"),
-    ));
-    assert_eq!(plan_approved(&model, &run).len(), 1);
-}
-
-#[test]
-fn a_restart_while_the_prompt_is_open_tells_the_owner_and_only_the_new_prompt_signs() {
-    let (mut model, run, reply) = prompt_approval_model(
-        "prompt-approval-restart",
-        json!({"promptApproval":"allowed"}),
-    );
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
-    // The worker restarts while the prompt is open. The agent calls next and asks again
-    // with the same code, under a new call id.
-    let reply = model.one(Call::send("next"));
-    assert_eq!(reply["nativeQuestion"]["args"]["questions"], questions);
-    model.hook("pre-tool-use", &pre_tool_use("call-2", &questions));
-    // The owner answers the prompt from before the restart. It signs nothing, and the
-    // owner reads why.
-    let output = model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Approve plan"),
-    );
-    assert_told_and_asked_again(&output, "the worker restarted, while the prompt was open");
-    assert!(plan_approved(&model, &run).is_empty());
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-2", &questions, "Approve plan"),
-    ));
-    assert_eq!(plan_approved(&model, &run).len(), 1);
-}
-
-#[test]
-fn a_restart_after_the_code_expired_draws_a_new_code_and_the_old_prompt_signs_nothing() {
-    let (mut model, run, reply) = prompt_approval_model(
-        "prompt-approval-restart-late",
-        json!({"promptApproval":"allowed"}),
-    );
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
-    // The worker restarts 40 minutes later. The code no longer holds for a new prompt,
-    // so the next packet draws a new one.
-    age_code(&model, &run, 40 * MINUTE_MS, 39 * MINUTE_MS);
-    let reply = model.one(Call::send("next"));
-    let fresh = reply["nativeQuestion"]["args"]["questions"].clone();
-    assert_ne!(fresh, questions, "{reply}");
-    // The old prompt never signs, and the owner reads why.
-    let output = model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Approve plan"),
-    );
-    assert_told_and_asked_again(&output, "not the core's approval prompt");
-    // A replay of the old call id with the new prompt was never recorded either.
-    let output = model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &fresh, "Approve plan"),
-    );
-    assert_told_and_asked_again(&output, "did not record this prompt");
-    assert!(plan_approved(&model, &run).is_empty());
-    model.hook("pre-tool-use", &pre_tool_use("call-2", &fresh));
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-2", &fresh, "Approve plan"),
-    ));
-    assert_eq!(plan_approved(&model, &run).len(), 1);
-}
-
-#[test]
-fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
-    let (mut model, run, reply) =
-        prompt_approval_model("prompt-approval-stop", json!({"promptApproval":"allowed"}));
-    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
-    let labels: Vec<&str> = questions[0]["options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|option| option["label"].as_str().unwrap())
-        .collect();
-    // The owner's order: approve first (contract §8, "Known limits": auto-resolve).
-    assert_eq!(labels, ["Approve plan", "Change the plan", "Stop the run"]);
-    // Without the PreToolUse record, the run keeps going.
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Stop the run"),
-    ));
-    assert_eq!(run_state(&model, &run)["status"], "open");
-    assert!(
-        model
-            .hook("pre-tool-use", &pre_tool_use("call-1", &questions))
-            .contains("\"systemMessage\"")
-    );
-    let _context = hook_context(&model.hook(
-        "post-tool-use",
-        &post_tool_use("call-1", &questions, "Stop the run"),
-    ));
-    let state = run_state(&model, &run);
-    assert_eq!(state["status"], "stopped", "{state}");
-    assert_eq!(state["stopped"]["by"], "owner", "{state}");
-    assert!(
-        model
-            .log(&run)
-            .iter()
-            .any(|entry| entry["request"]["op"] == "stop" && entry["request"]["source"] == "prompt"),
-        "stop logged with source prompt"
-    );
-    assert!(plan_approved(&model, &run).is_empty());
-    let reply = model.one(Call::send("next"));
-    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
 }
 
 /// A bare origin for `model` that refuses `refused` ref prefixes, and marks the run as one

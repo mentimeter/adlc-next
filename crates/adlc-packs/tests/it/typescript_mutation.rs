@@ -296,59 +296,6 @@ fn recorded_grammar_checksums_and_sandbox_imports() {
 }
 
 #[test]
-fn fixture_hollow_and_strong_mutation_vectors() {
-    if !support::needs_node("fixture_hollow_and_strong_mutation_vectors", true) {
-        return;
-    }
-    // The binary conformance runner also checks these in adlc-next/tests.
-    for (test, survivors) in [("hollow", true), ("strong", false)] {
-        let scratch = adlc_conformance::target_scratch!(test);
-        support::typescript_tools(&scratch.path);
-        for file in ["package.json", "tsconfig.json", "src/shipping.ts"] {
-            let dest = scratch.path.join(file);
-            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            std::fs::copy(support::typescript_repo().join(file), dest).unwrap();
-        }
-        let file = format!("test/{test}.test.ts");
-        std::fs::create_dir_all(scratch.path.join("test")).unwrap();
-        std::fs::copy(
-            support::typescript_repo().join(&file),
-            scratch.path.join(&file),
-        )
-        .unwrap();
-        let reply = mutation::mutate_reply(
-            &serde_json::json!({"id":test,"repo":scratch.path,"pack":"typescript","testCommand":format!("node --test {file}"),"changed":[{"file":"src/shipping.ts","lines":null}]}),
-        );
-        let mutants = reply["mutants"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{reply}"));
-        assert!(mutants.len() >= 10);
-        assert!(mutants.iter().filter(|m| m["outcome"] == "invalid").count() * 10 < mutants.len());
-        assert_eq!(
-            mutants.iter().any(|m| m["outcome"] == "survived"),
-            survivors,
-            "{reply}"
-        );
-        assert!(
-            mutants.iter().all(|m| ["survived", "killed", "invalid"]
-                .iter()
-                .any(|v| m["outcome"] == *v)),
-            "{reply}"
-        );
-        eprintln!(
-            "{test}: total={}, survived={}, killed={}, invalid={}",
-            mutants.len(),
-            mutants
-                .iter()
-                .filter(|m| m["outcome"] == "survived")
-                .count(),
-            mutants.iter().filter(|m| m["outcome"] == "killed").count(),
-            mutants.iter().filter(|m| m["outcome"] == "invalid").count()
-        );
-    }
-}
-
-#[test]
 fn type_only_failure_is_still_killed_with_no_check_syntax_check() {
     if !support::needs_node(
         "type_only_failure_is_still_killed_with_no_check_syntax_check",
@@ -366,9 +313,10 @@ fn type_only_failure_is_still_killed_with_no_check_syntax_check() {
         .unwrap();
     }
     std::fs::create_dir(scratch.path.join("src")).unwrap();
+    // One line with two mutants: `return-zero` and the type-only `return-undefined`.
     std::fs::write(
         scratch.path.join("src/value.ts"),
-        "export function value(): number { return 1; }\n",
+        "export function value(): number { return value(); }\n",
     )
     .unwrap();
     let reply = mutation::mutate_reply(
@@ -377,6 +325,7 @@ fn type_only_failure_is_still_killed_with_no_check_syntax_check() {
     let mutants = reply["mutants"]
         .as_array()
         .unwrap_or_else(|| panic!("{reply}"));
+    assert_eq!(mutants.len(), 2, "{reply}");
     let mutant = mutants
         .iter()
         .find(|m| m["rule"] == "return-undefined")

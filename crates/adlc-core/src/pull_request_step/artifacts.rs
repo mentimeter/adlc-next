@@ -1499,7 +1499,7 @@ mod tests {
         }
         assert_eq!(
             crate::settings::run_diagram(None, None, false, None).unwrap(),
-            Off
+            Complex
         );
     }
 

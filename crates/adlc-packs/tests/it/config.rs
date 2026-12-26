@@ -48,6 +48,38 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             json!({"command":"git --version","broadCommand":true}),
             "test.broadCommand",
         ),
+        (
+            json!({"command":"git --version","knownBaseFailures":"never"}),
+            "test.knownBaseFailures",
+        ),
+        (
+            json!({"command":"git --version","knownBaseFailures":true}),
+            "test.knownBaseFailures",
+        ),
+        (
+            json!({"command":"git --version","knownBaseFailures":null}),
+            "test.knownBaseFailures",
+        ),
+        (
+            json!({"command":"git --version","onFailure":"never"}),
+            "test.onFailure",
+        ),
+        (
+            json!({"command":"git --version","onFailure":true}),
+            "test.onFailure",
+        ),
+        (
+            json!({"command":"git --version","onFailure":null}),
+            "test.onFailure",
+        ),
+        (
+            json!({"command":"git --version","onFailure":"flag","knownBaseFailures":"ask"}),
+            "test.onFailure",
+        ),
+        (
+            json!({"command":"git --version","onFailure":"ask","knownBaseFailures":"warn"}),
+            "test.onFailure",
+        ),
     ];
     for checks in [
         json!([]),
@@ -98,9 +130,104 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig and broadCommand, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
             );
         }
+    }
+    use adlc_packs::config::{
+        At, KnownBaseFailuresSetting, OnFailureSetting, test_known_base_failures, test_on_failure,
+    };
+    use serde_json::Value;
+    for (value, expected) in [
+        (None, KnownBaseFailuresSetting::Warn),
+        (Some("warn"), KnownBaseFailuresSetting::Warn),
+        (Some("ask"), KnownBaseFailuresSetting::Ask),
+    ] {
+        let mut test = json!({"command":"git --version"});
+        if let Some(value) = value {
+            test["knownBaseFailures"] = json!(value);
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            test_known_base_failures(&top, At::Worktree).unwrap(),
+            expected,
+            "{value:?}"
+        );
+    }
+    // `test.onFailure` and `test.knownBaseFailures`: `"warn"` reads as `flag`, `"ask"` as
+    // `ask`, and both keys set to different meanings refuse.
+    type Row = (&'static str, Value, Result<OnFailureSetting, &'static str>);
+    let rows: [Row; 7] = [
+        ("absent", json!({}), Ok(OnFailureSetting::Flag)),
+        (
+            "onFailure flag",
+            json!({"onFailure":"flag"}),
+            Ok(OnFailureSetting::Flag),
+        ),
+        (
+            "onFailure ask",
+            json!({"onFailure":"ask"}),
+            Ok(OnFailureSetting::Ask),
+        ),
+        (
+            "knownBaseFailures warn",
+            json!({"knownBaseFailures":"warn"}),
+            Ok(OnFailureSetting::Flag),
+        ),
+        (
+            "knownBaseFailures ask",
+            json!({"knownBaseFailures":"ask"}),
+            Ok(OnFailureSetting::Ask),
+        ),
+        (
+            "both flag",
+            json!({"onFailure":"flag","knownBaseFailures":"warn"}),
+            Ok(OnFailureSetting::Flag),
+        ),
+        (
+            "both ask",
+            json!({"onFailure":"ask","knownBaseFailures":"ask"}),
+            Ok(OnFailureSetting::Ask),
+        ),
+    ];
+    for (name, mut fields, expected) in rows {
+        fields["command"] = json!("git --version");
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":fields}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            test_on_failure(&top, At::Worktree).unwrap(),
+            expected.unwrap(),
+            "{name}"
+        );
+    }
+    for (name, fields) in [
+        (
+            "onFailure flag, knownBaseFailures ask",
+            json!({"command":"git --version","onFailure":"flag","knownBaseFailures":"ask"}),
+        ),
+        (
+            "onFailure ask, knownBaseFailures warn",
+            json!({"command":"git --version","onFailure":"ask","knownBaseFailures":"warn"}),
+        ),
+    ] {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":fields}).to_string(),
+        )
+        .unwrap();
+        let error = test_on_failure(&top, At::Worktree).unwrap_err();
+        assert!(error.message.contains("disagree"), "{name}: {error}");
+        assert!(
+            error.next.contains("test.onFailure") && error.next.contains("test.knownBaseFailures"),
+            "{name}: {error}"
+        );
     }
 }
 

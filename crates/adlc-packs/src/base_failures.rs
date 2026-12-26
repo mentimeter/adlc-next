@@ -15,19 +15,248 @@ use crate::{
     steps::Ctx,
     test_targets,
 };
-use adlc_evidence::{BaseFailedTest, BaseFailureCommand, BaseFailures};
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    time::{Duration, Instant},
+use adlc_evidence::{
+    BaseFailedTest, BaseFailureCommand, BaseFailures, KnownBaseFailure, KnownBaseFailureCommand,
+    KnownBaseFailures,
 };
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 /// The record of the last check whose failures the core verified on the run base.
 pub const FILE: &str = "base-test-failures.json";
-/// The base verdict of the last failed `build` check.
+/// The base verdict of the last failed `build` or `static-checks` check.
 pub const VERDICT_FILE: &str = "base-verdict.json";
 /// The schema of [`VERDICT_FILE`].
 pub const VERDICT_SCHEMA: &str = "adlc.base-verdict/1";
+/// The record of the tests that the core saw fail on the exact run base in this run.
+pub const KNOWN_FILE: &str = "known-base-failures.json";
+/// The record of a checked step that passed with known base failures, for its statement
+/// evidence. The file name is kept for compatibility with earlier runs.
+pub const KNOWN_STATEMENT_FILE: &str = "known-base-failures-build.json";
+const KNOWN_SCHEMA: &str = "adlc.known-base-failures/1";
+
+/// One test that failed on the exact run base in a step of this run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownObservation {
+    pub target: String,
+    pub name: String,
+    pub step: String,
+    pub log: String,
+    pub lines: Vec<String>,
+}
+
+fn plain_field(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 512 && !text.chars().any(|c| c.is_control() || c == '`')
+}
+
+/// The tests that `output` of `command` names on the run base, with normalized failure
+/// lines where the output gives them. `None` when the output names no test.
+pub fn observed_tests(command: &str, output: &str, roots: &[String]) -> Vec<BaseFailedTest> {
+    if let Some(mut tests) = report(command, output, roots) {
+        tests.sort();
+        tests.dedup_by(|a, b| a.target == b.target && a.name == b.name);
+        return tests;
+    }
+    let mut tests: Vec<BaseFailedTest> = Vec::new();
+    if crate::nextest::is_nextest_run(command) {
+        if let Some(report) = crate::nextest::parse_output(output) {
+            for failure in report.failed {
+                if !plain_field(&failure.test.name) {
+                    continue;
+                }
+                let lines = crate::static_base::failure_lines(&failure.output, roots);
+                if !tests.iter().any(|known| {
+                    known.target == failure.test.target && known.name == failure.test.name
+                }) {
+                    tests.push(BaseFailedTest {
+                        target: failure.test.target,
+                        name: failure.test.name,
+                        lines,
+                    });
+                }
+            }
+        }
+    } else if command::is_cargo_command(command)
+        && let Some(found) = test_targets::cargo_failed_tests(command, output)
+            .or_else(|| test_targets::cargo_identified_failed_tests(command, output))
+    {
+        let blocks = failure_blocks(command, output);
+        for test in &found.tests {
+            if !plain_field(&test.name) {
+                continue;
+            }
+            let lines = blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&(test.target.clone(), test.name.clone())))
+                .map(|block| {
+                    let lines = crate::static_base::failure_lines(&block.join("\n"), roots);
+                    if lines.is_empty() { Vec::new() } else { lines }
+                })
+                .unwrap_or_default();
+            if !tests
+                .iter()
+                .any(|known| known.target == test.target && known.name == test.name)
+            {
+                tests.push(BaseFailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                    lines,
+                });
+            }
+        }
+    }
+    if tests.is_empty() && !crate::nextest::is_nextest_run(command) {
+        let mut names = crate::failed_tests::names_of(command, output);
+        if names.is_empty() {
+            names = crate::failed_tests::names(output);
+        }
+        for name in names {
+            if plain_field(&name) && !tests.iter().any(|known| known.name == name) {
+                tests.push(BaseFailedTest {
+                    target: String::new(),
+                    name,
+                    lines: Vec::new(),
+                });
+            }
+        }
+    }
+    tests.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+    tests
+}
+
+fn read_known(run_dir: &Path) -> Vec<KnownObservation> {
+    let base = changes::base(run_dir).ok();
+    let Some(value) = std::fs::read(run_dir.join(KNOWN_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    if value["schema"] != KNOWN_SCHEMA || value["base"].as_str() != base.as_deref() {
+        return Vec::new();
+    }
+    let Some(items) = value["failures"].as_array() else {
+        return Vec::new();
+    };
+    let mut observations = Vec::new();
+    for item in items {
+        let (Some(target), Some(name), Some(step), Some(log)) = (
+            item["target"].as_str(),
+            item["name"].as_str(),
+            item["step"].as_str(),
+            item["log"].as_str(),
+        ) else {
+            return Vec::new();
+        };
+        if !plain_field(name)
+            || !matches!(
+                step,
+                "base-proof" | "test-first" | "build" | "static-checks"
+            )
+            || !plain_field(log)
+        {
+            return Vec::new();
+        }
+        let Some(lines) = item["lines"].as_array().and_then(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        }) else {
+            return Vec::new();
+        };
+        observations.push(KnownObservation {
+            target: target.to_owned(),
+            name: name.to_owned(),
+            step: step.to_owned(),
+            log: log.to_owned(),
+            lines,
+        });
+    }
+    observations
+}
+
+/// Add each failed test of a run on the exact run base to the run's known-base-failure
+/// record. An earlier failure of the same test stays first, so its step and log stay the
+/// source of the known failure.
+pub fn record_known(
+    run_dir: &Path,
+    step: &str,
+    log: &str,
+    tests: &[BaseFailedTest],
+) -> Result<(), PackError> {
+    if tests.is_empty() {
+        return Ok(());
+    }
+    let base = changes::base(run_dir)?;
+    let mut observations = read_known(run_dir);
+    for test in tests {
+        if !plain_field(&test.name)
+            || test.target.len() > 512
+            || test.target.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let same = observations.iter().any(|known| {
+            known.target == test.target
+                && known.name == test.name
+                && known.step == step
+                && known.log == log
+                && known.lines == test.lines
+        });
+        if !same {
+            observations.push(KnownObservation {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                step: step.to_owned(),
+                log: log.to_owned(),
+                lines: test.lines.clone(),
+            });
+        }
+    }
+    let record = json!({
+        "schema": KNOWN_SCHEMA,
+        "base": base,
+        "failures": observations.iter().map(|known| json!({
+            "target": known.target,
+            "name": known.name,
+            "step": known.step,
+            "log": known.log,
+            "lines": known.lines,
+        })).collect::<Vec<_>>(),
+    });
+    adlc_evidence::write_atomic(&run_dir.join(KNOWN_FILE), format!("{record}\n").as_bytes())
+        .map_err(|e| {
+            PackError::new(
+                format!("Cannot write {KNOWN_FILE}: {e}."),
+                "Make the run folder writable, then call done.",
+            )
+        })
+}
+
+/// The first recorded failure of `target` and `name` on the exact run base, or `None`.
+pub fn known_failure(run_dir: &Path, target: &str, name: &str) -> Option<KnownObservation> {
+    read_known(run_dir)
+        .into_iter()
+        .find(|known| known.target == target && known.name == name)
+}
+
+/// The observations of the run's known-base-failure record, in record order.
+pub fn known_observations(run_dir: &Path) -> Vec<KnownObservation> {
+    read_known(run_dir)
+}
+
+/// Remove the known-base-failure record, such as at a base move.
+pub fn clear_known(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(KNOWN_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {KNOWN_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
 
 /// What ADLC learned about a failed test command on the run base.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +265,9 @@ pub enum BaseVerdict {
     SameComplete,
     /// No complete report was possible, and the failed tests alone fail the same way.
     SameNarrow,
+    /// The base saw the test fail earlier in this run, and passed it or failed with other
+    /// lines in this check.
+    SeenOnBase,
     /// The base passes every failed test, so the change can cause the failure.
     PassesOnBase,
     /// The base gives another result.
@@ -49,6 +281,7 @@ impl BaseVerdict {
         match self {
             Self::SameComplete => "same-complete",
             Self::SameNarrow => "same-narrow",
+            Self::SeenOnBase => "seen-on-base",
             Self::PassesOnBase => "passes-on-base",
             Self::Differs => "differs",
             Self::NoVerdict(_) => "no-verdict",
@@ -62,7 +295,7 @@ impl BaseVerdict {
     }
 }
 
-/// The base verdict of one failed `build` check command.
+/// The base verdict of one failed `build` or `static-checks` test command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerdictRecord {
     pub command: String,
@@ -80,8 +313,8 @@ impl VerdictRecord {
         })
     }
 }
-/// The trace cause of a `build` check that failed only in verified base failures. The run
-/// records a `fail` statement and goes on.
+/// The trace cause of a `build` or `static-checks` check that failed only in verified base
+/// failures. The run records a passing statement with the record and goes on.
 pub const BUILD_CAUSE: &str = "test-failed-on-base";
 /// The trace cause of a review test rerun that failed only in verified base failures.
 pub const REVIEW_CAUSE: &str = "review-test-failed-on-base";
@@ -90,7 +323,7 @@ pub const REVIEW_CAUSE: &str = "review-test-failed-on-base";
 pub const MUTATION_CAUSE: &str = "mutation-baseline-failed-on-base";
 
 /// The folders that an output can name for the folder that the command ran from.
-fn roots(dir: &Path) -> Vec<String> {
+pub(crate) fn roots(dir: &Path) -> Vec<String> {
     let mut roots = vec![dir.to_string_lossy().into_owned()];
     if let Ok(real) = dir.canonicalize() {
         roots.push(real.to_string_lossy().into_owned());
@@ -142,7 +375,17 @@ fn selection(command: &str) -> Option<(usize, usize)> {
 /// or `stderr`-before-`stdout`. Collecting each stream's per-target sequence in order and
 /// zipping them at the end handles every stream interleaving while rejecting mismatched
 /// counts or duplicate `(target, name)` keys.
-fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
+fn failure_blocks(command: &str, output: &str) -> Option<BTreeMap<(String, String), Vec<String>>> {
+    if crate::nextest::is_nextest_run(command)
+        && let Some(blocks) = crate::nextest::failure_outputs(output)
+    {
+        return Some(
+            blocks
+                .into_iter()
+                .map(|(key, text)| (key, text.lines().map(str::to_owned).collect()))
+                .collect(),
+        );
+    }
     let mut failed_target_blocks: Vec<Vec<(String, Vec<String>)>> = Vec::new();
     let mut rerun_targets: Vec<String> = Vec::new();
     let mut current: Vec<(String, Vec<String>)> = Vec::new();
@@ -211,6 +454,29 @@ fn failure_blocks(output: &str) -> Option<BTreeMap<(String, String), Vec<String>
 /// It accepts plain commands (§11.1, "Rerun of failed tests by name") and commands with a
 /// target, a name filter or `--`, such as `cargo test --offline -p core --test it`.
 pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseFailedTest>> {
+    if crate::nextest::is_nextest_run(command) {
+        let report = crate::nextest::parse_output(output)?;
+        if !report.complete || report.failed.is_empty() {
+            return None;
+        }
+        let mut tests = Vec::new();
+        for failure in report.failed {
+            let lines = crate::static_base::failure_lines(&failure.output, roots);
+            if lines.is_empty() {
+                return None;
+            }
+            tests.push(BaseFailedTest {
+                target: failure.test.target,
+                name: failure.test.name,
+                lines,
+            });
+        }
+        tests.sort();
+        return tests
+            .windows(2)
+            .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+            .then_some(tests);
+    }
     if !command::is_cargo_command(command) {
         return vitest_report(output, roots);
     }
@@ -221,7 +487,7 @@ pub fn report(command: &str, output: &str, roots: &[String]) -> Option<Vec<BaseF
     {
         return None;
     }
-    let blocks = failure_blocks(output)?;
+    let blocks = failure_blocks(command, output)?;
     let mut tests = Vec::new();
     for test in &found.tests {
         let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
@@ -293,6 +559,58 @@ pub fn vitest_report(output: &str, roots: &[String]) -> Option<Vec<BaseFailedTes
 
 /// `command` with `--no-fail-fast` after its `test` word.
 fn insert_no_fail_fast(command: &str) -> Option<String> {
+    let words = adlc_ticket::program::words(command).ok()?;
+    if words
+        .iter()
+        .any(|word| !word.assignment_ok && word.text == "--no-fail-fast")
+    {
+        return None;
+    }
+    if crate::nextest::is_nextest_run(command) {
+        // Insert after the `run` word of `nextest run`.
+        let mut start = 0;
+        let mut seen_nextest = false;
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut offsets = Vec::new();
+        let mut in_quote: Option<char> = None;
+        for (index, ch) in command.char_indices() {
+            match in_quote {
+                Some(quote) if ch == quote => in_quote = None,
+                Some(_) => {}
+                None if ch == '\'' || ch == '"' => in_quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if index > start {
+                        offsets.push((start, index));
+                    }
+                    start = index + ch.len_utf8();
+                }
+                None => {}
+            }
+        }
+        if start < command.len() {
+            offsets.push((start, command.len()));
+        }
+        for (begin, end) in offsets {
+            let word = &command[begin..end];
+            if word == "nextest" && !seen_nextest {
+                seen_nextest = true;
+                continue;
+            }
+            if seen_nextest && word == "run" {
+                pairs.push((begin, end));
+                break;
+            }
+            if !word.starts_with('-') && word != "cargo" && !word.starts_with('+') {
+                seen_nextest = false;
+            }
+        }
+        let (_, end) = pairs.first().copied()?;
+        return Some(format!(
+            "{} --no-fail-fast{}",
+            &command[..end],
+            &command[end..]
+        ));
+    }
     // The first `test` word, as a whole word in the text.
     let mut start = 0;
     while let Some(found) = command[start..].find("test") {
@@ -312,10 +630,18 @@ fn insert_no_fail_fast(command: &str) -> Option<String> {
     None
 }
 
-/// `command` with `--no-fail-fast` after its `test` word, or `None` when it is no plain
-/// `cargo test` command, already has the flag, has a `--` argument, or names one test
-/// target and at most one package. A stop at the first failed target hides nothing then.
+/// `command` with `--no-fail-fast` after its `test` or `nextest run` word, or `None` when
+/// it is no plain Cargo test command, already has the flag, has a `--` argument, or names
+/// one test target and at most one package. A stop at the first failed target hides
+/// nothing then.
 pub fn no_fail_fast(command: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let words = command::words(command);
+        if words.iter().any(|word| word == "--no-fail-fast") {
+            return None;
+        }
+        return insert_no_fail_fast(command);
+    }
     let words = command::words(command);
     let at = words.iter().position(|word| word == "test")?;
     if !command::is_cargo_command(command)
@@ -329,11 +655,33 @@ pub fn no_fail_fast(command: &str) -> Option<String> {
     insert_no_fail_fast(command)
 }
 
-/// `command` with `--no-fail-fast` after its `test` word when it is a whole-suite `cargo
-/// test` command with `--workspace` or without a package selection, or `None` when it is
-/// not, already has the flag, or names a package. The first run of `build` then completes
-/// its report without a second full run (contract §6, "`build`: a failed test command").
+/// `command` with `--no-fail-fast` after its `test` or `nextest run` word when it is a
+/// whole-suite Cargo test command with `--workspace` or without a package selection, or
+/// `None` when it is not, already has the flag, or names a package. The first run of
+/// `build` then completes its report without a second full run (contract §6, "`build`: a
+/// failed test command").
 pub fn upfront_no_fail_fast(command: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let words = command::words(command);
+        if words.iter().any(|word| word == "--no-fail-fast") {
+            return None;
+        }
+        let at = words.iter().position(|word| word == "nextest")? + 2;
+        let args = &words[at..];
+        let before_separator: Vec<&String> = args.iter().take_while(|word| *word != "--").collect();
+        let workspace = before_separator
+            .iter()
+            .any(|word| matches!(word.as_str(), "--workspace" | "--all"));
+        let package = before_separator.iter().any(|word| {
+            matches!(word.as_str(), "-p" | "--package")
+                || word.starts_with("--package=")
+                || (word.starts_with("-p") && word.len() > 2)
+        });
+        if !workspace && package {
+            return None;
+        }
+        return insert_no_fail_fast(command);
+    }
     if !command::is_cargo_command(command) {
         return None;
     }
@@ -362,6 +710,13 @@ pub fn upfront_no_fail_fast(command: &str) -> Option<String> {
 /// failed with `output`, or `None` when the first run is no fail-fast report or the command
 /// cannot get the flag.
 fn completion_command(command: &str, output: &str) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        let first = test_targets::cargo_failed_tests(command, output)?;
+        if !first.fail_fast {
+            return None;
+        }
+        return no_fail_fast(command);
+    }
     let first = test_targets::cargo_failed_tests(command, output)
         .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
     if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
@@ -381,9 +736,14 @@ fn complete_run(
     command: &str,
     output: &str,
 ) -> Option<(String, i32, String, Vec<BaseFailedTest>)> {
-    let first = test_targets::cargo_failed_tests(command, output)
-        .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?;
-    if !first.fail_fast || !test_targets::identified_output_agrees(output, &first) {
+    let nextest = crate::nextest::is_nextest_run(command);
+    let first = if nextest {
+        test_targets::cargo_failed_tests(command, output)?
+    } else {
+        test_targets::cargo_failed_tests(command, output)
+            .or_else(|| test_targets::cargo_identified_failed_tests(command, output))?
+    };
+    if !first.fail_fast || (!nextest && !test_targets::identified_output_agrees(output, &first)) {
         return None;
     }
     let full = no_fail_fast(command)?;
@@ -424,12 +784,64 @@ fn kept_log(output: &str) -> String {
     adlc_evidence::base_failures_log(&trimmed.text)
 }
 
+/// The shared decision of the run-base failure rule for a failed test command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// Every failed test fails the same way on the run base.
+    SameOnBase,
+    /// Every failed test is a known base failure that the base passed or failed with other
+    /// lines in this check.
+    KnownOnBase,
+    /// The usual failure path: the change can cause the failure or the base gives no proof.
+    Refuse,
+}
+
+impl Rule {
+    /// Whether the check goes on past this failure.
+    pub(crate) fn continues(self) -> bool {
+        !matches!(self, Self::Refuse)
+    }
+}
+
+/// The shared decision for a check whose failed test commands were sorted. `verified` holds
+/// each command's decision. `known_seen` is whether any command used a known base failure.
+pub(crate) fn decide(decisions: &[Rule], known_seen: bool) -> Rule {
+    if !decisions.is_empty() && decisions.iter().all(|rule| *rule == Rule::SameOnBase) {
+        Rule::SameOnBase
+    } else if !decisions.is_empty()
+        && known_seen
+        && decisions
+            .iter()
+            .all(|rule| matches!(rule, Rule::SameOnBase | Rule::KnownOnBase))
+    {
+        Rule::KnownOnBase
+    } else {
+        Rule::Refuse
+    }
+}
+
 /// The result of verifying one failed test command on the run base.
 pub(crate) struct VerifyOutcome {
     /// Whether the failure is verified completely.
     pub(crate) verified: bool,
+    /// Whether every failed test is a known base failure that the base passed or failed
+    /// with other lines in this check.
+    pub(crate) seen_on_base: bool,
     /// A sentence for the refusal when the core skipped evidence, such as the completion run.
     pub(crate) note: Option<String>,
+}
+
+impl VerifyOutcome {
+    /// The shared rule's decision for this failed test command.
+    pub(crate) fn rule(&self) -> Rule {
+        if self.verified {
+            Rule::SameOnBase
+        } else if self.seen_on_base {
+            Rule::KnownOnBase
+        } else {
+            Rule::Refuse
+        }
+    }
 }
 
 /// A duration in seconds for a refusal.
@@ -437,10 +849,108 @@ fn seconds(duration: Duration) -> String {
     format!("{:.1}", duration.as_secs_f64())
 }
 
+fn test_passed(output: &str, name: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with(&format!("test {name}")) && line.ends_with("... ok")
+    })
+}
+
+fn test_passed_in(command: &str, output: &str, test: &test_targets::FailedTest) -> bool {
+    if crate::nextest::is_nextest_run(command) {
+        crate::nextest::test_passed(output, test)
+    } else {
+        test_passed(output, &test.name)
+    }
+}
+
+fn passed_outcomes(
+    tests: &[BaseFailedTest],
+) -> BTreeMap<(String, String), (bool, Vec<String>, i32)> {
+    tests
+        .iter()
+        .map(|test| {
+            (
+                (test.target.clone(), test.name.clone()),
+                (true, Vec::new(), 0),
+            )
+        })
+        .collect()
+}
+
+fn head_lines_for(
+    ctx: &Ctx,
+    command: &str,
+    output: &str,
+    found: &test_targets::FailedTests,
+    test: &test_targets::FailedTest,
+) -> Option<Vec<String>> {
+    let _ = found;
+    let blocks = failure_blocks(command, output)?;
+    let block = blocks.get(&(test.target.clone(), test.name.clone()))?;
+    let lines = crate::static_base::failure_lines(&block.join("\n"), &roots(ctx.top));
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn build_known_command(
+    ctx: &Ctx,
+    command: &str,
+    exit: i32,
+    output: &str,
+    tests: &[BaseFailedTest],
+    outcomes: &BTreeMap<(String, String), (bool, Vec<String>, i32)>,
+) -> Option<KnownBaseFailureCommand> {
+    let mut failures = Vec::new();
+    for test in tests {
+        if !plain_field(&test.name) || test.lines.is_empty() {
+            return None;
+        }
+        let source = known_failure(ctx.run_dir, &test.target, &test.name)?;
+        let (passed, base_lines, base_exit) = outcomes
+            .get(&(test.target.clone(), test.name.clone()))
+            .cloned()
+            .unwrap_or((false, Vec::new(), 1));
+        let base_run = if passed {
+            "passed"
+        } else if base_lines == test.lines && !base_lines.is_empty() {
+            "same-lines"
+        } else {
+            "other-lines"
+        };
+        failures.push(KnownBaseFailure {
+            target: test.target.clone(),
+            name: test.name.clone(),
+            lines: test.lines.clone(),
+            source_step: source.step,
+            source_log: source.log,
+            source_lines: source.lines,
+            base_run: base_run.into(),
+            base_exit: if passed { 0 } else { base_exit },
+        });
+    }
+    failures.sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+    Some(KnownBaseFailureCommand {
+        command: command.to_owned(),
+        exit,
+        log: kept_log(output),
+        failures,
+    })
+}
+
+fn known_enabled(ctx: &Ctx) -> bool {
+    !matches!(
+        crate::config::test_on_failure(ctx.top, crate::config::At::Run(ctx.run_dir)),
+        Ok(crate::config::OnFailureSetting::Ask)
+    )
+}
+
 /// The export of the run base, made at the first verification, and the base commit and tree.
 pub(crate) struct Verifier {
     export: Option<Option<(BaseExport, String, String)>>,
     verified: Vec<BaseFailureCommand>,
+    known: Vec<KnownBaseFailureCommand>,
+    seen_on_base: usize,
+    pending_known: Option<KnownBaseFailureCommand>,
     records: Vec<VerdictRecord>,
 }
 
@@ -449,6 +959,9 @@ impl Verifier {
         Self {
             export: None,
             verified: Vec::new(),
+            known: Vec::new(),
+            seen_on_base: 0,
+            pending_known: None,
             records: Vec::new(),
         }
     }
@@ -469,6 +982,7 @@ impl Verifier {
         output: Option<&str>,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> VerifyOutcome {
+        self.pending_known = None;
         let (found, verdict, tests, note) =
             self.check(ctx, step, id, command, ran, output, outside);
         self.records.push(VerdictRecord {
@@ -476,13 +990,23 @@ impl Verifier {
             verdict: verdict.clone(),
             tests: tests.clone(),
         });
-        let verified = found.is_some();
+        let verified = found.is_some()
+            && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow);
         if let Some(found) = found {
             self.verified.push(found);
         }
+        let seen_on_base = verdict == BaseVerdict::SeenOnBase;
+        if (verified || seen_on_base)
+            && let Some(known) = self.pending_known.take()
+        {
+            self.known.push(known);
+        }
+        if seen_on_base {
+            self.seen_on_base += 1;
+        }
         VerifyOutcome {
-            verified: verified
-                && matches!(verdict, BaseVerdict::SameComplete | BaseVerdict::SameNarrow),
+            verified,
+            seen_on_base,
             note,
         }
     }
@@ -490,8 +1014,8 @@ impl Verifier {
     /// Verify the failed tests of a rerun on an unchanged tree. `command` is the command
     /// whose failure the run records, `rerun_command` is the command that reran only its
     /// failed tests, and `output` is the rerun output. It runs only the failed tests on the
-    /// exact run base and records the verdict for `command` (contract §6, "`build`: the
-    /// named failed tests first on a retry").
+    /// exact run base and records the verdict for `command` (contract §6, "the named failed
+    /// tests first on a retry").
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn verify_narrow_repeat(
         &mut self,
@@ -504,6 +1028,7 @@ impl Verifier {
         output: &str,
         outside: &dyn Fn(&BaseFailedTest) -> bool,
     ) -> VerifyOutcome {
+        self.pending_known = None;
         let (found, verdict, tests) = match complete(ran) {
             None => (
                 None,
@@ -537,8 +1062,18 @@ impl Verifier {
         if let Some(found) = found {
             self.verified.push(found);
         }
+        let seen_on_base = verdict == BaseVerdict::SeenOnBase;
+        if (verified || seen_on_base)
+            && let Some(known) = self.pending_known.take()
+        {
+            self.known.push(known);
+        }
+        if seen_on_base {
+            self.seen_on_base += 1;
+        }
         VerifyOutcome {
             verified,
+            seen_on_base,
             note: None,
         }
     }
@@ -553,7 +1088,7 @@ impl Verifier {
         });
     }
 
-    /// The verdict of the last failed build check's commands.
+    /// The verdict of the last failed check's commands.
     pub(crate) fn verdict(&self) -> BaseVerdict {
         if self
             .records
@@ -579,6 +1114,16 @@ impl Verifier {
             })
         {
             return BaseVerdict::SameNarrow;
+        }
+        if self.seen_on_base > 0
+            && self.records.iter().all(|record| {
+                matches!(
+                    record.verdict,
+                    BaseVerdict::SameComplete | BaseVerdict::SameNarrow | BaseVerdict::SeenOnBase
+                )
+            })
+        {
+            return BaseVerdict::SeenOnBase;
         }
         if let Some(record) = self
             .records
@@ -656,7 +1201,9 @@ impl Verifier {
         let Some(full) = completion_command(command, output) else {
             return (found, verdict, names, None);
         };
-        let remaining = ctx.deadline.saturating_duration_since(Instant::now());
+        let remaining = ctx
+            .deadline
+            .saturating_duration_since(adlc_base::clock::now());
         if let Some((ms, _)) = crate::command::running::earlier(ctx.run_dir, &full) {
             let expected = Duration::from_millis(ms);
             if expected > remaining {
@@ -720,7 +1267,16 @@ impl Verifier {
                     names,
                 );
             };
-            test_targets::cargo_rerun_tests(command, &found.tests)
+            let Some(rerun) = test_targets::failed_tests_rerun(command, &found.tests) else {
+                return (
+                    None,
+                    BaseVerdict::NoVerdict(
+                        "ADLC could not build a command for only the failed tests".into(),
+                    ),
+                    names,
+                );
+            };
+            rerun
         } else {
             command.to_owned()
         };
@@ -744,22 +1300,41 @@ impl Verifier {
                 names,
             );
         };
+        let base_log = format!("output/{step}/{id}-base.log");
         if base_ran.passed() {
-            let all_passed = tests.iter().all(|test| {
-                base_output.lines().any(|line| {
-                    let line = line.trim();
-                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
-                })
-            });
+            let all_passed = test_targets::cargo_failed_tests(&base_command, &base_output)
+                .is_none()
+                && tests.iter().all(|test| {
+                    test_passed_in(
+                        &base_command,
+                        &base_output,
+                        &test_targets::FailedTest {
+                            target: test.target.clone(),
+                            name: test.name.clone(),
+                        },
+                    )
+                });
+            if all_passed {
+                if known_enabled(ctx)
+                    && let Some(known) = build_known_command(
+                        ctx,
+                        command,
+                        exit,
+                        output,
+                        &tests,
+                        &passed_outcomes(&tests),
+                    )
+                {
+                    self.pending_known = Some(known);
+                    return (None, BaseVerdict::SeenOnBase, names);
+                }
+                return (None, BaseVerdict::PassesOnBase, names);
+            }
             return (
                 None,
-                if all_passed {
-                    BaseVerdict::PassesOnBase
-                } else {
-                    BaseVerdict::NoVerdict(
-                        "the base output did not show that each test ran and passed".into(),
-                    )
-                },
+                BaseVerdict::NoVerdict(
+                    "the base output did not show that each test ran and passed".into(),
+                ),
                 names,
             );
         }
@@ -777,16 +1352,48 @@ impl Verifier {
                 names,
             );
         };
+        let _ = record_known(ctx.run_dir, step, &base_log, &on_base);
+        let mut outcomes: BTreeMap<(String, String), (bool, Vec<String>, i32)> = BTreeMap::new();
+        for test in &tests {
+            let key = (test.target.clone(), test.name.clone());
+            if let Some(base_test) = on_base
+                .iter()
+                .find(|base_test| base_test.target == test.target && base_test.name == test.name)
+            {
+                outcomes.insert(key, (false, base_test.lines.clone(), base_exit));
+            } else if test_passed_in(
+                &base_command,
+                &base_output,
+                &test_targets::FailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                },
+            ) {
+                outcomes.insert(key, (true, Vec::new(), 0));
+            } else {
+                outcomes.insert(key, (false, Vec::new(), base_exit));
+            }
+        }
         if tests.iter().all(|test| on_base.contains(test)) {
             let record = BaseFailureCommand {
                 command: command.to_owned(),
                 exit,
                 base_exit,
-                tests,
+                tests: tests.clone(),
                 log: kept_log(output),
                 base_log: kept_log(&base_output),
             };
+            if let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+            {
+                self.pending_known = Some(known);
+            }
             return (Some(record), BaseVerdict::SameComplete, names);
+        }
+        if known_enabled(ctx)
+            && let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+        {
+            self.pending_known = Some(known);
+            return (None, BaseVerdict::SeenOnBase, names);
         }
         (None, BaseVerdict::Differs, names)
     }
@@ -874,7 +1481,15 @@ impl Verifier {
                 );
             }
         };
-        let narrow_command = test_targets::cargo_rerun_tests(command, &found.tests);
+        let Some(narrow_command) = test_targets::failed_tests_rerun(command, &found.tests) else {
+            return (
+                None,
+                BaseVerdict::NoVerdict(
+                    "ADLC could not build a command for only the failed tests".into(),
+                ),
+                names,
+            );
+        };
         let Ok((base_ran, _)) = base_proof::run_in_export(tree, &narrow_command, &limits, &[])
         else {
             return (
@@ -903,22 +1518,46 @@ impl Verifier {
                 names,
             );
         };
+        let base_log = format!("output/{step}/{id}-base-narrow.log");
         if base_ran.passed() {
-            let all_passed = found.tests.iter().all(|test| {
-                base_output.lines().any(|line| {
-                    let line = line.trim();
-                    line.starts_with(&format!("test {}", test.name)) && line.ends_with("... ok")
-                })
-            });
+            let all_passed = (found.fail_fast
+                || test_targets::cargo_failed_tests(&narrow_command, &base_output).is_none())
+                && found
+                    .tests
+                    .iter()
+                    .all(|test| test_passed_in(&narrow_command, &base_output, test));
+            if all_passed {
+                let head_tests: Vec<BaseFailedTest> = found
+                    .tests
+                    .iter()
+                    .map(|test| BaseFailedTest {
+                        target: test.target.clone(),
+                        name: test.name.clone(),
+                        lines: head_lines_for(ctx, command, output, found, test)
+                            .unwrap_or_default(),
+                    })
+                    .collect();
+                if known_enabled(ctx)
+                    && head_tests.iter().all(|test| !test.lines.is_empty())
+                    && let Some(known) = build_known_command(
+                        ctx,
+                        command,
+                        exit,
+                        output,
+                        &head_tests,
+                        &passed_outcomes(&head_tests),
+                    )
+                {
+                    self.pending_known = Some(known);
+                    return (None, BaseVerdict::SeenOnBase, names);
+                }
+                return (None, BaseVerdict::PassesOnBase, names);
+            }
             return (
                 None,
-                if all_passed {
-                    BaseVerdict::PassesOnBase
-                } else {
-                    BaseVerdict::NoVerdict(
-                        "the narrow base output did not show that each test ran and passed".into(),
-                    )
-                },
+                BaseVerdict::NoVerdict(
+                    "the narrow base output did not show that each test ran and passed".into(),
+                ),
                 names,
             );
         }
@@ -942,6 +1581,22 @@ impl Verifier {
                 names,
             );
         };
+        let base_roots = roots(&tree.path());
+        let base_blocks = failure_blocks(&narrow_command, &base_output);
+        let mut base_tests = Vec::new();
+        for test in &base_found.tests {
+            let lines = base_blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&(test.target.clone(), test.name.clone())))
+                .map(|block| crate::static_base::failure_lines(&block.join("\n"), &base_roots))
+                .unwrap_or_default();
+            base_tests.push(BaseFailedTest {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines,
+            });
+        }
+        let _ = record_known(ctx.run_dir, step, &base_log, &base_tests);
         if found.tests.len() != base_found.tests.len()
             || !found
                 .tests
@@ -956,73 +1611,108 @@ impl Verifier {
                 names,
             );
         }
-        let (Some(head_blocks), Some(base_blocks)) =
-            (failure_blocks(output), failure_blocks(&base_output))
-        else {
+        let head_roots = roots(ctx.top);
+        let head_blocks = failure_blocks(command, output);
+        let mut tests = Vec::new();
+        let mut outcomes: BTreeMap<(String, String), (bool, Vec<String>, i32)> = BTreeMap::new();
+        let mut same = true;
+        for test in &found.tests {
+            let key = (test.target.clone(), test.name.clone());
+            let head_lines = head_blocks
+                .as_ref()
+                .and_then(|blocks| blocks.get(&key))
+                .map(|block| crate::static_base::failure_lines(&block.join("\n"), &head_roots))
+                .unwrap_or_default();
+            let base_lines = base_tests
+                .iter()
+                .find(|base| base.target == test.target && base.name == test.name)
+                .map(|base| base.lines.clone())
+                .unwrap_or_default();
+            let lines_equal = !head_lines.is_empty() && head_lines == base_lines;
+            if !lines_equal {
+                same = false;
+            }
+            outcomes.insert(key, (false, base_lines, base_exit));
+            if !head_lines.is_empty() {
+                tests.push(BaseFailedTest {
+                    target: test.target.clone(),
+                    name: test.name.clone(),
+                    lines: head_lines,
+                });
+            }
+        }
+        tests.sort();
+        if same
+            && tests
+                .windows(2)
+                .all(|pair| (&pair[0].target, &pair[0].name) != (&pair[1].target, &pair[1].name))
+        {
+            if let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+            {
+                self.pending_known = Some(known);
+            }
+            let record = BaseFailureCommand {
+                command: command.to_owned(),
+                exit,
+                base_exit,
+                tests,
+                log: kept_log(output),
+                base_log: kept_log(&base_output),
+            };
+            return (Some(record), BaseVerdict::SameNarrow, names);
+        }
+        if tests.len() == found.tests.len()
+            && !tests.is_empty()
+            && known_enabled(ctx)
+            && let Some(known) = build_known_command(ctx, command, exit, output, &tests, &outcomes)
+        {
+            self.pending_known = Some(known);
+            return (None, BaseVerdict::SeenOnBase, names);
+        }
+        if tests.len() != found.tests.len() {
             return (
                 None,
                 BaseVerdict::NoVerdict(
-                    "the output did not give a complete failure block for each test".into(),
+                    "the narrow base output did not name each failed test".into(),
                 ),
                 names,
             );
-        };
-        let head_roots = roots(ctx.top);
-        let base_roots = roots(&tree.path());
-        let mut tests = Vec::new();
-        for test in &found.tests {
-            let key = (test.target.clone(), test.name.clone());
-            let (Some(head_block), Some(base_block)) =
-                (head_blocks.get(&key), base_blocks.get(&key))
-            else {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict(
-                        "the narrow base output did not name each failed test".into(),
-                    ),
-                    names,
-                );
-            };
-            let head_lines = crate::static_base::failure_lines(&head_block.join("\n"), &head_roots);
-            let base_lines = crate::static_base::failure_lines(&base_block.join("\n"), &base_roots);
-            if head_lines != base_lines {
-                return (None, BaseVerdict::Differs, names);
-            }
-            if head_lines.is_empty() {
-                return (
-                    None,
-                    BaseVerdict::NoVerdict(
-                        "a failed test gave no failure line on the run base".into(),
-                    ),
-                    names,
-                );
-            }
-            tests.push(BaseFailedTest {
-                target: test.target.clone(),
-                name: test.name.clone(),
-                lines: head_lines,
-            });
         }
-        tests.sort();
-        if tests
-            .windows(2)
-            .any(|pair| (&pair[0].target, &pair[0].name) == (&pair[1].target, &pair[1].name))
-        {
+        if same {
             return (
                 None,
-                BaseVerdict::NoVerdict("a failed test was named twice".into()),
+                BaseVerdict::NoVerdict("a failed test gave no failure line on the run base".into()),
                 names,
             );
         }
-        let record = BaseFailureCommand {
-            command: command.to_owned(),
-            exit,
-            base_exit,
-            tests,
-            log: kept_log(output),
-            base_log: kept_log(&base_output),
+        (None, BaseVerdict::Differs, names)
+    }
+
+    /// Whether any failed command was a known base failure that the base did not fail the
+    /// same way in this check.
+    pub(crate) fn has_known(&self) -> bool {
+        self.seen_on_base > 0
+    }
+
+    /// Save the record of a check at `step` whose failures are known base failures.
+    pub(crate) fn save_known(self, ctx: &Ctx, step: &str) -> Result<(), PackError> {
+        let Some(Some((_, base, base_tree))) = self.export else {
+            return Err(error("The core has no export of the run base."));
         };
-        (Some(record), BaseVerdict::SameNarrow, names)
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?
+            .git_tree;
+        save_known(
+            ctx.run_dir,
+            &KnownBaseFailures {
+                schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+                step: step.into(),
+                tree,
+                base,
+                base_tree,
+                commands: self.known,
+            },
+        )
     }
 
     /// The commands that the core verified, in run order.
@@ -1105,6 +1795,18 @@ fn error(message: impl Into<String>) -> PackError {
     PackError::new(message, "Call done to run the checks again.")
 }
 
+/// Remove the known-base-failure statement record of an earlier check.
+pub fn clear_known_statement(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(KNOWN_STATEMENT_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!("Cannot remove {KNOWN_STATEMENT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )),
+    }
+}
+
 /// Remove the record, so a later check never reads an earlier one.
 pub fn clear(run_dir: &Path) -> Result<(), PackError> {
     match std::fs::remove_file(run_dir.join(FILE)) {
@@ -1132,6 +1834,29 @@ fn save(run_dir: &Path, record: &BaseFailures) -> Result<(), PackError> {
     })
 }
 
+fn save_known(run_dir: &Path, record: &KnownBaseFailures) -> Result<(), PackError> {
+    if let Some(problem) = record.shape_problem() {
+        return Err(error(format!(
+            "The known base failure record is not valid: {problem}."
+        )));
+    }
+    let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
+    adlc_evidence::write_atomic(&run_dir.join(KNOWN_STATEMENT_FILE), &bytes).map_err(|e| {
+        PackError::new(
+            format!("Cannot write {KNOWN_STATEMENT_FILE}: {e}."),
+            "Make the run folder writable, then call done.",
+        )
+    })
+}
+
+/// The known-base-failure record of the check at `step` on `tree`, for its statement.
+pub fn known_statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<KnownBaseFailures> {
+    let bytes = std::fs::read(run_dir.join(KNOWN_STATEMENT_FILE)).ok()?;
+    let record: KnownBaseFailures = serde_json::from_slice(&bytes).ok()?;
+    (record.shape_problem().is_none() && record.step == step && record.tree == tree)
+        .then_some(record)
+}
+
 /// The record of the check at `step` on `tree`, for its statement, or `None` when the last
 /// check saved none for them.
 pub fn statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<BaseFailures> {
@@ -1141,9 +1866,9 @@ pub fn statement_record(run_dir: &Path, step: &str, tree: &str) -> Option<BaseFa
         .then_some(record)
 }
 
-/// The verified base failures of the latest `build` statement after the base boundary,
-/// when that statement failed with them and its evidence matches it.
-pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
+/// The verified base failures of the latest passing `build` or `static-checks` statement
+/// after the base boundary, when its evidence matches it.
+pub fn latest_base_failures(top: &Path, run: &str) -> Option<BaseFailures> {
     let entries = adlc_evidence::checked_chain(top, run).ok()?;
     let statements: Vec<adlc_evidence::Statement> = entries
         .iter()
@@ -1154,10 +1879,14 @@ pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
-    let statement = statements[start..]
-        .iter()
-        .rev()
-        .find(|statement| statement.predicate.step == "build")?;
+    let statement = statements[start..].iter().rev().find(|statement| {
+        matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+            && statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::BASE_FAILURES_EVIDENCE)
+    })?;
     let entry = statement
         .predicate
         .evidence
@@ -1168,8 +1897,102 @@ pub fn latest_build(top: &Path, run: &str) -> Option<BaseFailures> {
     record.matches_statement(statement).then_some(record)
 }
 
+/// The latest passing `build` or `static-checks` statement after the base boundary with a
+/// valid known-base-failure record, when its evidence matches it.
+pub fn latest_known_base_failures(top: &Path, run: &str) -> Option<KnownBaseFailures> {
+    let entries = adlc_evidence::checked_chain(top, run).ok()?;
+    let statements: Vec<adlc_evidence::Statement> = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+        .collect::<Option<_>>()?;
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    let statement = statements[start..].iter().rev().find(|statement| {
+        matches!(statement.predicate.step.as_str(), "build" | "static-checks")
+            && statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE)
+    })?;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE)?;
+    let bytes = adlc_evidence::read_evidence(top, run, entry).ok()??;
+    let record: KnownBaseFailures = serde_json::from_slice(&bytes).ok()?;
+    record.matches_statement(statement).then_some(record)
+}
+
+/// The record of a mutation baseline that failed only in known base failures of the build
+/// or static-checks of the same tree (contract §6, "Mutation: a baseline that fails on the
+/// run base").
+pub fn mutation_incomplete_known(
+    top: &Path,
+    run: &str,
+    command: &str,
+    ran: &Ran,
+) -> Option<KnownBaseFailures> {
+    let exit = complete(ran)?;
+    let known = latest_known_base_failures(top, run)?;
+    let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
+    if known.tree != tree {
+        return None;
+    }
+    let known_command = known.commands.iter().find(|c| c.command == command)?;
+    let tests = report(command, &ran.tail, &roots(top))?;
+    let failures: Vec<KnownBaseFailure> = tests
+        .iter()
+        .map(|test| {
+            let source = known_command
+                .failures
+                .iter()
+                .find(|failure| failure.target == test.target && failure.name == test.name)?;
+            Some(KnownBaseFailure {
+                target: test.target.clone(),
+                name: test.name.clone(),
+                lines: test.lines.clone(),
+                source_step: source.source_step.clone(),
+                source_log: source.source_log.clone(),
+                source_lines: source.source_lines.clone(),
+                base_run: source.base_run.clone(),
+                base_exit: source.base_exit,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if failures.is_empty() {
+        return None;
+    }
+    Some(KnownBaseFailures {
+        schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+        step: "mutation".into(),
+        tree,
+        base: known.base,
+        base_tree: known.base_tree,
+        commands: vec![KnownBaseFailureCommand {
+            command: command.to_owned(),
+            exit,
+            log: kept_log(&ran.tail),
+            failures,
+        }],
+    })
+}
+
+/// Save the known-base-failure record of an incomplete mutation.
+pub(crate) fn save_known_mutation(
+    run_dir: &Path,
+    record: &KnownBaseFailures,
+) -> Result<(), PackError> {
+    save_known(run_dir, record)
+}
+
 /// The record of a mutation baseline that failed only in the verified base failures of the
-/// build of the same tree (contract §6, "Mutation: a baseline that fails on the run base").
+/// build or static-checks of the same tree (contract §6, "Mutation: a baseline that fails on
+/// the run base").
 ///
 /// The baseline must be the same command as a verified build command, on the tree of that
 /// build, with a complete report whose failed tests and failure lines are each in the build's
@@ -1181,7 +2004,7 @@ pub fn mutation_incomplete(
     ran: &Ran,
 ) -> Option<BaseFailures> {
     let exit = complete(ran)?;
-    let build = latest_build(top, run)?;
+    let build = latest_base_failures(top, run)?;
     let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
     if build.tree != tree {
         return None;
@@ -1292,6 +2115,15 @@ mod tests {
                 "cargo test -p a -p b --test it",
                 Some("cargo test --no-fail-fast -p a -p b --test it"),
             ),
+            (
+                "cargo nextest run --offline -p a",
+                Some("cargo nextest run --no-fail-fast --offline -p a"),
+            ),
+            (
+                "cargo nextest run --workspace --offline -E 'test(a)'",
+                Some("cargo nextest run --no-fail-fast --workspace --offline -E 'test(a)'"),
+            ),
+            ("cargo nextest run --offline --no-fail-fast", None),
             ("pytest tests", None),
             ("cargo build", None),
         ];
@@ -1307,6 +2139,16 @@ mod tests {
                 "cargo test --offline",
                 Some("cargo test --no-fail-fast --offline"),
             ),
+            (
+                "cargo nextest run --workspace --offline",
+                Some("cargo nextest run --no-fail-fast --workspace --offline"),
+            ),
+            (
+                "cargo nextest run --offline",
+                Some("cargo nextest run --no-fail-fast --offline"),
+            ),
+            ("cargo nextest run --offline -p a", None),
+            ("cargo nextest run --workspace --no-fail-fast", None),
             ("cargo test -p a --offline", None),
             ("cargo test --workspace --no-fail-fast", None),
             ("pytest tests", None),

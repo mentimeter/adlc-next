@@ -277,14 +277,16 @@ pub(crate) fn time_left(deadline: Instant) -> Duration {
     let deadline = match TEST_COMMAND_BUDGET.with(std::cell::Cell::get) {
         Some(budget) => TEST_COMMAND_DEADLINE
             .with(|hook| {
-                let started = hook.get().unwrap_or_else(|| Instant::now() + budget);
+                let started = hook
+                    .get()
+                    .unwrap_or_else(|| adlc_base::clock::now() + budget);
                 hook.set(Some(started));
                 started
             })
             .min(deadline),
         None => deadline,
     };
-    deadline.saturating_duration_since(Instant::now())
+    deadline.saturating_duration_since(adlc_base::clock::now())
 }
 
 fn run_tests(
@@ -502,7 +504,7 @@ impl Runner for CommandRunner<'_> {
         let Some(run) = self.classic.run.as_mut() else {
             return Ok(true);
         };
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         // The baseline is no part of the mutant's build time.
         let kept = command::phases::take();
         let ran = run();
@@ -510,7 +512,7 @@ impl Runner for CommandRunner<'_> {
         if let Some(kept) = kept {
             command::phases::add(kept);
         }
-        self.classic.spent += started.elapsed();
+        self.classic.spent += adlc_base::clock::since(started);
         match ran {
             Ok(Some(baseline)) => {
                 self.classic.run = None;
@@ -548,9 +550,9 @@ impl Runner for CommandRunner<'_> {
                 // No time now. A later mutant asks again.
                 continue;
             }
-            let proof = Instant::now();
+            let proof = adlc_base::clock::now();
             let ran = crate::trace::command_rerun(|| self.run_tests(&alone, timeout));
-            self.rechecks.proof_time += proof.elapsed();
+            self.rechecks.proof_time += adlc_base::clock::since(proof);
             let ran = ran?;
             let proven = ran.exit == Exit::Code(0)
                 && ran
@@ -586,7 +588,7 @@ impl Runner for CommandRunner<'_> {
         }
         let command = mutant.command.as_deref().unwrap_or(self.command);
         if let Some((units, subset)) = self.rechecks.subsets.get(&mutant.id).cloned() {
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let killed = match &subset {
                 Some(subset) => self.covering(&mutant.file, command, subset, timeout)?,
                 None => false,
@@ -594,7 +596,9 @@ impl Runner for CommandRunner<'_> {
             self.rechecks.subset = Some(adlc_mutator::Subset {
                 units,
                 command: subset.clone(),
-                ms: subset.as_ref().map_or(0, |_| started.elapsed().as_millis()),
+                ms: subset
+                    .as_ref()
+                    .map_or(0, |_| adlc_base::clock::since(started).as_millis()),
                 killed,
             });
             if let Some(subset) = subset {
@@ -633,7 +637,7 @@ impl CommandRunner<'_> {
         if self.rechecks.checks_first.is_empty() {
             return self.classify(file, command, timeout);
         }
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         // A wait for a heavy-check slot is no part of the limit.
         let started_waited = command::slots::waited_total();
         for check in self.rechecks.checks_first.clone() {
@@ -652,7 +656,7 @@ impl CommandRunner<'_> {
     /// Runs the full command after a first phase, with `min(per-mutant limit, time left)`.
     /// A run that gets less than the limit and times out, or gets no time, is cut.
     fn full(&mut self, file: &str, command: &str) -> Result<RunResult, MutatorError> {
-        let deadline = self.rechecks.deadline.unwrap_or_else(Instant::now);
+        let deadline = self.rechecks.deadline.unwrap_or_else(adlc_base::clock::now);
         let full = self.rechecks.limit.min(time_left(deadline));
         if full.is_zero() {
             return Ok(RunResult::Cut);
@@ -674,7 +678,7 @@ impl CommandRunner<'_> {
         subset: &str,
         timeout: Duration,
     ) -> Result<bool, MutatorError> {
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         // A wait for a heavy-check slot is no part of the limit.
         let start_waited = command::slots::waited_total();
         self.killing_file = None;
@@ -836,7 +840,7 @@ impl CommandRunner<'_> {
         command: &str,
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         // A wait for a heavy-check slot is no part of the limit.
         let start_waited = command::slots::waited_total();
         self.killing_file = None;
@@ -1127,19 +1131,42 @@ fn baseline_watched(
             // fails on the run base"). No mutant runs on a red baseline.
             if let Some(run) = run
                 && let Some(ticket) = run.run
-                && let Some(record) =
-                    crate::base_failures::mutation_incomplete(top, ticket, command, &ran)
             {
-                crate::base_failures::save_mutation(run.run_dir, &record)?;
-                crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
-                let tests = crate::base_failures::test_lines(&record, 10).join(", ");
-                return Err(PackError::new(
-                    format!(
-                        "The test command `{command}` fails without mutants, only in tests that fail the same way on the run base: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
-                    ),
-                    "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
-                )
-                .with_cause(crate::base_failures::MUTATION_CAUSE));
+                if let Some(record) =
+                    crate::base_failures::mutation_incomplete(top, ticket, command, &ran)
+                {
+                    crate::base_failures::save_mutation(run.run_dir, &record)?;
+                    crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
+                    let tests = crate::base_failures::test_lines(&record, 10).join(", ");
+                    return Err(PackError::new(
+                        format!(
+                            "The test command `{command}` fails without mutants, only in tests that fail the same way on the run base: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
+                        ),
+                        "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
+                    )
+                    .with_cause(crate::base_failures::MUTATION_CAUSE));
+                }
+                if let Some(record) =
+                    crate::base_failures::mutation_incomplete_known(top, ticket, command, &ran)
+                {
+                    crate::base_failures::save_known_mutation(run.run_dir, &record)?;
+                    crate::trace::cause(crate::base_failures::MUTATION_CAUSE);
+                    let tests = record
+                        .commands
+                        .iter()
+                        .flat_map(|command| command.failures.iter())
+                        .take(10)
+                        .map(|failure| format!("`{}` in `{}`", failure.name, failure.target))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(PackError::new(
+                        format!(
+                            "The test command `{command}` fails without mutants, only in tests that are known base failures: {tests}. Mutation cannot tell which mutants the tests kill, so it is incomplete."
+                        ),
+                        "Do not change code or those tests for this. The run records mutation as incomplete and goes on.",
+                    )
+                    .with_cause(crate::base_failures::MUTATION_CAUSE));
+                }
             }
             let mut message = "The test command fails without mutants.".to_owned();
             // Only named failed tests can point at the new test files.
@@ -1297,7 +1324,7 @@ fn baseline_syntax(
                 pack.id
             ))
         })?;
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(adlc_base::clock::now());
         if left.is_zero() {
             return Err(PackError::new(
                 "The mutation step budget ran out before the baseline syntaxCheck could finish.",
@@ -1494,7 +1521,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         }
         let state = top.join(".adlc/mutation-conformance");
         adlc_mutator::recover(top, &state).map_err(engine_error)?;
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let deadline = started + crate::steps::STEP_BUDGET;
         let mut stages = StageTimes::default();
         let mut inputs = Vec::new();
@@ -1563,9 +1590,9 @@ pub fn mutate_reply(input: &Value) -> Value {
         if saved.syntax && syntax_passed {
             stages.syntax_reused = true;
         } else {
-            let syntax_started = Instant::now();
+            let syntax_started = adlc_base::clock::now();
             baseline_syntax(top, deadline, &syntax_packs)?;
-            stages.syntax = syntax_started.elapsed();
+            stages.syntax = adlc_base::clock::since(syntax_started);
         }
         // The selected baseline: saved, run now, or owed until a classic verdict needs it. It
         // waits only for a switched build that no coverage measurement comes before.
@@ -1610,16 +1637,16 @@ pub fn mutate_reply(input: &Value) -> Value {
             }
             None if defer => None,
             None => {
-                let started = Instant::now();
+                let started = adlc_base::clock::now();
                 let baseline = selected_baseline()?;
-                stages.baseline = started.elapsed();
+                stages.baseline = adlc_base::clock::since(started);
                 stages.baseline_ran = true;
                 Some(baseline)
             }
         };
         stages.related_reused = saved.related.len();
         let mut related_baselines = saved.related;
-        let related_started = Instant::now();
+        let related_started = adlc_base::clock::now();
         // The one-off reply has no run base, so it cannot prove a package script unchanged.
         let (prepared, _) = related::prepare_plans(
             top,
@@ -1635,7 +1662,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             },
             || Ok(()),
         )?;
-        stages.related = related_started.elapsed();
+        stages.related = adlc_base::clock::since(related_started);
         // Only baselines that left the tree as it was are saved.
         let save_baselines = |classic: Option<&Baseline>| {
             if let (Some(state), Some(inputs)) = (&saved_state, &inputs)
@@ -1655,7 +1682,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         };
         save_baselines(classic.as_ref());
         let mut coverage = serde_json::Map::new();
-        let coverage_started = Instant::now();
+        let coverage_started = adlc_base::clock::now();
         // The one-off reply measures coverage only when the caller asks for it.
         if input["coverage"] == true {
             coverage::measure(
@@ -1675,10 +1702,10 @@ pub fn mutate_reply(input: &Value) -> Value {
                 || Ok(()),
             )?;
         }
-        stages.coverage = coverage_started.elapsed();
-        let cleanup = Instant::now();
+        stages.coverage = adlc_base::clock::since(coverage_started);
+        let cleanup = adlc_base::clock::now();
         let _ = fs::remove_dir_all(state.join("coverage"));
-        stages.cleanup += cleanup.elapsed();
+        stages.cleanup += adlc_base::clock::since(cleanup);
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
         // The one-off reply builds the switched build only when the caller asks for it.
         // When the caller does not say, it uses a saved ready build, and only when every
@@ -1705,7 +1732,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             let kept = _switched_lease.is_some();
             let kept_fresh = _switched_lease.as_ref().is_some_and(|lease| lease.fresh);
             let mut engine = builtin(id)?;
-            let switched_started = Instant::now();
+            let switched_started = adlc_base::clock::now();
             switched_record = switched::load_record(&folder, "one-off");
             let prepared_stages = switched::prepare(
                 &switched::Prepare {
@@ -1731,7 +1758,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                         .map_err(engine_error)
                 },
             )?;
-            stages.switched = switched_started.elapsed();
+            stages.switched = adlc_base::clock::since(switched_started);
             if prepared_stages == switched::Stages::Done {
                 build = switched::Build::new(
                     &switched_dir,
@@ -1745,9 +1772,9 @@ pub fn mutate_reply(input: &Value) -> Value {
         }
         // The owed baseline runs now unless the switched build can decide every mutant.
         if classic.is_none() && !switched_decides_all(build.as_ref(), &generated.mutants) {
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let baseline = selected_baseline()?;
-            stages.baseline = started.elapsed();
+            stages.baseline = adlc_base::clock::since(started);
             stages.baseline_ran = true;
             save_baselines(Some(&baseline));
             classic = Some(baseline);
@@ -1771,7 +1798,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                 )?,
             };
             if workers > 1 {
-                let workers_started = Instant::now();
+                let workers_started = adlc_base::clock::now();
                 let state = one_off_switched(top)?;
                 by_workers = switched_workers::run(
                     &switched_workers::Batch {
@@ -1789,7 +1816,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     build,
                     &mut generated.mutants,
                 )?;
-                stages.workers = workers_started.elapsed();
+                stages.workers = adlc_base::clock::since(workers_started);
             }
         }
         let owed = classic.is_none().then(|| {
@@ -1839,7 +1866,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                 ..Classic::default()
             },
         };
-        let mutants_started = Instant::now();
+        let mutants_started = adlc_base::clock::now();
         let ran = adlc_mutator::run(
             top,
             &state,
@@ -1849,9 +1876,8 @@ pub fn mutate_reply(input: &Value) -> Value {
             &mut runner,
         );
         // A baseline that the loop ran is a stage of its own.
-        stages.mutants = mutants_started
-            .elapsed()
-            .saturating_sub(runner.classic.spent);
+        stages.mutants =
+            adlc_base::clock::since(mutants_started).saturating_sub(runner.classic.spent);
         if runner.classic.ran.is_some() || runner.classic.cut {
             stages.baseline = runner.classic.spent;
             stages.baseline_ran = true;
@@ -1867,7 +1893,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             )
             .with_cause("budget-exhausted"));
         }
-        stages.total = started.elapsed();
+        stages.total = adlc_base::clock::since(started);
         assign_classic_reasons(
             &mut generated.mutants,
             &switch_files,
@@ -2134,7 +2160,7 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         run,
         folder,
         run_dir: state,
-        deadline: Instant::now(),
+        deadline: adlc_base::clock::now(),
         tests_required: false,
         config_only_no_test: false,
         frozen_at: None,
@@ -3065,7 +3091,7 @@ fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
     // A skipped check has no survivor, so it lists none of an older call.
     save_explained(&ctx.run_dir.join("mutation"), &[])?;
     let mut totals = report(&Value::Null, 0);
-    totals["ms"] = json!(started.elapsed().as_millis());
+    totals["ms"] = json!(adlc_base::clock::since(started).as_millis());
     save_totals(&ctx.run_dir.join("mutation"), &totals)?;
     summary(
         ctx,
@@ -3112,6 +3138,7 @@ const POST_MUTANT_RESERVE: Duration = Duration::from_secs(60);
 #[cfg(test)]
 thread_local! {
     static STALL_AFTER_MUTANTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static STALL_MARKER: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Tests stall the call after the mutator loop, as slow mutants would.
@@ -3120,15 +3147,29 @@ pub(crate) fn set_stall_after_mutants(stall: Option<Duration>) {
     STALL_AFTER_MUTANTS.with(|hook| hook.set(stall));
 }
 
+/// Tests write this marker when the stall starts, so a helper thread can move the clock.
+#[cfg(test)]
+pub(crate) fn set_stall_marker(marker: Option<std::path::PathBuf>) {
+    STALL_MARKER.with(|hook| *hook.borrow_mut() = marker);
+}
+
 fn stall_after_mutants() {
     #[cfg(test)]
     if let Some(stall) = STALL_AFTER_MUTANTS.with(std::cell::Cell::get) {
-        std::thread::sleep(stall);
+        let deadline = adlc_base::clock::now() + stall;
+        STALL_MARKER.with(|hook| {
+            if let Some(marker) = hook.borrow().as_ref() {
+                let _ = std::fs::write(marker, "stall");
+            }
+        });
+        adlc_base::clock::wait_until(deadline);
     }
 }
 
 fn post_mutant_reserve_spent(ctx: &Ctx) -> bool {
-    ctx.deadline.saturating_duration_since(Instant::now()) < POST_MUTANT_RESERVE
+    ctx.deadline
+        .saturating_duration_since(adlc_base::clock::now())
+        < POST_MUTANT_RESERVE
 }
 
 fn post_mutant_cut(ran_mutants: bool) -> PackError {
@@ -3165,7 +3206,7 @@ pub(crate) fn set_grow_test_after_lint(grow: bool) {
 }
 
 fn lint_handoff_now() -> Instant {
-    let now = Instant::now();
+    let now = adlc_base::clock::now();
     #[cfg(test)]
     if let Some(offset) = LINT_CLOCK_AFTER_CLEAN.with(std::cell::Cell::get) {
         return now + offset;
@@ -3206,15 +3247,17 @@ fn lint_new_tests(
     if paths.is_empty() {
         return Ok(());
     }
-    let began_with_half_budget = ctx.deadline.saturating_duration_since(Instant::now())
+    let began_with_half_budget = ctx
+        .deadline
+        .saturating_duration_since(adlc_base::clock::now())
         >= crate::steps::step_budget(ctx.top, ctx.run_dir) / 2;
     let deadline = ctx
         .deadline
         .checked_sub(Duration::from_secs(2))
-        .unwrap_or_else(Instant::now);
+        .unwrap_or_else(adlc_base::clock::now);
     let cut = |path: &str, linted: bool| lint_cut(path, began_with_half_budget && !linted);
     let check_deadline = || {
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             Err(cut(&paths[0], false))
         } else {
             Ok(())
@@ -3362,7 +3405,7 @@ fn lint_new_tests(
         lint_worker::lint_files(&work, deadline, reserve, &mut record)?
     };
     if matches!(end, lint_worker::End::Cut)
-        || Instant::now() >= deadline
+        || adlc_base::clock::now() >= deadline
         || (record.linted && lint_worker::Sink::reserve_spent(&record))
     {
         return Err(cut(&record.current, record.linted));
@@ -3425,10 +3468,10 @@ impl lint_worker::Parent for LintProgress<'_> {
                 .checked_sub(LINT_HANDOFF_RESERVE)
                 .unwrap_or(self.deadline);
             // The test clock moves the handoff check, so it moves the kill too.
-            let shift = lint_handoff_now().saturating_duration_since(Instant::now());
+            let shift = lint_handoff_now().saturating_duration_since(adlc_base::clock::now());
             reserve
                 .checked_sub(shift)
-                .unwrap_or_else(Instant::now)
+                .unwrap_or_else(adlc_base::clock::now)
                 .min(self.deadline)
         } else {
             self.deadline
@@ -3738,7 +3781,7 @@ fn mutation_checked(
     mode: &Mode,
     saved: Option<&tool_error::SavedRecords>,
 ) -> Result<Checked, PackError> {
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     let state = ctx.run_dir.join("mutation");
     // A refusal before a result is available must not show an older call's
     // totals in status. A skip preflight preserves all earlier mutation records.
@@ -4001,7 +4044,9 @@ fn mutation_checked(
         });
     let previous_ms = cached.as_ref().and_then(|v| v["ms"].as_u64()).unwrap_or(0);
     let elapsed_ms = || {
-        previous_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+        previous_ms.saturating_add(
+            u64::try_from(adlc_base::clock::since(started).as_millis()).unwrap_or(u64::MAX),
+        )
     };
     let mut completed_before = 0;
     let mut attempted = 0;
@@ -4039,7 +4084,7 @@ fn mutation_checked(
             )
             .with_cause("code-changed"));
         }
-        let generation_started = Instant::now();
+        let generation_started = adlc_base::clock::now();
         let mut generated = match generate(ctx, packs, &mut changed, &base, |pack| {
             tool_error::twice(builtin, ctx.deadline, || {
                 load_staged(pack, |name| read(pack, name))
@@ -4103,7 +4148,7 @@ fn mutation_checked(
         // holds every input of it (contract, "Mutation: the per-mutant limit and the cache").
         // A call with no time left still runs it, so it refuses before it saves anything.
         let syntax_saved = reuse
-            && Instant::now() < ctx.deadline
+            && adlc_base::clock::now() < ctx.deadline
             && cached
                 .as_ref()
                 .is_some_and(|saved| saved["syntaxPassed"] == true);
@@ -4907,7 +4952,13 @@ fn mutation_checked(
             .unwrap_or_default(),
     );
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
-    telemetry::record(ctx, &state, &result, attempted, started.elapsed());
+    telemetry::record(
+        ctx,
+        &state,
+        &result,
+        attempted,
+        adlc_base::clock::since(started),
+    );
     ran?;
     let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
     if baseline_cut {

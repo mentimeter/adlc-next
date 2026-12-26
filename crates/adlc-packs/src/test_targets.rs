@@ -180,6 +180,12 @@ fn for_changed_tests_with(
         }
         let attempt = cargo_test_targets_why(top, command, &covered, harness_before)
             .or_else(|first| {
+                if crate::nextest::is_nextest_run(command) {
+                    return nextest_test_targets_why(top, command, &covered, harness_before);
+                }
+                Err(first)
+            })
+            .or_else(|first| {
                 js_test_targets_why(top, command, &covered)
                     .map_err(|next| fallback_reason(first, next))
             })
@@ -865,6 +871,103 @@ fn cargo_test_targets_why(
         }
     }
     Ok(narrowed)
+}
+
+/// `command` limited to the test targets or modules of `files` with one nextest filterset.
+fn nextest_test_targets_why(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+    harness_before: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, NarrowFallback> {
+    let runner_form = || NarrowFallback::RunnerForm;
+    let file_category = || NarrowFallback::FileCategory;
+    if files.is_empty() {
+        return Err(file_category());
+    }
+    let (packages, workspace) =
+        crate::related_cargo::nextest_command_selection(command).ok_or_else(runner_form)?;
+    let root = std::fs::read_to_string(top.join("Cargo.toml")).map_err(|_| runner_form())?;
+    let mut groups: Vec<NextestGroup> = Vec::new();
+    for file in files {
+        for covered in covered_targets(top, file, harness_before).ok_or_else(file_category)? {
+            let dir = covered.dir.as_str();
+            let package =
+                package_name(&top.join(dir).join("Cargo.toml")).ok_or_else(file_category)?;
+            let selected = if workspace {
+                true
+            } else if !packages.is_empty() {
+                packages.contains(&package)
+            } else {
+                dir.is_empty() && !root.contains("default-members")
+            };
+            if !selected {
+                return Err(NarrowFallback::PackageNotSelected);
+            }
+            let (binary, filter) = match covered.target {
+                NarrowTarget::Lib { filter } => (None, Some(filter)),
+                NarrowTarget::Integration { target, filter } => (Some(target), filter),
+            };
+            let index = groups
+                .iter()
+                .position(|group| group.package == package && group.binary == binary);
+            let group = match index {
+                Some(index) => &mut groups[index],
+                None => {
+                    groups.push(NextestGroup {
+                        package,
+                        binary,
+                        whole: false,
+                        filters: Vec::new(),
+                    });
+                    groups.last_mut().ok_or_else(runner_form)?
+                }
+            };
+            match filter {
+                Some(filter) => {
+                    let pattern = format!("/^{filter}/");
+                    if !group.filters.contains(&pattern) {
+                        group.filters.push(pattern);
+                    }
+                }
+                None => group.whole = true,
+            }
+        }
+    }
+    if groups.is_empty() {
+        return Err(file_category());
+    }
+    let mut clauses = Vec::new();
+    for group in groups {
+        let mut clause = format!("package(={})", group.package);
+        match &group.binary {
+            Some(binary) => {
+                clause.push_str(&format!(" & kind(=test) & binary(={binary})"));
+            }
+            None => clause.push_str(" & (kind(=lib) | kind(=proc-macro))"),
+        }
+        if !group.whole {
+            let filters = group
+                .filters
+                .iter()
+                .map(|filter| format!("test({filter})"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            clause.push_str(&format!(" & ({filters})"));
+        }
+        clauses.push(clause);
+    }
+    let filter = clauses.join(" | ");
+    let narrowed = format!("{} -E '{}'", command.trim_end(), filter);
+    crate::command::parse(&narrowed).map_err(|_| NarrowFallback::Unquotable)?;
+    Ok(narrowed)
+}
+
+struct NextestGroup {
+    package: String,
+    binary: Option<String>,
+    whole: bool,
+    filters: Vec<String>,
 }
 
 /// A narrowed target for one covered test file.
@@ -2609,6 +2712,9 @@ fn target_entry(entry: &str) -> Option<String> {
 ///   which names exactly the targets read above. Without it, the output ends with the one
 ///   `to rerun pass` line.
 pub fn cargo_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
+    if crate::nextest::is_nextest_run(command) {
+        return crate::nextest::failed_tests(command, output);
+    }
     let words = crate::command::words(command);
     let (program, args) = words.split_first()?;
     let name = Path::new(program).file_name()?.to_str()?;
@@ -2778,6 +2884,10 @@ fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTes
 /// that can change the shape of libtest output. The full output must agree with the
 /// selection and with each failure list and summary.
 pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
+    if crate::nextest::is_nextest_run(command) {
+        let found = crate::nextest::failed_tests(command, output)?;
+        return crate::nextest::is_complete(output, &found).then_some(found);
+    }
     let words = crate::command::words(command);
     let (program, args) = words.split_first()?;
     if !matches!(
@@ -3052,7 +3162,19 @@ pub(crate) fn identified_output_agrees(output: &str, found: &FailedTests) -> boo
 /// The command that reruns only `tests`, alone: the configured command (or, for a filtered or
 /// targeted Cargo command, its base Cargo invocation without earlier target or name filters)
 /// with each failed target once, in output order, then `-- --exact` and each test name once.
+pub fn failed_tests_rerun(command: &str, tests: &[FailedTest]) -> Option<String> {
+    if crate::nextest::is_nextest_run(command) {
+        return crate::nextest::rerun_command(command, tests);
+    }
+    (!tests.is_empty()).then(|| cargo_rerun_tests(command, tests))
+}
+
 pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
+    if crate::nextest::is_nextest_run(command)
+        && let Some(rerun) = crate::nextest::rerun_command(command, tests)
+    {
+        return rerun;
+    }
     let mut targets: Vec<&str> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     for test in tests {
@@ -3079,7 +3201,7 @@ pub fn cargo_rerun_tests(command: &str, tests: &[FailedTest]) -> String {
 /// The command that reruns only the named failed tests `names` of `command`: the Cargo test
 /// command with its earlier name filters and `--` tail left out, with its environment
 /// assignments and target, package and feature options kept, then `-- --exact` and each name
-/// once (contract §6, "`build`: the named failed tests first on a retry"). `None` when
+/// once (contract §6, "`build` and `static-checks`: the named failed tests first on a retry"). `None` when
 /// `command` is not a Cargo test command, has an option that the core does not know, has
 /// execution options in its `--` tail, or a name is not a libtest test name.
 pub fn cargo_rerun_named(command: &str, names: &[String]) -> Option<String> {
@@ -3237,6 +3359,22 @@ pub(crate) fn shell_word(text: &str) -> String {
 pub fn cargo_fewer_threads(command: &str, threads: usize) -> String {
     let command = command.trim_end();
     let words = crate::command::words(command);
+    if crate::nextest::is_nextest_run(command) {
+        if words.iter().any(|word| {
+            word == "-j"
+                || word == "--jobs"
+                || word == "--test-threads"
+                || word.starts_with("--test-threads=")
+                || (word.starts_with("-j") && word.len() > 2)
+        }) {
+            return command.to_string();
+        }
+        let limit = format!("--test-threads={threads}");
+        return match word_offset(command, "--") {
+            Some(at) => format!("{} {limit} {}", command[..at].trim_end(), &command[at..]),
+            None => format!("{command} {limit}"),
+        };
+    }
     let Some(at) = words.iter().position(|word| word == "--") else {
         return format!("{command} -- --test-threads={threads}");
     };
@@ -3248,6 +3386,27 @@ pub fn cargo_fewer_threads(command: &str, threads: usize) -> String {
         return command.to_string();
     }
     format!("{command} --test-threads={threads}")
+}
+
+/// The byte offset of the unquoted whitespace-delimited word `word` in `command`.
+fn word_offset(command: &str, word: &str) -> Option<usize> {
+    let mut start = 0;
+    let mut quote = None;
+    for (index, ch) in command.char_indices() {
+        match quote {
+            Some(open) if ch == open => quote = None,
+            Some(_) => {}
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if &command[start..index] == word {
+                    return Some(start);
+                }
+                start = index + ch.len_utf8();
+            }
+            None => {}
+        }
+    }
+    (&command[start..] == word).then_some(start)
 }
 
 /// Half of the threads that this machine can run, and at least one: the test threads of
@@ -5471,6 +5630,22 @@ running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest 
                 "cargo test -- --test-threads 8",
             ),
             ("cargo test -- -- foo", "cargo test -- -- foo"),
+            (
+                "cargo nextest run --offline -p a",
+                "cargo nextest run --offline -p a --test-threads=2",
+            ),
+            (
+                "cargo nextest run --offline -p a -- --exact x",
+                "cargo nextest run --offline -p a --test-threads=2 -- --exact x",
+            ),
+            (
+                "cargo nextest run --offline -p a -j 4",
+                "cargo nextest run --offline -p a -j 4",
+            ),
+            (
+                "cargo nextest run --offline -p a --test-threads=4",
+                "cargo nextest run --offline -p a --test-threads=4",
+            ),
         ] {
             assert_eq!(cargo_fewer_threads(command, 2), expected, "{command}");
         }

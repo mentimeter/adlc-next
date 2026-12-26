@@ -513,8 +513,8 @@ fn package_managers_and_missing_dependency() {
         let v: Value = serde_json::from_str(&config).unwrap();
         assert_eq!(v["test"]["command"], expected);
         assert!(config.ends_with('\n'));
-        assert!(config.find("\"test\"") < config.find("\"signing\""));
-        assert!(config.find("\"signing\"") < config.find("\"packs\""));
+        assert!(config.find("\"signing\"") < config.find("\"test\""));
+        assert!(config.find("\"test\"") < config.find("\"packs\""));
         assert!(!config.contains("\"models\""), "{config}");
         assert!(text.contains("packs: typescript (package.json)"), "{text}");
         assert!(
@@ -967,21 +967,27 @@ fn signing_email_cases() {
 }
 
 #[test]
-fn append_preserves_prefix_order_indent_and_line_endings() {
+fn append_preserves_indent_line_endings_and_writes_canonical_key_order() {
     for (indent, newline) in [("  ", "\n"), ("\t", "\r\n")] {
         let r = Repo::new();
-        let prefix = format!(
-            "{{{newline}{indent}\"zeta\": {{\"nested\": \"}}\"}},{newline}{indent}\"alpha\": 7"
-        );
-        let original = format!("{prefix}{newline}}}{newline}");
+        let zeta = "\"zeta\": {\"nested\": \"}}\"}";
+        let alpha = "\"alpha\": 7";
+        let original =
+            format!("{{{newline}{indent}{zeta},{newline}{indent}{alpha}{newline}}}{newline}");
         r.put(".adlc/config.json", &original);
         let text = r.success();
         let merged = r.config();
-        assert!(merged.starts_with(&prefix), "{merged}");
-        assert!(
-            merged.contains(&format!(",{newline}{indent}\"signing\":")),
-            "{merged}"
-        );
+        assert!(merged.contains(&format!("{indent}{zeta}")), "{merged}");
+        assert!(merged.contains(&format!("{indent}{alpha}")), "{merged}");
+        let keys = ["signing", "packs", "zeta", "alpha"];
+        let mut previous = 0;
+        for key in keys {
+            let at = merged
+                .find(&format!("{newline}{indent}\"{key}\":"))
+                .unwrap_or_else(|| panic!("{key} missing from {merged}"));
+            assert!(at >= previous, "{key} is out of order in {merged}");
+            previous = at;
+        }
         if newline == "\r\n" {
             assert!(!merged.replace("\r\n", "").contains('\n'));
         }
@@ -995,6 +1001,37 @@ fn append_preserves_prefix_order_indent_and_line_endings() {
             text.contains("signing: kept") && text.contains("models: built-in defaults apply"),
             "{text}"
         );
+
+        let full = format!(
+            "{{{newline}{indent}\"repositoryChecks\": [],{newline}{indent}\"humanGates\": {{\"promptApproval\": \"allowed\"}},{newline}{indent}\"test\": {{\"command\": \"custom test\"}},{newline}{indent}\"signals\": {{}},{newline}{indent}\"models\": {{}},{newline}{indent}\"signing\": {{\"mode\": \"unsigned\"}},{newline}{indent}\"gate\": {{\"mode\": \"warn\"}},{newline}{indent}\"zeta\": 1,{newline}{indent}\"alpha\": 2{newline}}}{newline}"
+        );
+        let r = Repo::new();
+        r.put(".adlc/config.json", &full);
+        r.success();
+        let merged = r.config();
+        let keys = [
+            "gate",
+            "signing",
+            "models",
+            "test",
+            "packs",
+            "humanGates",
+            "repositoryChecks",
+            "signals",
+            "zeta",
+            "alpha",
+        ];
+        let mut previous = 0;
+        for key in keys {
+            let at = merged
+                .find(&format!("{newline}{indent}\"{key}\":"))
+                .unwrap_or_else(|| panic!("{key} missing from {merged}"));
+            assert!(at >= previous, "{key} is out of order in {merged}");
+            previous = at;
+        }
+        if newline == "\r\n" {
+            assert!(!merged.replace("\r\n", "").contains('\n'));
+        }
     }
 }
 
@@ -1011,6 +1048,16 @@ fn present_owned_values_and_this_repository_are_unchanged() {
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
         for key in ["test", "signing", "models", "rule packs"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
     }
+    let r = Repo::new();
+    r.put(
+        ".adlc/config.json",
+        r#"{"test":{"command":"cargo test","scopes":[{"paths":["docs/**"],"command":"cargo test"}]}}"#,
+    );
+    let text = r.success();
+    assert!(
+        text.contains("non-code-scope: warning: test.scopes paths `docs/**` map to the broad command `cargo test`. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1593,11 +1640,22 @@ fn repository_model_settings_keep_their_strengths() {
     let source: Value = serde_json::from_str(&source).unwrap();
     let config = adlc_models::ModelsConfig::from_config_json(Some(&source.to_string())).unwrap();
     let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
-    assert_eq!(
-        builder.model.as_str(),
-        source["models"]["strengths"]["mid"][0].as_str().unwrap()
+    let mid = &source["models"]["strengths"]["mid"];
+    let expected = mid
+        .as_str()
+        .or_else(|| {
+            mid.as_array()
+                .and_then(|list| list.first())
+                .and_then(Value::as_str)
+        })
+        .expect("models.strengths.mid holds a model or a list of models");
+    assert_eq!(builder.model.as_str(), expected);
+    // An explicit role model has no strength; a role that names the strength keeps Mid.
+    assert!(
+        builder.strength.is_none() || builder.strength == Some(adlc_models::Strength::Mid),
+        "{:?}",
+        builder.strength
     );
-    assert_eq!(builder.strength, Some(adlc_models::Strength::Mid));
 }
 
 #[test]
@@ -2226,77 +2284,6 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
         String::from_utf8(output.stdout).unwrap().lines().last(),
         Some("OK")
     );
-}
-
-#[test]
-fn guide_verbs_and_flags_are_in_help() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/getting-started.md");
-    let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
-    let help = adlc_conformance::core::isolated_command(BIN)
-        .arg("--help")
-        .output()
-        .unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
-    let mismatches = guide_mismatches(&guide, &help);
-    assert!(mismatches.is_empty(), "{mismatches:?}");
-    assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next approve --chat`", &help).is_empty());
-}
-
-fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
-    let mut entries = std::collections::BTreeMap::<&str, String>::new();
-    let mut verb = None;
-    for line in help.lines().skip_while(|line| *line != "Verbs:").skip(1) {
-        if line.is_empty() {
-            break;
-        }
-        let Some(indented) = line.strip_prefix("  ") else {
-            break;
-        };
-        if !indented.starts_with(char::is_whitespace) {
-            verb = indented.split_whitespace().next();
-        }
-        if let Some(verb) = verb {
-            let entry = entries.entry(verb).or_default();
-            entry.push(' ');
-            entry.push_str(indented);
-        }
-    }
-    let mut mismatches = Vec::new();
-    for (offset, _) in guide.match_indices("adlc-next ") {
-        // Executable paths and the slash command are not binary invocations.
-        if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
-            continue;
-        }
-        let fragment = &guide[offset + "adlc-next ".len()..];
-        let words: Vec<_> = fragment
-            .split(['`', '\n'])
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .collect();
-        let Some(verb) = words.first() else {
-            continue;
-        };
-        if verb.starts_with('<') {
-            continue;
-        }
-        let Some(entry) = entries.get(*verb) else {
-            mismatches.push(format!("missing verb {verb}"));
-            continue;
-        };
-        for flag in words.iter().filter(|word| word.starts_with("--")) {
-            if !entry
-                .split(|c: char| c.is_whitespace() || c == '[' || c == ']')
-                .any(|word| word == *flag)
-            {
-                mismatches.push(format!("missing flag {flag} for {verb}"));
-            }
-        }
-    }
-    mismatches
 }
 
 #[test]

@@ -515,7 +515,7 @@ fn session_start(
         )
     };
     let guards = "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session.";
-    let relay = "Relay owner questions and refusals word for word.";
+    let relay = "Show the owner only the owner part of a question or refusal; keep agent verbs, parameters and recovery routes to yourself.";
     let context = match mcp {
         McpAtStart::Loaded => format!(
             "{guards} Call the {MCP_TOOL} tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. Without the tool, run the verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, use action X, or run the verb X. {relay}",

@@ -77,13 +77,75 @@ impl Scenario {
         Self::with_base_files(mixed, config, helper, lib_change, &[])
     }
     /// A scenario whose run base also holds `base_files`, each a path and its text.
+    ///
+    /// The test binary builds each distinct setup once into a template, and each call copies
+    /// it, so a test compiles each Rust helper once and makes no repository twice.
     fn with_base_files(
         mixed: bool,
-        mut config: Value,
+        config: Value,
         helper: Option<&str>,
         lib_change: Option<(&str, &str)>,
         base_files: &[(&str, &str)],
     ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        mixed.hash(&mut hasher);
+        config.to_string().hash(&mut hasher);
+        helper.hash(&mut hasher);
+        lib_change.hash(&mut hasher);
+        base_files.hash(&mut hasher);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = root.join("conformance/packs/rust/test-repo");
+        let name = format!(
+            "pack-step-{:016x}-{:016x}",
+            hasher.finish(),
+            adlc_conformance::template::digest(&source)
+        );
+        let template = adlc_conformance::template::prepared(&name, |tree| {
+            let scenario = Self::build_scenario(mixed, &config, helper, lib_change, base_files);
+            adlc_conformance::template::copy(&scenario.scratch.path, tree);
+            scenario
+                .scratch
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        });
+        Self::from_template(template)
+    }
+
+    /// Copies the scenario template into a fresh scratch folder.
+    fn from_template(template: adlc_conformance::template::Template) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch = Scratch::new(&root, "pack-step-unmatched").unwrap();
+        let top = &scratch.path;
+        adlc_conformance::template::copy(&template.path, top);
+        adlc_conformance::template::relocate(top, &template.note);
+        // The copy has new file times, so git checks each file again once, as after a checkout.
+        let refresh = adlc_conformance::test_env::git()
+            .args(["update-index", "-q", "--refresh"])
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(
+            refresh.status.success(),
+            "git update-index --refresh: {}",
+            String::from_utf8_lossy(&refresh.stderr)
+        );
+        let state = top.join(".git/run");
+        Self { scratch, state }
+    }
+
+    /// Builds one scenario in a fresh scratch folder, used to build a template.
+    fn build_scenario(
+        mixed: bool,
+        config: &Value,
+        helper: Option<&str>,
+        lib_change: Option<(&str, &str)>,
+        base_files: &[(&str, &str)],
+    ) -> Self {
+        let mut config = config.clone();
         // These mutation fixtures pin configured behaviour. A row that tests `"auto"` or
         // `"related"` names its setting in the configuration it passes.
         if let Some(test) = config.get_mut("test").and_then(Value::as_object_mut)
@@ -207,7 +269,7 @@ impl Scenario {
             run: RUN,
             folder: RUN,
             run_dir: &self.state,
-            deadline: Instant::now() + crate::steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + crate::steps::STEP_BUDGET,
             tests_required: true,
             config_only_no_test: false,
             frozen_at: None,
@@ -317,7 +379,7 @@ fn rust_lint_check(scenario: &Scenario, budget: Duration) -> Verdict {
         .find(|p| p.id == "rust")
         .unwrap();
     let mut ctx = scenario.ctx();
-    ctx.deadline = Instant::now() + budget;
+    ctx.deadline = adlc_base::clock::now() + budget;
     check_with_packs(&ctx, std::slice::from_ref(pack), |pack, name| {
         Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
     })
@@ -1062,10 +1124,14 @@ fn mutation_lint_and_following_work_stay_before_hard_deadline() {
             &format!("// {}\n", "x".repeat(512 * 1024)),
         );
     }
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
     let budget = Duration::from_secs(4);
     let _verdict = rust_lint_check(&scenario, budget);
-    assert!(start.elapsed() < budget, "elapsed: {:?}", start.elapsed());
+    assert!(
+        adlc_base::clock::since(start) < budget,
+        "elapsed: {:?}",
+        adlc_base::clock::since(start)
+    );
 }
 
 #[test]
@@ -1657,10 +1723,18 @@ fn mixed_check_with_stall(scenario: &Scenario, stall: Duration) -> Verdict {
             .unwrap()
             .clone(),
     );
+    // The manual clock stalls after the mutants, below the 60 s reserve.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let marker = scenario.scratch.path.join(".git/stall-started");
+    let _ = fs::remove_file(&marker);
+    crate::mutation::set_stall_after_mutants(Some(stall + Duration::from_millis(100)));
+    crate::mutation::set_stall_marker(Some(marker.clone()));
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker, stall + Duration::from_millis(100));
     let mut ctx = scenario.ctx();
     // The stall alone takes the call below the 60 s reserve after the mutants.
-    ctx.deadline = Instant::now() + Duration::from_secs(60) + stall;
-    crate::mutation::set_stall_after_mutants(Some(stall + Duration::from_millis(100)));
+    ctx.deadline = adlc_base::clock::now() + Duration::from_secs(60) + stall;
     let verdict = check_with_packs(&ctx, &packs, |pack, name| {
         if pack.id != "plain" {
             return Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec());
@@ -1675,6 +1749,7 @@ fn mixed_check_with_stall(scenario: &Scenario, stall: Duration) -> Verdict {
         })
     });
     crate::mutation::set_stall_after_mutants(None);
+    crate::mutation::set_stall_marker(None);
     verdict
 }
 
@@ -2442,12 +2517,21 @@ fn edit_build_baseline(state: &Path, edit: impl FnOnce(&mut Value)) {
 // The call's budget starts when its first test command is about to start, and that
 // command's time limit counts from when it writes `marker`. Setup and process start on
 // a loaded machine then cannot spend the budget before the command runs.
-struct CommandBudget;
+struct CommandBudget {
+    _clock: adlc_base::clock::ManualGuard,
+    _advance: crate::test_advance::AdvanceAfter,
+}
 impl CommandBudget {
     fn start(budget: Duration, marker: PathBuf) -> Self {
+        let clock = adlc_base::clock::Manual::new();
+        let guard = clock.install();
         crate::mutation::set_budget_from_first_test_command(Some(budget));
-        crate::command::set_timeout_from_start_marker(Some(marker));
-        Self
+        crate::command::set_timeout_from_start_marker(Some(marker.clone()));
+        let advance = crate::test_advance::AdvanceAfter::new(&clock, marker, budget);
+        Self {
+            _clock: guard,
+            _advance: advance,
+        }
     }
     fn started(&self) -> Instant {
         crate::mutation::budget_from_first_test_command_started()
@@ -2529,7 +2613,7 @@ fn main() {
     }
     fn check(&self, budget: Duration) -> Verdict {
         let mut ctx = self.scenario.ctx();
-        ctx.deadline = Instant::now() + budget;
+        ctx.deadline = adlc_base::clock::now() + budget;
         check_with_packs(&ctx, std::slice::from_ref(&self.pack), |pack, name| {
             Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
         })
@@ -2540,7 +2624,7 @@ fn main() {
         let Verdict::NotReady { message, next } = self.check(crate::steps::STEP_BUDGET) else {
             panic!("the first mutant must be cut");
         };
-        assert!(budget.started().elapsed() < Duration::from_secs(4));
+        assert!(adlc_base::clock::since(budget.started()) < Duration::from_secs(4));
         drop(budget);
         assert!(
             top.join(".git/mutant-started").exists(),
@@ -2728,7 +2812,7 @@ fn check_progress_through_real_path(reuse: bool) -> (Verdict, Value) {
     let budget = CommandBudget::start(Duration::from_secs(4), top.join(".git/mutant-started"));
     let verdict = fixture.check(Duration::from_secs(60));
     assert!(
-        budget.started().elapsed() < Duration::from_secs(8),
+        adlc_base::clock::since(budget.started()) < Duration::from_secs(8),
         "the command budget, not the call's deadline, must end the parked mutant"
     );
     drop(budget);
@@ -3078,10 +3162,19 @@ fn stuck_worker_is_killed(point: &str) {
     let scenario = Scenario::new(false);
     new_test(&scenario, "stuck.rs", "// clean test\n");
     let budget = Duration::from_secs(6);
-    let hard_deadline = Instant::now() + budget;
+    // The budget reads the manual clock, and the kill deadline starts at the deadline
+    // less the two-second handoff margin.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let hard_deadline = adlc_base::clock::now() + budget;
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        scenario.scratch.path.join(".git/lint-worker-held"),
+        budget - Duration::from_secs(2),
+    );
     let verdict = worker_check(&scenario, budget, Some((point, "tests/stuck.rs")));
     assert!(
-        Instant::now() < hard_deadline,
+        adlc_base::clock::now() < hard_deadline,
         "the reply came after the deadline"
     );
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
@@ -3107,10 +3200,17 @@ fn mutation_lint_worker_kill_keeps_earlier_clean_records() {
     new_test(&scenario, "second.rs", "// another clean test\n");
     // After the first clean record, the kill comes when the 60 s handoff reserve starts.
     let budget = Duration::from_secs(80);
-    let reserve_start = Instant::now() + budget - Duration::from_secs(60);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let reserve_start = adlc_base::clock::now() + budget - Duration::from_secs(60);
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        scenario.scratch.path.join(".git/lint-worker-held"),
+        budget - Duration::from_secs(60),
+    );
     let verdict = worker_check(&scenario, budget, Some(("lint", "tests/second.rs")));
     assert!(
-        Instant::now() < reserve_start + Duration::from_secs(2),
+        adlc_base::clock::now() < reserve_start + Duration::from_secs(2),
         "the reply came after the handoff reserve started"
     );
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
@@ -3517,7 +3617,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
             run: RUN,
             folder: RUN,
             run_dir: &state,
-            deadline: Instant::now() + crate::steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + crate::steps::STEP_BUDGET,
             tests_required: true,
             config_only_no_test: false,
             frozen_at: None,
@@ -3582,7 +3682,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
                 top,
                 packs,
                 key: "key",
-                deadline: Instant::now() + Duration::from_secs(15),
+                deadline: adlc_base::clock::now() + Duration::from_secs(15),
                 records: &mut records,
                 related: &mut related,
             },

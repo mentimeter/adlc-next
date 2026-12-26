@@ -1,10 +1,10 @@
-//! Flaky passes at `build`: the test command failed, then one rerun of only the
-//! failed test files passed (contract §6, §10). The gate comment names each one.
+//! Flaky passes at `build`, `static-checks` and `base-proof`: a test command failed, then a
+//! rerun passed (contract §6, §10). The gate comment names each one.
 use crate::{checks, git, report};
 use adlc_evidence::{FLAKY_EVIDENCE, FlakyEvidence, Secret, Statement, StepResult};
 use std::path::Path;
 
-/// One comment line per flaky pass of a passing `build` or `static-checks`
+/// One comment line per flaky pass of a passing `build`, `static-checks` or `base-proof`
 /// statement, in chain order. Evidence that does not match its statement is a finding.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
@@ -17,7 +17,7 @@ pub(crate) fn check(
     let mut lines = Vec::new();
     for statement in statements {
         let step = statement.predicate.step.as_str();
-        if !matches!(step, "build" | "static-checks")
+        if !matches!(step, "build" | "static-checks" | "base-proof")
             || statement.predicate.result != StepResult::Pass
             || !statement
                 .predicate

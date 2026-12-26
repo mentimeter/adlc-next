@@ -36,7 +36,7 @@ impl Section {
             | "node" | "static-check" | "covers" | "proxy-answers" | "chat-approval"
             | "human-gates" | "human-gate" | "runs" | "worktrees" | "kept-builds" | "learn-ci"
             | "verify-ci" | "core" | "shallow" | "base" | "origin" | "run-branch"
-            | "base-tests" | "broad-tests" => Self::Repository,
+            | "base-tests" | "broad-tests" | "non-code-scope" => Self::Repository,
             "model" => Self::Models,
             "signing" | "signing-email" => Self::Signing,
             _ => return None,
@@ -162,10 +162,12 @@ impl<W: Write> View<W> {
         let mut out = String::new();
         if line.trim() == "OK" {
             let mark = Mark::Good;
+            let note = crate::owner_message::OwnerNote::new("ADLC doctor found nothing to fix.")
+                .finish("doctor.summary");
             out.push('\n');
             out.push_str(&self.mark(mark));
             out.push(' ');
-            out.push_str(&style.strong("OK: doctor found nothing to fix"));
+            out.push_str(&style.strong(&note.chat()));
             out.push('\n');
             return out;
         }
@@ -359,7 +361,7 @@ mod tests {
 🔏 Signing
   💡 signing                 note: use a key that needs a touch
 
-✅ OK: doctor found nothing to fix
+✅ **ADLC doctor found nothing to fix.**
 ";
         assert_eq!(text, expected);
     }

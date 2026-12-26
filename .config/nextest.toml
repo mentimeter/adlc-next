@@ -49,7 +49,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 
 # The two full mutation runs below get ten periods here too, as in the ci profile.
 [[profile.default.overrides]]
-filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
+filter = "package(adlc-packs) & test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant)"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 # These Windows tests run many mutation or guide scenarios. Windows debug builds need more
@@ -94,7 +94,7 @@ path = "junit.xml"
 # One full mutation run of a cargo workspace, which each of these tests makes once for many
 # checks. It took about 220 s on a hosted runner, near the five-minute limit above.
 [[profile.ci.overrides]]
-filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
+filter = "package(adlc-packs) & test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant)"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 # These Windows tests run many mutation or guide scenarios. Windows debug builds need more
@@ -122,10 +122,6 @@ slow-timeout = { period = "60s", terminate-after = 12 }
 # CI splits the tests across shards by their time on main (.github/scripts/shard-plan.ts), so the
 # longest tests land in different shards. Priority sorts within a shard: these start first, so they
 # do not run alone at the end.
-[[profile.ci.overrides]]
-filter = "binary_id(adlc-packs::it) & test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant)"
-priority = 100
-
 [[profile.ci.overrides]]
 filter = "binary_id(adlc-packs::it) & test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant)"
 priority = 90

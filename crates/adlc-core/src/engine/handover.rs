@@ -2,9 +2,99 @@
 //! that decide whether a plan refusal adds a try.
 
 use crate::state::RefusalFacts;
+use adlc_packs::config::OnFailureSetting;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::Duration;
+
+/// The refusal causes of a failed check command. Under `test.onFailure: "flag"` the core
+/// settles each of these instead of asking the owner about the check.
+pub(crate) const CHECK_CAUSES: &[&str] = &[
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "test-timed-out",
+    "environment-timed-out",
+    "budget-exhausted",
+    adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+    adlc_packs::steps::OWNER_AFTER_CAUSE,
+    adlc_packs::steps::STATIC_BASE_CAUSE,
+    "base-proof-base-red",
+    "base-proof-command-failed",
+    "base-proof-no-test-ran",
+    "base-proof-timeout",
+    "base-proof-signal",
+    "test-failed",
+    "test-failed-outside-run",
+    "check-failed",
+    "static-check-failed",
+    "static-failed",
+    "lint-failed",
+    "format-failed",
+    "baseline-failed",
+    "mutants-survived",
+    "mutants-pending",
+];
+
+/// A check cause that the agent cannot repair: the core flags it and continues at once.
+const FLAG_AT_ONCE_CAUSES: &[&str] = &[
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "test-timed-out",
+    "environment-timed-out",
+    "budget-exhausted",
+    adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::UNCHANGED_FAILURE_CAUSE,
+    adlc_packs::steps::OWNER_AFTER_CAUSE,
+    adlc_packs::steps::STATIC_BASE_CAUSE,
+    "base-proof-base-red",
+    "base-proof-command-failed",
+    "base-proof-no-test-ran",
+    "base-proof-timeout",
+    "base-proof-signal",
+];
+
+/// Whether `cause` is the cause of a failed check command.
+pub(crate) fn check_cause(cause: &str) -> bool {
+    CHECK_CAUSES.contains(&cause)
+}
+
+/// What the core does with a failed check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settlement {
+    /// Keep the repair path: tries, automatic rounds, or the owner question under `ask`.
+    Repair,
+    /// Record the failure as `fail` with `build-failure-continued` evidence and go on.
+    ContinueFlagged,
+}
+
+/// The one decision for a failed check after plan approval.
+///
+/// Under `ask`, every check keeps the earlier path. Under `flag`, a check cause that the
+/// agent cannot repair, a check that has used more than the allowed time, and a check whose
+/// tries or rounds are spent (`exhausted`) are flagged and the run goes on. `mutation-runaway`
+/// is a cost decision, not a check cause, so it keeps its owner question.
+pub(crate) fn settle(
+    cause: Option<&str>,
+    elapsed: Duration,
+    limit: Duration,
+    exhausted: bool,
+    setting: OnFailureSetting,
+) -> Settlement {
+    let Some(cause) = cause.filter(|cause| check_cause(cause)) else {
+        return Settlement::Repair;
+    };
+    if setting != OnFailureSetting::Flag {
+        return Settlement::Repair;
+    }
+    if exhausted
+        || FLAG_AT_ONCE_CAUSES.contains(&cause)
+        || (limit > Duration::ZERO && elapsed > limit)
+    {
+        Settlement::ContinueFlagged
+    } else {
+        Settlement::Repair
+    }
+}
 
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
@@ -277,11 +367,32 @@ pub(crate) fn ago_text(at: u64, now: u64) -> String {
     }
 }
 
-/// The owner's handover question for a refusal with `message` and `facts`. `intro` is the
-/// cause sentence. `retry` says what the `retry` reply does; the text adds the command that
-/// it runs again and how long that took last time. The agent's next action is never part
-/// of it: only the owner's fix is.
+/// The owner's handover question for a refusal with `message` and `facts`, as a shaped note.
+/// `intro` is the cause sentence. `retry` says what the `retry` reply does; the details add
+/// the command that it runs again and how long that took last time. Agent text is never part
+/// of the note.
+pub(crate) fn question_note(
+    intro: &str,
+    message: &str,
+    facts: &RefusalFacts,
+    retry: &str,
+) -> crate::owner_message::OwnerNote {
+    let cause = facts.cause.as_deref();
+    crate::owner_message::OwnerNote::new(crate::owner_message::headline_for_cause(cause))
+        .line(crate::owner_message::cause_line(cause))
+        .line(crate::owner_message::safe_line())
+        .reply("retry")
+        .detail(legacy_question(intro, message, facts, retry))
+        .finish("handover.question")
+}
+
+/// The owner's handover question for a refusal with `message` and `facts`.
 pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: &str) -> String {
+    question_note(intro, message, facts, retry).render()
+}
+
+/// The old handover text, kept as the details of a shaped owner note.
+fn legacy_question(intro: &str, message: &str, facts: &RefusalFacts, retry: &str) -> String {
     let retry = match (&facts.command, facts.command_ms) {
         (Some(command), Some(ms)) if plain(command) => format!(
             "{retry} Retry runs `{command}` again. It took {} last time.",
@@ -295,7 +406,7 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
         .is_some_and(|cause| OUTPUT_CAUSES.contains(&cause));
     let fix = facts.owner_fix.as_deref().unwrap_or_default();
     if !output {
-        return owner_text(intro, message, fix, &retry);
+        return legacy_owner_text(intro, message, fix, &retry);
     }
     let mut text = format!("{intro}\n");
     let names: Vec<&String> = facts.tests.iter().filter(|name| plain(name)).collect();
@@ -339,10 +450,24 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
     text
 }
 
+/// A shaped note for a refusal, with no action, and the old report as its details.
+pub(crate) fn report_note(
+    intro: &str,
+    message: &str,
+    facts: &RefusalFacts,
+) -> crate::owner_message::OwnerNote {
+    let cause = facts.cause.as_deref();
+    crate::owner_message::OwnerNote::new(crate::owner_message::headline_for_cause(cause))
+        .line(crate::owner_message::cause_line(cause))
+        .line(crate::owner_message::safe_line())
+        .detail(legacy_report(intro, message, facts))
+        .finish("unresolved.report")
+}
+
 /// The text of [`question`] without its choices, for a failure that the owner reads but does
 /// not answer.
-pub(crate) fn report(intro: &str, message: &str, facts: &RefusalFacts) -> String {
-    let text = question(intro, message, facts, "");
+fn legacy_report(intro: &str, message: &str, facts: &RefusalFacts) -> String {
+    let text = legacy_question(intro, message, facts, "");
     match text.find(CHOICES) {
         Some(at) => text[..at].trim_end().to_owned(),
         None => text,
@@ -390,7 +515,7 @@ pub(crate) fn since_text(facts: &RefusalFacts, current: Option<&str>, now: u64) 
     }
 }
 
-/// The owner's text for a handover question.
+/// The owner's text for a handover question, as a shaped note.
 ///
 /// `problems` and `fixes` hold one item per line. When both have the same
 /// number of lines and no fix repeats, each problem gets its own fix. One fix
@@ -398,6 +523,26 @@ pub(crate) fn since_text(facts: &RefusalFacts, current: Option<&str>, now: u64) 
 /// message whole in a text block. Otherwise the text lists the problems, then
 /// each different fix once. `retry` says what the `retry` reply does.
 pub(crate) fn owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> String {
+    owner_text_note(intro, problems, fixes, retry).render()
+}
+
+/// The shaped owner note of [`owner_text`].
+pub(crate) fn owner_text_note(
+    intro: &str,
+    problems: &str,
+    fixes: &str,
+    retry: &str,
+) -> crate::owner_message::OwnerNote {
+    crate::owner_message::OwnerNote::new("ADLC needs your decision.")
+        .line(crate::owner_message::cause_line(None))
+        .line(crate::owner_message::safe_line())
+        .reply("retry")
+        .detail(legacy_owner_text(intro, problems, fixes, retry))
+        .finish("handover.owner_text")
+}
+
+/// The old owner text, kept as the details of a shaped owner note.
+fn legacy_owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> String {
     let lines_of_problems = lines(problems);
     let fixes = lines(fixes);
     let mut unique: Vec<&str> = Vec::new();
@@ -616,15 +761,38 @@ fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
-/// The owner's handover text for the mutation runaway pause (contract §6, "Mutation: runaway
-/// pause"). Work left, time, the choices and what stopping means for the pull request come
-/// first; any reasons for slowness follow under their own label.
+/// The owner's handover text for the mutation runaway pause, as a shaped note.
+#[allow(dead_code)]
 pub(crate) fn mutation_runaway(
     intro: &str,
     message: &str,
     retry: &str,
     continue_text: &str,
 ) -> String {
+    mutation_runaway_note(intro, message, retry, continue_text).render()
+}
+
+/// The shaped owner note of [`mutation_runaway`].
+pub(crate) fn mutation_runaway_note(
+    intro: &str,
+    message: &str,
+    retry: &str,
+    continue_text: &str,
+) -> crate::owner_message::OwnerNote {
+    crate::owner_message::OwnerNote::new("ADLC needs your decision: the checks are slow.")
+        .line(crate::owner_message::cause_line(Some("mutation-runaway")))
+        .line(crate::owner_message::safe_line())
+        .reply("retry")
+        .detail(legacy_mutation_runaway(
+            intro,
+            message,
+            retry,
+            continue_text,
+        ))
+        .finish("handover.mutation_runaway")
+}
+
+fn legacy_mutation_runaway(intro: &str, message: &str, retry: &str, continue_text: &str) -> String {
     let mut summary = Vec::new();
     let mut reasons = Vec::new();
     let mut in_reasons = false;
@@ -719,7 +887,7 @@ mod tests {
 
     #[test]
     fn pairs_each_problem_with_its_fix() {
-        let text = owner_text(
+        let text = legacy_owner_text(
             "The agent could not finish step `plan` after 3 tries.",
             "spec.md:4: Title is long.\nticket.json: Field `x` is unknown.",
             "Shorten the title.\nRemove `x`.",
@@ -738,7 +906,7 @@ mod tests {
 
     #[test]
     fn lists_problems_then_each_fix_once_when_lines_do_not_pair() {
-        let text = owner_text(
+        let text = legacy_owner_text(
             "Intro.",
             "a.md:1: One.\na.md:2: Two.\na.md:3: Three.",
             "Fix it.\nFix it.\nCall done.",
@@ -750,14 +918,14 @@ mod tests {
              Fixes:\n\n- Fix it.\n- Call done.\n\n\
              Reply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run."
         );
-        let uneven = owner_text("Intro.", "One.", "Fix one.\nFix two.", "try again.");
+        let uneven = legacy_owner_text("Intro.", "One.", "Fix one.\nFix two.", "try again.");
         assert!(uneven.contains("Problems:\n\n- One.\n\nFixes:\n\n- Fix one.\n- Fix two.\n"));
     }
 
     #[test]
     fn keeps_program_output_whole_under_one_fix() {
         let output = "git push failed: error.\n ! [rejected] main\nhint: use ``` here";
-        let text = owner_text("Intro.", output, "Fix the git error.", "try again.");
+        let text = legacy_owner_text("Intro.", output, "Fix the git error.", "try again.");
         assert_eq!(
             text,
             "Intro.\n\nProblem:\n\n````text\ngit push failed: error.\n ! [rejected] main\nhint: use ``` here\n````\n\n\
@@ -768,7 +936,7 @@ mod tests {
 
     #[test]
     fn finds_a_listed_problem() {
-        let text = owner_text("Intro.", "No command.", "Add one.", "try again.");
+        let text = legacy_owner_text("Intro.", "No command.", "Add one.", "try again.");
         assert!(lists_problem(&text, "No command."));
         assert!(!lists_problem(&text, "No"));
         assert!(!lists_problem(&text, "Add one."));
@@ -785,13 +953,33 @@ mod tests {
             reason: None,
             ..Default::default()
         };
-        let current = owner_text("Intro.", missing, "Add a command.", "try again.");
+        let current = legacy_owner_text("Intro.", missing, "Add a command.", "try again.");
         let earlier = format!("Intro. The last problem: {missing}\nTo fix it: x");
         for text in [current, earlier] {
             assert!(crate::test_command::is_legacy_handover(&question(text)));
         }
-        let other = owner_text("Intro.", "Other problem.", "Fix it.", "try again.");
+        let other = legacy_owner_text("Intro.", "Other problem.", "Fix it.", "try again.");
         assert!(!crate::test_command::is_legacy_handover(&question(other)));
+    }
+
+    #[test]
+    fn handover_builders_fit_the_owner_note_shape() {
+        let facts = RefusalFacts::default();
+        for text in [
+            question("Intro.", "A check failed.", &facts, "try again."),
+            owner_text("Intro.", "One.", "Fix one.", "try again."),
+            mutation_runaway(
+                "Mutation paused.",
+                "Mutation paused before running 5 mutants.\nWhy it is slow:\n- a reason",
+                "retry it.",
+                "continue it.",
+            ),
+        ] {
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

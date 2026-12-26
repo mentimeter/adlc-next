@@ -155,8 +155,9 @@ pub enum Outcome {
     },
     /// Mutation did not complete because a confirmed ADLC tool error stopped it.
     MutationToolError(adlc_evidence::MutationToolError),
-    /// `build` failed, or mutation's baseline failed, only in tests that fail the same way on
-    /// the run base. The core records a `fail` statement and the run goes on (contract §6,
+    /// `build` or `static-checks` failed, or mutation's baseline failed, only in tests that
+    /// fail the same way on the run base. The core records a passing statement for the
+    /// checked step, a failing statement for mutation, and the run goes on (contract §6,
     /// "Tests that fail the same way on the run base").
     FailedOnBase {
         message: String,

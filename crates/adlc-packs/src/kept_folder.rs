@@ -487,13 +487,16 @@ mod tests {
             assert_eq!(owner, json!({"top": top}));
         }
         {
+            adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
             let lease = acquire(&top).unwrap();
             assert!(!lease.fresh);
         }
         // Another call while the lock is held gets no lease.
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         let held = acquire(&top).unwrap();
         assert!(acquire(&top).is_none());
         drop(held);
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         assert!(acquire(&top).is_some());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -527,6 +530,7 @@ mod tests {
             drop(lease);
             change(&root, &top);
             fs::create_dir_all(root.join("switched/build/planted")).unwrap();
+            adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
             let lease = acquire(&top).unwrap_or_else(|| panic!("{name}: no lease"));
             assert!(lease.fresh, "{name}");
             assert!(!root.join("switched/build/planted").exists(), "{name}");
@@ -626,6 +630,7 @@ mod tests {
         let record = crate::mutation::switched_folder::RECORD;
         record_switched(&run_dir, &switched);
         // Another call holds the lease: neither switch folder goes, and the record does.
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         let held = acquire(&top).unwrap();
         crate::mutation::switched_folder::remove(&run_dir);
         assert!(switched.join(this).exists(), "another call holds the lease");
@@ -633,6 +638,7 @@ mod tests {
         assert!(!run_dir.join(record).exists());
         drop(held);
         record_switched(&run_dir, &switched);
+        adlc_conformance::test_env::wait_until_lock_free(&root.join(LOCK_FILE));
         crate::mutation::switched_folder::remove(&run_dir);
         assert!(switched.join("src/lib.rs").is_file());
         assert!(switched.join("build/debug/it").is_file());

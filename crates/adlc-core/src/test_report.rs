@@ -40,6 +40,16 @@ pub(crate) fn fix_scope_for_build(
     st: &RunState,
     facts: Option<&RefusalFacts>,
 ) -> BuildFixScope {
+    fix_scope_for_step(repo, st, "build", facts)
+}
+
+/// [`fix_scope_for_build`] for a check step.
+pub(crate) fn fix_scope_for_step(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    facts: Option<&RefusalFacts>,
+) -> BuildFixScope {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let mut tests: Vec<String> = Vec::new();
     if let Some(facts) = facts {
@@ -49,7 +59,9 @@ pub(crate) fn fix_scope_for_build(
             }
         }
     }
-    if let Some(failure) = failure_at_head(repo, &dir) {
+    if step == "build"
+        && let Some(failure) = failure_at_head(repo, &dir)
+    {
         for name in failure
             .tests
             .untouched
@@ -68,9 +80,12 @@ pub(crate) fn fix_scope_for_build(
     tests.sort();
     tests.dedup();
     tests.truncate(adlc_evidence::CONTINUED_FAILURE_TESTS_LIMIT);
-    let files = crate::repeat_failure::failed_test_files(&repo.top, &dir, "build");
+    let files = crate::repeat_failure::failed_test_files(&repo.top, &dir, step);
     let command = facts.and_then(|f| f.command.clone()).or_else(|| {
         adlc_packs::failed_tests::last(&dir).and_then(|record| {
+            if record["step"].as_str() != Some(step) {
+                return None;
+            }
             record["commands"]
                 .as_array()?
                 .first()?
@@ -200,6 +215,14 @@ pub(crate) fn build_base_evidence(
     crate::base_tests::handover_evidence(&dir, &targets, &tests)
 }
 
+/// The base verdict name of the tree at HEAD, when the core saved one.
+fn current_base_verdict(repo: &Repo, dir: &Path) -> Option<String> {
+    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+        .ok()?
+        .git_tree;
+    adlc_packs::base_failures::verdict_at(dir, &tree).map(|(verdict, _)| verdict)
+}
+
 /// The base verdict of the tree at HEAD, as one sentence for a `build` handover.
 pub(crate) fn build_base_verdict_text(repo: &Repo, dir: &Path) -> Option<String> {
     let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
@@ -240,21 +263,37 @@ pub(crate) fn decorate_build_handover(
     offer_rerun: bool,
 ) -> ReportQuestion {
     const CHOICES_HEADER: &str = "\nReply with one choice:\n\n";
-    let (body, retry_line) = match text.split_once(CHOICES_HEADER) {
-        Some((body, tail)) => {
-            let retry = tail
+    let (chat, mut out, retry_line) = match crate::owner_message::split_rendered(&text) {
+        Some((chat, details)) => {
+            let retry = details
                 .lines()
                 .find_map(|line| line.strip_prefix("- `retry`: "))
-                .unwrap_or("run the build checks again.");
-            (body.trim_end().to_string(), retry.to_string())
+                .unwrap_or("run the build checks again.")
+                .to_string();
+            let mut body = details;
+            if let Some(at) = body.find(CHOICES_HEADER) {
+                body.truncate(at);
+            }
+            (Some(chat), body.trim_end().to_string(), retry)
         }
-        None => (
-            text.trim_end().to_string(),
-            "run the build checks again.".to_string(),
-        ),
+        None => match text.split_once(CHOICES_HEADER) {
+            Some((body, tail)) => {
+                let retry = tail
+                    .lines()
+                    .find_map(|line| line.strip_prefix("- `retry`: "))
+                    .unwrap_or("run the build checks again.");
+                (None, body.trim_end().to_string(), retry.to_string())
+            }
+            None => (
+                None,
+                text.trim_end().to_string(),
+                "run the build checks again.".to_string(),
+            ),
+        },
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let base = build_base_evidence(repo, st, Some(facts));
+    let verdict_at_head = current_base_verdict(repo, &dir);
     let move_possible = crate::base_move::prepare(repo, &dir, st, false).is_ok();
     let scope = fix_scope_for_build(repo, st, Some(facts));
     let later = later_steps(repo, st);
@@ -271,7 +310,6 @@ pub(crate) fn decorate_build_handover(
             | Some(adlc_packs::steps::OWNER_AFTER_CAUSE)
     );
     let plan_revision = facts.cause.as_deref() == Some(crate::round_scope::PLAN_CAUSE);
-    let mut out = body;
     if include_base_evidence && !out.contains(&base.text) {
         out.push_str("\n\n");
         out.push_str(&base.text);
@@ -333,25 +371,35 @@ pub(crate) fn decorate_build_handover(
 
     let recommended = if plan_revision {
         None
+    } else if offer_fix && verdict_at_head.as_deref() == Some("passes-on-base") {
+        Some((
+            "fix".to_string(),
+            "The failed tests pass on the run base with the same git setup, so this change causes them. Fix the change in this run.".to_string(),
+        ))
     } else {
         recommendation_for(&base, can_continue && !red_suite, move_possible)
     };
+    let text = match chat {
+        Some(chat) => crate::owner_message::fold(&chat, &out),
+        None => out,
+    };
     ReportQuestion {
-        text: out,
+        text,
         options,
         recommended,
     }
 }
 
-/// Builds a [`adlc_evidence::ContinuedFailure`] record for `build` when the owner chooses
-/// `continue` on `handover-build`, or when the core goes on at a round limit. `decider` names
-/// who chose it, such as "the owner": a leader's or the core's choice is never the owner's
-/// (contract §12, "Leader answers").
-pub(crate) fn build_continued_failure_record(
+/// Builds a [`adlc_evidence::ContinuedFailure`] record for a check step whose failure was
+/// continued, by the owner's `continue` or by the core under `test.onFailure: "flag"`.
+pub(crate) fn continued_failure_record(
     repo: &Repo,
     st: &RunState,
+    step: &str,
     owner_reply: Option<&str>,
     decider: &str,
+    flagged: bool,
+    report: Option<&str>,
 ) -> Result<adlc_evidence::ContinuedFailure, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let subject = adlc_evidence::subject(&repo.top, "HEAD", None)
@@ -361,34 +409,41 @@ pub(crate) fn build_continued_failure_record(
     let saved = st
         .counted_refusal
         .as_ref()
-        .filter(|saved| saved.step == "build");
+        .filter(|saved| saved.step == step);
     let facts = saved.and_then(|s| s.facts.as_ref());
-    let scope = fix_scope_for_build(repo, st, facts);
+    let scope = fix_scope_for_step(repo, st, step, facts);
     let cause = facts
         .and_then(|f| f.cause.clone())
-        .or_else(|| Some("test-failed".into()));
-    let raw_summary = saved
+        .or_else(|| Some(default_step_cause(step).into()));
+    let mut raw_summary = saved
         .map(|s| s.message.as_str())
         .filter(|msg| !msg.trim().is_empty())
         .map(str::to_owned)
         .or_else(|| {
             adlc_packs::failed_tests::last(&dir).and_then(|record| {
+                if record["step"].as_str() != Some(step) {
+                    return None;
+                }
                 let first = record["commands"].as_array()?.first()?;
                 let cmd = first["command"].as_str()?;
                 let exit = first["exit"].as_str().unwrap_or("failure");
-                Some(format!("Build check `{cmd}` failed with {exit}."))
+                Some(format!("Check `{cmd}` failed with {exit}."))
             })
         })
         .unwrap_or_else(|| {
             if scope.tests.is_empty() {
-                format!("Step `build` failed and {decider} chose `continue`.")
+                format!("Step `{step}` failed and {decider} chose `continue`.")
             } else {
                 format!(
-                    "Step `build` failed in {} and {decider} chose `continue`.",
+                    "Step `{step}` failed in {} and {decider} chose `continue`.",
                     backticked(&scope.tests[..scope.tests.len().min(10)])
                 )
             }
         });
+    if let Some(report) = report.map(str::trim).filter(|report| !report.is_empty()) {
+        raw_summary.push_str("\n\nThe builder reported:\n\n");
+        raw_summary.push_str(report);
+    }
     let summary = adlc_evidence::continued_failure_text(
         &adlc_evidence::scrub(&raw_summary, &[]),
         adlc_evidence::CONTINUED_FAILURE_SUMMARY_BYTES,
@@ -404,31 +459,50 @@ pub(crate) fn build_continued_failure_record(
         });
     Ok(adlc_evidence::ContinuedFailure {
         schema: adlc_evidence::CONTINUED_FAILURE_SCHEMA.into(),
-        step: "build".into(),
+        step: step.into(),
         tree: subject.git_tree,
         base,
         cause,
         tests: scope.tests,
         summary,
         owner_reply,
+        command: scope.command,
+        flagged,
     })
 }
 
-/// The one message for the owner when the core carries a `build` failure through the remaining
-/// safe steps at a round limit (contract §6, "Build failure: the core goes on"). It asks
-/// nothing and names the move command for a fix that reaches the default branch.
+/// The one message for the owner when the core carries a failed check through the remaining
+/// safe steps under `test.onFailure: "flag"` (contract §6, "Build failure: the core goes on").
+/// It asks nothing and names the move command for a fix that reaches the default branch.
 pub(crate) fn continued_message(
+    step: &str,
     run: &str,
     limit: Option<crate::stop_point::Limit>,
     why: &str,
     notice: Option<&str>,
+    report_command: Option<&str>,
+    first_flagged: bool,
 ) -> String {
     let mut text = why.trim().to_owned();
     if let Some(limit) = limit {
         text.push(' ');
         text.push_str(&crate::stop_point::limit_sentence(limit));
     }
-    text.push_str(" ADLC recorded `build` as failed and goes on through the remaining safe steps. No check passed: the gate stays red, and the pull request stays a draft with the failure at the top.");
+    text.push_str(&format!(
+        " ADLC recorded step `{step}` as failed and goes on through the remaining safe steps. No check passed: the gate stays red and CI decides."
+    ));
+    if first_flagged {
+        text.push_str("\n\nADLC flagged this failed check and continues; it will not ask you about failed checks again in this run.");
+    }
+    if let Some(command) = report_command
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+    {
+        text.push_str(&format!(
+            "\n\nThe builder's blocker report names this command: `{}`.",
+            command.replace('`', "'")
+        ));
+    }
     if let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) {
         text.push_str("\n\n");
         text.push_str(notice);
@@ -436,7 +510,23 @@ pub(crate) fn continued_message(
     text.push_str(&format!(
         "\n\nWhen a fix for the failure is on the default branch, move the run onto it: run `adlc-next move --run {run}` in a terminal. ADLC asks you nothing now."
     ));
-    text
+    crate::owner_message::OwnerNote::new("ADLC recorded a failed check and went on.")
+        .line("A check in this run failed and stays recorded as failed.")
+        .line("The run goes on through the remaining safe checks.")
+        .detail(text)
+        .finish("test_report.continued")
+        .render()
+}
+
+/// The default refusal cause of a step that failed a check.
+fn default_step_cause(step: &str) -> &'static str {
+    match step {
+        "test-first" => adlc_packs::steps::TIMED_OUT_CAUSE,
+        "base-proof" => "base-proof-base-red",
+        "static-checks" => "static-check-failed",
+        "mutation" => "baseline-failed",
+        _ => "test-failed",
+    }
 }
 
 /// What ADLC does with the builder's report of a failed test outside the change.
@@ -525,11 +615,24 @@ pub(crate) fn report_text(
         st.run
     ));
 
+    let details = format!(
+        "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
+        choices.join("\n")
+    );
+    let reply = recommended
+        .as_ref()
+        .map(|(word, _)| word.as_str())
+        .unwrap_or("retry");
     let fallback = ReportQuestion {
-        text: format!(
-            "The test command at build failed in tests that this run did not write or change: {tests}. They are outside the change. When the core can name such tests, it runs them once more, alone, before it asks; a test that passes then does not reach you. An untouched test can still fail because of the change. The builder reports a hypothesis that its change does not cause this failure; treat that report as unverified, not a proven cause. It did not change those tests. It needs your decision before build can go on.\n\n{base_text}\n\n{git_context}\n\nReport (unverified hypothesis):\n\n{block}\n\nNo answer skips a check: build passes only when its test command and every done-when check pass. To fix the test outside this run, fix it on the base branch in a separate pull request. If the cause is this machine or its setup, fix that instead. In your reply, you can say in your own words why the test fails, for example that it fails on the base branch too; the run record keeps your words.\n\nReply with one choice:\n\n{}",
-            choices.join("\n")
-        ),
+        text: crate::owner_message::OwnerNote::new(
+            "ADLC needs your decision: a test outside fails.",
+        )
+        .line("The failing test is outside your change.")
+        .line(crate::owner_message::safe_line())
+        .reply(reply)
+        .detail(details)
+        .finish("test_report.report_question")
+        .render(),
         options,
         recommended,
     };
@@ -601,4 +704,26 @@ fn failure_at_head(repo: &Repo, dir: &Path) -> Option<adlc_packs::test_failure::
         .ok()?
         .git_tree;
     adlc_packs::test_failure::last(dir, &tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continued_message_fits_the_owner_note_shape() {
+        let text = continued_message(
+            "build",
+            "T-example",
+            None,
+            "Step `build` failed a check: the test command failed.",
+            Some("A notice."),
+            None,
+            true,
+        );
+        assert!(
+            crate::owner_message::validate_rendered(&text).is_empty(),
+            "{text}"
+        );
+    }
 }

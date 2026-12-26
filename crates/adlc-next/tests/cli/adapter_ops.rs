@@ -25,6 +25,23 @@ fn started(e: &Engine) -> Value {
     r
 }
 
+type RowCheck = fn();
+
+/// Runs each named row in one test process. Any failure names its row.
+fn run_named_rows(rows: &[(&str, RowCheck)]) {
+    for (row, check) in rows {
+        let result = std::panic::catch_unwind(*check);
+        if let Err(payload) = result {
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("row panicked");
+            panic!("{row}: {message}");
+        }
+    }
+}
+
 fn undo_start(e: &Engine) -> Value {
     let reply = ask(
         e,
@@ -78,6 +95,71 @@ fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
 }
 
 #[test]
+fn undo_refusals_keep_the_run_open() {
+    run_named_rows(&[
+        (
+            "unproven reports",
+            undo_unproven_reports_never_stop_or_release_title,
+        ),
+        (
+            "old run without identity",
+            undo_old_runs_without_identity_offer_manual_stop,
+        ),
+        (
+            "invalid start and revert reports",
+            undo_rejects_invalid_reports_without_changing_state,
+        ),
+        (
+            "invalid event ledger",
+            undo_invalid_event_ledger_fails_closed,
+        ),
+        (
+            "unreadable other run keeps title",
+            undo_does_not_release_title_when_another_run_is_unreadable,
+        ),
+    ]);
+}
+
+#[test]
+fn undo_proven_boundaries_guard_titles_and_sessions() {
+    run_named_rows(&[
+        (
+            "proven boundaries",
+            undo_proven_boundary_stops_and_keeps_stop_semantics,
+        ),
+        (
+            "starting session after adoption",
+            undo_uses_starting_session_after_adoption,
+        ),
+        (
+            "other run guard and stopped titles",
+            undo_preserves_other_runs_guard_and_ordinary_stopped_titles,
+        ),
+        (
+            "oversized context",
+            undo_oversized_context_does_not_block_start_or_claim_missing_messages,
+        ),
+        (
+            "snapshot tracking",
+            undo_snapshot_tracking_stops_only_when_no_known_identity_is_open,
+        ),
+    ]);
+}
+
+#[test]
+fn undo_concurrent_requests_stop_once_and_keep_newer_stops() {
+    run_named_rows(&[
+        (
+            "concurrent duplicates",
+            undo_concurrent_duplicates_stop_only_once,
+        ),
+        (
+            "reload after concurrent stop",
+            undo_reload_does_not_overwrite_a_concurrent_stop,
+        ),
+    ]);
+}
+
 fn undo_proven_boundary_stops_and_keeps_stop_semantics() {
     for boundary in ["start", "before"] {
         let (repo, e) = engine();
@@ -138,7 +220,6 @@ fn undo_proven_boundary_stops_and_keeps_stop_semantics() {
     }
 }
 
-#[test]
 fn undo_unproven_reports_never_stop_or_release_title() {
     let (repo, e) = engine();
     let start = undo_start(&e);
@@ -188,7 +269,6 @@ fn undo_unproven_reports_never_stop_or_release_title() {
     );
 }
 
-#[test]
 fn undo_old_runs_without_identity_offer_manual_stop() {
     let (repo, e) = engine();
     let start = started(&e);
@@ -217,7 +297,6 @@ fn undo_old_runs_without_identity_offer_manual_stop() {
     );
 }
 
-#[test]
 fn undo_rejects_invalid_reports_without_changing_state() {
     let (repo, e) = engine();
     for request in [
@@ -253,7 +332,6 @@ fn undo_rejects_invalid_reports_without_changing_state() {
     }
 }
 
-#[test]
 fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
     let (repo, e) = engine();
     let start = undo_start(&e);
@@ -333,12 +411,11 @@ fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
     assert!(
         title["sessionTitle"]
             .as_str()
-            .is_some_and(|title| title.contains("Stopped")),
+            .is_some_and(|title| title.starts_with("⚠️")),
         "{title}"
     );
 }
 
-#[test]
 fn undo_oversized_context_does_not_block_start_or_claim_missing_messages() {
     let long_id = "x".repeat(513);
     let many: Vec<String> = (0..513).map(|i| format!("message-{i}")).collect();
@@ -383,7 +460,6 @@ fn undo_oversized_context_does_not_block_start_or_claim_missing_messages() {
     }
 }
 
-#[test]
 fn undo_does_not_release_title_when_another_run_is_unreadable() {
     let (repo, e) = engine();
     undo_start(&e);
@@ -398,7 +474,6 @@ fn undo_does_not_release_title_when_another_run_is_unreadable() {
     assert!(stopped.get("releaseTitle").is_none(), "{stopped}");
 }
 
-#[test]
 fn undo_snapshot_tracking_stops_only_when_no_known_identity_is_open() {
     let (repo, e) = engine();
     let snapshot = |session| {
@@ -429,7 +504,6 @@ fn undo_snapshot_tracking_stops_only_when_no_known_identity_is_open() {
     assert!(snapshot("s-1").get("tracking").is_none());
 }
 
-#[test]
 fn undo_invalid_event_ledger_fails_closed() {
     let (repo, e) = engine();
     let start = undo_start(&e);
@@ -455,7 +529,6 @@ fn undo_invalid_event_ledger_fails_closed() {
     );
 }
 
-#[test]
 fn undo_uses_starting_session_after_adoption() {
     let (repo, e) = engine();
     let start = undo_start(&e);
@@ -490,7 +563,6 @@ fn undo_uses_starting_session_after_adoption() {
     );
 }
 
-#[test]
 fn undo_concurrent_duplicates_stop_only_once() {
     use std::sync::{Arc, Barrier};
     let (repo, e) = engine();
@@ -533,7 +605,6 @@ fn undo_concurrent_duplicates_stop_only_once() {
     );
 }
 
-#[test]
 fn undo_reload_does_not_overwrite_a_concurrent_stop() {
     use std::sync::{Arc, mpsc};
     let (repo, e) = engine();
@@ -700,6 +771,49 @@ fn command_reply_preserves_only_run_start_arguments() {
 }
 
 #[test]
+fn away_wakes_report_once_and_keep_nudge_budget() {
+    run_named_rows(&[
+        (
+            "turn end reports wake time and due answers",
+            turn_ended_reports_the_wake_time_and_takes_due_answers,
+        ),
+        (
+            "wake saved before log failure",
+            away_wake_is_saved_with_the_turn_before_a_log_failure,
+        ),
+        (
+            "duplicate wakes report answers once",
+            duplicate_away_wakes_report_answers_only_once,
+        ),
+        (
+            "scheduled wake error is silent",
+            away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget,
+        ),
+        (
+            "stale wake after owner answer",
+            a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge,
+        ),
+    ]);
+}
+
+#[test]
+fn spent_away_failures_offer_handover_and_keep_old_behaviour() {
+    run_named_rows(&[
+        (
+            "spent failure opens one handover",
+            spent_away_failure_opens_one_owner_handover,
+        ),
+        (
+            "spent binding error names repair step",
+            spent_away_binding_error_names_the_owner_repair_step,
+        ),
+        (
+            "away off or irrelevant keeps old behaviour",
+            turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant,
+        ),
+    ]);
+}
+
 fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
     use support::model::{Call, Model};
     let mut model = Model::builtin("away-wake").with_personal_settings();
@@ -748,7 +862,6 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
     assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
 }
 
-#[test]
 fn away_wake_is_saved_with_the_turn_before_a_log_failure() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-wake-log-failure", "5m");
@@ -767,7 +880,6 @@ fn away_wake_is_saved_with_the_turn_before_a_log_failure() {
     assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
 }
 
-#[test]
 fn duplicate_away_wakes_report_answers_only_once() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-shared-wake", "5m");
@@ -798,7 +910,6 @@ fn duplicate_away_wakes_report_answers_only_once() {
     assert_eq!(st["answers"].as_array().unwrap().len(), 1);
 }
 
-#[test]
 fn spent_away_failure_opens_one_owner_handover() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("spent-away-settings", "5m");
@@ -837,8 +948,17 @@ fn spent_away_failure_opens_one_owner_handover() {
         .collect();
     assert_eq!(handovers.len(), 1, "{state}");
     let text = handovers[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("**ADLC needs your decision.**"), "{text}");
     assert!(
-        text.starts_with("Away answers could not be taken at step `questions` after 3 reminders."),
+        !text
+            .split("<details>")
+            .next()
+            .unwrap()
+            .contains("Reply with one choice"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Away answers could not be taken at step `questions` after 3 reminders."),
         "{text}"
     );
     assert!(text.contains("Cannot read settings at "), "{text}");
@@ -890,7 +1010,6 @@ fn spent_away_failure_opens_one_owner_handover() {
     assert_eq!(ticket["decisions"][0]["answer"], "TSV", "{ticket}");
 }
 
-#[test]
 fn spent_away_binding_error_names_the_owner_repair_step() {
     use std::io::Write;
     use std::process::Stdio;
@@ -1012,7 +1131,6 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     assert_eq!(state["status"], "stopped", "{state}");
 }
 
-#[test]
 fn away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-scheduled-error", "5m");
@@ -1043,7 +1161,6 @@ fn away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget() {
     assert_eq!(state["nudges"]["questions"], 2);
 }
 
-#[test]
 fn away_turn_end_keeps_and_reports_a_partial_take() {
     use support::model::{Call, Model};
     let mut model = Model::builtin("away-partial-turn").with_personal_settings();
@@ -1124,6 +1241,20 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
 #[test]
 fn away_partial_injected_turn() {
     let Some(repo) = std::env::var_os("AWAY_PARTIAL_REPO") else {
+        run_named_rows(&[
+            (
+                "partial take turn end",
+                away_turn_end_keeps_and_reports_a_partial_take,
+            ),
+            (
+                "partial failure sends no wait notification",
+                away_partial_failure_sends_no_wait_notification,
+            ),
+            (
+                "saved partial take for next, done, answer and status",
+                away_partial_take_stays_saved_for_next_done_answer_and_status,
+            ),
+        ]);
         return;
     };
     fn dispatch(ctx: &steps::CheckCtx) -> Option<steps::Dispatch> {
@@ -1199,8 +1330,7 @@ fn away_partial_injected_turn() {
     std::fs::write(dir.join("partial-reply.json"), reply.to_string()).unwrap();
 }
 
-#[test]
-fn away_partial_failure_notifies_a_new_wait() {
+fn away_partial_failure_sends_no_wait_notification() {
     use support::model::{Call, Model};
     let mut model = Model::builtin("away-partial-notify").with_personal_settings();
     model.replay(vec![Call::write(
@@ -1260,13 +1390,7 @@ fn away_partial_failure_notifies_a_new_wait() {
             .contains("Away answers could not be taken:"),
         "{reply}"
     );
-    assert!(
-        reply["notification"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("waits for your answer to a planning question"),
-        "{reply}"
-    );
+    assert!(reply.get("notification").is_none(), "{reply}");
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["waiting_for"], "owner");
     assert!(
@@ -1278,7 +1402,6 @@ fn away_partial_failure_notifies_a_new_wait() {
     );
 }
 
-#[test]
 fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
     use support::model::{Call, Model};
     for op in ["next", "done", "answer", "status"] {
@@ -1349,7 +1472,6 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
     }
 }
 
-#[test]
 fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("stale-away-wake", "5m");
@@ -1373,12 +1495,11 @@ fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
     let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
     assert_eq!(
         reply,
-        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Export rows"})
+        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"P1 · Export rows"})
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-#[test]
 fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
     use support::model::Call;
     for setting in ["off", "5m", "broken"] {
@@ -1447,6 +1568,23 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
 }
 
 #[test]
+fn settings_set_policy_follows_the_run() {
+    run_named_rows(&[
+        (
+            "outside a run allows away answers",
+            an_agent_outside_a_run_may_set_away_answers_when_asked,
+        ),
+        (
+            "inside a run allows only settings writes",
+            settings_set_passes_in_a_run_without_allowing_other_shell_writes,
+        ),
+        (
+            "working tree settings policy never blocks a run",
+            working_tree_settings_policy_never_blocks_or_changes_a_run,
+        ),
+    ]);
+}
+
 fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
     let (_repo, engine) = engine();
     let exe = std::env::current_exe()
@@ -1478,7 +1616,6 @@ fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
     assert_eq!(reply["decision"], "allow", "{reply}");
 }
 
-#[test]
 fn settings_set_passes_in_a_run_without_allowing_other_shell_writes() {
     let (_repo, e) = engine();
     started(&e);
@@ -1525,7 +1662,6 @@ fn settings_set_passes_in_a_run_without_allowing_other_shell_writes() {
     assert_eq!(reply["decision"], "deny", "{reply}");
 }
 
-#[test]
 fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
     let (repo, e) = engine();
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
@@ -1747,6 +1883,168 @@ fn spend_nudges(e: &Engine) {
 }
 
 #[test]
+fn nudge_handover_opens_and_retries() {
+    run_named_rows(&[
+        (
+            "plan handover after three reminders",
+            nudge_handover_opens_once_after_three_reminders,
+        ),
+        (
+            "retry clears spent nudges independently",
+            nudge_handover_retry_clears_spent_nudges_independently,
+        ),
+        (
+            "stops after three nudges per step",
+            turn_ended_stops_after_three_nudges_per_step,
+        ),
+        (
+            "keeps count after uncommitted changes",
+            turn_ended_keeps_count_after_uncommitted_changes,
+        ),
+        (
+            "handover names a done refused before a try",
+            handover_names_a_done_refused_before_a_try,
+        ),
+    ]);
+}
+
+#[test]
+fn nudge_handover_exclusions_and_route_changes() {
+    run_named_rows(&[
+        (
+            "changed route nudges once without spending",
+            changed_route_turn_end_nudges_once_without_spending_or_handover,
+        ),
+        (
+            "pending confirmation holds the handover",
+            nudge_handover_and_a_pending_confirmation,
+        ),
+        (
+            "waits for running planner",
+            nudge_handover_waits_for_running_planner,
+        ),
+        (
+            "excludes scheduled wake and opens for a builder",
+            nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder,
+        ),
+        ("excludes eval run", nudge_handover_excludes_eval_run),
+        (
+            "review-like handover opens after bounded silent turns",
+            review_like_handover_opens_after_bounded_silent_turns,
+        ),
+    ]);
+}
+
+#[test]
+fn turn_ended_identity_and_session() {
+    run_named_rows(&[
+        (
+            "counts each identity once",
+            turn_ended_counts_each_identity_once,
+        ),
+        (
+            "wake does not consume an identity",
+            turn_ended_wake_does_not_consume_an_identity,
+        ),
+        ("nudges only the owner", turn_ended_nudges_only_the_owner),
+        (
+            "after resume nudges the new session",
+            turn_ended_after_resume_nudges_the_new_session,
+        ),
+        (
+            "outside a repository is silent",
+            turn_ended_outside_a_repository_is_silent,
+        ),
+    ]);
+}
+
+#[test]
+fn turn_ended_recovers_a_pending_nudge() {
+    run_named_rows(&[
+        (
+            "retries a nudge after a log failure",
+            turn_ended_retries_a_nudge_after_a_log_failure,
+        ),
+        (
+            "keeps a pending nudge until an incomplete log is repaired",
+            turn_ended_keeps_a_pending_nudge_until_an_incomplete_log_is_repaired,
+        ),
+        (
+            "redacts a reported model base",
+            pending_turn_redacts_a_reported_model_base,
+        ),
+        (
+            "does not replay a stale nudge after a later turn",
+            turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn,
+        ),
+        (
+            "recovers an already logged reply without logging it twice",
+            turn_ended_recovers_an_already_logged_reply_without_logging_it_twice,
+        ),
+    ]);
+}
+
+#[test]
+fn turn_ended_counts_tries_and_progress() {
+    run_named_rows(&[
+        (
+            "ended turns after one counted refusal add no try",
+            ended_turns_after_one_counted_refusal_add_no_try,
+        ),
+        (
+            "idle turns after progress use the new checkout as baseline",
+            idle_turns_after_progress_use_the_new_checkout_as_baseline,
+        ),
+        (
+            "progress after a refusal does not spend a try",
+            progress_after_a_refusal_does_not_spend_a_try,
+        ),
+        (
+            "approval refresh keeps the handover until the owner answers",
+            approval_refresh_keeps_the_handover_until_the_owner_answers,
+        ),
+        (
+            "nudges again after progress",
+            turn_ended_nudges_again_after_progress,
+        ),
+        (
+            "blocked turn spends no reminder",
+            a_blocked_turn_spends_no_reminder,
+        ),
+        (
+            "owner decision holds reminders",
+            turn_end_spends_no_reminder_while_the_owner_decides,
+        ),
+        (
+            "quick turn ends wait for the spacing wake",
+            quick_turn_ends_wait_for_the_spacing_wake,
+        ),
+    ]);
+}
+
+#[cfg(unix)]
+#[test]
+fn turn_ended_concurrency_and_notifications() {
+    run_named_rows(&[
+        (
+            "recovers pending notifications",
+            turn_ended_recovers_pending_notifications,
+        ),
+        (
+            "does not undo concurrent adoption",
+            turn_ended_does_not_undo_concurrent_adoption,
+        ),
+        (
+            "is silent when a discovered run disappears",
+            turn_ended_is_silent_when_a_discovered_run_disappears,
+        ),
+        (
+            "notifications ask once and use the harness tool",
+            notifications_ask_once_and_use_the_harness_tool,
+        ),
+    ]);
+}
+
 fn nudge_handover_opens_once_after_three_reminders() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -1773,7 +2071,6 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
 
-#[test]
 fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -1939,7 +2236,6 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
     assert_eq!(state["questions"][0]["id"], "D1");
 }
 
-#[test]
 fn nudge_handover_retry_clears_spent_nudges_independently() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -1991,7 +2287,6 @@ fn nudge_expiry_fixture() -> (
 /// A pending stop confirmation holds back the handover while it may still be
 /// answered. A superseded, old or far-future record lets it open. The record
 /// itself is never changed.
-#[test]
 fn nudge_handover_and_a_pending_confirmation() {
     for (row, opens) in [
         ("fresh", false),
@@ -2059,7 +2354,6 @@ fn nudge_handover_and_a_pending_confirmation() {
     }
 }
 
-#[test]
 fn nudge_handover_waits_for_running_planner() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2085,7 +2379,6 @@ fn nudge_handover_waits_for_running_planner() {
     assert!(state.questions.is_empty());
 }
 
-#[test]
 fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2142,7 +2435,6 @@ fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
     assert!(state.flail.is_empty(), "no try");
 }
 
-#[test]
 fn nudge_handover_excludes_eval_run() {
     let repo = scratch_repo("nudge-eval");
     let folder = adlc_conformance::target_scratch!("nudge-eval-config");
@@ -2158,7 +2450,6 @@ fn nudge_handover_excludes_eval_run() {
     assert!(state.questions.is_empty());
 }
 
-#[test]
 fn review_like_handover_opens_after_bounded_silent_turns() {
     use adlc_core::engine::adapter::{NUDGE_LIMIT, REVIEW_TURN_LIMIT};
     for id in ["review", "second-opinion"] {
@@ -2202,12 +2493,23 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
         assert_eq!(state.questions.len(), 1, "{id}");
         let text = state.questions[0].text.as_str();
         assert!(
+            text.starts_with("**ADLC needs your decision about a silent agent.**"),
+            "{id}: {text}"
+        );
+        assert!(
             text.contains(&format!(
                 "The agent ended 14 turns at step `{id}` without progress. A verifier may still be running.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
             )),
             "{id}: {text}"
         );
-        assert!(text.contains(" stopped: "), "{id}: {text}");
+        assert!(
+            !text
+                .split("<details>")
+                .next()
+                .unwrap()
+                .contains("Reply with one choice"),
+            "{id}: {text}"
+        );
         assert_eq!(state.questions[0].options, ["retry", "stop"], "{id}");
         assert!(state.flail.is_empty(), "{id}: no try");
         assert!(turn(&e, "s-1")["nudge"].is_null(), "{id}: no repeat");
@@ -2227,7 +2529,6 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
     }
 }
 
-#[test]
 fn turn_ended_counts_each_identity_once() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2248,7 +2549,6 @@ fn turn_ended_counts_each_identity_once() {
     assert!(state.questions.is_empty());
 }
 
-#[test]
 fn turn_ended_retries_a_nudge_after_a_log_failure() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2282,9 +2582,8 @@ fn turn_ended_retries_a_nudge_after_a_log_failure() {
 }
 
 /// A pending notification of an ended turn is recovered, through the harness and on the
-/// desktop.
+/// desktop. A waiting run carries no notification; a stop in the same turn would.
 #[cfg(unix)]
-#[test]
 fn turn_ended_recovers_pending_notifications() {
     for (channel, harness) in [("harness", true), ("desktop", false)] {
         eprintln!("notification channel: {channel}");
@@ -2333,21 +2632,20 @@ fn pending_turn_notification(harness: bool) {
         stub.expect(&model.repo, &[]);
         let path = dir.join("state.json");
         let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let pending = state["pending_turns"]["s-1"][0].clone();
-        let text = "Synthetic change waits for a handover";
-        let payload = json!({"title":Stub::title(&model.repo),"text":text});
+        let mut pending = state["pending_turns"]["s-1"][0].clone();
         assert!(pending["reply"]["nudge"].is_string(), "{pending}");
         assert!(pending["request"]["id"].is_string(), "{pending}");
-        assert_eq!(
-            pending["notification"],
-            json!({"title":payload["title"],"text":text,"moment":"handover","harness":harness}),
-            "{pending}"
-        );
+        // A waiting run does not notify, so the pending turn carries none.
+        assert!(pending["notification"].is_null(), "{pending}");
+        // A stop in the same turn would carry one; inject it to check recovery delivery.
+        let text = "Synthetic change stopped";
+        let payload = json!({"title":Stub::title(&model.repo),"text":text});
+        pending["notification"] =
+            json!({"title":payload["title"],"text":text,"moment":"stopped","harness":harness});
         if harness {
-            assert_eq!(pending["reply"]["notification"], payload, "{pending}");
-        } else {
-            assert!(pending["reply"]["notification"].is_null(), "{pending}");
+            pending["reply"]["notification"] = payload.clone();
         }
+        state["pending_turns"]["s-1"][0] = pending.clone();
         std::fs::remove_dir(&log).unwrap();
         std::fs::rename(&backup, &log).unwrap();
         if scenario == "logged" {
@@ -2359,8 +2657,8 @@ fn pending_turn_notification(harness: bool) {
             .unwrap();
         } else if scenario == "stale" {
             state["turn_epoch"] = json!(state["turn_epoch"].as_u64().unwrap() + 1);
-            std::fs::write(&path, state.to_string()).unwrap();
         }
+        std::fs::write(&path, state.to_string()).unwrap();
         model.replay(vec![Call::Restart {
             session: "s-1".into(),
         }]);
@@ -2385,12 +2683,12 @@ fn pending_turn_notification(harness: bool) {
             stub.expect(&model.repo, &[text]);
             assert_eq!(
                 events(model.log(run)),
-                vec![("handover".into(), scenario == "missing")]
+                vec![("stopped".into(), scenario == "missing")]
             );
         } else {
             stub.expect(&model.repo, &[]);
             if harness && scenario == "missing" {
-                assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
+                assert_eq!(events(model.log(run)), vec![("stopped".into(), true)]);
             } else if scenario != "missing" {
                 assert!(events(model.log(run)).is_empty());
             }
@@ -2398,7 +2696,6 @@ fn pending_turn_notification(harness: bool) {
     }
 }
 
-#[test]
 fn turn_ended_keeps_a_pending_nudge_until_an_incomplete_log_is_repaired() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2432,7 +2729,6 @@ fn turn_ended_keeps_a_pending_nudge_until_an_incomplete_log_is_repaired() {
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
 }
 
-#[test]
 fn pending_turn_redacts_a_reported_model_base() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2461,7 +2757,6 @@ fn pending_turn_redacts_a_reported_model_base() {
     assert!(!std::fs::read_to_string(log).unwrap().contains(&base));
 }
 
-#[test]
 fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2495,7 +2790,6 @@ fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
     );
 }
 
-#[test]
 fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2533,7 +2827,6 @@ fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
     );
 }
 
-#[test]
 fn turn_ended_wake_does_not_consume_an_identity() {
     let (_repo, e) = engine();
     started(&e);
@@ -2548,7 +2841,6 @@ fn turn_ended_wake_does_not_consume_an_identity() {
     assert!(turn["nudge"].is_string(), "{turn}");
 }
 
-#[test]
 fn turn_ended_nudges_only_the_owner() {
     let (_repo, e) = engine();
     let started = started(&e);
@@ -2562,7 +2854,6 @@ fn turn_ended_nudges_only_the_owner() {
     );
     assert_eq!(turn(&e, "other"), json!({"ok":true,"nudge":null}));
 }
-#[test]
 fn turn_ended_stops_after_three_nudges_per_step() {
     let (repo, e) = engine();
     std::fs::create_dir(repo.join(".adlc")).unwrap();
@@ -2625,7 +2916,6 @@ fn turn_ended_stops_after_three_nudges_per_step() {
 /// A turn end is no `done` try, also after a restarted serve loads the run again. The handover
 /// after the spent reminders names reminders, never tries. The agent did call done, so the
 /// handover shows the refusal that it got.
-#[test]
 fn ended_turns_after_one_counted_refusal_add_no_try() {
     let (repo, e) = engine();
     started(&e);
@@ -2704,7 +2994,6 @@ fn turn_after_progress(commit: bool) {
 
 /// With the reminders spent, a turn end that sees the checkout change stays silent. The next idle
 /// turn end compares with that new checkout and opens the handover. No turn end adds a try.
-#[test]
 fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
     let (top, e) = engine();
     started(&e);
@@ -2725,7 +3014,6 @@ fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
 }
 
 /// Progress spends no try: an edited working file, or a new head.
-#[test]
 fn progress_after_a_refusal_does_not_spend_a_try() {
     for (progress, commit) in [("edited working file", false), ("new head", true)] {
         eprintln!("progress: {progress}");
@@ -2733,7 +3021,6 @@ fn progress_after_a_refusal_does_not_spend_a_try() {
     }
 }
 
-#[test]
 fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
     let top = scratch_repo("approval-handover");
     let table = steps::StepTable::new(vec![steps::Step {
@@ -2791,7 +3078,6 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
         "an answered refusal still counted"
     );
 }
-#[test]
 fn turn_ended_nudges_again_after_progress() {
     let repo = scratch_repo("adapter-mutation-progress");
     let e = Engine::new(
@@ -2832,7 +3118,6 @@ fn turn_ended_nudges_again_after_progress() {
     assert!(turn(&e, "s-1")["nudge"].is_string());
 }
 
-#[test]
 fn turn_ended_keeps_count_after_uncommitted_changes() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2854,7 +3139,6 @@ fn turn_ended_keeps_count_after_uncommitted_changes() {
     );
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
-#[test]
 fn turn_ended_after_resume_nudges_the_new_session() {
     let (_repo, e) = engine();
     started(&e);
@@ -2863,7 +3147,6 @@ fn turn_ended_after_resume_nudges_the_new_session() {
     assert!(turn(&e, "s-2")["nudge"].is_string());
 }
 #[cfg(unix)]
-#[test]
 fn turn_ended_does_not_undo_concurrent_adoption() {
     use adlc_core::{git, state};
     use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
@@ -2983,12 +3266,11 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     assert_eq!(saved, adopted, "the nudge overwrote saved progress");
     assert_eq!(
         reply,
-        json!({"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Synthetic change"})
+        json!({"ok":true,"nudge":null,"sessionTitle":"P1 · Synthetic change"})
     );
 }
 /// A turn end is silent when the state or the whole folder of a discovered run disappears.
 #[cfg(unix)]
-#[test]
 fn turn_ended_is_silent_when_a_discovered_run_disappears() {
     for (removed, remove_folder) in [("state", false), ("folder", true)] {
         eprintln!("removed: {removed}");
@@ -3207,7 +3489,6 @@ fn start_refuses_unknown_capabilities_and_non_objects() {
         support::model::assert_refusal(&r, "bad-request");
     }
 }
-#[test]
 fn turn_ended_outside_a_repository_is_silent() {
     // Cargo's target folder is inside the checkout, so it is not outside git.
     let scratch = adlc_conformance::fixture::outside_git_scratch("turn-outside-repository");
@@ -3241,7 +3522,6 @@ fn a_fake_trusted_tool_inside_the_checkout_refuses_with_the_fixture_marker() {
 /// The spent-reminder handover at `plan` tells the owner about a refused `done`, and says that
 /// done was never called only when no `done` was refused since the last `retry`. Each row: whether the plan is written but not committed, the refused `done`
 /// calls, whether a `retry` came after them, and the expected start of the handover text. After the cause is fixed and the owner replies `retry`, the step goes on.
-#[test]
 fn handover_names_a_done_refused_before_a_try() {
     const NONE: &str =
         "The agent ended its turn at step `plan` after 3 reminders without calling done.";
@@ -3359,7 +3639,6 @@ fn now_ms() -> u64 {
 /// A turn end spends no reminder when, since the last reminder, the core refused one of the
 /// agent's calls or one of them missed the adapter's reply limit. A refused `done` keeps its own
 /// try count, so it spends reminders as before.
-#[test]
 fn a_blocked_turn_spends_no_reminder() {
     let limit = adlc_core::engine::adapter::NUDGE_LIMIT;
     // (row, the call that the agent made before each turn end, reminders spent)
@@ -3413,7 +3692,6 @@ fn a_blocked_turn_spends_no_reminder() {
 /// hold lasts `DECISION_HOLD_MS`: its wake is the turn end, and the normal reminder follows.
 /// The reminders also come back when the owner or the agent acts. A `next` only reads an
 /// owner refusal, so it does not close it.
-#[test]
 fn turn_end_spends_no_reminder_while_the_owner_decides() {
     use adlc_core::engine::adapter::DECISION_HOLD_MS;
     let hold = DECISION_HOLD_MS + 1_000;
@@ -3529,7 +3807,6 @@ fn turn_end_spends_no_reminder_while_the_owner_decides() {
 /// A turn end that follows a reminder within the spacing gets a wake, not a second reminder.
 /// The wake is the next turn end, so an agent that never acts still reaches the handover.
 /// Every reminder after the first says that the agent's own question does not pause the run.
-#[test]
 fn quick_turn_ends_wait_for_the_spacing_wake() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -3613,12 +3890,12 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     assert_eq!(state.nudges.get("plan"), Some(&3));
 }
 
-/// The first real start with `notify.waiting` unset asks once; with the setting on and the
-/// harness's notification tool, a handover carries the call (contract §12, "Notifications").
+/// The first real start with `notify.waiting` unset asks once; with the setting on, a finished
+/// run carries the harness's notification or tool call, and a wait carries none (contract §12,
+/// "Notifications").
 #[cfg(unix)]
-#[test]
 fn notifications_ask_once_and_use_the_harness_tool() {
-    use support::model::{Call, Model};
+    use support::model::{Call, Model, note_path};
     use support::notifier::{SETTINGS, Stub};
 
     // name, settings file text (None: no file), whether start asks
@@ -3670,13 +3947,14 @@ fn notifications_ask_once_and_use_the_harness_tool() {
         }
     }
 
-    // With the tool and no harness notifications, the handover carries the call instruction,
-    // and the core runs no notifier.
-    for (name, capabilities, instruction) in [
-        ("the tool", json!({"notifyTool":true}), true),
-        ("no tool", json!({}), false),
+    // A finished run goes to the harness's own notifications, else the agent calls the harness
+    // tool, else the core runs a notifier. A waiting run sends nothing.
+    for (name, capabilities, notification) in [
+        ("the harness", json!({"notifications":true}), Some(false)),
+        ("the tool", json!({"notifyTool":true}), Some(true)),
+        ("no tool", json!({}), None),
     ] {
-        let mut model = Model::builtin(&format!("notify-tool-{}", name.replace(' ', "-")))
+        let mut model = Model::new(&format!("notify-finish-{}", name.replace(' ', "-")))
             .with_personal_settings();
         let stub = Stub::new(&model.repo, true, "");
         model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
@@ -3686,22 +3964,36 @@ fn notifications_ask_once_and_use_the_harness_tool() {
         ));
         assert_eq!(started["ok"], true, "{name}: {started}");
         assert!(started["notifyQuestion"].is_null(), "{name}: {started}");
-        let mut handover = Value::Null;
-        for _ in 0..4 {
-            handover = model.one(Call::send("turn-ended"));
+        // A wait does not notify, whatever the channel.
+        let waited = model.one(Call::send("turn-ended"));
+        assert!(waited.get("notification").is_none(), "{name}: {waited}");
+        let run = started["run"].as_str().unwrap();
+        let mut last = Value::Null;
+        for step in ["stub-one", "stub-two", "stub-three"] {
+            last = model
+                .replay(vec![
+                    Call::write(note_path(run, step), "finished\n"),
+                    Call::send("done"),
+                ])
+                .remove(0);
+            assert_eq!(last["ok"], true, "{name}: {last}");
         }
         assert_eq!(
-            handover["notification"]["instruction"].is_string(),
-            instruction,
-            "{name}: {handover}"
+            last["notification"]["instruction"].is_string(),
+            notification == Some(true),
+            "{name}: {last}"
         );
         assert_eq!(
-            handover["notification"].is_object(),
-            instruction,
-            "{name}: {handover}"
+            last["notification"].is_object(),
+            notification.is_some(),
+            "{name}: {last}"
         );
-        let text = "Synthetic change waits for a handover";
-        let sent: &[&str] = if instruction { &[] } else { &[text] };
+        let text = "Synthetic change finished";
+        if notification.is_some() {
+            assert_eq!(last["notification"]["title"], Stub::title(&model.repo));
+            assert_eq!(last["notification"]["text"], text);
+        }
+        let sent: &[&str] = if notification.is_some() { &[] } else { &[text] };
         stub.expect(&model.repo, sent);
     }
 }

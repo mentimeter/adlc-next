@@ -454,6 +454,247 @@ pub fn mutation_scope_line(top: &Path) -> Option<String> {
     Some(line)
 }
 
+/// The `non-code-scope` lines (contract §11.1, "Scoped test commands"): a
+/// `test.scopes` entry whose paths hold no code file and whose command runs whole
+/// packages or the whole suite. One line for each such entry, in config order.
+pub fn non_code_scope_lines(top: &Path) -> Vec<String> {
+    use adlc_packs::config::{At, test_scope_entries};
+    let scopes = match test_scope_entries(top, At::Worktree) {
+        Ok(scopes) => scopes,
+        Err(error) => return vec![format!("non-code-scope: warning: {}", error.message)],
+    };
+    if scopes.is_empty() {
+        return Vec::new();
+    }
+    let Ok(packs) = adlc_packs::manifest::builtin() else {
+        return Vec::new();
+    };
+    let tracked = crate::format_probe::tracked_files(top);
+    let matches_code = |glob: &str| {
+        tracked
+            .iter()
+            .filter(|file| !adlc_signals::ignored(file))
+            .any(|file| {
+                adlc_paths::glob::matches(glob, file)
+                    && packs.iter().any(|pack| {
+                        pack.owns(file) || pack.is_test(file) || pack.has_test_modules(file)
+                    })
+            })
+    };
+    let mut lines = Vec::new();
+    for scope in scopes {
+        if !broad_test_command(&scope.command) {
+            continue;
+        }
+        let non_code: Vec<&String> = scope
+            .paths
+            .iter()
+            .filter(|path| !matches_code(path))
+            .collect();
+        if non_code.is_empty() {
+            continue;
+        }
+        let all_non_code = non_code.len() == scope.paths.len();
+        let whole_folder: Vec<&String> = non_code
+            .iter()
+            .copied()
+            .filter(|path| is_whole_folder(path))
+            .collect();
+        if !all_non_code && whole_folder.is_empty() {
+            continue;
+        }
+        let named = if all_non_code { non_code } else { whole_folder }
+            .iter()
+            .map(|path| format!("`{path}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "non-code-scope: warning: test.scopes paths {named} map to the broad command `{}`. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them.",
+            scope.command
+        ));
+    }
+    lines
+}
+
+/// Whether a path glob names a whole top-level folder, such as `docs/**`.
+fn is_whole_folder(glob: &str) -> bool {
+    glob.strip_suffix("/**")
+        .is_some_and(|folder| !folder.is_empty() && !folder.contains(['/', '*', '?']))
+}
+
+/// Whether a test command runs whole packages or the whole suite: it has no test
+/// filter, no `--exact` and no file arguments.
+fn broad_test_command(command: &str) -> bool {
+    let words = adlc_packs::command::words(command);
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let program = name.strip_suffix(".exe").unwrap_or(name);
+    let direct = matches!(
+        program,
+        "pytest"
+            | "py.test"
+            | "vitest"
+            | "jest"
+            | "mocha"
+            | "ava"
+            | "node"
+            | "deno"
+            | "rspec"
+            | "phpunit"
+            | "ctest"
+    );
+    let mut subcommand: Option<&str> = None;
+    let mut after_separator = false;
+    let mut index = 1;
+    if program == "cargo" && index < words.len() && words[index].starts_with('+') {
+        index += 1;
+    }
+    while index < words.len() {
+        let word = words[index].as_str();
+        if after_separator {
+            if is_exact(word) {
+                return false;
+            }
+            if word.starts_with('-') {
+                if !word.contains('=') && option_takes_value(word, program) {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+                continue;
+            }
+            return false;
+        }
+        if word == "--" {
+            after_separator = true;
+            index += 1;
+            continue;
+        }
+        if is_exact(word) || is_test_filter_flag(word, program) {
+            return false;
+        }
+        if word.starts_with('-') {
+            if !word.contains('=') && option_takes_value(word, program) {
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if direct {
+            if matches!(program, "vitest" | "jest")
+                && subcommand.is_none()
+                && matches!(word, "run" | "test")
+            {
+                subcommand = Some(word);
+                index += 1;
+                continue;
+            }
+            return false;
+        }
+        if subcommand.is_none() {
+            subcommand = Some(word);
+            index += 1;
+            let next = words.get(index).map(String::as_str);
+            let skip_next = match program {
+                "cargo" => word == "nextest" && next.is_some_and(|next| !next.starts_with('-')),
+                "npm" | "pnpm" | "yarn" | "bun" | "bundle" => {
+                    matches!(word, "run" | "exec")
+                        && next.is_some_and(|next| !next.starts_with('-'))
+                }
+                "npx" => next.is_some_and(|next| matches!(next, "run" | "test")),
+                _ => false,
+            };
+            if skip_next {
+                index += 1;
+            }
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+fn is_exact(word: &str) -> bool {
+    word == "--exact" || word.starts_with("--exact=")
+}
+
+fn is_test_filter_flag(word: &str, program: &str) -> bool {
+    let flag = word.split('=').next().unwrap_or(word);
+    if matches!(
+        flag,
+        "-E" | "--filterset"
+            | "-t"
+            | "--testNamePattern"
+            | "--test-name-pattern"
+            | "-k"
+            | "--grep"
+            | "--skip"
+    ) {
+        return true;
+    }
+    flag == "--filter" && !matches!(program, "npm" | "pnpm" | "yarn" | "bun" | "bundle")
+}
+
+fn option_takes_value(word: &str, program: &str) -> bool {
+    let flag = word.split('=').next().unwrap_or(word);
+    if flag == "--test" && program != "cargo" {
+        return false;
+    }
+    matches!(
+        flag,
+        "-p" | "--package"
+            | "-F"
+            | "--features"
+            | "--exclude"
+            | "--profile"
+            | "-j"
+            | "--jobs"
+            | "--target"
+            | "--target-dir"
+            | "--manifest-path"
+            | "--config"
+            | "-Z"
+            | "--toolchain"
+            | "--color"
+            | "--message-format"
+            | "--format"
+            | "--status-level"
+            | "--final-status-level"
+            | "--failure-output"
+            | "--success-output"
+            | "--retries"
+            | "--test-threads"
+            | "--partition"
+            | "--run-ignored"
+            | "--logfile"
+            | "--output-format"
+            | "--config-file"
+            | "--project"
+            | "--dir"
+            | "--prefix"
+            | "--cwd"
+            | "--test"
+            | "--bin"
+            | "--example"
+            | "--bench"
+            | "--test-runner"
+            | "--max-fail"
+            | "--slow-timeout"
+            | "--timeout"
+            | "--step"
+            | "--name"
+            | "--suite"
+            | "--reporter"
+            | "--roots"
+            | "--include"
+            | "--exclude-files"
+            | "-c"
+    )
+}
+
 fn entries(count: usize) -> &'static str {
     if count == 1 { "entry" } else { "entries" }
 }
@@ -2375,6 +2616,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Err(error) => writeln!(out, "mutation-coverage: warning: {error}")?,
         }
         if let Some(line) = mutation_scope_line(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
+        for line in non_code_scope_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
         let node = node_minimum(&repo.top).map(|minimum| {

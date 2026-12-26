@@ -98,19 +98,24 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     {
         let subject = read(&repo.top, &["show", "-s", "--format=%s", newest])?;
         let cleaned = super::intent::strip_prefix(&subject);
-        facts.branch_name = crate::worktree::worktree_name(cleaned).filter(|name| {
-            facts.default_branch.as_deref() != Some(name.as_str())
-                && read(
-                    &repo.top,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        &format!("refs/heads/{name}"),
-                    ],
-                )
-                .is_err()
-        });
+        let rule = crate::settings::Settings::load()
+            .map(|settings| settings.branch_name_rule)
+            .unwrap_or_default();
+        facts.branch_name = crate::settings::branch_name_suggestion(&rule, &repo.top, cleaned)
+            .or_else(|| crate::worktree::worktree_name(cleaned))
+            .filter(|name| {
+                facts.default_branch.as_deref() != Some(name.as_str())
+                    && read(
+                        &repo.top,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/heads/{name}"),
+                        ],
+                    )
+                    .is_err()
+            });
     }
     let digest = adlc_evidence::subject(
         &repo.top,
@@ -179,7 +184,7 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
         Refusal::new(
             "retroactive-moved",
             format!("The branch moved since the run started: {why}."),
-            "Stop this run and start again on the new commits",
+            crate::rebase::RETROACTIVE_RESTART_NEXT,
         )
     };
     let head = work["head"]

@@ -112,10 +112,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         json!({"request":"Export rows"}),
     ));
     assert_eq!(started["ok"], true, "{started}");
-    assert_eq!(
-        started["sessionTitle"], "P1 Plan · Export rows",
-        "{started}"
-    );
+    assert_eq!(started["sessionTitle"], "P1 · Export rows", "{started}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
@@ -177,6 +174,7 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
 #[test]
 fn finished_eval_session_title_rejects_even_a_recorded_pass() {
     use support::model::{Call, Model, note_path};
+    // An eval run uses the default settings: ⚠️ marks a run that ended without a certificate.
     let model = Model::new("eval-finished-title");
     let (_, config, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     let mut model = model.with_env(vec![("ADLC_NEXT_EVAL", config.to_str().unwrap().into())]);
@@ -198,10 +196,7 @@ fn finished_eval_session_title_rejects_even_a_recorded_pass() {
         assert_eq!(last["ok"], true, "{last}");
     }
     assert!(last["step"].is_null(), "{last}");
-    assert_eq!(
-        last["sessionTitle"], "⚠ PR #470 not certified · Export rows",
-        "{last}"
-    );
+    assert_eq!(last["sessionTitle"], "⚠️ P5 · Export rows", "{last}");
     let state = dir.join("state.json");
     let mut recorded: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
     assert_ne!(recorded["close"]["result"], "pass", "{recorded}");
@@ -210,10 +205,7 @@ fn finished_eval_session_title_rejects_even_a_recorded_pass() {
     std::fs::write(state, recorded.to_string()).unwrap();
     let status = model.one(Call::send("status"));
     assert_eq!(status["ok"], true, "{status}");
-    assert_eq!(
-        status["sessionTitle"], "⚠ PR #470 not certified · Export rows",
-        "{status}"
-    );
+    assert_eq!(status["sessionTitle"], "⚠️ P5 · Export rows", "{status}");
 }
 
 #[test]
@@ -1771,7 +1763,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
         (
             "handover",
             json!({"policy":"retry","retries":1}),
-            "handover-build",
+            "handover-stub-one",
             vec!["retry", "stop"],
             None,
             "handover",
@@ -1781,7 +1773,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
         (
             "handover",
             json!({"policy":"stop"}),
-            "handover-build",
+            "handover-stub-one",
             vec!["retry", "stop"],
             None,
             "handover",

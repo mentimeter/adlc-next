@@ -14,7 +14,7 @@ every setting, with its exact rules.
 
 ## Repository settings
 
-`adlc-next init` creates `.adlc/config.json` with the `test`, `signing` and `packs` sections. It writes no `models` section, so the built-in model defaults apply.
+`adlc-next init` creates `.adlc/config.json` with the `signing`, `test` and `packs` sections. It writes top-level keys in the order `gate`, `signing`, `models`, `test`, `packs`, `humanGates`, `repositoryChecks`, then other keys in their current order. It writes no `models` section, so the built-in model defaults apply.
 Commit the file before you start a run.
 
 > `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.
@@ -76,11 +76,20 @@ Commit the file before you start a run.
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
-- `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to before the
-  core asks the owner how to go on. The value is a whole number from 0 to 7200. The default is the step budget. `0`
-  asks the owner at the first failure that the core cannot verify on the run base.
+- `test.onFailure` is optional. It sets what a failed test or check after plan approval does. `"flag"` is the
+  default: the run records the failure as `fail`, tells the owner once, and goes on to the pull request. The gate
+  stays red and CI decides. `"ask"` keeps every owner question. The run reads it from the run base only.
+  [The contract](contract.md#repository-test-settings) has the exact rule.
+- `test.ownerAfterSeconds` is optional. It is the time, in seconds, that failed `build` checks may add up to. With
+  `test.onFailure: "flag"`, it is when the core flags the failure and goes on. With `"ask"`, it is when the core asks
+  the owner. The value is a whole number from 0 to 7200. The default is the step budget.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#build-failure-the-owner-after-the-time-limit) has the exact rule.
+- `test.knownBaseFailures` is optional. It sets what `build` and the exported base check do when every failed test is
+  a known base failure that the base passes or fails with other lines in the current check. `"warn"` is the default:
+  the run goes on with a warning record, the same as `test.onFailure: "flag"`. `"ask"` keeps the earlier refusal or
+  owner question, the same as `test.onFailure: "ask"`. If both keys are set, they must agree. The run reads them from
+  the run base only. [The contract](contract.md#repository-test-settings) has the exact rule.
 - `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
   done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
   the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate
@@ -555,7 +564,7 @@ built-in defaults. Remove such a section, or replace it with `families`.
 | `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
 | `publication.pushRunBranch` | When the core pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
 | `planReview.team` | `true` opens each plan for team review before approval. |
-| `planReview.diagram` | The team's plan diagram level: `off`, `complex`, `most` or `every`. It says how often the planner lists the parts of the planned change for an architecture diagram, which the agent draws and shows in the chat before plan approval. The default is `off`. A personal value wins over it. The core reads it from the run base. See [the plan diagram](contract.md#packet-field-plandiagram). |
+| `planReview.diagram` | The team's plan diagram level: `off`, `complex`, `most` or `every`. It says how often the planner lists the parts of the planned change for an architecture diagram, which the agent draws and shows in the chat before plan approval. The default is `complex`. A personal value wins over it. The core reads it from the run base. See [the plan diagram](contract.md#packet-field-plandiagram). |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
 | `gate.allowExpress` | `true` lets the gate accept a plan that the express lane approved (`approval.express`), as an owner approval. The default is `false`. The gate reads it only from the run base or the organisation policy, so a pull request cannot turn it on. See [express approvals](contract.md#express-approvals). |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |
@@ -579,6 +588,20 @@ Change one:
 adlc-next settings set owner.away 10m
 ```
 
+Return one to its default:
+
+```sh
+adlc-next settings unset owner.away
+```
+
+The web dashboard also has a settings page, at `/settings/you`. It shows each setting with its value and its default,
+and you can change or reset it there.
+
+Its Repository tab shows the settings of each repository, grouped by phase, with a form for each one. A change there
+does not write the file. **Review and request** shows your changes, the line diff of `.adlc/config.json` and any
+problem. It then starts an `/adlc-next` request that applies them as a JSON merge patch, so the change goes through a
+run and a pull request. See [repository changes from the dashboard](contract.md#repository-changes-from-the-dashboard).
+
 `adlc-next settings` lists every key. The table below shows the common ones.
 
 You can also ask the agent to use the `adlc-next-user-config` skill. It shows the settings and asks you to confirm
@@ -593,25 +616,26 @@ does not change. On the command line, use `adlc-next start --set <key>=<value>`.
 |---|---|---|---|
 | `worktree.mode` | `reuse`, `new`, `ask`, `off` | `reuse` | Where new work runs. `reuse` takes an idle worktree that `adlc-next` made, or makes one. `new` makes a new worktree for each run. `ask` asks each time. `off` works in the current folder. See [new work in a worktree](contract.md#new-work-in-a-worktree). |
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes an eligible planning question's recommended answer after this wait. It never answers a [marked agent-asked question](contract.md#questions-the-agent-asked) or approves a plan. |
-| `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
+| `pullRequest.hold` | `true`, `false` | `false` | With `false`, the run opens a draft pull request before review and finishes it after the certificate. With `true`, it opens no pull request, not even the draft, and stops after the certificate until you say "open the pull request". |
 | `pullRequest.draft` | `true`, `false` | `false` | Keeps the pull request a draft when the run ends. The run opens it as a draft before review; with `false`, it marks it ready at the end. See [the early draft](contract.md#pull-request-the-early-draft). |
 | `pullRequest.issueComment` | `true`, `false` | `false` | After the pull request opens, comments on the named GitHub or Linear issue where the build differs from what the issue states. See [the issue comment](contract.md#pull-request-the-issue-comment). |
 | `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | unset | How often a run publishes artifacts on the pull request's Artifacts tab, a GitHub preview that each reader turns on. ○○○ `off` publishes none. ●○○ `complex` and ●●○ `most` publish the run report only when something is unusual, and the tour only when the judge rates the change complex, or medium or more. ●●● `every` publishes the report on every run and the tour on every code change. Unset, the repository's value applies, then `complex` with a GitHub origin or `off` without one. `adlc-next start --artifacts <level>` sets it for one run. Eval runs always use `off`. See [artifacts](contract.md#pull-request-artifacts). |
 | `pullRequest.description` | `update`, `keep` | `keep` | What a run does with the description of a pull request that the branch already had. The run never asks. `update` lets the run rewrite it. `keep` keeps the authors' text. The run always adds its footer block with the findings. See [an earlier description](contract.md#pull-request-an-earlier-description). |
-| `pullRequest.titleRule` | text | empty | A rule for pull request titles, for example "Start the summary with a verb". The repository's title rule wins over it. Commit subjects keep the form `type(scope): summary`. |
+| `pullRequest.titleRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` | A template for pull request titles, filled best effort by the agent, for example `{type}({scope}): {title-50} {emoji}`. The repository's title rule wins over it. Commit subjects keep the form `type(scope): summary`. |
 | `pullRequest.descriptionRule` | text | empty | A rule for pull request descriptions, for example "Lead with the user". It never removes a heading of the repository's template. |
-| `commit.subjectRule` | text | empty | A rule for commit subjects, for example "Name the ticket in the scope". Subjects keep the form `type(scope): summary`, and the repository's `commit.subjectPattern` wins over it. |
-| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The label in the session title. The title also shows the phase, such as `#242 · P4 Build · Export rows`. An empty value turns title updates off. See [session titles](contract.md#session-titles-1). |
-| `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The OpenChamber worktree task name, such as `#242 · Export rows · PR #470`. An empty value turns task names off. See [task names](contract.md#task-names). |
+| `commit.subjectRule` | text with `{type}`, `{scope}`, `{emoji}`, `{title-N}`, `{ticket-id}` | `{type}({scope}): {title-50}` | A template for commit subjects, filled best effort by the agent, for example `{type}({scope}): {title-50} {emoji}`. The repository's `commit.subjectPattern` wins over it. |
+| `branch.nameRule` | text with `{git-username}`, `{whoami}`, `{ticket-id}`, `{title-N}` | `{git-username}/{ticket-id}` | A template for new branch names, filled best effort by the agent, for example `{git-username}/{ticket-id}-{title-30}`. `{title-N}` is a kebab-case title, and the rule's other text stays as it is. |
+| `session.titleRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {phase-key} · {title}` | The session title template, such as `⏳ #242 · P3 · Export rows`. Empty parts drop their separators. Plain text, without any part, names the session exactly as written. An empty value turns title updates off. See [session titles](contract.md#session-titles-1). |
+| `task.nameRule` | text with `{flag}`, `{ticket-id}`, `{phase-key}`, `{phase-value}`, `{status}`, `{title}`, `{pr}`, `{repo}`, `{id}` | `{flag}{ticket-id} · {title}` | The OpenChamber worktree task name template, such as `⏳ #242 · Export rows`. It takes the parts of the session title. An empty value turns task names off. See [task names](contract.md#task-names). |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `questions.agentAnswers` | `true`, `false` | `true` | Counts an answer that your agent reports you gave earlier, without asking you again. This includes the decisions that the agent lists in the start context. The plan approval lists them. |
-| `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
+| `notify.waiting` | `true`, `false` | `true` | Lets adlc-next send its own notification when a run finishes, and when it stops abruptly. Your harness may still notify you, whatever this setting is. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
-| `planReview.diagram` | `off`, `complex`, `most`, `every` | unset | How often the planner lists the parts, flows and changes of the planned change for an architecture diagram. The agent draws the diagram from the list and shows it in the chat after the approval request and before the approval prompt. ○○○ `off` draws none. ●○○ `complex` and ●●○ `most` draw it only when the planner rates the change complex, or medium or more. ●●● `every` draws it for every plan. At a later approval request of the same run, the agent first asks whether to redraw it. Unset, the repository's value applies, and then `off`. `adlc-next start --diagram <level>` sets it for one run. See [the plan diagram](contract.md#packet-field-plandiagram). |
+| `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` | How often the planner lists the parts, flows and changes of the planned change for an architecture diagram. The agent draws the diagram from the list and shows it in the chat after the approval request and before the approval prompt. ○○○ `off` draws none. ●○○ `complex` and ●●○ `most` draw it only when the planner rates the change complex, or medium or more. ●●● `every` draws it for every plan. At a later approval request of the same run, the agent first asks whether to redraw it. Unset, the repository's value applies, and then `complex`. `adlc-next start --diagram <level>` sets it for one run. See [the plan diagram](contract.md#packet-field-plandiagram). |
 | `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
 | `review.autofix` | `high`, `medium`, `low` | `medium` | Which confirmed review findings the fixer fixes. `high` fixes high and critical findings, `medium` also medium findings, and `low` every finding. Findings below the level become follow-ups. It wins over the repository's `review.autofix`. A run keeps the level it started with. See [review rounds](contract.md#review-rounds). |
-| `mutation.mode` | `inherit`, `off`, `on` | `inherit` | Whether the mutation step runs mutants. `inherit` uses the repository's `mutation.mode`, which is `off` when the repository sets none. With `off`, the step writes a preview of what it would run. The pull request says nothing about mutation. To turn mutation on, use `adlc-next settings set mutation.mode on`, or add `{"mutation":{"mode":"on"}}` to `.adlc/config.json` and use `inherit` personally. To turn it off for one run, say "without mutation" or use `--set mutation.mode=off`. Use `normal` to remove that run override and return to the personal or repository value. A run keeps the mode it has at plan approval. See [mutation off](contract.md#mutation-off). |
-| `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
+| `mutation.mode` | `off`, `on` | `off` | Whether the mutation step runs mutants. Unset, the repository's `mutation.mode` applies, then `off`. With `off`, the step writes a preview of what it would run. The pull request says nothing about mutation. To turn mutation on, use `adlc-next settings set mutation.mode on`, or add `{"mutation":{"mode":"on"}}` to `.adlc/config.json`. To turn it off for one run, say "without mutation" or use `--set mutation.mode=off`. Use `normal` to remove that run override and return to the personal or repository value. A run keeps the mode it has at plan approval. See [mutation off](contract.md#mutation-off). |
+| `humanGates.level` | `strict`, `standard`, `autonomous` | `standard` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
 
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
 off.

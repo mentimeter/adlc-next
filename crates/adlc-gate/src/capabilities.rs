@@ -71,27 +71,28 @@ pub(crate) fn check(
         lines.extend(no_mutants(reader, top, run, statements, secret));
     }
     lines.extend(
-        ["build", "mutation"]
+        ["build", "static-checks", "mutation"]
             .into_iter()
             .filter_map(|step| on_base(reader, top, run, statements, step, secret)),
     );
     lines.extend(
-        ["build", "mutation"]
-            .into_iter()
-            .filter_map(|step| continued_failure(reader, top, run, statements, step)),
+        adlc_evidence::CONTINUED_FAILURE_STEPS
+            .iter()
+            .filter_map(|step| continued_failure(reader, top, run, statements, step, secret)),
     );
     lines
 }
 
-/// The line of a latest `build` or `mutation` statement that failed and continued after the
-/// owner chose `continue` (contract §10, "Continued build failures"). The statement still
-/// fails the gate.
+/// The line of a latest check statement that failed and continued, by the owner's `continue`
+/// or by the core flagging it (contract §10, "Continued build failures"). The statement still
+/// fails the gate and the line names the failed tests.
 fn continued_failure(
     reader: &dyn git::GitRead,
     top: &Path,
     run: &str,
     statements: &[Statement],
     step: &str,
+    secret: &Secret,
 ) -> Option<String> {
     let statement = statements
         .iter()
@@ -110,9 +111,22 @@ fn continued_failure(
     if !record.matches_statement(statement) {
         return None;
     }
-    let detail = if !record.tests.is_empty() {
+    let names: Vec<String> = record
+        .tests
+        .iter()
+        .take(NAMED_BASE_TESTS)
+        .map(|name| report::name(&secret.scrub(name)))
+        .collect();
+    let more = record.tests.len().saturating_sub(NAMED_BASE_TESTS);
+    let detail = if names.is_empty() {
+        String::new()
+    } else {
+        let mut tests = names.join(", ");
+        if more > 0 {
+            tests.push_str(&format!(" and {more} more"));
+        }
         format!(
-            " in {} {}",
+            " in {} {}: {tests}",
             record.tests.len(),
             if record.tests.len() == 1 {
                 "test"
@@ -120,17 +134,15 @@ fn continued_failure(
                 "tests"
             }
         )
-    } else {
-        String::new()
     };
     if step == "mutation" {
         Some(format!(
-            "Step `mutation` did not complete on the failed build tree; the `{}` evidence records why. The step still fails the gate.",
+            "Step `mutation` did not complete on the failed build tree{detail}; the `{}` evidence records why. The step still fails the gate.",
             adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
         ))
     } else {
         Some(format!(
-            "Step `build` failed{detail} and its failure was carried through the remaining safe phases; the `{}` evidence records the failure. The step still fails the gate.",
+            "Step `{step}` failed{detail} and its failure was carried through the remaining safe phases; the `{}` evidence records the failure. The step still fails the gate.",
             adlc_evidence::CONTINUED_FAILURE_EVIDENCE,
         ))
     }
@@ -227,10 +239,10 @@ fn on_base(
         names.push(format!("and {} more", count - NAMED_BASE_TESTS));
     }
     let base = record.base.get(..7).unwrap_or(&record.base);
-    let result = if step == "build" {
-        "The step passes with this record."
-    } else {
+    let result = if step == "mutation" {
         "The step still fails the gate."
+    } else {
+        "The step passes with this record."
     };
     Some(format!(
         "Step `{step}` failed in {count} {} that {} the same way on the run base `{base}`: {}. The core ran the same command or its failed tests there; the `{}` evidence lists each test. {result}",

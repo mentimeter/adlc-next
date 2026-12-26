@@ -36,6 +36,7 @@ fn run_record_vectors_pass() {
             "relatedTests": case.value.get("relatedTests").cloned().unwrap_or(json!({})),
             "flakyTests": case.value.get("flakyTests").cloned().unwrap_or(json!({})),
             "unrelatedTests": case.value.get("unrelatedTests").cloned().unwrap_or(json!({})),
+            "headFailures": case.value.get("headFailures").cloned().unwrap_or(json!([])),
             "planWarnings": case.value.get("planWarnings").cloned().unwrap_or(json!([])),
             "stats": case.value.get("stats"),
             "reviewLevel": case.value.get("reviewLevel"),
@@ -70,6 +71,7 @@ fn run_record_vectors_pass() {
         for (key, expect) in [
             ("flakyTests", "expectFlakyTests"),
             ("unrelatedTests", "expectUnrelatedTests"),
+            ("headFailures", "expectHeadFailures"),
         ] {
             if record.get(key) != case.value.get(expect) {
                 failures.push(format!("{}: got {key} {}", case.at(), record[key]));
@@ -115,6 +117,7 @@ fn run_record_vectors_pass() {
                 || case.value.get("expectRelatedTests").is_some()
                 || case.value.get("expectFlakyTests").is_some()
                 || case.value.get("expectUnrelatedTests").is_some()
+                || case.value.get("expectHeadFailures").is_some()
                 || case.value.get("stats").is_some())
         {
             failures.push(format!("{}: has_entries differs", case.at()));

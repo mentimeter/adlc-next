@@ -203,7 +203,7 @@ pub fn parse_verdicts(value: &Value, findings: &[Finding], plan: Plan) -> Result
 }
 /// Like [`parse_verdicts`], and also accept a witness that quotes an item the owner picked for
 /// this feedback round. Such a verdict has `conflict_item` set to the item id.
-pub(crate) fn parse_verdicts_with_items(
+pub fn parse_verdicts_with_items(
     value: &Value,
     findings: &[Finding],
     plan: Plan,

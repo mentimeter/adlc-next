@@ -15,6 +15,7 @@ pub mod external;
 pub mod failed_tests;
 mod go_imports;
 pub mod go_results;
+pub mod head_failures;
 pub mod kept_folder;
 pub mod learned_lint;
 pub mod measure_check;
@@ -24,6 +25,7 @@ pub mod measure_run;
 pub mod measure_summary;
 pub mod measure_verdict;
 mod module_paths;
+mod nextest;
 mod pack_files;
 pub mod practice_plan;
 pub mod practice_rules;
@@ -50,6 +52,7 @@ pub mod test_data;
 pub mod test_failure;
 mod test_imports;
 pub mod test_modules;
+pub mod test_overlap;
 mod test_proof;
 pub mod test_record;
 pub mod test_results;
@@ -220,6 +223,9 @@ mod mutation_step_tests;
 #[cfg(test)]
 #[path = "../tests/support/snapshot_reads.rs"]
 mod snapshot_read_tests;
+#[cfg(test)]
+#[path = "../tests/support/advance.rs"]
+mod test_advance;
 #[cfg(test)]
 #[path = "../tests/support/test_runner_unit.rs"]
 mod test_runner_unit;

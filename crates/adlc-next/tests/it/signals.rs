@@ -32,48 +32,6 @@ struct Served {
     serve: Serve,
 }
 
-#[test]
-fn retroactive_signal_and_base_proof_have_explanations() {
-    if signing_fixture::isolated("signals::retroactive_signal_and_base_proof_have_explanations") {
-        return;
-    }
-    let run = Run::new("retroactive-explanations");
-    let started = run.call(&["start", "Update docs"]);
-    assert_eq!(started["ok"], true, "{started}");
-    assert_eq!(
-        started["sizeNotices"],
-        json!([
-            "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run."
-        ]),
-        "{started}"
-    );
-    // The first packet of a quick run never speaks of the plan while it says there is none.
-    assert_eq!(
-        started["phaseIntro"], "**P4 Build:** making the change, then running automated checks.",
-        "{started}"
-    );
-    let first = format!("{} {}", started["phaseIntro"], started["sizeNotices"]);
-    assert!(
-        !(first.contains("the plan") && first.contains("no plan")),
-        "{first}"
-    );
-    let next = run.call(&["next"]);
-    assert!(next.get("sizeNotices").is_none(), "{next}");
-    let signal = run.call(&["why", "retroactive"]);
-    assert_eq!(signal["ok"], true, "{signal}");
-    assert_eq!(signal["present"], false);
-    assert!(
-        signal["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["step"] == "base-proof")
-    );
-    let step = run.call(&["why", "base-proof"]);
-    assert_eq!(step["ok"], true, "{step}");
-    assert_eq!(step["step"], "base-proof");
-    assert!(step["why"].as_str().is_some_and(|s| !s.is_empty()));
-}
 impl Run {
     fn default_answer() -> Value {
         json!({"verdicts": [
@@ -732,17 +690,9 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     }
 }
 
-/// Whether any part of `path` holds a name that Windows cannot create.
-fn has_windows_illegal_name(path: &str) -> bool {
-    path.split('/').any(|part| {
-        part.contains(['<', '>', ':', '"', '|', '?', '*'])
-            || part.ends_with('.')
-            || part.ends_with(' ')
-    })
-}
-
-/// The local-exclude and new-ignore-file kinds of the start-ignore vectors need a
-/// signal-driven table.
+/// The end-to-end serve rows of the local-exclude and new-ignore-file kinds of the
+/// start-ignore vectors. The other rows are covered by the core ignore_baseline and
+/// tool_ignore table tests, where the rules live.
 #[test]
 fn signal_start_local_exclude_vectors() {
     if signing_fixture::isolated("signals::signal_start_local_exclude_vectors") {
@@ -750,29 +700,21 @@ fn signal_start_local_exclude_vectors() {
     }
     let file = "planning/start-ignore.jsonl";
     let cases = adlc_conformance::vectors::load(file).unwrap();
+    let keep = [
+        "start-ignore.local-exclude-changed-file-counts",
+        "start-ignore.new-ignore-file-accepted",
+    ];
     let mut ran = 0;
     let mut template = None;
-    for case in cases.iter().filter(|case| {
-        let kind = case.str("kind");
-        kind.starts_with("local-") || kind.starts_with("tool-owned-") || kind == "ignore-file-new"
-    }) {
+    for case in &cases {
         adlc_conformance::schema::check_vector(file, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        if !keep.contains(&case.id()) {
+            continue;
+        }
         if case.str("kind") == "ignore-file-new" {
             ran += 1;
             new_ignore_file_case(case);
-            continue;
-        }
-        if case.str("kind").starts_with("tool-owned-") {
-            ran += 1;
-            tool_owned_case(case);
-            continue;
-        }
-        if !cfg!(unix) && has_windows_illegal_name(case.str("before")) {
-            eprintln!(
-                "{}: skipped, Windows file names cannot hold these characters",
-                case.at()
-            );
             continue;
         }
         ran += 1;
@@ -889,7 +831,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 18 } else { 16 });
+    assert_eq!(ran, 2);
     if let Some((before, path)) = template {
         assert_eq!(crate::template::digest(&path), before);
     }
@@ -912,87 +854,6 @@ fn ignore_content(case: &adlc_conformance::vectors::Case) -> String {
         .and_then(Value::as_str)
         .unwrap_or("*\n")
         .to_owned()
-}
-
-/// A folder that a tool owns holds an untracked ignore file that ignores the whole folder,
-/// and no tracked file. It never counts: when it appears after start, when its files change
-/// after start, and the reply names it once. A tracked ignore file keeps the strict rule.
-fn tool_owned_case(case: &adlc_conformance::vectors::Case) {
-    let r = Run::with_readme("signals-tool-owned");
-    let kind = case.str("kind");
-    let expect = case.get("expect");
-    let notice_includes = |reply: &Value| {
-        let wanted = expect["noticeIncludes"].as_str().unwrap();
-        assert!(
-            reply["notice"]
-                .as_str()
-                .is_some_and(|notice| notice.contains(wanted)),
-            "{}: {reply}",
-            case.at()
-        );
-    };
-    if kind != "tool-owned-new" {
-        let ignore = r.repo.join(case.str("before"));
-        std::fs::create_dir_all(ignore.parent().unwrap()).unwrap();
-        std::fs::write(&ignore, ignore_content(case)).unwrap();
-        std::fs::write(ignore.parent().unwrap().join("seed"), "seed\n").unwrap();
-        if kind == "tool-owned-tracked" {
-            signing_fixture::git(&r.repo, &["add", "--force", case.str("before")]);
-            signing_fixture::git(
-                &r.repo,
-                &["commit", "--quiet", "--no-gpg-sign", "-m", "Tracked ignore"],
-            );
-        }
-    }
-    let started = r.call(&["start", "Edit README.md"]);
-    assert_eq!(started["ok"], true, "{}: {started}", case.at());
-    if kind == "tool-owned-before" {
-        notice_includes(&started);
-    }
-    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
-    r.commit_all();
-    match kind {
-        "tool-owned-new" => {
-            let ignore = r.repo.join(case.str("after"));
-            std::fs::create_dir_all(ignore.parent().unwrap()).unwrap();
-            std::fs::write(&ignore, ignore_content(case)).unwrap();
-            std::fs::write(ignore.parent().unwrap().join("h"), "synthetic hook\n").unwrap();
-        }
-        "tool-owned-before" => {
-            let folder = r.repo.join(case.str("before"));
-            let folder = folder.parent().unwrap();
-            std::fs::write(folder.join("seed"), "changed\n").unwrap();
-            let after = r.repo.join(case.str("after"));
-            std::fs::create_dir_all(after.parent().unwrap()).unwrap();
-            std::fs::write(after, "{}\n").unwrap();
-        }
-        _ => {
-            let ignore = r.repo.join(case.str("before"));
-            std::fs::write(&ignore, format!("{}# edited\n", ignore_content(case))).unwrap();
-        }
-    }
-    let done = r.call(&["done"]);
-    if kind == "tool-owned-tracked" {
-        assert_eq!(
-            done["refusal"]["code"],
-            expect["code"],
-            "{}: {done}",
-            case.at()
-        );
-        assert!(
-            done["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains(expect["messageIncludes"].as_str().unwrap()),
-            "{}: {done}",
-            case.at()
-        );
-        return;
-    }
-    assert_eq!(done["ok"], true, "{}: {done}", case.at());
-    if kind == "tool-owned-new" {
-        notice_includes(&done);
-    }
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
@@ -1699,23 +1560,16 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
     ) {
         return;
     }
-    // (name, base product, head product, script, expected verdict, the owner's answer)
+    // The single-rule rows (pass, a command that changes a tracked file, a secret in the
+    // result) are covered by the measure vectors, `measure_run.rs` and the unit tests of
+    // `measure_step.rs`. These rows keep the end-to-end fail and owner-fix paths.
     let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
-        ("pass", "bad\n", "good\n", MEASURE_SCRIPT, "pass", ""),
         (
             "fail-stop",
             "good\n",
             "bad\n",
             MEASURE_SCRIPT,
             "fail",
-            "stop",
-        ),
-        (
-            "edit",
-            "bad\n",
-            "good\n",
-            "SCRIPT_EDIT",
-            "inconclusive",
             "stop",
         ),
         (
@@ -1726,32 +1580,8 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             "inconclusive",
             "retry",
         ),
-        (
-            "secret",
-            "bad\n",
-            "good\n",
-            "SCRIPT_SECRET",
-            "inconclusive",
-            "retry",
-        ),
     ];
-    // Built at run time, so that no secret-shaped string is committed.
-    let token = format!("ghp_{}", "aB3dE5gH7".repeat(4));
-    let leaking = MEASURE_SCRIPT.replace(
-        r#""labels":{"k":"v"}"#,
-        &format!(r#""labels":{{"k":"v","note":"{token}"}}"#),
-    );
-    let editing = format!(
-        "{MEASURE_SCRIPT}if [ \"$ADLC_MEASURE_SIDE\" = base ]; then echo more >> docs/product.txt; fi\n"
-    );
     for (name, base_product, head_product, script, verdict, owner) in rows {
-        let script = if *script == "SCRIPT_EDIT" {
-            editing.as_str()
-        } else if *script == "SCRIPT_SECRET" {
-            leaking.as_str()
-        } else {
-            script
-        };
         let (r, id) = measure_row_run(
             &format!("signals-measure-{name}"),
             base_product,
@@ -1771,27 +1601,6 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         assert_eq!(statements.len(), 1, "{name}: {done}");
         let record_entry = statements[0]["predicate"]["evidence"][0].clone();
         assert_eq!(record_entry["name"], "measure/sample/proof", "{name}");
-        if *verdict == "pass" {
-            assert_eq!(done["ok"], true, "{name}: {done}");
-            assert_eq!(statements[0]["predicate"]["result"], "pass", "{name}");
-            assert_ne!(done["step"], "measure", "{name}: {done}");
-            let names: Vec<&str> = statements[0]["predicate"]["evidence"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| entry["name"].as_str().unwrap())
-                .collect();
-            assert_eq!(
-                names,
-                [
-                    "measure/sample/proof",
-                    "measure-result-base-1",
-                    "measure-result-head-1"
-                ],
-                "{name}"
-            );
-            continue;
-        }
         // A verdict that is not a pass asks the owner and keeps the step open.
         assert_eq!(done["step"], "measure", "{name}: {done}");
         let question = &done["questions"][0];
@@ -1807,15 +1616,24 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
         if *verdict == "fail" {
             assert_eq!(statements[0]["predicate"]["result"], "fail", "{name}");
             assert!(text.contains("drop 100 points, limit 5"), "{name}: {text}");
+            let names: Vec<&str> = statements[0]["predicate"]["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "measure/sample/proof",
+                    "measure-result-base-1",
+                    "measure-result-head-1"
+                ],
+                "{name}"
+            );
         } else {
             assert_eq!(statements[0]["predicate"]["result"], "not-run", "{name}");
-            let part = if *name == "edit" {
-                "changed a tracked file on the base side"
-            } else if *name == "secret" {
-                "holds a value that looks like a secret"
-            } else {
-                "exited with code 7"
-            };
+            let part = "exited with code 7";
             assert!(text.contains(part), "{name}: {text}");
             if *name == "exit" {
                 // The owner sees the end of the failed command's output, as data.
@@ -1870,20 +1688,6 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
                 "{name}: {tighter}"
             );
         }
-        if *name == "secret" {
-            // The attempt stores no result file. No blob of the evidence ref holds the token, and
-            // every entry of the statement reads back with the digest that it signed.
-            let entries = statements[0]["predicate"]["evidence"].as_array().unwrap();
-            assert_eq!(entries.len(), 1, "{name}: {entries:?}");
-            for entry in entries {
-                let entry: adlc_evidence::EvidenceRef =
-                    serde_json::from_value(entry.clone()).unwrap();
-                let bytes = adlc_evidence::read_evidence(&r.repo, &id, &entry)
-                    .unwrap()
-                    .unwrap();
-                assert!(!String::from_utf8_lossy(&bytes).contains(&token), "{name}");
-            }
-        }
         // The same tree asks again without a new run.
         let again = r.call(&["done"]);
         assert_eq!(measure_statements(&r, &id).len(), 1, "{name}: {again}");
@@ -1937,12 +1741,10 @@ fn a_target_outside_the_approved_plan_asks_the_owner_before_the_measurement() {
     // (name, whether `build` also changes a file that the plan does not name, the owner's
     // answer, the measured targets, the skipped targets)
     type Row<'a> = (&'a str, bool, &'a str, &'a [&'a str], &'a [&'a str]);
-    let rows: &[Row] = &[
-        ("no extra target", false, "", &["area:a"], &[]),
-        ("skip them", true, "skip them", &["area:a"], &["batch:core"]),
-        ("run them", true, "run them", &["area:a", "batch:core"], &[]),
-        ("stop", true, "stop", &[], &[]),
-    ];
+    // The other answers and the no-extra-target row are covered by the targets unit tests in
+    // `measure_step.rs` and the `skipped-*` measure-check vectors. This row keeps the
+    // end-to-end question, answer and record path.
+    let rows: &[Row] = &[("skip them", true, "skip them", &["area:a"], &["batch:core"])];
     for (name, extra_file, owner, measured, skipped) in rows {
         let label = format!("signals-measure-outside-{}", name.replace(' ', "-"));
         // The run at its plan approval.
@@ -2304,38 +2106,18 @@ fn a_practice_measures_at_static_checks_per_changed_file_and_the_builder_gets_th
     ) {
         return;
     }
-    // (name, condition, thresholds, base mode, base product, head product, a fix that makes it pass)
+    // A finding that the head adds refuses; the fix removes it. The base-only finding and
+    // header floor rows are the `measure-verdict` vectors, and `{files}` per changed file is a
+    // row in `measure_run.rs`. This row keeps the end-to-end static-checks path.
     let new_problems = r#"{"existing": {"maxNewFailed": 0}}"#;
-    let head_only = r#"{"head": {"minPassRate": 100}}"#;
-    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
-        // A finding that the head adds refuses; the fix removes it.
-        (
-            "new-finding",
-            r#"grep -q good "$t""#,
-            new_problems,
-            "overlay",
-            "good\n",
-            "bad\n",
-        ),
-        // A finding that the base had is not new, so it passes at once.
-        (
-            "old-finding",
-            r#"grep -q good "$t""#,
-            new_problems,
-            "overlay",
-            "bad\n",
-            "bad\n",
-        ),
-        // A changed file without its proof refuses and names the file.
-        (
-            "missing-story",
-            r#"test -f "stories/$(basename "$t").story""#,
-            head_only,
-            "none",
-            "x\n",
-            "y\n",
-        ),
-    ];
+    let rows: &[(&str, &str, &str, &str, &str, &str)] = &[(
+        "new-finding",
+        r#"grep -q good "$t""#,
+        new_problems,
+        "overlay",
+        "good\n",
+        "bad\n",
+    )];
     for (name, condition, thresholds, base, base_product, head_product) in rows {
         let at_start = json!({"verdicts": [
             {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
@@ -2449,24 +2231,10 @@ fn a_report_only_practice_never_refuses_or_asks_and_its_statement_says_so() {
     ) {
         return;
     }
-    // (name, `at`, base product, head product, script, the result of every statement)
+    // The pass and after-review fail verdicts are the measure vectors and the other measure
+    // paths. These rows keep the closing report-only inconclusive path and the static-checks
+    // report-only fail path.
     let rows: &[(&str, &str, &str, &str, &str, &str)] = &[
-        (
-            "pass",
-            "after-review",
-            "bad\n",
-            "good\n",
-            MEASURE_SCRIPT,
-            "pass",
-        ),
-        (
-            "fail",
-            "after-review",
-            "good\n",
-            "bad\n",
-            MEASURE_SCRIPT,
-            "fail",
-        ),
         (
             "inconclusive",
             "after-review",
@@ -2670,202 +2438,64 @@ fn a_judgment_of_a_practice_that_measures_after_review_is_settled_before_the_rev
     // The measurement uses the same judgment and asks no second packet.
     let done = advance_to_measure(&r, &id, done, &|| {});
     assert_eq!(done["step"], "measure", "{done}");
-    assert_eq!(r.call(&["done"])["ok"], true);
+    let measured = r.call(&["done"]);
+    assert_eq!(measured["ok"], true, "{measured}");
     assert_eq!(r.judge.borrow().target_packets(), 1, "asked again");
-    assert_eq!(measure_statements(&r, &id).len(), 1);
-}
-
-#[test]
-fn a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them() {
-    if signing_fixture::isolated(
-        "signals::a_cheap_judgment_drops_targets_with_a_reason_and_doubt_keeps_them",
-    ) {
-        return;
-    }
-    let reply = |verdict: &str, reason: &str| {
-        json!({"targets": [
-            {"target": "docs/product.txt", "verdict": "keep"},
-            {"target": "docs/stub.txt", "verdict": verdict, "reason": reason}
-        ]})
-        .to_string()
-    };
-    // (name, the judge's reply, whether the stub is dropped)
-    let rows: Vec<(&str, Option<String>, bool)> = vec![
-        (
-            "drop",
-            Some(reply("drop", "A stub that needs no proof.")),
-            true,
-        ),
-        ("unsure", Some(reply("unsure", "Cannot tell.")), false),
-        ("drop-without-reason", Some(reply("drop", "")), false),
-        ("no-reply", None, false),
-        ("not-json", Some("Drop the stub.".to_owned()), false),
-    ];
-    for (name, answer, dropped) in rows {
-        // Each row starts from the same started run; only the judge's reply differs. The
-        // judgment comes after `start`, so the test binary builds the started run once.
-        let label = format!("signals-judgment-{name}");
-        let (r, note) = Run::prepared("cheap-judgment", &label, "builtin", docs_answers(1), || {
-            let mut r = Run::with_judge(&label, docs_answers(0).remove(0));
-            r.judge = std::cell::RefCell::new(HarnessJudge::answering(docs_answers(1)));
-            r.table = "builtin";
-            commit_static_pack(
-                &r,
-                r#"grep -q good "$t""#,
-                "x\n",
-                r#"{"existing": {"maxNewFailed": 0}}"#,
-                "overlay",
-            );
-            // The base has a stub that fails the proof. Only a judgment can leave it out.
-            let pack = r.repo.join("tools/sample-pack");
-            let manifest = std::fs::read_to_string(pack.join("pack.json"))
-                .unwrap()
-                .replace(
-                    r#""run": ["{files}"]"#,
-                    r#""run": ["{files}"], "judge": "planner#needs-proof""#,
-                )
-                .replace(
-                    r#""existing": {"maxNewFailed": 0}"#,
-                    r#""head": {"minPassRate": 100}"#.replace('\\', "").as_str(),
-                )
-                .replace(r#""base": "overlay""#, r#""base": "none""#);
-            std::fs::write(pack.join("pack.json"), manifest).unwrap();
-            std::fs::write(
-                pack.join("planner.md"),
-                "# Sample\n\n## Needs proof\n\nDoes this changed file need the measurement? A stub does not.\n",
-            )
-            .unwrap();
-            r.commit_all();
-            let (id, done) = start_measure_run(&r);
-            (r, json!({"id": id, "done": done}))
-        });
-        r.judge.borrow_mut().push_target_reply(answer);
-        let id = note["id"].as_str().unwrap().to_owned();
-        let mut done = note["done"].clone();
-        let mut refused = None;
-        for _ in 0..16 {
-            match done["step"].as_str() {
-                Some("plan-approval") => support::signing::approve_signal_plan(&r.repo, &id),
-                Some("build" | "minimal") => {
-                    std::fs::write(r.repo.join("docs/stub.txt"), "bad\n").unwrap();
-                    write_head(&r, "good\n");
-                }
-                _ => {}
-            }
-            if done["ok"] == false && done["refusal"]["code"] == "static-checks" {
-                refused = Some(done.clone());
-                break;
-            }
-            if matches!(done["step"].as_str(), Some("review" | "measure")) {
-                break;
-            }
-            assert_eq!(done["ok"], true, "{name}: {done}");
-            done = r.call(&["done"]);
-        }
-        assert_eq!(r.judge.borrow().target_packets(), 1, "{name}");
-        let packet = r
-            .judge
-            .borrow()
-            .packets
-            .iter()
-            .find(|packet| packet.starts_with("You help decide which changed files"))
-            .cloned()
-            .unwrap();
-        assert!(
-            packet.contains("Does this changed file need the measurement?"),
-            "{name}"
-        );
-        assert!(packet.contains("docs/stub.txt"), "{name}");
-        if !dropped {
-            let text = refused
-                .unwrap_or_else(|| panic!("{name}: no refusal; {done}"))
-                .to_string();
-            assert!(text.contains("docs/stub.txt"), "{name}: {text}");
-            assert_eq!(measure_statements(&r, &id).len(), 0, "{name}");
-            continue;
-        }
-        assert!(refused.is_none(), "{name}: {refused:?}");
-        let statements = measure_statements(&r, &id);
-        assert_eq!(statements.len(), 1, "{name}");
-        let read = |statement: &Value, index: usize| -> Vec<u8> {
-            let entry: adlc_evidence::EvidenceRef =
-                serde_json::from_value(statement["predicate"]["evidence"][index].clone()).unwrap();
-            adlc_evidence::read_evidence(&r.repo, &id, &entry)
-                .unwrap()
-                .unwrap()
-        };
-        let record: Value = serde_json::from_slice(&read(&statements[0], 0)).unwrap();
-        assert_eq!(
-            record["targets"],
-            json!(["docs/product.txt"]),
-            "{name}: {record}"
-        );
-        assert_eq!(
-            record["dropped"][0]["target"], "docs/stub.txt",
-            "{name}: {record}"
-        );
-        assert_eq!(
-            record["dropped"][0]["reason"], "A stub that needs no proof.",
-            "{name}"
-        );
-        assert_eq!(record["dropped"][0]["entry"], 0, "{name}");
-        assert!(
-            record["dropped"][0]["blob"]
-                .as_str()
-                .is_some_and(|b| b.len() >= 40),
-            "{name}"
-        );
-        assert_eq!(record["judgments"][0]["candidates"], 2, "{name}: {record}");
-        assert_eq!(
-            record["judgments"][0]["packet"],
-            adlc_evidence::sha256(packet.as_bytes()),
-            "{name}"
-        );
-        let names: Vec<&str> = statements[0]["predicate"]["evidence"]
-            .as_array()
+    let statements = measure_statements(&r, &id);
+    assert_eq!(statements.len(), 1);
+    let packet = r
+        .judge
+        .borrow()
+        .packets
+        .iter()
+        .find(|packet| packet.starts_with("You help decide which changed files"))
+        .cloned()
+        .unwrap();
+    assert!(
+        packet.contains("Does this changed file need the measurement?"),
+        "{packet}"
+    );
+    assert!(packet.contains("docs/stub.txt"), "{packet}");
+    let read = |statement: &Value, index: usize| -> Vec<u8> {
+        let entry: adlc_evidence::EvidenceRef =
+            serde_json::from_value(statement["predicate"]["evidence"][index].clone()).unwrap();
+        adlc_evidence::read_evidence(&r.repo, &id, &entry)
             .unwrap()
-            .iter()
-            .map(|entry| entry["name"].as_str().unwrap())
-            .collect();
-        assert!(
-            names.contains(&"measure-judge-reply-0"),
-            "{name}: {names:?}"
-        );
-        let at = names
-            .iter()
-            .position(|n| *n == "measure-judge-reply-0")
-            .unwrap();
-        let stored = String::from_utf8(read(&statements[0], at)).unwrap();
-        assert!(
-            stored.contains("A stub that needs no proof."),
-            "{name}: {stored}"
-        );
-        // The reviewers get the drop and its reason as data.
-        let lines = adlc_packs::measure_judgment::dropped_lines(
-            &r.repo.join(format!(".git/adlc-next/runs/{id}")),
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("docs/stub.txt") && line.contains("A stub")),
-            "{name}: {lines:?}"
-        );
-        // The practice keeps the `minimal` path, so no review changes the tree. The closing step
-        // finds the passing statement of the tree: it asks no second packet and signs no second
-        // statement.
-        let mut at = done;
-        for _ in 0..8 {
-            if at["step"] == "measure" {
-                break;
-            }
-            assert_eq!(at["ok"], true, "{name}: {at}");
-            at = r.call(&["done"]);
-        }
-        let closed = r.call(&["done"]);
-        assert_eq!(closed["ok"], true, "{name}: {closed}");
-        assert_eq!(r.judge.borrow().target_packets(), 1, "{name}: asked again");
-        assert_eq!(measure_statements(&r, &id).len(), 1, "{name}");
-    }
+            .unwrap()
+    };
+    let record: Value = serde_json::from_slice(&read(&statements[0], 0)).unwrap();
+    assert_eq!(record["targets"], json!(["docs/product.txt"]), "{record}");
+    assert_eq!(record["dropped"][0]["target"], "docs/stub.txt", "{record}");
+    assert_eq!(
+        record["dropped"][0]["reason"], "A stub that needs no proof.",
+        "{record}"
+    );
+    assert_eq!(record["dropped"][0]["entry"], 0, "{record}");
+    assert!(
+        record["dropped"][0]["blob"]
+            .as_str()
+            .is_some_and(|b| b.len() >= 40),
+        "{record}"
+    );
+    assert_eq!(record["judgments"][0]["candidates"], 2, "{record}");
+    assert_eq!(
+        record["judgments"][0]["packet"],
+        adlc_evidence::sha256(packet.as_bytes()),
+        "{record}"
+    );
+    let names: Vec<&str> = statements[0]["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"measure-judge-reply-0"), "{names:?}");
+    let at = names
+        .iter()
+        .position(|n| *n == "measure-judge-reply-0")
+        .unwrap();
+    let stored = String::from_utf8(read(&statements[0], at)).unwrap();
+    assert!(stored.contains("A stub that needs no proof."), "{stored}");
 }
 
 /// The measure pack with a `plan` section on its practice. The script needs the targets that the
@@ -3021,41 +2651,16 @@ fn a_practice_with_a_plan_section_needs_records_and_the_records_reach_the_measur
     ) {
         return;
     }
-    // (name, the section, the records, a part of the refusal)
-    let tampered = EVIDENCE_SECTION.replace("Rows export.", "Rows export!");
-    let wrong_heading = EVIDENCE_SECTION.replace("## Evidence", "## Surprise");
-    let hidden_char = evidence_records().replace("Rows export.", "Rows\u{200b}export.");
-    let rows: [(&str, Option<&str>, Option<String>, &str); 7] = [
+    // The section and record checks are the `planning/practices.jsonl` vectors (`section-*`,
+    // `expect-hidden-character`, `path-outside-files`, `target-*`) and the ticket spec tests for
+    // unknown headings. These rows keep the run-folder checks that the vectors do not cover.
+    let rows: [(&str, Option<&str>, Option<String>, &str); 3] = [
         ("no records", None, None, "has no practices.json"),
         (
             "no section",
             None,
             Some(evidence_records()),
             "Missing the section `## Evidence`",
-        ),
-        (
-            "a section that differs by one character",
-            Some(&tampered),
-            Some(evidence_records()),
-            "is not the rendering of the records",
-        ),
-        (
-            "a section that no practice declares",
-            Some(&wrong_heading),
-            Some(evidence_records()),
-            "is not the section of any active practice",
-        ),
-        (
-            "a hidden character",
-            Some(EVIDENCE_SECTION),
-            Some(hidden_char),
-            "field `expect`",
-        ),
-        (
-            "a record outside the files",
-            Some(EVIDENCE_SECTION),
-            Some(evidence_records().replace("evals/proof.txt", "src/proof.txt")),
-            "field `path`",
         ),
         (
             "a malformed record and a missing planned file",
@@ -3655,26 +3260,18 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
         "    evals/batches/legacy.txt) id=\"legacy scenario\" ;;\n    *) id=\"file:$f\" ;;",
     );
     let named = INVENTORY_SCRIPT.replace("id=scenario:new", "id=\"scenario new\"");
-    // (name, the pack's inventory script, a file of the run base, an extra file, a part of the
-    // refusal, or of the notice when `build` passes, the owner asks for a plan change). The
-    // run passes `build` once the first row's extra file is gone.
-    let rows = [
-        (
-            "a proof file that no record names",
-            None,
-            None,
-            Some(("evals/extra.txt", "extra\n")),
-            "The run added `evals/extra.txt`, and no approved record names it",
-            false,
-        ),
-        (
-            "a planned file that the run did not write",
-            None,
-            None,
-            None,
-            "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
-            true,
-        ),
+    // The single-rule rows of this check are the `file-reconcile` vectors. The rows below keep
+    // the end-to-end paths that the vectors do not cover: a plan revised after a refusal, and
+    // the inventory warnings and refusals through `build`.
+    type Row<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Option<(&'a str, &'a str)>,
+        Option<(&'a str, &'a str)>,
+        &'a str,
+        bool,
+    );
+    let rows: [Row; 3] = [
         (
             "a planned file revised with a new record",
             None,
@@ -3682,38 +3279,6 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
             None,
             "Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file",
             true,
-        ),
-        (
-            "a path-only file passes when added",
-            None,
-            None,
-            Some(("evals/helper.txt", "helper\n")),
-            "",
-            false,
-        ),
-        (
-            "a path-only file that the run did not add",
-            None,
-            None,
-            None,
-            "Record `E4` says `create` for `evals/helper.txt`, and the run did not change that file",
-            false,
-        ),
-        (
-            "an inventory command that fails",
-            Some("exit 7\n"),
-            None,
-            None,
-            "The inventory command `sh tools/inventory.sh` exited with code 7 on the base side",
-            false,
-        ),
-        (
-            "a registry change that adds an item no record names passes",
-            Some(INVENTORY_SCRIPT),
-            None,
-            Some(("evals/batches/core.txt", "batch\n")),
-            "",
-            false,
         ),
         (
             "an invalid item that no record names passes with a warning",
@@ -3736,23 +3301,6 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
         let label = format!("signals-reconcile-{index}");
         // Rows with the same plan pack and plan copy one run at `build`.
         let (r, id) = match inventory {
-            None if name.starts_with("a path-only") => {
-                let section = format!(
-                    "{EVIDENCE_SECTION}| E4 | 1 | create | | `evals/helper.txt` | Checks the helper. |\n"
-                );
-                let mut records: Value = serde_json::from_str(&evidence_records()).unwrap();
-                records["practices"][0]["records"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"id": "E4", "outcome": 1, "action": "create",
-                        "path": "evals/helper.txt", "expect": "Checks the helper."}));
-                planned_at_build(
-                    &label,
-                    "plan-at-build-helper",
-                    &section,
-                    &records.to_string(),
-                )
-            }
             None => planned_at_build(
                 &label,
                 "plan-at-build",
@@ -3985,49 +3533,36 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
     }
 
     // Retroactive variant: the approved create record needs its proof file at build.
-    for (name, add_file) in [
-        (
-            "a retroactive create record whose file the build did not add",
-            false,
-        ),
-        (
-            "a retroactive create record whose file the build added",
-            true,
-        ),
-    ] {
-        let run = crate::existing_steps::Run::open_with_practice();
-        let built = run.call(&["done"]);
-        assert_eq!(built["step"], "build", "{name}: {built}");
-        let repair_sentence = "Add the proof files that the approved practice sections and ### Changes plan, in the planned shape.";
-        assert!(
-            built["instruction"]
-                .as_str()
-                .is_some_and(|text| text.contains(repair_sentence)),
-            "{name}: {built}"
-        );
-        assert!(
-            built["dispatch"]["brief"]
-                .as_str()
-                .is_some_and(|text| text.contains(repair_sentence)),
-            "{name}: {built}"
-        );
-        if add_file {
-            std::fs::create_dir_all(run.repo.0.join("evals")).unwrap();
-            run.repo.commit("evals/proof.txt", "proof\n");
-            let done = run.call(&["done"]);
-            assert_eq!(done["step"], "static-checks", "{name}: {done}");
-        } else {
-            let done = run.call(&["done"]);
-            assert_eq!(done["refusal"]["code"], "not-ready", "{name}: {done}");
-            assert!(
-                done["refusal"]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file"),
-                "{name}: {done}"
-            );
-        }
-    }
+    let name = "a retroactive create record needs its proof file at build";
+    let run = crate::existing_steps::Run::open_with_practice();
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "build", "{name}: {built}");
+    let repair_sentence = "Add the proof files that the approved practice sections and ### Changes plan, in the planned shape.";
+    assert!(
+        built["instruction"]
+            .as_str()
+            .is_some_and(|text| text.contains(repair_sentence)),
+        "{name}: {built}"
+    );
+    assert!(
+        built["dispatch"]["brief"]
+            .as_str()
+            .is_some_and(|text| text.contains(repair_sentence)),
+        "{name}: {built}"
+    );
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{name}: {refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Record `E1` says `create` for `evals/proof.txt`, and the run did not change that file"),
+        "{name}: {refused}"
+    );
+    std::fs::create_dir_all(run.repo.0.join("evals")).unwrap();
+    run.repo.commit("evals/proof.txt", "proof\n");
+    let done = run.call(&["done"]);
+    assert_eq!(done["step"], "static-checks", "{name}: {done}");
 }
 
 #[test]

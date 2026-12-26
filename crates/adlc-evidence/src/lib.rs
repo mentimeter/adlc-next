@@ -17,6 +17,7 @@ mod github;
 mod grant;
 mod identity;
 pub mod ignore_baseline;
+mod known_base_failures;
 pub mod measure;
 mod memo;
 mod mutation_off;
@@ -56,8 +57,9 @@ pub use base_move::{
 };
 pub use continued_failure::{
     CONTINUED_FAILURE_EVIDENCE, CONTINUED_FAILURE_REPLY_BYTES, CONTINUED_FAILURE_SCHEMA,
-    CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT, ContinuedFailure,
-    bounded_text as continued_failure_text, built_with_continued_failure, failed_and_continued,
+    CONTINUED_FAILURE_STEPS, CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT,
+    ContinuedFailure, bounded_text as continued_failure_text, built_with_continued_failure,
+    failed_and_continued,
 };
 pub use feedback_round::{
     FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, RESOLUTION_EVIDENCE, RESOLUTION_SCHEMA,
@@ -125,6 +127,10 @@ pub use grant::{
     read_grant, sign_remote_decision, verify_grant_signature, verify_remote_signature, write_grant,
 };
 pub use identity::*;
+pub use known_base_failures::{
+    KNOWN_BASE_FAILURES_EVIDENCE, KNOWN_BASE_FAILURES_LOG_BYTES, KNOWN_BASE_FAILURES_SCHEMA,
+    KnownBaseFailure, KnownBaseFailureCommand, KnownBaseFailures, built_with_known_base_failures,
+};
 #[cfg(feature = "test-trace")]
 #[doc(hidden)]
 pub use memo::request_resource_counts;

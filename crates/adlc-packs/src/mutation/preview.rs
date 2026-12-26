@@ -126,7 +126,7 @@ fn build(ctx: &Ctx, parts: Parts) -> Value {
         "tree": tree,
         "partial": parts.partial.is_some(),
         "reason": parts.partial,
-        "ms": u64::try_from(parts.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "ms": u64::try_from(adlc_base::clock::since(parts.started).as_millis()).unwrap_or(u64::MAX),
         "command": parts.command,
         "selection": selection,
         "tests": tests,
@@ -238,7 +238,7 @@ pub(crate) fn off(
         Ok(mut changed) => {
             let limit = started + LIMIT;
             let result = generate(ctx, packs, &mut changed, base, |pack| {
-                if Instant::now() >= limit {
+                if adlc_base::clock::now() >= limit {
                     return Err(format!(
                         "The preview reached its time limit of {} s before it generated every mutant.",
                         LIMIT.as_secs()

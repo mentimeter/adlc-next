@@ -2832,12 +2832,12 @@ fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
     assert!(planning::has_approval(&repo, &run).unwrap());
 }
 
-/// The plan diagram rides with the approval request at the run's level: none at `off`, drawn
-/// at the first request, and asked about at a later request of the same run.
+/// The plan diagram rides with the approval request at the run's level: `complex` by default,
+/// none at `off`, drawn at the first request, and asked about at a later request of the same run.
 #[test]
 fn plan_approval_carries_the_plan_diagram_at_the_run_level() {
     let (_, _, _, reply) = setup_chat();
-    assert!(reply.get("planDiagram").is_none(), "{reply}");
+    assert_eq!(reply["planDiagram"]["level"], "complex", "{reply}");
     for (level, meter) in [("complex", "●○○"), ("most", "●●○"), ("every", "●●●")]
     {
         let (engine, repo, run, reply) = setup_with_start(

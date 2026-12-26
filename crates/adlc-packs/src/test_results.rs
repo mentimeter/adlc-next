@@ -459,7 +459,7 @@ pub struct Folder {
 impl Folder {
     pub fn create() -> Result<Self, PackError> {
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
+        let nanos = adlc_base::clock::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos());
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

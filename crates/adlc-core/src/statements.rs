@@ -106,7 +106,7 @@ pub(crate) fn current_base_failures(top: &Path, run: &str) -> Vec<adlc_evidence:
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
-    ["build", "mutation"]
+    ["build", "static-checks", "mutation"]
         .into_iter()
         .filter_map(|step| {
             let statement = statements[start..]
@@ -123,6 +123,84 @@ pub(crate) fn current_base_failures(top: &Path, run: &str) -> Vec<adlc_evidence:
             record.matches_statement(statement).then_some(record)
         })
         .collect()
+}
+
+/// The latest `build`, `static-checks` and `mutation` statements after the current base
+/// boundary that carry known base failures, in step order, when their evidence is readable
+/// and matches them.
+pub(crate) fn current_known_base_failures(
+    top: &Path,
+    run: &str,
+) -> Vec<adlc_evidence::KnownBaseFailures> {
+    let Ok(entries) = adlc_evidence::checked_chain(top, run) else {
+        return Vec::new();
+    };
+    let Some(statements) = entries
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<Statement>(bytes).ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    let start = adlc_evidence::after_base_move(
+        statements
+            .iter()
+            .map(|statement| statement.predicate.step.as_str()),
+    );
+    ["build", "static-checks", "mutation"]
+        .into_iter()
+        .filter_map(|step| {
+            let statement = statements[start..]
+                .iter()
+                .rev()
+                .find(|statement| statement.predicate.step == step)?;
+            let entry = statement
+                .predicate
+                .evidence
+                .iter()
+                .find(|entry| entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE)?;
+            let bytes = crate::signals::step_evidence_bytes(top, run, entry).ok()?;
+            let record: adlc_evidence::KnownBaseFailures = serde_json::from_slice(&bytes).ok()?;
+            record.matches_statement(statement).then_some(record)
+        })
+        .collect()
+}
+
+/// One test of a known-base-failure record, with its source step, log and warning notes.
+fn known_test_text(failure: &adlc_evidence::KnownBaseFailure) -> String {
+    let mut text = format!(
+        "`{}` in `{}` (failed on the run base at `{}`, log `{}`)",
+        failure.name, failure.target, failure.source_step, failure.source_log
+    );
+    if failure.base_run == "passed" {
+        text.push_str(": the base passed it in another run");
+    } else if failure.base_run == "other-lines" {
+        text.push_str(": this build's base run failed it with other lines");
+    }
+    if failure.lines != failure.source_lines {
+        text.push_str("; its failure lines differ from the run-base failure");
+    }
+    text
+}
+
+/// The tests of a known-base-failure record, each once, in record order.
+fn known_failures(
+    record: &adlc_evidence::KnownBaseFailures,
+) -> Vec<&adlc_evidence::KnownBaseFailure> {
+    let mut tests: Vec<&adlc_evidence::KnownBaseFailure> = Vec::new();
+    for failure in record
+        .commands
+        .iter()
+        .flat_map(|command| command.failures.iter())
+    {
+        if !tests
+            .iter()
+            .any(|known| known.target == failure.target && known.name == failure.name)
+        {
+            tests.push(failure);
+        }
+    }
+    tests
 }
 
 /// The latest `build` and `mutation` statements after the current base boundary that carried
@@ -147,13 +225,13 @@ pub(crate) fn current_continued_failures(
             .iter()
             .map(|statement| statement.predicate.step.as_str()),
     );
-    ["build", "mutation"]
-        .into_iter()
+    adlc_evidence::CONTINUED_FAILURE_STEPS
+        .iter()
         .filter_map(|step| {
             let statement = statements[start..]
                 .iter()
                 .rev()
-                .find(|statement| statement.predicate.step == step)?;
+                .find(|statement| statement.predicate.step == *step)?;
             let entry = statement
                 .predicate
                 .evidence
@@ -173,8 +251,13 @@ pub(crate) fn current_continued_failures(
 pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
     current_base_failures(top, run)
         .iter()
-        .any(|record| record.step != "build")
-        || !current_continued_failures(top, run).is_empty()
+        .any(|record| record.step == "mutation")
+        || current_known_base_failures(top, run)
+            .iter()
+            .any(|record| record.step == "mutation")
+        || current_continued_failures(top, run)
+            .iter()
+            .any(|record| !record.flagged)
 }
 
 /// The ADLC block lines of [`current_continued_failures`], one for each failed build step.
@@ -182,8 +265,24 @@ pub(crate) fn has_continued_failed_step(top: &Path, run: &str) -> bool {
 pub(crate) fn continued_failure_lines(top: &Path, run: &str) -> Vec<String> {
     current_continued_failures(top, run)
         .iter()
-        .filter(|record| record.step != "mutation")
+        .filter(|record| record.step != "mutation" && !record.flagged)
         .map(continued_failure_line)
+        .collect()
+}
+
+/// One short bullet for each flagged failure, as the pull request body lists it. The details
+/// stay in the run report artifact.
+pub(crate) fn flagged_failure_lines(top: &Path, run: &str, report: Option<&str>) -> Vec<String> {
+    current_continued_failures(top, run)
+        .iter()
+        .filter(|record| record.flagged)
+        .map(|record| match report {
+            Some(url) => format!(
+                "- ⚠️ [Check `{}` failed and was flagged]({url})",
+                record.step
+            ),
+            None => format!("- ⚠️ Check `{}` failed and was flagged", record.step),
+        })
         .collect()
 }
 
@@ -218,11 +317,66 @@ pub(crate) fn continued_failure_line(record: &adlc_evidence::ContinuedFailure) -
 /// The ADLC block lines of [`current_base_failures`], one for a build that passed with them.
 /// The pull request never says anything about mutation, so a mutation record has no line.
 pub(crate) fn base_failure_lines(top: &Path, run: &str) -> Vec<String> {
-    current_base_failures(top, run)
+    let mut lines: Vec<String> = current_base_failures(top, run)
         .iter()
         .filter(|record| record.step != "mutation")
         .map(base_failure_line)
-        .collect()
+        .collect();
+    lines.extend(
+        current_known_base_failures(top, run)
+            .iter()
+            .filter(|record| record.step != "mutation")
+            .map(known_base_failure_line),
+    );
+    lines
+}
+
+/// The ADLC block line of a build that passed with known base failures.
+pub(crate) fn known_base_failure_line(record: &adlc_evidence::KnownBaseFailures) -> String {
+    let all = known_failures(record);
+    let count = all.len();
+    let base = record.base.get(..7).unwrap_or(&record.base);
+    let (inline, rest) = all.split_at(count.min(INLINE_TESTS));
+    let mut tests = inline
+        .iter()
+        .map(|failure| known_test_text(failure))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !rest.is_empty() {
+        tests.push_str(&format!(" and {} more, listed below", rest.len()));
+    }
+    let mut line = if record.step == "build" {
+        format!(
+            "⚠️ Build passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
+            if count == 1 { "test" } else { "tests" }
+        )
+    } else {
+        format!(
+            "⚠️ Step `{}` passed with a warning: {count} {} failed on the run base `{base}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The CI of this pull request runs these tests again. Fix those tests on the base branch.",
+            record.step,
+            if count == 1 { "test" } else { "tests" }
+        )
+    };
+    if !rest.is_empty() {
+        let listed = rest.len().min(LISTED_TESTS - INLINE_TESTS);
+        line.push_str(&format!(
+            "\n\n<details><summary>{} more tests that failed on the run base</summary>\n\n",
+            rest.len()
+        ));
+        for failure in &rest[..listed] {
+            line.push_str(&format!("- {}\n", known_test_text(failure)));
+        }
+        if listed < rest.len() {
+            line.push_str(&format!(
+                "- and {} more: the `{}` evidence of the `{}` statement lists every one.\n",
+                rest.len() - listed,
+                adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE,
+                record.step
+            ));
+        }
+        line.push_str("\n</details>");
+    }
+    line
 }
 
 /// The tests that the line of a failed step names inline. The others follow in a folded list.
@@ -244,9 +398,14 @@ pub(crate) fn base_failure_line(record: &adlc_evidence::BaseFailures) -> String 
         format!(
             "⚠️ Mutation did not complete: its test command fails without mutants, only in tests that fail the same way on the run base `{base}`: {tests}."
         )
-    } else {
+    } else if record.step == "build" {
         format!(
             "⚠️ Build failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The build passes with this record. Fix those tests on the base branch."
+        )
+    } else {
+        format!(
+            "⚠️ Step `{}` failed, only in tests that fail the same way on the run base `{base}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The step passes with this record. Fix those tests on the base branch.",
+            record.step
         )
     };
     if !rest.is_empty() {
@@ -1352,10 +1511,10 @@ fn flaky_entries(step: &str, tree: &str, record: &adlc_evidence::FlakyEvidence) 
         .collect()
 }
 
-/// The run record entry of each command of a `build` that failed only in tests that fail the
-/// same way on the run base. A `mutation` record has none: it is no pass.
+/// The run record entry of each command of a passing checked step that failed only in tests
+/// that fail the same way on the run base. A `mutation` record has none: it is no pass.
 fn unrelated_entries(record: &adlc_evidence::BaseFailures) -> Vec<Value> {
-    if record.step != "build" {
+    if record.step == "mutation" {
         return Vec::new();
     }
     record
@@ -1364,6 +1523,33 @@ fn unrelated_entries(record: &adlc_evidence::BaseFailures) -> Vec<Value> {
         .map(|command| {
             let failed: Vec<String> = command
                 .tests
+                .iter()
+                .map(|test| format!("{} in {}", test.name, test.target))
+                .collect();
+            serde_json::json!({
+                "step": record.step,
+                "tree": record.tree,
+                "command": command.command,
+                "failed": failed,
+                "rerun": command.command,
+                "base": record.base,
+            })
+        })
+        .collect()
+}
+
+/// The run record entry of each command of a checked step that passed with known base
+/// failures. A `mutation` record has none: it is no pass.
+fn known_unrelated_entries(record: &adlc_evidence::KnownBaseFailures) -> Vec<Value> {
+    if record.step == "mutation" {
+        return Vec::new();
+    }
+    record
+        .commands
+        .iter()
+        .map(|command| {
+            let failed: Vec<String> = command
+                .failures
                 .iter()
                 .map(|test| format!("{} in {}", test.name, test.target))
                 .collect();
@@ -1909,6 +2095,86 @@ fn record_reused_static(
     Ok(())
 }
 
+/// Name the test command results that `step` reused, with the tree and step that ran each.
+/// The record counts only for the tree it names, the statement's own tree.
+fn record_reused_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(reused) =
+        adlc_packs::test_overlap::reused(&state::run_dir(&repo.common_dir, &st.run), step)
+            .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    if reused["tree"] != tree {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&reused).map_err(|e| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot encode the reused test results: {e}."),
+            "Call done to rerun the checks.",
+        )
+    })?;
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_packs::test_overlap::EVIDENCE,
+        &bytes,
+    )?);
+    let mut commands = Vec::new();
+    let mut steps: Vec<String> = Vec::new();
+    let mut trees: Vec<String> = Vec::new();
+    for command in reused["commands"].as_array().into_iter().flatten() {
+        let Some(text) = command["command"].as_str() else {
+            continue;
+        };
+        commands.push(format!("`{text}`"));
+        let command_step = command["step"].as_str().unwrap_or(step);
+        if !steps.iter().any(|seen| seen == command_step) {
+            steps.push(command_step.to_owned());
+        }
+        let command_tree = command["tree"].as_str().unwrap_or(tree);
+        if !trees.iter().any(|seen| seen == command_tree) {
+            trees.push(command_tree.to_owned());
+        }
+    }
+    let steps_text = if steps.len() == 1 {
+        format!("step `{}`", steps[0])
+    } else {
+        format!(
+            "steps {}",
+            steps
+                .iter()
+                .map(|step| format!("`{step}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let tree_text = if trees.len() == 1 && trees[0] == tree {
+        "on the same tree".to_owned()
+    } else {
+        format!(
+            "on {}",
+            trees
+                .iter()
+                .map(|tree| format!("tree `{tree}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    notices.push(format!(
+        "Step `{step}` reused the passing test results of {} that ran in {steps_text} {tree_text}.",
+        commands.join(", ")
+    ));
+    Ok(())
+}
+
 /// Record the checked commit before advancing. A retry reuses the local statement
 /// after a failed push only while its subject and result are unchanged.
 pub(crate) fn record(
@@ -2231,29 +2497,40 @@ fn record_inner(
             reason: reason.into(),
         };
     }
-    // The check failed, only in tests that fail the same way on the run base. A `build`
-    // statement passes with the record; a `mutation` statement records the failure.
+    // The check failed, only in tests that fail the same way on the run base. A `build` or
+    // `static-checks` statement passes with the record; a `mutation` statement records the
+    // failure.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let mut on_base_known = None;
     let on_base = if on_base {
-        let record = adlc_packs::base_failures::statement_record(
-            &state::run_dir(&repo.common_dir, &st.run),
-            step,
-            &digest.git_tree,
-        )
-        .ok_or_else(|| {
-            Refusal::new(
+        if let Some(record) =
+            adlc_packs::base_failures::known_statement_record(&dir, step, &digest.git_tree)
+        {
+            result = if step == "mutation" {
+                StepResult::Fail
+            } else {
+                StepResult::Pass
+            };
+            on_base_known = Some(record);
+            None
+        } else if let Some(record) =
+            adlc_packs::base_failures::statement_record(&dir, step, &digest.git_tree)
+        {
+            result = if matches!(step, "build" | "static-checks") {
+                StepResult::Pass
+            } else {
+                StepResult::Fail
+            };
+            Some(record)
+        } else {
+            return Err(Refusal::new(
                 "evidence",
                 format!(
                     "The record of the tests that fail on the run base does not match step `{step}` and the checked tree."
                 ),
                 format!("Call done to run {step} again."),
-            )
-        })?;
-        result = if step == "build" {
-            StepResult::Pass
-        } else {
-            StepResult::Fail
-        };
-        Some(record)
+            ));
+        }
     } else {
         None
     };
@@ -2406,7 +2683,26 @@ fn record_inner(
         )?);
         notices.push(on_base_notice(step, record));
     }
-    let unrelated_tests = on_base.as_ref().map(unrelated_entries).unwrap_or_default();
+    if let Some(record) = &on_base_known {
+        let bytes = serde_json::to_vec(record).map_err(|error| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot encode the known base failure record: {error}."),
+                format!("Call done to run {step} again."),
+            )
+        })?;
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE,
+            &bytes,
+        )?);
+        notices.push(known_on_base_notice(record));
+    }
+    let mut unrelated_tests = on_base.as_ref().map(unrelated_entries).unwrap_or_default();
+    if let Some(record) = &on_base_known {
+        unrelated_tests.extend(known_unrelated_entries(record));
+    }
     if let Some(record) = continued {
         let bytes = serde_json::to_vec(record).map_err(|error| {
             Refusal::new(
@@ -2422,9 +2718,11 @@ fn record_inner(
             &bytes,
         )?);
         notices.push(if step == "mutation" {
-            "Mutation did not complete because step `build` failed on this tree and continued with its failure recorded. Mutation is recorded as `fail` (incomplete, not passed), the pull request stays a draft, and the gate stays red.".into()
+            "Mutation did not complete because a check failed on this tree and continued with its failure recorded. Mutation is recorded as `fail` (incomplete, not passed), and the gate stays red.".into()
         } else {
-            "Step `build` did not pass: its failure is recorded as `fail` (`build-failure-continued`), and the run continues through the remaining safe phases. The pull request stays a draft and the gate stays red until build passes.".into()
+            format!(
+                "Step `{step}` did not pass: its failure is recorded as `fail` (`build-failure-continued`), and the run continues through the remaining safe phases. The gate stays red until the failure is fixed."
+            )
         });
     }
     if let (Some(source), Some(totals)) = (&off, mutation) {
@@ -2483,6 +2781,16 @@ fn record_inner(
     }
     if matches!(step, "test-first" | "build" | "static-checks" | "mutation") {
         record_reused_static(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
+    }
+    if matches!(step, "test-first" | "build" | "static-checks") {
+        record_reused_tests(
             repo,
             st,
             step,
@@ -2618,13 +2926,49 @@ fn record_inner(
             &mut notices,
         )?;
         record_deferred_checks(repo, st, step, &digest.git_tree, &mut evidence)?;
+    } else if step == "base-proof" {
+        flaky_tests = record_flaky(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
     }
-    if let Some(bytes) = base_proof {
+    if let Some(bytes) = &base_proof {
+        if step == "base-proof" {
+            let proof: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+            if proof["kind"] == "new-failure-on-red-base"
+                && let Some(names) = proof["baseFailures"].as_array()
+                && !names.is_empty()
+            {
+                let dir = state::run_dir(&repo.common_dir, &st.run);
+                let observed = adlc_packs::base_failures::known_observations(&dir);
+                let mut tests = Vec::new();
+                for name in names.iter().filter_map(Value::as_str) {
+                    if let Some(known) = observed.iter().find(|known| known.name == name) {
+                        tests.push(format!(
+                            "`{name}` (failed on the run base at `{}`, log `{}`)",
+                            known.step, known.log
+                        ));
+                    } else {
+                        tests.push(format!("`{name}`"));
+                    }
+                }
+                let base = proof["base"].as_str().unwrap_or_default();
+                notices.push(format!(
+                    "Step `base-proof` proved the change on a red run base `{base}`: {}. The core recorded each base failure in `{}`. The run goes on.",
+                    tests.join(", "),
+                    adlc_packs::base_failures::KNOWN_FILE,
+                ));
+            }
+        }
         evidence.push(structured_evidence(
             &repo.top,
             &st.run,
             "base-proof",
-            &bytes,
+            bytes,
         )?);
     }
     if step == "base-proof" {
@@ -2737,17 +3081,47 @@ fn record_inner(
 pub(crate) fn on_base_notice(step: &str, record: &adlc_evidence::BaseFailures) -> String {
     let tests = adlc_packs::base_failures::test_lines(record, 10).join(", ");
     let what = if step == "mutation" {
-        "Mutation is incomplete: its test command fails without mutants"
+        "Mutation is incomplete: its test command fails without mutants".to_owned()
     } else {
-        "Step `build` failed"
+        format!("Step `{step}` failed")
     };
     let result = if step == "mutation" {
         "records `mutation` as failed, so the gate stays red and the pull request stays a draft"
+            .to_owned()
     } else {
-        "records `build` as passed with the record of those tests, so the gate names them in a notice"
+        format!(
+            "records `{step}` as passed with the record of those tests, so the gate names them in a notice"
+        )
     };
     format!(
         "{what}, only in tests that fail the same way on the run base `{}`: {tests}. The core ran the same command or its failed tests there and compared the failures. The run goes on and {result}. Fix those tests on the base branch in a separate pull request.",
+        record.base
+    )
+}
+
+/// The notice of a build that passed with known base failures.
+pub(crate) fn known_on_base_notice(record: &adlc_evidence::KnownBaseFailures) -> String {
+    let all = known_failures(record);
+    let count = all.len();
+    let shown = all.len().min(10);
+    let mut tests = all[..shown]
+        .iter()
+        .map(|failure| known_test_text(failure))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if count > shown {
+        tests.push_str(&format!(" and {} more", count - shown));
+    }
+    if record.step == "mutation" {
+        return format!(
+            "Mutation is incomplete: its test command fails without mutants, only in tests that are known base failures on the run base `{}`: {tests}. The core saw each test fail on the run base earlier in the run. The run records `mutation` as failed, so the gate stays red and the pull request stays a draft. Fix those tests on the base branch in a separate pull request.",
+            record.base
+        );
+    }
+    format!(
+        "Step `{}` passed with a warning: {count} {} failed on the run base `{}` and also failed at HEAD: {tests}. The core saw each test fail on the run base earlier in the run. The run goes on, the gate names them in a notice, and the CI of the pull request runs these tests again. Fix those tests on the base branch in a separate pull request.",
+        record.step,
+        if count == 1 { "test" } else { "tests" },
         record.base
     )
 }
@@ -2786,8 +3160,24 @@ mod tests {
     #[test]
     fn unproven_notice_names_the_commands_and_at_most_ten_files() {
         if std::env::var_os("ADLC_TEST_MUTATION_TOOL_ERROR_CHILD").is_some() {
-            mutation_tool_error_rows();
-            base_failure_rows();
+            let top = crate::testutil::temp_repo("statement-helpers");
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(
+                top.join(".adlc/config.json"),
+                r#"{"signing":{"mode":"unsigned"}}"#,
+            )
+            .unwrap();
+            std::fs::write(top.join("base.txt"), "Synthetic content\n").unwrap();
+            crate::testutil::git(&top, &["add", "."]).unwrap();
+            crate::testutil::git(
+                &top,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+            )
+            .unwrap();
+            let repo = crate::git::discover(&top).unwrap();
+            base_failure_rows(&top, &repo);
+            known_base_failure_rows(&top, &repo);
+            mutation_tool_error_rows(&top, &repo);
             return;
         }
         let mut record = adlc_evidence::UnprovenTests {
@@ -2809,8 +3199,9 @@ mod tests {
                 && !notice.contains("src/t20.test.ts"),
             "{notice}"
         );
-        related_evidence_rows();
-        test_selection_evidence_rows();
+        let repo = flagged_repo("statement-evidence");
+        related_evidence_rows(&repo);
+        test_selection_evidence_rows(&repo);
         let config = crate::testutil::temp_dir("mutation-tool-error-git-config");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         adlc_conformance::test_env::isolate_git_config(&mut child);
@@ -2831,10 +3222,74 @@ mod tests {
         adlc_conformance::test_env::assert_ran_one_test(&output);
     }
 
+    #[test]
+    fn reused_test_results_name_the_earlier_tree_and_step() {
+        use serde_json::json;
+        let repo = flagged_repo("reused-test-results");
+        let run = "T-00000000000000000000000001";
+        let state: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","session":"holder","open":2,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_tree = "a".repeat(40);
+        let new_tree = "b".repeat(40);
+        let record = json!({
+            "schema": "adlc.test-overlap/1",
+            "step": "build",
+            "tree": new_tree,
+            "configDigest": "sha256:config",
+            "commands": [{
+                "command": "cargo test --offline -p demo",
+                "result": "pass",
+                "ms": 1200,
+                "step": "build",
+                "tree": old_tree,
+            }],
+        });
+        std::fs::write(
+            dir.join("test-results-reused.json"),
+            json!({"records": [{
+                "reusedBy": "build",
+                "schema": "adlc.test-overlap/1",
+                "step": "build",
+                "tree": new_tree,
+                "configDigest": "sha256:config",
+                "commands": record["commands"],
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        for (name, step, tree, present) in [
+            ("the statement's own tree", "build", new_tree.as_str(), true),
+            ("another tree", "build", old_tree.as_str(), false),
+            ("another step", "static-checks", new_tree.as_str(), false),
+        ] {
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            super::record_reused_tests(&repo, &state, step, tree, &mut evidence, &mut notices)
+                .unwrap();
+            assert_eq!(evidence.len(), usize::from(present), "{name}");
+            if present {
+                assert_eq!(evidence[0].name, "reused-test-results", "{name}");
+                assert!(
+                    notices.iter().any(|notice| notice.contains(&old_tree)
+                        && notice.contains("step `build`")
+                        && notice.contains("cargo test --offline -p demo")),
+                    "{name}: {notices:?}"
+                );
+            } else {
+                assert!(notices.is_empty(), "{name}: {notices:?}");
+            }
+        }
+    }
+
     /// Exercise the same in-memory value that the pack hands to the statement writer.
-    fn related_evidence_rows() {
+    fn related_evidence_rows(repo: &crate::git::Repo) {
         use serde_json::{Value, json};
-        let repo = flagged_repo("related-tests-statement");
+        let repo = repo.clone();
         let run = "T-00000000000000000000000001";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","session":"holder","open":2,
@@ -2940,10 +3395,10 @@ mod tests {
     /// A check that resolved `test.selection: "auto"` records its mode and reason as
     /// `test-selection` evidence and one notice; invalid values refuse with the stated next
     /// action (contract §9, "Test selection evidence").
-    fn test_selection_evidence_rows() {
+    fn test_selection_evidence_rows(repo: &crate::git::Repo) {
         use adlc_packs::auto_selection::{Fallback, Mode};
         use serde_json::{Value, json};
-        let repo = flagged_repo("test-selection-statement");
+        let repo = repo.clone();
         let run = "T-00000000000000000000000003";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","session":"holder","open":2,
@@ -3139,24 +3594,12 @@ mod tests {
     /// match the step and the tree, the pull request lines name each test, and mutation matches
     /// only the same command and failure (contract §6, "Tests that fail the same way on the run
     /// base").
-    fn base_failure_rows() {
+    fn base_failure_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
         use adlc_evidence::{BaseFailureCommand, BaseFailures, Statement, StepResult};
         use serde_json::json;
 
-        let top = crate::testutil::temp_repo("base-failure-statement");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
-        )
-        .unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(
-            &top,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
-        )
-        .unwrap();
-        let repo = crate::git::discover(&top).unwrap();
+        let top = top.to_path_buf();
+        let repo = repo.clone();
         let run = "T-00000000000000000000000002";
         let dir = crate::state::run_dir(&repo.common_dir, run);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3167,7 +3610,7 @@ mod tests {
         }))
         .unwrap();
         let table = crate::steps::StepTable::new(
-            ["build", "mutation"]
+            ["build", "static-checks", "mutation"]
                 .into_iter()
                 .map(|id| crate::steps::Step {
                     id,
@@ -3231,10 +3674,17 @@ mod tests {
         let chain = || adlc_evidence::read_chain(&top, run).unwrap();
         // (case, the saved record's step and tree, the recorded step, whether it records)
         let other = "0".repeat(tree.len());
-        let rows: [(&str, &str, &str, &str, bool); 4] = [
+        let rows: [(&str, &str, &str, &str, bool); 5] = [
             ("another tree", "build", &other, "build", false),
             ("another step", "mutation", &tree, "build", false),
             ("build", "build", &tree, "build", true),
+            (
+                "static-checks",
+                "static-checks",
+                &tree,
+                "static-checks",
+                true,
+            ),
             ("mutation", "mutation", &tree, "mutation", true),
         ];
         for (name, saved, saved_tree, step, records) in rows {
@@ -3257,8 +3707,9 @@ mod tests {
             );
             let statement: Statement = serde_json::from_slice(&chain().last().unwrap().1).unwrap();
             assert_eq!(statement.predicate.step, step, "{name}");
-            // A build that fails only on the run base passes; mutation still fails.
-            let result = if step == "build" {
+            // A build or static-checks that fails only on the run base passes; mutation
+            // still fails.
+            let result = if matches!(step, "build" | "static-checks") {
                 StepResult::Pass
             } else {
                 StepResult::Fail
@@ -3267,11 +3718,16 @@ mod tests {
             assert!(adlc_evidence::failed_on_base(&statement), "{name}");
         }
         adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
-        // The pull request names the build and each of the twelve tests: ten inline, the other
-        // two in a folded list. It says nothing about mutation.
+        // The pull request names the build, static-checks and each of the twelve tests: ten
+        // inline, the other two in a folded list. It says nothing about mutation.
         let lines = super::base_failure_lines(&top, run);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("⚠️ Build failed"), "{}", lines[0]);
+        assert!(
+            lines[1].starts_with("⚠️ Step `static-checks` failed"),
+            "{}",
+            lines[1]
+        );
         for line in &lines {
             assert!(line.contains("and 2 more, listed below"), "{line}");
             assert!(
@@ -3328,7 +3784,241 @@ mod tests {
         }
     }
 
-    fn mutation_tool_error_rows() {
+    fn known_base_failure_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
+        let top = top.to_path_buf();
+        let repo = repo.clone();
+        let failure = |name: &str, base_run: &str| adlc_evidence::KnownBaseFailure {
+            target: "-p shop --test it".into(),
+            name: name.into(),
+            lines: vec!["expected 1 to be 2".into()],
+            source_step: "base-proof".into(),
+            source_log: "output/base-proof/run-a.log".into(),
+            source_lines: vec!["other line".into()],
+            base_run: base_run.into(),
+            base_exit: if base_run == "passed" { 0 } else { 101 },
+        };
+        let record = adlc_evidence::KnownBaseFailures {
+            schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+            step: "build".into(),
+            tree: "a".repeat(40),
+            base: "c".repeat(40),
+            base_tree: "d".repeat(40),
+            commands: vec![adlc_evidence::KnownBaseFailureCommand {
+                command: "cargo test --offline -p shop --test it".into(),
+                exit: 101,
+                log: "head log".into(),
+                failures: vec![
+                    failure("pipe::other", "other-lines"),
+                    failure("pipe::passed", "passed"),
+                ],
+            }],
+        };
+        assert_eq!(record.shape_problem(), None);
+        let notice = super::known_on_base_notice(&record);
+        for part in [
+            "Step `build` passed with a warning",
+            "`pipe::passed` in `-p shop --test it`",
+            "failed on the run base at `base-proof`, log `output/base-proof/run-a.log`",
+            "the base passed it in another run",
+            "`pipe::other` in `-p shop --test it`",
+            "this build's base run failed it with other lines",
+            "its failure lines differ from the run-base failure",
+            &format!("run base `{}`", "c".repeat(40)),
+            "the CI of the pull request runs these tests again",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        let mut many = record.clone();
+        let template = many.commands[0].failures[0].clone();
+        many.commands[0].failures = (0..12)
+            .map(|n| adlc_evidence::KnownBaseFailure {
+                name: format!("pipe::case_{n:02}"),
+                ..template.clone()
+            })
+            .collect();
+        many.commands[0]
+            .failures
+            .sort_by(|a, b| (&a.target, &a.name).cmp(&(&b.target, &b.name)));
+        assert_eq!(many.shape_problem(), None);
+        let line = super::known_base_failure_line(&many);
+        assert!(line.starts_with("⚠️ Build passed with a warning"), "{line}");
+        assert!(line.contains("and 2 more, listed below"), "{line}");
+        assert!(
+            line.contains("<details><summary>2 more tests that failed on the run base"),
+            "{line}"
+        );
+        assert!(
+            line.contains("The CI of this pull request runs these tests again."),
+            "{line}"
+        );
+        for n in 0..12 {
+            assert!(line.contains(&format!("`pipe::case_{n:02}`")), "{line}");
+        }
+        // The statement writer records the warning with its evidence and the PR line.
+        let run = "T-00000000000000000000000003";
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        adlc_packs::changes::record_base(&top, &dir).unwrap();
+        let st: crate::state::RunState = serde_json::from_value(serde_json::json!({
+            "run":run,"request":"Synthetic request","branch":null,"session":"holder","open":0,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let table = crate::steps::StepTable::new(
+            ["build", "static-checks", "mutation"]
+                .into_iter()
+                .map(|id| crate::steps::Step {
+                    id,
+                    instruction: "Call done.",
+                    may_write: &[],
+                    why: "Record the outcome.",
+                    check: |_| crate::steps::Outcome::Continue,
+                    dispatch: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let git = |args: &[&str]| crate::testutil::git(&top, args).unwrap().trim().to_owned();
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let record = adlc_evidence::KnownBaseFailures {
+            schema: adlc_evidence::KNOWN_BASE_FAILURES_SCHEMA.into(),
+            step: "build".into(),
+            tree: tree.clone(),
+            base: head.clone(),
+            base_tree: tree.clone(),
+            commands: vec![adlc_evidence::KnownBaseFailureCommand {
+                command: "cargo test --offline -p shop --test it".into(),
+                exit: 101,
+                log: "head log".into(),
+                failures: vec![failure("pipe::case", "passed")],
+            }],
+        };
+        std::fs::write(
+            dir.join(adlc_packs::base_failures::KNOWN_STATEMENT_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let proof = super::clean_head(&repo, "build").unwrap();
+        let recorded =
+            super::record_failed_on_base(&repo, &st, "build", &table, Some(&proof), None).unwrap();
+        let notice = recorded.notice.unwrap();
+        for part in [
+            "Step `build` passed with a warning",
+            "`pipe::case` in `-p shop --test it`",
+            "output/base-proof/run-a.log",
+            "the base passed it in another run",
+            "the CI of the pull request runs these tests again",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+        assert_eq!(statement.predicate.step, "build");
+        assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
+        assert!(
+            statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|entry| { entry.name == adlc_evidence::KNOWN_BASE_FAILURES_EVIDENCE })
+        );
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        let lines = super::base_failure_lines(&top, run);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("⚠️ Build passed with a warning"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("The CI of this pull request runs these tests again."),
+            "{}",
+            lines[0]
+        );
+        // Static checks can carry the same warning for the same tests.
+        let record = adlc_evidence::KnownBaseFailures {
+            step: "static-checks".into(),
+            ..record
+        };
+        std::fs::write(
+            dir.join(adlc_packs::base_failures::KNOWN_STATEMENT_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let recorded =
+            super::record_failed_on_base(&repo, &st, "static-checks", &table, Some(&proof), None)
+                .unwrap();
+        let notice = recorded.notice.unwrap();
+        for part in [
+            "Step `static-checks` passed with a warning",
+            "`pipe::case` in `-p shop --test it`",
+            "the CI of the pull request runs these tests again",
+        ] {
+            assert!(notice.contains(part), "{part}: {notice}");
+        }
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+        assert_eq!(statement.predicate.step, "static-checks");
+        assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
+        assert!(adlc_evidence::built_with_known_base_failures(&statement));
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        // A mutation baseline that fails in the same known tests is incomplete.
+        let output = "running 1 test\ntest pipe::case ... FAILED\n\nfailures:\n\n---- pipe::case stdout ----\nthread 'pipe::case' (7) panicked at tests/it/a.rs:9:5:\nhead failure\n\nfailures:\n    pipe::case\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p shop --test it`\n";
+        let ran = adlc_packs::command::Ran {
+            exit: adlc_packs::command::Exit::Code(101),
+            tail: output.into(),
+            took: std::time::Duration::ZERO,
+            stderr: Some(String::new()),
+            late_output: false,
+        };
+        let baseline = adlc_packs::base_failures::mutation_incomplete_known(
+            &top,
+            run,
+            "cargo test --offline -p shop --test it",
+            &ran,
+        )
+        .expect("the known base failure leaves mutation incomplete");
+        assert_eq!(baseline.step, "mutation");
+        assert_eq!(baseline.shape_problem(), None);
+        assert_eq!(baseline.commands[0].failures[0].name, "pipe::case");
+        // A failing mutation baseline carries the same known record and still fails.
+        let record = adlc_evidence::KnownBaseFailures {
+            step: "mutation".into(),
+            ..record
+        };
+        std::fs::write(
+            dir.join(adlc_packs::base_failures::KNOWN_STATEMENT_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let recorded =
+            super::record_failed_on_base(&repo, &st, "mutation", &table, Some(&proof), None)
+                .unwrap();
+        let notice = recorded.notice.unwrap();
+        assert!(notice.contains("Mutation is incomplete"), "{notice}");
+        assert!(notice.contains("known base failures"), "{notice}");
+        let chain = adlc_evidence::read_chain(&top, run).unwrap();
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+        assert_eq!(statement.predicate.step, "mutation");
+        assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Fail);
+        assert!(adlc_evidence::built_with_known_base_failures(&statement));
+        adlc_evidence::check_chain(&top, run, &adlc_evidence::Verify::Unsigned).unwrap();
+        let lines = super::base_failure_lines(&top, run);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[1].contains("⚠️ Step `static-checks` passed with a warning"),
+            "{}",
+            lines[1]
+        );
+    }
+
+    fn mutation_tool_error_rows(top: &crate::testutil::Scratch, repo: &crate::git::Repo) {
+        let top = top.to_path_buf();
+        let repo = repo.clone();
         use adlc_evidence::{
             MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA,
             MutationToolError, MutationToolErrorKind, MutationToolErrorStage, Statement,
@@ -3361,21 +4051,6 @@ mod tests {
             assert!(expected.matches_statement(&statement));
         }
 
-        let top = crate::testutil::temp_repo("mutation-tool-error-statement");
-        std::fs::create_dir_all(top.join(".adlc")).unwrap();
-        std::fs::write(
-            top.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
-        )
-        .unwrap();
-        std::fs::write(top.join("base.txt"), "Synthetic content\n").unwrap();
-        crate::testutil::git(&top, &["add", "."]).unwrap();
-        crate::testutil::git(
-            &top,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
-        )
-        .unwrap();
-        let repo = crate::git::discover(&top).unwrap();
         let run = "T-00000000000000000000000001";
         let st: crate::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic request","branch":null,"session":"holder","open":0,

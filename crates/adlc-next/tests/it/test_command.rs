@@ -549,10 +549,16 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     }));
     run.git(&["restore", "--staged", "--", "unrelated.txt"]);
     fs::remove_file(run.top.join("unrelated.txt")).unwrap();
-    let config: Value = serde_json::from_slice(&fs::read(run.top.join(CONFIG)).unwrap()).unwrap();
+    let text = fs::read_to_string(run.top.join(CONFIG)).unwrap();
+    let config: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         config,
         json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true},"test":{"command":"npm test"}})
+    );
+    assert!(
+        text.find("\"signing\"") < text.find("\"test\"")
+            && text.find("\"test\"") < text.find("\"unrelated\""),
+        "{text}"
     );
     let mut packet = run.done();
     if packet["step"] == "questions" {

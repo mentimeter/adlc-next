@@ -53,6 +53,8 @@ pub fn candidates(words: &[String], sources: &dyn Sources) -> Vec<String> {
                 .map(|area| area.to_string())
                 .collect(),
             Values::SettingKeys => adlc_core::settings::keys(),
+            // `settings unset <key>` takes no value.
+            Values::SettingValues if before.iter().any(|word| word == "unset") => vec![],
             Values::SettingValues => previous
                 .map(|key| adlc_core::settings::values_of(&key))
                 .unwrap_or_default(),
@@ -306,7 +308,7 @@ mod tests {
         );
         assert_eq!(complete(&["dash", "--a"]), ["--all", "--ascii"]);
         assert_eq!(complete(&["completion", ""]), ["zsh", "bash", "fish"]);
-        assert_eq!(complete(&["settings", ""]), ["set"]);
+        assert_eq!(complete(&["settings", ""]), ["set", "unset"]);
         assert_eq!(complete(&["conformance", "si"]), ["signing", "signals"]);
         assert_eq!(complete(&["stop", "--run", "T-2"]), ["T-2"]);
         assert!(complete(&["start", ""]).is_empty());
@@ -323,9 +325,16 @@ mod tests {
             .iter()
             .find(|key| !adlc_core::settings::values_of(key).is_empty())
             .expect("a setting with fixed values");
-        assert_eq!(
-            complete(&["settings", "set", with_values, ""]),
-            adlc_core::settings::values_of(with_values)
-        );
+        // (verb, values offered after the key)
+        for (verb, values) in [
+            ("set", adlc_core::settings::values_of(with_values)),
+            ("unset", vec![]),
+        ] {
+            assert_eq!(
+                complete(&["settings", verb, with_values, ""]),
+                values,
+                "{verb}"
+            );
+        }
     }
 }

@@ -4,6 +4,7 @@
 //! list. A debug build checks each save, so a test that makes the core ask something new after
 //! planning fails until the list and its vectors name the new ask.
 use crate::state::{self, Question, RunState, RunStatus, WaitingFor};
+use adlc_packs::config::OnFailureSetting;
 use std::path::Path;
 
 /// The steps of planning. Every other step comes after planning.
@@ -71,21 +72,31 @@ pub(crate) enum Match {
 }
 
 impl Match {
-    fn matches(self, id: &str, steps: &[String], at: At<'_>) -> bool {
+    fn matches(
+        self,
+        id: &str,
+        steps: &[String],
+        at: At<'_>,
+        cause: Option<&str>,
+        setting: OnFailureSetting,
+    ) -> bool {
         match self {
-            Self::Handover => id
-                .strip_prefix(crate::engine::HANDOVER_PREFIX)
-                .is_some_and(|step| match at.open {
-                    Some(open) => {
-                        step == open
-                            || step == "build"
-                                && matches!(
-                                    open,
-                                    "static-checks" | "mutation" | "review" | "pull-request"
-                                )
-                    }
-                    None => steps.iter().any(|s| s == step),
-                }),
+            Self::Handover => {
+                id.strip_prefix(crate::engine::HANDOVER_PREFIX)
+                    .is_some_and(|step| match at.open {
+                        Some(open) => {
+                            step == open
+                                || step == "build"
+                                    && matches!(
+                                        open,
+                                        "static-checks" | "mutation" | "review" | "pull-request"
+                                    )
+                        }
+                        None => steps.iter().any(|s| s == step),
+                    })
+                    && !(setting == OnFailureSetting::Flag
+                        && cause.is_some_and(crate::engine::handover::check_cause))
+            }
             Self::NotRun => id.strip_prefix("not-run-").is_some_and(|step| {
                 NOT_RUN.contains(&step)
                     || step != "premortem"
@@ -98,7 +109,7 @@ impl Match {
                 id.len() > start.len() + end.len() && id.starts_with(start) && id.ends_with(end)
             }
             Self::Planner => crate::answer_choice::is_planner_question(id),
-            Self::Reopened(rule) => at.reopened && rule.matches(id, steps, at),
+            Self::Reopened(rule) => at.reopened && rule.matches(id, steps, at, cause, setting),
         }
     }
 }
@@ -161,10 +172,17 @@ pub(crate) const QUESTIONS: &[(&str, Match)] = &[
 pub(crate) const STATES: &[WaitingFor] = &[WaitingFor::Agent, WaitingFor::Owner];
 
 /// The pattern of the list entry that `id` matches in a run with `steps` at `at`, if any.
-pub(crate) fn pattern(id: &str, steps: &[String], at: At<'_>) -> Option<&'static str> {
+/// With `cause` and `setting`, a `handover-<step>` for a failed check is refused under `flag`.
+pub(crate) fn pattern(
+    id: &str,
+    steps: &[String],
+    at: At<'_>,
+    cause: Option<&str>,
+    setting: OnFailureSetting,
+) -> Option<&'static str> {
     QUESTIONS
         .iter()
-        .find(|(_, rule)| rule.matches(id, steps, at))
+        .find(|(_, rule)| rule.matches(id, steps, at, cause, setting))
         .map(|(pattern, _)| *pattern)
 }
 
@@ -188,7 +206,7 @@ fn unlisted_with(
     wait: bool,
 ) -> Vec<String> {
     match at(steps, st.open) {
-        Some(at) => unlisted_at(at, steps, st, questions, wait),
+        Some(at) => unlisted_at(at, steps, st, questions, wait, None, OnFailureSetting::Flag),
         None => Vec::new(),
     }
 }
@@ -200,13 +218,15 @@ fn unlisted_at(
     st: &RunState,
     questions: &[Question],
     wait: bool,
+    cause: Option<&str>,
+    setting: OnFailureSetting,
 ) -> Vec<String> {
     if st.status == RunStatus::Stopped {
         return Vec::new();
     }
     let mut problems: Vec<String> = questions
         .iter()
-        .filter(|q| pattern(&q.id, steps, at).is_none())
+        .filter(|q| pattern(&q.id, steps, at, cause, setting).is_none())
         .map(|q| format!("question `{}`", q.id))
         .collect();
     if wait && !STATES.contains(&st.waiting_for) {
@@ -228,7 +248,13 @@ pub(crate) fn check(dir: &Path, st: &RunState, questions: &[Question]) {
 /// Checks a handover question at the open step `step` before the core asks it, as [`check`]
 /// does. It knows only the open step, so it checks only at a step outside [`PLANNING`]. The
 /// save checks the question again with the run's whole step list.
-pub(crate) fn check_handover(step: &str, st: &RunState, question: &Question) {
+pub(crate) fn check_handover(
+    step: &str,
+    st: &RunState,
+    question: &Question,
+    cause: Option<&str>,
+    setting: OnFailureSetting,
+) {
     if cfg!(debug_assertions) && after_planning(step) {
         // Every new handover names what the owner is needed for (contract §7.2, "Rules for
         // `done`: the automatic retry"). A saved one from before the field may have none.
@@ -248,6 +274,8 @@ pub(crate) fn check_handover(step: &str, st: &RunState, question: &Question) {
             st,
             std::slice::from_ref(question),
             true,
+            cause,
+            setting,
         ));
     }
 }
@@ -340,10 +368,25 @@ mod tests {
                         reopened: false,
                     },
                 };
-                assert_eq!(pattern(sample, &steps, place).is_some(), allowed, "{name}");
+                let cause = v["cause"].as_str();
+                let setting = match v["setting"].as_str() {
+                    Some("ask") => OnFailureSetting::Ask,
+                    _ => OnFailureSetting::Flag,
+                };
+                assert_eq!(
+                    pattern(sample, &steps, place, cause, setting).is_some(),
+                    allowed,
+                    "{name}"
+                );
                 if let Some(wanted) = v["pattern"].as_str() {
-                    assert_eq!(pattern(sample, &steps, place), Some(wanted), "{name}");
-                    named.insert(wanted.to_string());
+                    assert_eq!(
+                        pattern(sample, &steps, place, cause, setting),
+                        Some(wanted),
+                        "{name}"
+                    );
+                    if v["setting"].as_str().is_none_or(|setting| setting != "ask") {
+                        named.insert(wanted.to_string());
+                    }
                 }
                 continue;
             }

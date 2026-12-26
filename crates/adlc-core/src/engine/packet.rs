@@ -262,7 +262,17 @@ impl Engine {
                                 .text
                                 .push_str(&crate::test_command::repair_text(repo, st));
                         }
+                        let agent_next = question.id.starts_with("handover-").then(|| {
+                            super::handover::agent_next_with(
+                                &question.id,
+                                &question.text,
+                                &question.options.join(" or "),
+                            )
+                        });
                         let mut value = json!(question);
+                        if let Some(agent_next) = agent_next {
+                            value["agentNext"] = json!(agent_next);
+                        }
                         if can_relay(&question) {
                             value["dispatch"] = json!({
                                 "title": crate::session_title::question_title(

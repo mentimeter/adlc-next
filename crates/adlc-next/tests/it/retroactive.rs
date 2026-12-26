@@ -1115,7 +1115,7 @@ fn no_intent_asks_one_question_and_records_d1() {
 
 #[cfg(unix)]
 #[test]
-fn notification_intent_wait_does_not_include_the_question() {
+fn notification_intent_wait_sends_no_notification() {
     use support::notifier::Stub;
     let mut f = Fixture::new("notify-intent", "wip");
     let stub = Stub::new(&f.repo, true, "");
@@ -1130,20 +1130,20 @@ fn notification_intent_wait_does_not_include_the_question() {
     )
     .unwrap();
     let run = f.start();
-    assert_eq!(f.ask("done", json!({}))["questions"][0]["id"], "D1");
-    f.ask("next", json!({}));
-    stub.expect(
-        &f.repo,
-        &["Check the 1 commits on this branch that no run has checked. waits for your answ…"],
-    );
+    let asked = f.ask("done", json!({}));
+    assert_eq!(asked["questions"][0]["id"], "D1");
+    assert!(asked.get("notification").is_none(), "{asked}");
+    let next = f.ask("next", json!({}));
+    assert!(next.get("notification").is_none(), "{next}");
+    stub.expect(&f.repo, &[]);
     let log = std::fs::read_to_string(f.dir(&run).join("log.jsonl")).unwrap();
-    assert_eq!(
+    assert!(
         support::notifier::events(
             log.lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect()
-        ),
-        vec![("intent-question".into(), true)]
+        )
+        .is_empty()
     );
 }
 

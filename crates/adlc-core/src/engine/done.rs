@@ -26,10 +26,17 @@ pub(super) fn blocker_text(
     plan_line: &str,
     run: &str,
 ) -> String {
-    format!(
+    let details = format!(
         "The agent cannot finish step `{step}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: {}",
         crate::resume::stop_effect(run)
-    )
+    );
+    crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
+        .line("The agent reported a blocker it cannot fix alone.")
+        .line(crate::owner_message::safe_line())
+        .reply("retry")
+        .detail(details)
+        .finish("done.blocker")
+        .render()
 }
 
 fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
@@ -1092,15 +1099,79 @@ impl Engine {
                     "No refusal was saved at the step, so the core ran its checks.".into(),
                 ));
             } else {
-                let saved = st
-                    .counted_refusal
-                    .as_ref()
-                    .filter(|saved| saved.step == open.id)
-                    .map(|saved| saved.message.clone());
+                let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
+                let saved = saved_refusal.map(|saved| saved.message.clone());
                 if let Err((message, next)) =
                     crate::blocker_report::check_after(saved.as_deref(), report)
                 {
                     return Err(bad_request(&message, next));
+                }
+                // A saved refusal from a failed check settles through the check rule. The
+                // core does not dispatch the triage judge for it. On an unchanged checkout it
+                // reuses the saved result and runs no check again.
+                let mut skip_triage = false;
+                if let Some(refusal) = saved_refusal
+                    && refusal
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.cause.as_deref())
+                        .is_some_and(handover::check_cause)
+                {
+                    let facts = refusal.facts.clone().unwrap_or_default();
+                    let current =
+                        adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&dir));
+                    let ignored = handover::ignored_digest(&repo.top, &dir);
+                    let unchanged = current.is_some()
+                        && facts.tree.as_deref() == current.as_deref()
+                        && facts.ignored.is_some()
+                        && facts.ignored == ignored;
+                    if unchanged {
+                        skip_triage = true;
+                        st.counted_refusal = Some(refusal.clone());
+                        if self.flag_settlement(repo, st, open.id, facts.cause.as_deref(), true)
+                            == handover::Settlement::ContinueFlagged
+                            && self.can_continue_step(repo, st, open.id)
+                        {
+                            let report_command = crate::blocker_report::command(report);
+                            let why = format!(
+                                "Step `{}` failed a check and the builder reported a blocker. {}",
+                                open.id,
+                                Self::flag_why(open.id, facts.cause.as_deref(), &facts)
+                            );
+                            if let Some(next) = self.flag_and_continue(
+                                st,
+                                repo,
+                                open.id,
+                                None,
+                                &why,
+                                Some(report),
+                                report_command.as_deref(),
+                            ) {
+                                let _ = state::append_log(
+                                    &dir,
+                                    &json!({
+                                        "ts": super::now_millis(),
+                                        "event": "blocker-report",
+                                        "step": open.id,
+                                        "outcome": "flagged",
+                                        "reason": "The saved refusal is a failed check, so the core flagged it and continued.",
+                                    }),
+                                );
+                                return Err(Refusal::new(
+                                    "not-ready",
+                                    refusal.message.clone(),
+                                    next,
+                                ));
+                            }
+                        }
+                    } else {
+                        checked_report = Some((
+                            "checked",
+                            "The checkout changed since the saved refusal, so the core ran its checks."
+                                .into(),
+                        ));
+                        skip_triage = true;
+                    }
                 }
                 // At `build`, a blocker after proof files that do not match the approved
                 // records may also ask for a plan change (contract §11.2, "Proof files and the
@@ -1113,13 +1184,12 @@ impl Engine {
                 });
                 let revise_plan = mismatch.is_some();
                 // A report that may change the approved plan always reaches the owner.
-                let sorted = if revise_plan {
+                let sorted = if revise_plan || skip_triage || checked_report.is_some() {
                     None
                 } else {
                     self.sort_blocker(st, repo, obj, open.id, saved.as_deref(), report)?
                 };
                 blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
-                let mut blocker_verdict = None;
                 match sorted.map(|sorted| sorted.verdict) {
                     Some(Some(verdict)) if verdict.verdict == "agent-fix" => {
                         let mut event = json!({
@@ -1160,7 +1230,7 @@ impl Engine {
                             .into(),
                         ));
                     }
-                    Some(Some(verdict)) => blocker_verdict = Some(verdict),
+                    Some(Some(_)) => {}
                     None => {}
                 }
                 if checked_report.is_none() {
@@ -1189,87 +1259,20 @@ impl Engine {
                         crate::stale_core::old_core_blocker_notice(repo, st, open.id, refusal_code)
                             .map(|notice| format!("\n\n{notice}"))
                             .unwrap_or_default();
-                    let legacy = blocker_text(open.id, &report, &core_notice, &plan_line, &st.run);
-                    let cause = st
-                        .counted_refusal
-                        .as_ref()
-                        .filter(|refusal| refusal.step == open.id)
-                        .map(|refusal| refusal.message.clone());
-                    let first_sentence = report
-                        .lines()
-                        .map(str::trim)
-                        .find(|line| !line.is_empty() && !line.starts_with("```"))
-                        .unwrap_or("The agent reported a blocker.")
-                        .split_once(". ")
-                        .map_or_else(
-                            || {
-                                report
-                                    .lines()
-                                    .map(str::trim)
-                                    .find(|line| !line.is_empty() && !line.starts_with("```"))
-                                    .unwrap_or("The agent reported a blocker.")
-                                    .trim_end_matches('.')
-                                    .to_owned()
-                            },
-                            |(first, _)| first.to_owned(),
-                        );
-                    let message = crate::owner_message::OwnerMessage {
-                        headline: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.headline.clone())
-                            .unwrap_or_else(|| {
-                                cause
-                                    .as_deref()
-                                    .and_then(|text| text.lines().next())
-                                    .unwrap_or("The agent reported a blocker.")
-                                    .to_owned()
-                            }),
-                        why: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.why.clone())
-                            .unwrap_or(first_sentence),
-                        tried: blocker_verdict
-                            .as_ref()
-                            .and_then(|verdict| verdict.tried.clone())
-                            .unwrap_or_default(),
-                        choices: options
-                            .iter()
-                            .map(|word| crate::owner_message::OwnerChoice {
-                                word: word.clone(),
-                                effect: if word == "retry" {
-                                    "let the agent continue after you resolve the blocker.".into()
-                                } else if word == "stop" {
-                                    crate::resume::stop_effect(&st.run)
-                                } else {
-                                    crate::file_reconcile::REVISE_PLAN_LINE
-                                        .trim_start_matches("- ")
-                                        .into()
-                                },
-                            })
-                            .collect(),
-                        recommended: None,
-                        details: if blocker_verdict.as_ref().is_some_and(|verdict| {
-                            verdict.headline.is_some()
-                                || verdict.why.is_some()
-                                || verdict.tried.is_some()
-                        }) {
-                            report.clone()
-                        } else {
-                            legacy.clone()
-                        },
-                    };
-                    let text = if crate::owner_waits::after_planning(open.id) {
-                        crate::owner_message::render_and_log(st, open.id, message, &options)
-                    } else {
-                        legacy
-                    };
+                    let text = blocker_text(open.id, &report, &core_notice, &plan_line, &st.run);
                     let blocker_builder = Self::is_builder_session(st).then(|| st.session.clone());
+                    let handover_cause = last_refusal
+                        .as_ref()
+                        .and_then(|saved| saved.facts.as_ref())
+                        .and_then(|facts| facts.cause.clone());
                     let (id, _) = Self::open_handover_raw(
                         st,
                         open.id,
                         text,
                         options,
                         crate::state::Need::Blocker,
+                        handover_cause.as_deref(),
+                        self.on_failure_setting(repo, st),
                     );
                     if let Some(question) =
                         st.questions.iter_mut().find(|question| question.id == id)
@@ -2289,12 +2292,31 @@ impl Engine {
                     _ => None,
                 };
                 // The check failed only in tests that fail the same way on the run base. The
-                // statement records `fail`, and the run goes on (contract §6, "Tests that fail
-                // the same way on the run base").
+                // checked step records a passing statement with the record, mutation records
+                // `fail`, and the run goes on (contract §6, "Tests that fail the same way on
+                // the run base").
                 let failed_on_base = matches!(pass, Outcome::FailedOnBase { .. });
                 if open.id == "build" {
                     st.build_fix_scope = None;
                     st.build_failure_ms = 0;
+                }
+                if open.id == "build"
+                    && matches!(pass, Outcome::Pass | Outcome::FailedOnBase { .. })
+                {
+                    let dir = state::run_dir(&repo.common_dir, &st.run);
+                    let commit = adlc_evidence::subject(&repo.top, "HEAD", None)
+                        .map(|subject| subject.git_commit)
+                        .unwrap_or_default();
+                    let entries = adlc_packs::head_failures::repaired_entries(&dir, &commit);
+                    if !entries.is_empty() {
+                        for entry in entries.into_iter().filter_map(scrubbed_step_tests) {
+                            if !st.head_failures.contains(&entry) {
+                                st.head_failures.push(entry);
+                            }
+                        }
+                        adlc_packs::head_failures::clear(&dir)
+                            .map_err(|error| Refusal::new("state-io", error.message, error.next))?;
+                    }
                 }
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);

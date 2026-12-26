@@ -810,6 +810,14 @@ pub struct RunState {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub unrelated_tests: BTreeMap<usize, Vec<Value>>,
+    /// The head failures of a retroactive run that `build` repaired, the entries of the run
+    /// record's `headFailures` (contract §7.2, "The run record").
+    #[serde(
+        default,
+        rename = "headFailures",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub head_failures: Vec<Value>,
     /// The best-effort plan warnings of the approved plan, as the run record keeps them in
     /// `planWarnings` (contract §7.2, "The run record").
     #[serde(
@@ -2466,6 +2474,7 @@ pub(crate) mod tests {
             related_tests: BTreeMap::new(),
             flaky_tests: BTreeMap::new(),
             unrelated_tests: BTreeMap::new(),
+            head_failures: Vec::new(),
             plan_warnings: Vec::new(),
             stats: None,
             review_level: None,
@@ -2706,6 +2715,34 @@ pub(crate) mod tests {
         assert!(!dir.join("value.json.tmp").exists());
     }
 
+    const QUICK_NOTE: &str = "**This run is short: ADLC skips some checks.**\n- ADLC skips the risk check and the first test.\n- Then it builds your change. Nothing is needed from you.";
+    const LIGHT_NOTE: &str = "**This run is light: ADLC skips some checks.**\n- ADLC skips the risk check and the first test.\n- Nothing is needed from you.";
+    const FULL_NOTE: &str = "**This run has a plan and more checks.**\n- ADLC plans your change before it checks it.\n- Nothing is needed from you.";
+    const DEEP_NOTE: &str = "**This run has a plan and deeper checks.**\n- ADLC plans your change and checks it more.\n- Nothing is needed from you.";
+
+    fn increase_note(old: &str, new: &str, adds: &str, why: &str, approved: bool) -> String {
+        let approval = if approved {
+            "Your approval carries over."
+        } else {
+            "A person approves the plan once."
+        };
+        format!(
+            "**This run now needs more checks.**\n- ADLC raised the level of checks for this run.\n- {approval}\n\n<details>\n<summary>Details</summary>\n\nThe run moved from {old} to {new}. {approval}\n  - **Adds:** {adds}\n  - **Why?:** {why}\n\n</details>"
+        )
+    }
+
+    fn loosened_note(label: &str, why: &str, ceiling: bool) -> String {
+        let level = label.split_whitespace().next().unwrap_or("light");
+        let line = if ceiling {
+            "A repository cap keeps the level low."
+        } else {
+            "A repository limit sets this level."
+        };
+        format!(
+            "**This run stays {level}.**\n- {line}\n- The checks will not increase.\n\n<details>\n<summary>Details</summary>\n\nThis run is {label}. {why}, so the run does not need more checks. The gate reads the same rule.\n\n</details>"
+        )
+    }
+
     #[test]
     fn the_previous_signals_digest_ends_once_the_file_matches() {
         use sha2::{Digest, Sha256};
@@ -2731,32 +2768,14 @@ pub(crate) mod tests {
 
         // Each first observation uses the canonical name, including historical names.
         for (size, expected) in [
-            (
-                "small",
-                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
-            ),
-            (
-                "minimal",
-                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
-            ),
-            (
-                "quick",
-                "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
-            ),
-            (
-                "bounded",
-                "🚦 **This run is light:** no premortem and no failing test first.",
-            ),
-            (
-                "light",
-                "🚦 **This run is light:** no premortem and no failing test first.",
-            ),
-            (
-                "standard",
-                "🚦 **This run is full:** a plan and more checks.",
-            ),
-            ("full", "🚦 **This run is full:** a plan and more checks."),
-            ("deep", "🚦 **This run is deep:** a plan and deeper checks."),
+            ("small", QUICK_NOTE),
+            ("minimal", QUICK_NOTE),
+            ("quick", QUICK_NOTE),
+            ("bounded", LIGHT_NOTE),
+            ("light", LIGHT_NOTE),
+            ("standard", FULL_NOTE),
+            ("full", FULL_NOTE),
+            ("deep", DEEP_NOTE),
         ] {
             let mut state = loaded.clone();
             let signals =
@@ -2772,13 +2791,7 @@ pub(crate) mod tests {
         // A child can raise the level more than once before the main agent relays it.
         let mut state = loaded;
         for (size, relay, expected) in [
-            (
-                "small",
-                true,
-                vec![
-                    "🚦 **This run is quick:** no plan step. The agent makes the change, then the checks run.",
-                ],
-            ),
+            ("small", true, vec![QUICK_NOTE.to_owned()]),
             ("minimal", true, vec![]),
             ("bounded", false, vec![]),
             ("standard", false, vec![]),
@@ -2786,17 +2799,33 @@ pub(crate) mod tests {
                 "full",
                 true,
                 vec![
-                    "⬆️ **This run now needs more checks: quick → light.** A person approves the plan once.\n  - **Adds:** the checks for this level\n  - **Why?:** The run's signals and scope need more checks.",
-                    "⬆️ **This run now needs more checks: light → full.** A person approves the plan once.\n  - **Adds:** the checks for this level\n  - **Why?:** The run's signals and scope need more checks.",
+                    increase_note(
+                        "quick",
+                        "light",
+                        "the checks for this level",
+                        "The run's signals and scope need more checks.",
+                        false,
+                    ),
+                    increase_note(
+                        "light",
+                        "full",
+                        "the checks for this level",
+                        "The run's signals and scope need more checks.",
+                        false,
+                    ),
                 ],
             ),
             ("standard", true, vec![]),
             (
                 "deep",
                 true,
-                vec![
-                    "⬆️ **This run now needs more checks: full → deep.** A person approves the plan once.\n  - **Adds:** the checks for this level\n  - **Why?:** The run's signals and scope need more checks.",
-                ],
+                vec![increase_note(
+                    "full",
+                    "deep",
+                    "the checks for this level",
+                    "The run's signals and scope need more checks.",
+                    false,
+                )],
             ),
             ("full", true, vec![]),
         ] {
@@ -2832,9 +2861,9 @@ pub(crate) mod tests {
         // The first size is no raise, so it does not show.
         let text = crate::engine::size_notice::approval_notice(&common, &dir, &state);
         for line in [
-            "⬆️ **This run now needs more checks: quick → light.**",
-            "⬆️ **This run now needs more checks: light → full.**",
-            "⬆️ **This run now needs more checks: full → deep.**",
+            "The run moved from quick to light.",
+            "The run moved from light to full.",
+            "The run moved from full to deep.",
         ] {
             assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
         }
@@ -2901,8 +2930,12 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(
                 main_reply["sizeNotices"],
-                json!([format!(
-                    "⬆️ **This run now needs more checks: light → {full}.** A person approves the plan once.\n  - **Adds:** a premortem, a failing test first\n  - **Why?:** {why}"
+                json!([increase_note(
+                    "light",
+                    &full,
+                    "a premortem, a failing test first",
+                    why,
+                    false,
                 )])
             );
         }
@@ -2946,8 +2979,12 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(
                 reply["sizeNotices"],
-                json!([format!(
-                    "⬆️ **This run now needs more checks: light → deep.** A person approves the plan once.\n  - **Adds:** plan approval, a premortem, a second opinion\n  - **Why?:** {why}"
+                json!([increase_note(
+                    "light",
+                    "deep",
+                    "plan approval, a premortem, a second opinion",
+                    why,
+                    false,
                 )])
             );
         }
@@ -2961,24 +2998,30 @@ pub(crate) mod tests {
         for (glob, notices) in [
             (
                 Some("levels.limits.light.lines: 100"),
-                json!([
-                    "🚦 **This run is light (repo rule: `levels.limits.light.lines: 100`).** The repository set a looser level limit, so the run does not need more checks. The gate reads the same rule."
-                ]),
+                json!([loosened_note(
+                    "light (repo rule: `levels.limits.light.lines: 100`)",
+                    "The repository set a looser level limit",
+                    false,
+                )]),
             ),
             (Some("levels.limits.light.lines: 100"), Value::Null),
             (None, Value::Null),
             (
                 Some("levels.limits.wide-change.files: 30"),
-                json!([
-                    "🚦 **This run is light (repo rule: `levels.limits.wide-change.files: 30`).** The repository set a looser level limit, so the run does not need more checks. The gate reads the same rule."
-                ]),
+                json!([loosened_note(
+                    "light (repo rule: `levels.limits.wide-change.files: 30`)",
+                    "The repository set a looser level limit",
+                    false,
+                )]),
             ),
             // A ceiling (contract §5, "Level ceilings").
             (
                 Some("apps/marketing/**"),
-                json!([
-                    "🚦 **This run is light (repo rule: `apps/marketing/**`).** The repository caps the level of these paths, and no gated signal fired, so the run does not need more checks. The gate reads the same rule."
-                ]),
+                json!([loosened_note(
+                    "light (repo rule: `apps/marketing/**`)",
+                    "The repository caps the level of these paths, and no gated signal fired",
+                    true,
+                )]),
             ),
         ] {
             let kind = if glob.is_some_and(|glob| glob.starts_with("levels.")) {
@@ -3009,6 +3052,7 @@ pub(crate) mod tests {
                 (false, "A person approves the plan once."),
                 (true, "Your approval carries over."),
             ] {
+                let _ = line;
                 assert_eq!(
                     crate::engine::size_notice::increase(
                         old,
@@ -3017,9 +3061,7 @@ pub(crate) mod tests {
                         "A signal.",
                         approved
                     ),
-                    format!(
-                        "⬆️ **This run now needs more checks: {old} → {new}.** {line}\n  - **Adds:** a check\n  - **Why?:** A signal."
-                    )
+                    increase_note(old, new, "a check", "A signal.", approved)
                 );
             }
         }

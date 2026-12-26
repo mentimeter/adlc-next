@@ -123,6 +123,9 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let root = adlc_packs::kept_folder::root_for(&top);
     let _ = std::fs::remove_dir_all(&root);
     drop(adlc_packs::kept_folder::acquire(&top).unwrap());
+    adlc_conformance::test_env::wait_until_lock_free(
+        &root.join(adlc_packs::kept_folder::LOCK_FILE),
+    );
     let switched = root.join(adlc_packs::kept_folder::SWITCHED_DIR);
     let switch_name = "ADLC_SWITCH_0123456789ABCDEF";
     let run_switches = switched.join(switch_name);
@@ -150,7 +153,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
-        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("Stopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. The core cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail. A new run here cannot check the earlier commits while the folder is in the branch. To remove it, ask the owner. In a session that can show the core's page, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- .adlc/changes/{run_folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- .adlc/changes/{run_folder}`. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
+        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("**ADLC stopped the run.**\n- Your commits and the run folder stay on the branch.\n- Nothing was removed.\n\n<details>\n<summary>Details</summary>\n\nStopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. The core cannot read the gate mode of the run base. In enforce mode, the pull request check fails while this folder is in the branch. In warn or off mode, it reports the folder and does not fail. A new run here cannot check the earlier commits while the folder is in the branch. To remove it, ask the owner. In a session that can show the core's page, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. In a session that cannot show the page, the owner removes the folder in one commit: `git rm -r -- .adlc/changes/{run_folder}`, then `git commit -m \"chore: remove stopped run {run}\" -- .adlc/changes/{run_folder}`. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.\n\n</details>")})
     );
     assert!(
         !run_switches.exists(),
@@ -210,18 +213,29 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     expected.run_record = Some(written.clone());
     // A resumption checks the branch against the tip after the record commit.
     expected.stopped_head = Some(head.trim().to_owned());
+    // Notifications are on by default, so the stop is the last notified moment.
+    expected.last_notified_moment = Some("stopped".to_owned());
     assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let lines: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let written_event = &lines[lines.len() - 1];
+    // A notification may add its own event; find the record event and the stop request by kind.
+    let written_event = lines
+        .iter()
+        .rev()
+        .find(|line| line["event"] == "run-record")
+        .unwrap();
     assert_eq!(written_event["event"], "run-record");
     assert_eq!(written_event["moment"], "stop");
     assert_eq!(written_event["outcome"], "written");
     assert_eq!(written_event["commit"], json!(written.commit));
-    let entry = &lines[lines.len() - 2];
+    let entry = lines
+        .iter()
+        .rev()
+        .find(|line| line["request"]["op"] == "stop")
+        .unwrap();
     assert!(entry["ts"].is_number());
     assert_eq!(
         entry["request"],

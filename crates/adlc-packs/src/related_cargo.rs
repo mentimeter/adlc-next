@@ -13,29 +13,7 @@ pub fn nextest_targets(top: &Path, command: &str, files: &[String]) -> Option<Ve
     if files.is_empty() || command.chars().any(|c| c.is_control() && c != '\t') {
         return None;
     }
-    let words = crate::command::parse(command).ok()?;
-    let start = words.iter().position(|word| !word.assignment_ok)?;
-    if words[..start].iter().any(|word| {
-        word.text
-            .split_once('=')
-            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("CARGO_ALIAS_NEXTEST"))
-    }) {
-        return None;
-    }
-    let args: Vec<&str> = words[start..]
-        .iter()
-        .map(|word| word.text.as_str())
-        .collect();
-    let args = match args.as_slice() {
-        ["cargo", toolchain, "nextest", "run", rest @ ..]
-            if toolchain.strip_prefix('+').is_some_and(safe_word) =>
-        {
-            rest
-        }
-        ["cargo", "nextest", "run", rest @ ..] => rest,
-        _ => return None,
-    };
-    let selection = selection(args)?;
+    let selection = parse_nextest_selection(command)?;
     let root = read_file(top, "Cargo.toml")?;
     let mut groups: Vec<Group> = Vec::new();
     for file in files {
@@ -124,6 +102,60 @@ pub fn nextest_targets(top: &Path, command: &str, files: &[String]) -> Option<Ve
         .collect()
 }
 
+/// The packages and workspace flag that a nextest command selects, when the command uses
+/// only the options that nextest narrowing knows.
+pub(crate) fn nextest_command_selection(command: &str) -> Option<(Vec<String>, bool)> {
+    let selection = parse_nextest_selection(command)?;
+    Some((selection.packages, selection.workspace))
+}
+
+struct OwnedSelection {
+    packages: Vec<String>,
+    workspace: bool,
+}
+
+impl OwnedSelection {
+    fn covers(&self, dir: &str, package: &str, root: &str) -> bool {
+        if self.workspace {
+            true
+        } else if !self.packages.is_empty() {
+            self.packages.iter().any(|selected| selected == package)
+        } else {
+            dir.is_empty() && !root.contains("default-members")
+        }
+    }
+}
+
+fn parse_nextest_selection(command: &str) -> Option<OwnedSelection> {
+    let words = crate::command::parse(command).ok()?;
+    let start = words.iter().position(|word| !word.assignment_ok)?;
+    if words[..start].iter().any(|word| {
+        word.text
+            .split_once('=')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("CARGO_ALIAS_NEXTEST"))
+    }) {
+        return None;
+    }
+    let args: Vec<&str> = words[start..]
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect();
+    let args = match args.as_slice() {
+        ["cargo", toolchain, "nextest", "run", rest @ ..]
+            if toolchain.strip_prefix('+').is_some_and(safe_word) =>
+        {
+            rest
+        }
+        ["cargo", "nextest", "run", rest @ ..] => rest,
+        _ => return None,
+    };
+    let selection = selection(args)?;
+    Some(OwnedSelection {
+        packages: selection.packages.into_iter().map(str::to_owned).collect(),
+        workspace: selection.workspace,
+    })
+}
+
 struct Group {
     package: String,
     target: String,
@@ -134,17 +166,6 @@ struct Group {
 struct Selection<'a> {
     packages: Vec<&'a str>,
     workspace: bool,
-}
-impl Selection<'_> {
-    fn covers(&self, dir: &str, package: &str, root: &str) -> bool {
-        if self.workspace {
-            true
-        } else if !self.packages.is_empty() {
-            self.packages.contains(&package)
-        } else {
-            dir.is_empty() && !root.contains("default-members")
-        }
-    }
 }
 
 fn selection<'a>(args: &[&'a str]) -> Option<Selection<'a>> {
@@ -448,7 +469,7 @@ fn member(top: &Path, dir: &str, manifest: &str, root: &str) -> bool {
                 let Some(item) = item.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
                     return false;
                 };
-                if item == dir {
+                if member_matches(item, dir) {
                     includes = true;
                 }
             }
@@ -458,6 +479,28 @@ fn member(top: &Path, dir: &str, manifest: &str, root: &str) -> bool {
         }
     }
     found
+}
+
+/// Whether workspace member pattern `pattern` names folder `dir`. Each part is a plain
+/// name or `*`, which matches any non-empty part. Any other glob character refuses, so the
+/// proof stays conservative.
+fn member_matches(pattern: &str, dir: &str) -> bool {
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    let pattern = pattern.trim_end_matches('/');
+    if pattern == dir {
+        return true;
+    }
+    if pattern.contains(['?', '[', ']', '{', '}', '\\']) || pattern.contains("**") {
+        return false;
+    }
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    let dir: Vec<&str> = dir.split('/').collect();
+    pattern.len() == dir.len()
+        && pattern
+            .iter()
+            .zip(&dir)
+            .all(|(part, name)| *part == "*" || (part == name))
+        && !dir.iter().any(|part| part.is_empty())
 }
 
 // Limit module proofs to simple, top-level declarations. This avoids treating text
@@ -514,6 +557,16 @@ mod tests {
 
     #[test]
     fn nextest_selection_is_targeted_or_refused() {
+        for (pattern, dir, expected) in [
+            ("crates/*", "crates/app", true),
+            ("crates/*", "crates/app/inner", false),
+            ("crates/*", "tests/app", false),
+            ("crates/**", "crates/app", false),
+            ("crates/[a-z]*", "crates/app", false),
+            ("./crates/app", "crates/app", true),
+        ] {
+            assert_eq!(member_matches(pattern, dir), expected, "{pattern} {dir}");
+        }
         let top = fixture();
         let one = "a/tests/one.rs";
         let two = "b/tests/two.rs";

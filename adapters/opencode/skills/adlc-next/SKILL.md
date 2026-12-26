@@ -33,7 +33,7 @@ message. Never add to or change the request. If there are no such words, the req
 
 Then follow each packet. Where a packet or reply says to call adlc_next with action X, use action X, or run
 `adlc-next X`.
-Relay owner questions and refusals to the owner word for word. Plan approval needs the owner: where the run base
+Show the owner only the owner part of a question or refusal: its headline, lines and action. Keep agent verbs, parameters, tool names and recovery routes to yourself, and leave folded details folded. Plan approval needs the owner: where the run base
 allows a relayed chat approval, they approve in their own words in the chat, and you relay them with action approve.
 The packet names the other routes. `adlc-next approve` in their own terminal is the last route.
 When you end a turn that waits on the owner, end it with one concrete next step that they can answer in a word, such

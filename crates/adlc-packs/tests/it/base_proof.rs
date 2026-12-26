@@ -6,12 +6,9 @@ use adlc_packs::{
     test_record,
 };
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
 const RUN: &str = "T-00000000000000000000000000";
 const CARGO: &str = "cargo test --offline --quiet";
 struct Scenario {
@@ -72,7 +69,7 @@ impl Scenario {
             run: RUN,
             folder: RUN,
             run_dir: &self.state,
-            deadline: Instant::now() + steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + steps::STEP_BUDGET,
             tests_required: false,
             config_only_no_test: false,
             frozen_at: None,
@@ -517,6 +514,11 @@ fn base_proof_vectors_run_in_process() {
             serde_json::from_value(v.get("failedTests")?.clone()).ok()
         };
         let (failed_a, failed_b) = (failed(&v["runA"]), failed(&v["runB"]));
+        let failed_c1 = v.get("runC").and_then(|c| failed(&c["base"]));
+        let failed_c2 = v.get("runC").and_then(|c| failed(&c["withTests"]));
+        let red_new: Option<Vec<String>> = v
+            .get("redNew")
+            .and_then(|names| serde_json::from_value(names.clone()).ok());
         assert_eq!(
             base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
@@ -528,6 +530,11 @@ fn base_proof_vectors_run_in_process() {
                 base_proof::Named {
                     run_a: failed_a.as_deref(),
                     run_b: failed_b.as_deref(),
+                    red_new: red_new.as_deref(),
+                },
+                base_proof::HeadNamed {
+                    base: failed_c1.as_deref(),
+                    with_tests: failed_c2.as_deref(),
                 }
             )
             .to_json(),
@@ -846,7 +853,7 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
     for (name, with_tests, proved) in [
         ("a new failure", fail("old added"), true),
         ("the same failures", fail("old"), false),
-        ("a base failure passes", fail("added"), false),
+        ("a base failure passes", fail("added"), true),
         ("passes", "exit 0".to_owned(), false),
     ] {
         let s = scripted(&format!(
@@ -859,6 +866,10 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
             s.state.join("output/base-proof/run-b.log").exists(),
             "{name}"
         );
+        let known = adlc_packs::base_failures::known_failure(&s.state, "", "old")
+            .unwrap_or_else(|| panic!("{name}: Run A records its known base failure"));
+        assert_eq!(known.step, "base-proof", "{name}");
+        assert_eq!(known.log, "output/base-proof/run-a.log", "{name}");
         if proved {
             let evidence = result.unwrap().evidence();
             assert_eq!(evidence["kind"], "new-failure-on-red-base", "{name}");
@@ -885,12 +896,185 @@ fn red_base_proves_a_new_failure_against_the_base_failures() {
             );
         }
     }
+    // With test.knownBaseFailures set to ask, the earlier rule applies: Run B must name
+    // the base failure too.
+    let s = scripted(&format!(
+        "if test -f tests/new.rs; then\n{}\nfi\n{}",
+        fail("added"),
+        fail("old")
+    ));
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":"./check","knownBaseFailures":"ask"}}).to_string(),
+    );
+    support::commit(&s.top);
+    let mut s = s;
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(s.state.join("output/base-proof/run-b.log").exists());
+    // The exported base check at test-first uses the same rule when the failed base test
+    // is outside the change.
+    let s = scripted(
+        "if grep -q changed tests/new.rs 2>/dev/null; then\n  printf 'test added ... FAILED\\n'\nelse\n  printf 'test old ... FAILED\\n'\nfi\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101",
+    );
+    write(
+        &s.top,
+        "tests/new.rs",
+        "#[test]\nfn added() {\n    // changed\n}\n",
+    );
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    support::commit(&s.top);
+    let proof = steps::test_first_on_base(&s.ctx(), &s.base, &s.base, false)
+        .unwrap()
+        .expect("test-first red base proof");
+    assert_eq!(proof.evidence()["kind"], "new-failure-on-red-base");
+    assert_eq!(proof.evidence()["baseFailures"], json!(["old"]));
+    assert!(adlc_packs::base_failures::known_failure(&s.state, "", "old").is_some());
+    // A branch failure that also fails alone on the plain base keeps the refusal.
+    let s = scripted(
+        "if grep -q changed tests/new.rs 2>/dev/null; then\n  printf 'test added ... FAILED\\n'\nelse\n  printf 'test old ... FAILED\\n'\nfi\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101",
+    );
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    let mut s = s;
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    write(
+        &s.top,
+        "tests/new.rs",
+        "#[test]\nfn added() {\n    // changed\n}\n",
+    );
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(error.message.contains("so it proves nothing"), "{error}");
     // A base log that names no failed test gives no proof, and Run B does not run.
     let s = scripted("printf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101");
     s.change();
     let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
     assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
+}
+
+/// Before it calls the base red, `base-proof` reruns the failed tests of Run A alone and
+/// then the whole command once more (contract §6, "`base-proof`: a red base"). Each row:
+/// the case, the fake `cargo`, whether the recorded time makes the whole rerun not fit, and
+/// whether the base becomes green.
+#[cfg(unix)]
+#[test]
+fn red_base_reruns_failed_tests_before_calling_the_base_red() {
+    use std::os::unix::fs::PermissionsExt;
+    const COMMAND: &str = "./cargo test --offline --quiet";
+    const FAIL_ADDED: &str = "if [ -f tests/new.rs ]; then\n  printf 'test added ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\n";
+    let green = format!(
+        "#!/bin/sh\n{FAIL_ADDED}case \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nif [ ! -e \"$CARGO_TARGET_DIR/flaky-once\" ]; then\n  mkdir -p \"$CARGO_TARGET_DIR\"\n  : > \"$CARGO_TARGET_DIR/flaky-once\"\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... ok\\n'\nexit 0\n"
+    );
+    let named_fails = "#!/bin/sh\nif [ -f tests/new.rs ]; then\n  printf 'test old ... FAILED\\n'\n  printf 'test result: FAILED. 0 passed; 1 failed\\n'\n  exit 101\nfi\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n".to_owned();
+    let whole_fails = "#!/bin/sh\ncase \" $* \" in\n  *' --exact '*) printf 'test old ... ok\\n'; exit 0 ;;\nesac\nprintf 'test old ... FAILED\\n'\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101\n".to_owned();
+    for (case, script, over_budget, green_base) in [
+        ("passes alone and whole rerun passes", &green, false, true),
+        ("named test fails alone again", &named_fails, false, false),
+        (
+            "named test passes alone but whole rerun fails",
+            &whole_fails,
+            false,
+            false,
+        ),
+        ("whole rerun does not fit the budget", &green, true, false),
+    ] {
+        let mut s = Scenario::new(COMMAND, true);
+        write(&s.top, "cargo", script);
+        std::fs::set_permissions(s.top.join("cargo"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        support::commit(&s.top);
+        s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+        changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+        s.change();
+        if over_budget {
+            let whole = adlc_packs::test_targets::cargo_fewer_threads(
+                COMMAND,
+                adlc_packs::test_targets::fewer_test_threads(),
+            );
+            let times = json!({
+                COMMAND: {"ms": 9_000_000, "exit": 101, "at": 0},
+                whole: {"ms": 9_000_000, "exit": 101, "at": 0}
+            });
+            std::fs::write(
+                s.state.join(adlc_packs::command::running::TIMES_FILE),
+                times.to_string(),
+            )
+            .unwrap();
+        }
+        let output = s.state.join("output/base-proof");
+        let result = base_proof::check(&s.ctx(), &s.base);
+        if green_base {
+            let proof = result.unwrap().evidence();
+            assert_eq!(proof["kind"], "test-report", "{case}: {proof}");
+            assert_eq!(proof["runA"], 0, "{case}: {proof}");
+            assert_eq!(proof["runB"], 101, "{case}: {proof}");
+            for log in [
+                "run-a.log",
+                "run-a-rerun.log",
+                "run-a-full.log",
+                "run-b.log",
+            ] {
+                assert!(output.join(log).exists(), "{case}: {log}");
+            }
+            let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+            let bytes = steps::statement_flaky(&s.state, "base-proof", &tree)
+                .unwrap()
+                .expect("base-proof carries its flaky-test record");
+            let record: adlc_evidence::FlakyEvidence = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(record.shape_problem(), None, "{case}: {record:?}");
+            assert_eq!(record.step, "base-proof", "{case}");
+            assert_eq!(record.tree, tree, "{case}");
+            let [rerun] = record.reruns.as_slice() else {
+                panic!("{case}: one flaky command: {record:?}");
+            };
+            assert_eq!(rerun.command, COMMAND, "{case}");
+            assert_eq!(rerun.exit, 101, "{case}");
+            assert_eq!(rerun.failed, ["old"], "{case}");
+            assert!(rerun.rerun.contains("--exact old"), "{case}: {rerun:?}");
+            assert!(rerun.rerun.contains("--test-threads="), "{case}: {rerun:?}");
+            assert!(rerun.first_log.contains("test old ... FAILED"), "{case}");
+            assert!(rerun.rerun_log.contains("test old ... ok"), "{case}");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.cause, Some("base-proof-base-red"), "{case}: {error}");
+            assert!(error.message.contains("`old`"), "{case}: {error}");
+            assert!(
+                !s.state.join(steps::FLAKY_FILE).exists(),
+                "{case}: a red base has no flaky record"
+            );
+            assert!(output.join("run-a-rerun.log").exists(), "{case}");
+            assert_eq!(
+                output.join("run-a-full.log").exists(),
+                !over_budget && case.contains("whole rerun fails"),
+                "{case}"
+            );
+            if over_budget {
+                for part in [
+                    "skipped the whole test command once more",
+                    "its last run took 9000.0 s",
+                    "step budget was left",
+                ] {
+                    assert!(error.message.contains(part), "{case}: {part}: {error}");
+                }
+                assert!(!output.join("run-b.log").exists(), "{case}");
+            } else {
+                assert!(output.join("run-b.log").exists(), "{case}");
+                assert!(
+                    error.message.contains("so it proves nothing"),
+                    "{case}: {error}"
+                );
+            }
+        }
+    }
 }
 
 /// A jest failure of a test is a red base; a suite that fails to load is a failed command.
@@ -1182,12 +1366,26 @@ fn base_tree_stays_in_the_kept_folder_after_success_refusal_timeout_and_signal()
         ("sleep 2", Duration::from_secs(1)),
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
+        let timeout = body == "sleep 2";
+        let marker_scratch = adlc_conformance::fixture::Scratch::temp("base-proof-tree-timeout");
+        let marker = marker_scratch.path.join("started");
+        let script_body = if timeout {
+            format!("touch '{}'; exec sleep 2", marker.display())
+        } else {
+            body.to_owned()
+        };
         let s = scripted(&format!(
-            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{body}"
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ncase \"$CARGO_TARGET_DIR\" in */base/build/rust) ;; *) exit 9;; esac\n{script_body}"
         ));
         s.change();
+        // A timeout row reads the manual clock, whose budget starts at the command.
+        let clock = timeout.then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock
+            .as_ref()
+            .map(|clock| support::AdvanceAfter::new(clock, marker.clone(), budget));
         let mut ctx = s.ctx();
-        ctx.deadline = Instant::now() + budget;
+        ctx.deadline = adlc_base::clock::now() + budget;
         let result = base_proof::check(&ctx, &s.base);
         let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
         let path = log
@@ -1501,15 +1699,21 @@ fn extra_work_tests_that_fail_at_head_are_accepted() {
 #[cfg(unix)]
 #[test]
 fn head_run_timeout_is_not_proof() {
-    let s = scripted(
-        "if grep -q '{ 2 }' src/lib.rs; then sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
-    );
+    let marker_scratch = adlc_conformance::fixture::Scratch::temp("base-proof-head-timeout");
+    let marker = marker_scratch.path.join("started");
+    let s = scripted(&format!(
+        "if grep -q '{{ 2 }}' src/lib.rs; then touch '{}'; sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
+        marker.display()
+    ));
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
     support::commit(&s.top);
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = support::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(5));
     let mut ctx = head_context(&s, &head, "request");
-    ctx.deadline = Instant::now() + Duration::from_secs(5);
+    ctx.deadline = adlc_base::clock::now() + Duration::from_secs(5);
     let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert!(err.message.contains("timed out"), "{err}");
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
@@ -1532,16 +1736,17 @@ fn head_run_signal_is_not_proof() {
 #[cfg(unix)]
 #[test]
 fn red_commits_refuse_head_proof_with_next_action() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let refused = scripted("if test -f tests/new.rs; then exit 1; fi");
+    refused.change();
+    let head = support::git(&refused.top, &["rev-parse", "HEAD"]);
     write(
-        &s.top,
+        &refused.top,
         "tests/extra.rs",
         "#[test] fn hollow() { assert!(true); }\n",
     );
-    support::commit(&s.top);
-    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    support::commit(&refused.top);
+    let err =
+        base_proof::check(&head_context(&refused, &head, "request"), &refused.base).unwrap_err();
     assert_eq!(err.code(), "base-proof-red-at-head");
     assert_eq!(
         err.message,
@@ -1551,8 +1756,68 @@ fn red_commits_refuse_head_proof_with_next_action() {
         err.next,
         "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action, kind `stop`, and start again, or drop the request's extra work."
     );
-    assert!(s.state.join("output/base-proof/run-c1.log").exists());
-    assert!(!s.state.join("output/base-proof/run-c2.log").exists());
+    assert!(refused.state.join("output/base-proof/run-c1.log").exists());
+    assert!(!refused.state.join("output/base-proof/run-c2.log").exists());
+
+    // A named head failure is recorded and the run goes on when C2 fails a new named test.
+    let named = scripted(
+        "if test -f tests/new.rs && ! test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi\nif test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  echo 'test extra ... FAILED'\n  exit 1\nfi",
+    );
+    named.change();
+    let head = support::git(&named.top, &["rev-parse", "HEAD"]);
+    write(
+        &named.top,
+        "tests/extra.rs",
+        "#[test] fn hollow() { assert!(true); }\n",
+    );
+    support::commit(&named.top);
+    let proof = base_proof::check(&head_context(&named, &head, "request"), &named.base).unwrap();
+    assert_eq!(proof.evidence()["headFailures"], json!(["old"]));
+    assert!(
+        proof.evidence()["headFailureLog"]
+            .as_str()
+            .is_some_and(|log| log.ends_with("output/base-proof/run-c1.log")),
+        "{}",
+        proof.evidence()
+    );
+    let (recorded_head, names, log) =
+        adlc_packs::head_failures::summary(&named.state).expect("head failure record");
+    assert_eq!(recorded_head, head);
+    assert_eq!(names, ["old"]);
+    assert!(log.ends_with("output/base-proof/run-c1.log"), "{log}");
+    assert!(named.state.join("output/base-proof/run-c1.log").exists());
+    assert!(named.state.join("output/base-proof/run-c2.log").exists());
+
+    // A new test that fails only together with the head failure is no proof, and the next
+    // action does not send the owner to start again.
+    let together = scripted(
+        "if test -f tests/new.rs && ! test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi\nif test -f tests/extra.rs; then\n  echo 'test old ... FAILED'\n  exit 1\nfi",
+    );
+    together.change();
+    let head = support::git(&together.top, &["rev-parse", "HEAD"]);
+    write(
+        &together.top,
+        "tests/extra.rs",
+        "#[test] fn hollow() { assert!(true); }\n",
+    );
+    support::commit(&together.top);
+    let err =
+        base_proof::check(&head_context(&together, &head, "request"), &together.base).unwrap_err();
+    assert_eq!(err.code(), "base-proof-red-at-head");
+    assert!(
+        err.message.contains("Head failures: `old`")
+            && err.message.contains("output/base-proof/run-c1.log"),
+        "{err}"
+    );
+    assert!(
+        err.next.contains("Make each new test fail on its own")
+            && !err.next.contains("start again")
+            && !err.next.contains("stop this run"),
+        "{err}"
+    );
+    let (_, names, _) =
+        adlc_packs::head_failures::summary(&together.state).expect("head failure record");
+    assert_eq!(names, ["old"]);
 }
 
 #[cfg(unix)]

@@ -491,11 +491,11 @@ impl Linter {
 }
 
 fn expired(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    deadline.is_some_and(|deadline| adlc_base::clock::now() >= deadline)
 }
 
 fn deadline_budget(budget: Duration, deadline: Option<Instant>) -> (Duration, bool) {
-    let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let left = deadline.map(|deadline| deadline.saturating_duration_since(adlc_base::clock::now()));
     (
         left.map_or(budget, |left| budget.min(left)),
         left.is_some_and(|left| left < budget),

@@ -76,6 +76,11 @@ pub(crate) fn name_resume_at_stop(text: String, options: &[String], run: &str) -
     if found {
         return named;
     }
+    if let Some(at) = named.rfind("\n\n</details>") {
+        let mut out = named;
+        out.insert_str(at, &format!("\n\nA `stop` ends the run. {keeps}"));
+        return out;
+    }
     format!("{}\n\nA `stop` ends the run. {keeps}", named.trim_end())
 }
 
@@ -111,6 +116,9 @@ pub fn resume(
 /// Where the owner confirmed a resumption.
 pub(crate) enum Source<'a> {
     Terminal,
+    /// The owner confirmed on the dashboard's own page, which their `adlc-next dashboard`
+    /// command opened.
+    Dashboard,
     /// The core's page of `confirm` kind `resume`, clicked in chat `session`. `current` runs
     /// under the run lock and refuses a page that is no longer current.
     Page {
@@ -153,6 +161,9 @@ pub(crate) fn resume_from(
     let request = match source {
         Source::Terminal => {
             json!({"op":"resume","session":"cli","run":st.run,"source":"terminal"})
+        }
+        Source::Dashboard => {
+            json!({"op":"resume","session":"dashboard","run":st.run,"source":"dashboard"})
         }
         Source::Page { session, current } => {
             current()?;

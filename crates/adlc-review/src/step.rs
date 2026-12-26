@@ -2432,17 +2432,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.fixed_paths.sort();
         let last = std::mem::take(&mut state.final_fix);
         let can_run = !ctx.eval && (ctx.provider.is_some() || ctx.subagents);
-        let review = if last {
-            "final-low"
-        } else if fixed.is_empty() {
-            "unavailable"
-        } else if delta.minimal() {
-            "skipped"
-        } else if can_run {
-            "ran"
-        } else {
-            "unavailable"
-        };
+        let review = crate::fix_review::review_action(last, !fixed.is_empty(), &delta, can_run);
         let tier = delta.tier();
         state.fixes.push(state::FixRecord {
             size: delta.size,
@@ -2938,6 +2928,19 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ),
     )
 }
+
+/// The tag that the core records for `finding`: its eligible tag when the tag can raise the
+/// level on production code and the verifier confirmed both the finding and the tag.
+pub fn recorded_tag(
+    finding: &Finding,
+    confirmed: bool,
+    production: bool,
+) -> Option<adlc_evidence::review_tags::ReviewTag> {
+    let tag = finding.eligible_tag()?;
+    (production && confirmed && tag != adlc_evidence::review_tags::ReviewTag::Contract)
+        .then_some(tag)
+}
+
 /// Keep confirmed tags across review rounds in one content-addressed evidence record.
 fn record_review_tags(
     ctx: &StepContext,
@@ -2975,24 +2978,17 @@ fn record_review_tags(
         // Only a `sensitive` or `hard-to-undo` tag on production code, from a reviewer that may
         // tag, raises the level. A `contract` tag waits for the `contract-change` signal
         // (contract §5, "Review findings that raise the level").
-        let Some(tag) = finding.eligible_tag() else {
-            continue;
-        };
-        if tag == adlc_evidence::review_tags::ReviewTag::Contract
-            || ctx
-                .production
-                .is_some_and(|production| !production(&finding.path))
-        {
-            continue;
-        }
+        let production = ctx
+            .production
+            .is_none_or(|production| production(&finding.path));
         // Only a finding and a tag that the verifier both confirmed record the tag. An
         // overturned dismissal is sent to the fixer, but the verifier did not confirm it.
-        if !decisions
+        let confirmed = decisions
             .iter()
-            .any(|d| d.id == finding.id && d.tag_confirmed())
-        {
+            .any(|d| d.id == finding.id && d.tag_confirmed());
+        let Some(tag) = recorded_tag(finding, confirmed, production) else {
             continue;
-        }
+        };
         let clean = crate::scrub::evidence_text(&finding.text);
         let mut words = Vec::new();
         for word in clean.split_whitespace() {

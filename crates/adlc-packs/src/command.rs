@@ -283,7 +283,7 @@ impl Capture {
                 .split('\n')
                 .any(phases::starts_tests)
         {
-            self.first_test = Some(Instant::now());
+            self.first_test = Some(adlc_base::clock::now());
         }
         if let Some(progress) = &mut self.progress {
             for line in String::from_utf8_lossy(&lines).split('\n') {
@@ -380,7 +380,7 @@ fn reader(
     stderr: bool,
     wake: mpsc::Sender<()>,
 ) -> thread::JoinHandle<std::io::Result<()>> {
-    thread::spawn(move || {
+    thread::spawn(adlc_base::clock::carried(move || {
         let _wake = wake;
         let mut buffer = [0; 8192];
         let index = usize::from(stderr);
@@ -405,7 +405,7 @@ fn reader(
             }
             capture.take(index, &buffer[..count])?;
         }
-    })
+    }))
 }
 /// A watch on the read end of a command's output pipe. It tells whether every process
 /// closed its write end, whatever the reader thread has read so far. It shares the reader's
@@ -727,6 +727,17 @@ pub(crate) fn run_test_with_env(
         }
     }
     effective.extend(env.iter().copied());
+    if crate::nextest::is_nextest_run(command)
+        || chain_parts(command).is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|part| crate::nextest::is_nextest_run(part))
+        })
+    {
+        for (name, value) in crate::nextest::ENV {
+            effective.push((name, std::ffi::OsStr::new(value)));
+        }
+    }
     let env: &[(&str, &std::ffi::OsStr)] = &effective;
     let Some(parts) = chain_parts(command) else {
         return run_with_env_inner(top, command, None, limits, env, remove_env, true);
@@ -735,16 +746,18 @@ pub(crate) fn run_test_with_env(
     let _slot = slots::take(limits.kind, |total| {
         running::waiting(command, limits, total)
     });
-    let started = std::time::Instant::now();
+    let started = adlc_base::clock::now();
     let mut last = None;
     for part in parts {
         let mut part_limits = limits.clone();
-        part_limits.timeout = limits.timeout.saturating_sub(started.elapsed());
+        part_limits.timeout = limits
+            .timeout
+            .saturating_sub(adlc_base::clock::since(started));
         // A part that cannot start leaves no waiting entry of the chain behind.
         let (mut ran, extra) =
             run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)
                 .inspect_err(|_| running::not_started())?;
-        ran.took = started.elapsed();
+        ran.took = adlc_base::clock::since(started);
         WATCHED.with(|cell| {
             let mut watched = cell.borrow_mut();
             if watched.stopped.is_some() && watched.stopped_in.is_none() {
@@ -829,7 +842,7 @@ mod process_tests {
             ..Limits::default()
         };
         // `start /b` leaves `ping` running with the command's output after `cmd` exits.
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let error = run(&top, "cmd /d /c start /b ping -n 30 127.0.0.1", &limits).unwrap_err();
         assert!(
             error
@@ -838,9 +851,9 @@ mod process_tests {
             "{error:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(20),
+            adlc_base::clock::since(started) < Duration::from_secs(20),
             "{:?}",
-            started.elapsed()
+            adlc_base::clock::since(started)
         );
     }
 
@@ -1036,7 +1049,7 @@ fn execute(
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
     adlc_evidence::reset_request_reads();
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     // A fresh process group, so a kill reaches cargo and its children together.
     let (mut child, _group) = spawn_group(&mut child).map_err(|e| {
         // A command that waited for a slot wrote a waiting entry. It does not run now.
@@ -1070,7 +1083,9 @@ fn execute(
             if let Some(running) = self.running.take() {
                 running.end(self.exit, self.took, self.build);
             }
-            let took = self.took.unwrap_or_else(|| self.started.elapsed());
+            let took = self
+                .took
+                .unwrap_or_else(|| adlc_base::clock::since(self.started));
             crate::trace::command_ran(self.limits, self.command, took, self.exit, self.build);
             crate::trace::failed_run(self.command, self.limits, took, self.exit);
         }
@@ -1123,7 +1138,7 @@ fn execute(
                 .map_err(|e| error(format!("Cannot reap `{command}`: {e}.")))?;
             break Exit::Signal;
         }
-        if timer.elapsed() >= limits.timeout {
+        if adlc_base::clock::since(timer) >= limits.timeout {
             kill(&mut child).map_err(|e| {
                 error(format!(
                     "Cannot stop timed-out `{command}`: {e}. Stop its process group and retry."
@@ -1138,11 +1153,17 @@ fn execute(
         // a failed test. A failed test stops the command at that check, as a check without
         // output events would: a kill right after the line can reach the command while it
         // starts a child.
-        let pause = WAIT_SLICE.min(limits.timeout.saturating_sub(timer.elapsed()));
-        match woken.recv_timeout(pause) {
+        let pause = WAIT_SLICE.min(
+            limits
+                .timeout
+                .saturating_sub(adlc_base::clock::since(timer)),
+        );
+        let slice = adlc_base::clock::poll_slice(pause);
+        match woken.recv_timeout(slice) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                thread::sleep(after_output.min(pause));
+                let real = adlc_base::clock::poll_slice(after_output.min(pause));
+                thread::sleep(real);
                 after_output = (after_output * 2).min(WAIT_SLICE);
             }
         }
@@ -1151,7 +1172,7 @@ fn execute(
     // A descendant can leave the process group and keep a pipe open even after
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
-    let exited = Instant::now();
+    let exited = adlc_base::clock::now();
     // An output has ended when its reader is done, or when no process holds it any more.
     // The reader of a closed output reaches the end of it, however late the machine runs
     // that reader.
@@ -1159,7 +1180,7 @@ fn execute(
         handle.is_finished() || output.closed()
     };
     let all_ended = || ended(&stdout, &outputs[0]) && ended(&stderr, &outputs[1]);
-    while !all_ended() && exited.elapsed() < OUTPUT_SETTLE {
+    while !all_ended() && adlc_base::clock::since(exited) < OUTPUT_SETTLE {
         thread::sleep(Duration::from_millis(1));
     }
     // The exit of the command closed its own output. Output that is still open now is
@@ -1170,7 +1191,7 @@ fn execute(
     let drain_deadline = exited + Duration::from_millis(500);
     let closed_deadline = (timer + limits.timeout).max(drain_deadline);
     while !(stdout.is_finished() && stderr.is_finished())
-        && Instant::now()
+        && adlc_base::clock::now()
             < if all_ended() {
                 closed_deadline
             } else {
@@ -1195,7 +1216,7 @@ fn execute(
             let active = job.active_processes();
             if (stdout.is_finished() && stderr.is_finished())
                 || !matches!(active, Ok(0))
-                || Instant::now() >= deadline
+                || adlc_base::clock::now() >= deadline
             {
                 break active;
             }
@@ -1255,7 +1276,7 @@ fn execute(
         .find(|line| !line.is_empty())
         .map(str::to_owned);
     let whole_stderr = (capture.stderr_prefix.len() < LOG_BYTES).then(|| stderr.into_owned());
-    let took = started.elapsed();
+    let took = adlc_base::clock::since(started);
     record.took = Some(took);
     if let Some(at) = capture.first_test {
         let build = at.saturating_duration_since(started);
@@ -1305,7 +1326,7 @@ pub(crate) fn set_timeout_from_start_marker(marker: Option<PathBuf>) {
 fn hold_timer_until_start_marker(timer: &mut Instant) {
     #[cfg(test)]
     if START_MARKER.with(|hook| hook.borrow().as_ref().is_some_and(|m| !m.exists())) {
-        *timer = Instant::now();
+        *timer = adlc_base::clock::now();
     }
     #[cfg(not(test))]
     let _ = timer;
@@ -1406,10 +1427,13 @@ mod stop_tests {
             &top,
             "printf 'test a ... ok\\ntest b ... FAILED\\n'; sleep 30; printf 'test c ... ok\\n'",
         );
-        let started = Instant::now();
+        let started = adlc_base::clock::now();
         let (ran, watched) =
             run_test_watched(&top, "./suite", &limits(60), stop(&["a", "b"])).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(20), "{ran:?}");
+        assert!(
+            adlc_base::clock::since(started) < Duration::from_secs(20),
+            "{ran:?}"
+        );
         assert_eq!(watched.stopped.as_deref(), Some("test b ... FAILED"));
         assert_eq!(ran.exit, Exit::Signal);
         assert!(!ran.tail.contains("test c"), "{}", ran.tail);
@@ -1422,13 +1446,13 @@ mod stop_tests {
         // with more text after the suffix, and a bare prefix and suffix do not stop the run.
         script(
             &top,
-            "printf 'test b ... FAILED\\n' >&2; printf 'test fake ... FAILED\\ntest b ... FAILED later\\ntest  ... FAILED\\n'; sleep 1; exit 3",
+            "printf 'test b ... FAILED\\n' >&2; printf 'test fake ... FAILED\\ntest b ... FAILED later\\ntest  ... FAILED\\n'; sleep 0.1; exit 3",
         );
         let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), stop(&["b"])).unwrap();
         assert_eq!(watched.stopped, None);
         assert_eq!(ran.exit, Exit::Code(3));
         // Without a watch, nothing stops the run.
-        script(&top, "printf 'test b ... FAILED\\n'; sleep 1; exit 101");
+        script(&top, "printf 'test b ... FAILED\\n'; sleep 0.1; exit 101");
         let (ran, watched) = run_test_watched(&top, "./suite", &limits(60), None).unwrap();
         assert_eq!(watched, Watched::default());
         assert_eq!(ran.exit, Exit::Code(101));

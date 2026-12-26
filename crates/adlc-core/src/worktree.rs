@@ -1061,6 +1061,56 @@ pub(crate) fn default_branch(top: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Fetch origin's default branch and fast-forward a clean main checkout on that branch to it.
+pub(crate) fn update_main_branch(main: &Path) -> Result<(), String> {
+    let branch = default_branch(main).ok_or_else(|| {
+        "Cannot tell origin's default branch. Run git remote set-head origin --auto, then try again."
+            .to_owned()
+    })?;
+    let current = read(main, &["symbolic-ref", "--short", "--quiet", "HEAD"]);
+    if current.as_deref() != Some(branch.as_str()) {
+        let where_ = current
+            .as_deref()
+            .map(|name| format!("on {name}"))
+            .unwrap_or_else(|| "detached".to_owned());
+        return Err(format!(
+            "The main checkout {} is {where_}, not {branch}. Switch it to {branch}, then try again.",
+            main.display()
+        ));
+    }
+    let status = read_text(
+        main,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )
+    .ok_or_else(|| format!("Cannot read the status of {}.", main.display()))?;
+    if !status.trim().is_empty() {
+        return Err(format!(
+            "The main checkout {} has uncommitted changes. Commit or stash them, then try again.",
+            main.display()
+        ));
+    }
+    fetch(main, &branch).map_err(|why| {
+        format!("Cannot fetch origin/{branch}: {why}. Check the network, then try again.")
+    })?;
+    run_git(
+        main,
+        &[
+            "merge",
+            "--ff-only",
+            "--quiet",
+            &format!("refs/remotes/origin/{branch}"),
+        ],
+    )
+    .map_err(|why| {
+        format!("Cannot fast-forward the main checkout to origin/{branch}: {why}. Reconcile it, then try again.")
+    })
+}
+
 /// The first free `<checkout>.worktrees/<n>` folder beside the main checkout.
 fn new_path(top: &Path) -> Option<PathBuf> {
     let name = top.file_name()?;
@@ -1403,7 +1453,10 @@ fn next_step(request: &str) -> &'static str {
 fn fresh_start_setup(detached: bool, refresh: bool) -> String {
     let mut text = String::new();
     if detached {
-        text.push_str("If HEAD is detached, create and switch to a new branch at HEAD.\n");
+        let rule = crate::settings::Settings::load()
+            .map(|settings| settings.branch_name_rule)
+            .unwrap_or_default();
+        text.push_str(&crate::settings::branch_rule_sentence(&rule));
     }
     if refresh {
         text.push_str("Run `git fetch origin` in the new worktree so start sees its new base.\n");
