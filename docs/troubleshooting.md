@@ -128,6 +128,19 @@ An unattended run reaches an owner gate in one of these ways:
 A person must also be able to sign. Run `adlc-next doctor` in the same environment. A `git-signing: warning:` line
 means `user.email` is not in `signing.emailDomain`, so the gate refuses the approval.
 
+## The lead chat gets no prompt for a child run
+
+- Check that the child session is linked to the lead chat. In OpenChamber, create it with
+  `tools.openchamber({action: "session.create", parameters: {ownWork: true, worktree, startRef}})` instead of the
+  harness's own session tool. Under Claude Code, set `ADLC_NEXT_LEADER_SESSION` to the lead session id. A start by
+  an unlinked session shows a notice that its prompts stay in that chat.
+- In the lead chat, call `status` with the child run id on a wake or a relayed `ask` block. Text in chat does not
+  pass for the owner's answer and is never consent. Under Claude Code ADLC pushes no wake, so poll `status`.
+- ADLC resends a wake every 60 seconds, at most twice more per wait, until the lead calls `status`. After three
+  notices it logs `leader-notice-exhausted`. The lead can still call `status` with the child run id.
+- A child without the `question` tool returns the `ask` block to its lead unchanged. The lead shows the prompt from
+  its `status` reply.
+
 ## GitHub access fails
 
 - Install `gh`, run `gh auth login`, and check that you can push to `origin`.

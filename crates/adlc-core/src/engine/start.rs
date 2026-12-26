@@ -410,6 +410,22 @@ impl Engine {
                 ));
             }
         };
+        let start_origin = match obj.get("startOrigin") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if id.len() <= 512 => Some(id.clone()),
+            Some(Value::String(_)) => {
+                return Err(bad_request(
+                    "`startOrigin` must have at most 512 UTF-8 bytes.",
+                    "Pass the session id that started this one, or omit `startOrigin`.",
+                ));
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`startOrigin` must be text.",
+                    "Pass the session id that started this one, or omit `startOrigin`.",
+                ));
+            }
+        };
         let start_context = obj
             .get("startContext")
             .map(|value| adapter::message_ids(value, "startContext"))
@@ -1613,6 +1629,19 @@ impl Engine {
             let build_notice = crate::stale_core::build_base_notice(repo, &st, claude_code);
             // A newer build of this core's own source: a release, or main.
             let old_core_notice = crate::stale_core::old_core_start_notice(repo, &st);
+            let origin_notice = start_origin
+                .as_deref()
+                .filter(|origin| {
+                    !origin.trim().is_empty()
+                        && *origin != session
+                        && matches!(
+                            state::leader_checked(&repo.common_dir, session),
+                            Ok(None)
+                        )
+                })
+                .map(|_| {
+                    "This session was started by another session and is not linked to it, so the owner's prompts for this run show only in this chat.".to_string()
+                });
             for notice in [
                 base_notice,
                 base_tests_notice,
@@ -1624,6 +1653,7 @@ impl Engine {
                 core_notice,
                 build_notice,
                 old_core_notice,
+                origin_notice,
                 worktree_notice.map(|why| {
                     format!("Could not prepare a worktree ({why}). The request runs here.")
                 }),

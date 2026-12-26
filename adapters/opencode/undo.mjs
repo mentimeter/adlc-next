@@ -866,16 +866,32 @@ async function harness(ctx, look, sessionID) {
 
 // The end of a turn: ADLC may send a nudge, a session title, a task name, and a time to wake the session again.
 function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
+  // Each wake call owns the session's wake slot until a later call takes it. A delayed reply
+  // from an older call must not clear or replace the newer call's timer.
+  const owners = new Map();
   const wake = async (id, woken = false, turnId, generation) => {
+    const owner = Symbol();
+    owners.set(id, owner);
+    const owns = () => owners.get(id) === owner;
+    const clear = () => {
+      clearTimeout(wakes.get(id));
+      wakes.delete(id);
+    };
+    const arm = r => {
+      if (!owns()) return;
+      const ms = r?.wakeAfterMs;
+      if (Number.isFinite(ms) && ms >= 0) {
+        clear();
+        wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      }
+    };
     try {
-      const clear = () => {
-        clearTimeout(wakes.get(id));
-        wakes.delete(id);
-      };
       clear();
-      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation, harness: "opencode" }), ms = r.wakeAfterMs;
-      clear();
-      if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation, harness: "opencode" });
+      if (owns()) {
+        clear();
+        arm(r);
+      }
       if (r.duplicate) return;
       titles.apply(id, r.sessionTitle, r.run || undo.current(id));
       tasks.apply(id, r.taskName);
@@ -888,10 +904,25 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
       }
       const notice = r.leaderNotice;
       if (typeof notice?.session === "string" && notice.session && typeof notice.text === "string" && notice.text) {
+        let delivered = false;
         try {
           await ctx.session.synthetic({ sessionID: notice.session, text: notice.text, resume: true });
+          delivered = true;
         } catch {
-          await ctx.session.prompt({ sessionID: notice.session, text: notice.text, delivery: "queue" }).catch(() => {});
+          try {
+            await ctx.session.prompt({ sessionID: notice.session, text: notice.text, delivery: "queue" });
+            delivered = true;
+          } catch {
+            delivered = false;
+          }
+        }
+        if (typeof notice.wait === "string" && notice.wait) {
+          try {
+            const report = await ask(id, "leader-notice", { wait: notice.wait, delivered, harness: "opencode" });
+            arm(report);
+          } catch {
+            // The next write reports recovery.
+          }
         }
       }
     } catch {
@@ -900,6 +931,7 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
   };
   // An aborted or failed session: ADLC ends a dispatch that it served, and sends no nudge.
   wake.aborted = async id => {
+    owners.delete(id);
     clearTimeout(wakes.get(id));
     wakes.delete(id);
     await ask(id, "turn-ended", { aborted: true, harness: "opencode" }).catch(() => {});
@@ -1129,10 +1161,14 @@ export function undoReports(ctx, ask, titles, events = new Map()) {
       if (start < 0) return {};
       const startMessage = before[start].id;
       if (typeof startMessage !== "string" || !startMessage.trim() || Buffer.byteLength(startMessage) > 512) return {};
+      const metadata = before[start].metadata;
+      const origin = [metadata?.sessionOrigin?.sessionID, metadata?.openchamber?.promptedBy?.sessionID]
+        .find(id => typeof id === "string" && id.trim());
       const initial = snapshot(before.slice(Math.max(0, start - 511), start + 1));
       const full = snapshot(before.slice(0, start + 1));
       const held = judged.get(context.sessionID);
-      return { startMessage, startedAt: held && held.startMessage === startMessage ? held.startedAt : startedAt,
+      return { startMessage, ...(origin ? { startOrigin: origin } : {}),
+        startedAt: held && held.startMessage === startMessage ? held.startedAt : startedAt,
         ...(initial.messages ? { startContext: initial.messages, startCompaction: full.compaction } : {}) };
     } catch { return {}; }
   };

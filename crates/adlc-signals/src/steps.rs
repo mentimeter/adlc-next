@@ -659,7 +659,7 @@ pub struct SizeRequirements {
     pub reviewers: &'static [&'static str],
 }
 
-pub const BOUNDED_MAX_LINES: u64 = 50;
+pub const BOUNDED_MAX_LINES: u64 = 75;
 pub const RUN_SIZE_EVIDENCE: &str = "run-size";
 pub const RUN_SIZE_SCHEMA: &str = "adlc.run-size/1";
 

@@ -54,18 +54,86 @@ fn wait_key(leader: &str, holder: &str, open: usize, questions: &[String]) -> St
     format!("{leader}:{holder}:{open}:{}", questions.join(","))
 }
 
-/// Whether this turn end already returned the notice for the current wait. The log keeps the
-/// turn-ended reply with its `leaderNotice.wait` key, so the notice shows once per wait.
-pub(crate) fn notice_shown(dir: &std::path::Path, wait: &str) -> bool {
+/// How many notices ADLC sent for `wait`. The log keeps each turn-ended reply with its
+/// `leaderNotice.wait` key.
+pub(crate) fn notice_count(dir: &std::path::Path, wait: &str) -> usize {
+    let Ok(log) = std::fs::read_to_string(dir.join("log.jsonl")) else {
+        return 0;
+    };
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            entry["request"]["op"] == "turn-ended"
+                && entry["reply"]["leaderNotice"]["wait"].as_str() == Some(wait)
+        })
+        .count()
+}
+
+/// Whether the recorded leader called `status` with the run during this wait.
+pub(crate) fn acknowledged(dir: &std::path::Path, wait: &str) -> bool {
     let Ok(log) = std::fs::read_to_string(dir.join("log.jsonl")) else {
         return false;
     };
     log.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .any(|entry| {
-            entry["request"]["op"] == "turn-ended"
-                && entry["reply"]["leaderNotice"]["wait"].as_str() == Some(wait)
+            entry["event"] == "leader-wait-acknowledged" && entry["wait"].as_str() == Some(wait)
         })
+}
+
+/// Logs that the leader's `status` call received the wait.
+pub(crate) fn acknowledge(dir: &std::path::Path, wait: &str) {
+    if acknowledged(dir, wait) {
+        return;
+    }
+    let _ = state::append_log(
+        dir,
+        &json!({"ts": super::now_millis(), "event": "leader-wait-acknowledged", "wait": wait}),
+    );
+}
+
+/// Logs that a wait used its three wakes without an acknowledgement.
+pub(crate) fn log_exhausted(dir: &std::path::Path, wait: &str, session: &str) {
+    let Ok(log) = std::fs::read_to_string(dir.join("log.jsonl")) else {
+        let _ = state::append_log(
+            dir,
+            &json!({"ts": super::now_millis(), "event": "leader-notice-exhausted", "wait": wait, "session": session, "notices": 3}),
+        );
+        return;
+    };
+    let exists = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| {
+            entry["event"] == "leader-notice-exhausted" && entry["wait"].as_str() == Some(wait)
+        });
+    if !exists {
+        let _ = state::append_log(
+            dir,
+            &json!({"ts": super::now_millis(), "event": "leader-notice-exhausted", "wait": wait, "session": session, "notices": 3}),
+        );
+    }
+}
+
+/// Logs the delivery result of one leader notice.
+pub(crate) fn log_delivery(
+    dir: &std::path::Path,
+    session: &str,
+    wait: &str,
+    delivered: bool,
+    harness: Option<&str>,
+) {
+    let mut entry = json!({
+        "ts": super::now_millis(),
+        "event": "leader-notice",
+        "session": session,
+        "wait": wait,
+        "delivered": delivered,
+    });
+    if let Some(harness) = harness {
+        entry["harness"] = json!(harness);
+    }
+    let _ = state::append_log(dir, &entry);
 }
 
 /// The refusal text of a leader question form that recorded nothing.
@@ -394,6 +462,11 @@ impl Engine {
         }
         let holder = st.session.clone();
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if let Some(wait) =
+            turn_notice(repo, st).and_then(|notice| notice["wait"].as_str().map(str::to_owned))
+        {
+            acknowledge(&dir, &wait);
+        }
         let step = self
             .open_step(st, repo)
             .map(|step| step.id.to_owned())
