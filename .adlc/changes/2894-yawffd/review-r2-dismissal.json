@@ -1,0 +1,1 @@
+{"checks":[{"id":"R2-second-opinion-1","upheld":false,"reason":"The diff confirms that the leader notice replaces the pending owner-away wake. The verifier describes a later callback that can recover the report, but that path is not shown in the diff, and the verifier concedes that an earlier owner-away deadline can still be missed."}]}
