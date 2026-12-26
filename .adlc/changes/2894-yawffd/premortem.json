@@ -1,0 +1,1 @@
+{"items":[{"kind":"ambiguity","text":"The spec promises resends until the lead calls status, but also says a newer turn replaces the holder's tracked wake. If the holder takes another turn while the same wait remains open, the pending resend can be lost without acknowledgement. Should the resend survive or be re-armed after a newer turn?"}]}
