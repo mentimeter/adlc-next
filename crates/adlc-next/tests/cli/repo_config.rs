@@ -69,9 +69,9 @@ fn repository_config_is_accepted_by_every_reader() {
         );
     }
     // Core, conformance, the binary tests and the schema share one scope; every other crate
-    // scope belongs to exactly one crate. The scripts scope, the OpenCode adapter scope and each
-    // vector folder scope belong to no crate.
-    assert_eq!(scopes.len(), crates.len() - 1 + VECTOR_FOLDERS.len());
+    // scope belongs to exactly one crate. The scripts scope, the docs scope, the OpenCode
+    // adapter scope and each vector folder scope belong to no crate.
+    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len());
     for folder in VECTOR_FOLDERS {
         let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
         let matching: Vec<_> = scopes
@@ -111,76 +111,15 @@ fn repository_config_is_accepted_by_every_reader() {
         "expected exactly one scope for adlc-core, adlc-conformance, adlc-next and adlc-schema"
     );
     assert_eq!(shared[0]["command"], CORE_AND_CONFORMANCE_COMMAND);
-    let changed = ["crates/adlc-next/tests/it/worktree.rs".to_string()];
-    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
-        .unwrap()
-        .unwrap();
-    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
-    // A literal module filter here would make the selector treat that module as shared.
-    let module = Path::new(&changed[0])
-        .file_stem()
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert_eq!(
-        narrowed.command,
-        format!(
-            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=it) & (test(/^{module}::/))'"
-        )
-    );
-    for (crate_dir, test_module) in [
-        ("adlc-conformance", "affected_tests_contract"),
-        ("adlc-evidence", "batch_parity"),
-        ("adlc-gate", "bot_accounts"),
-        ("adlc-models", "model_base_parse"),
-        ("adlc-mutator", "language_free"),
-        ("adlc-packs", "autocrlf_config"),
-        ("adlc-review", "binary_files"),
-        ("adlc-signals", "no_judge_scope"),
-        ("adlc-ticket", "missing_plan_files"),
-    ] {
-        let changed = [format!("crates/{crate_dir}/tests/it/{test_module}.rs")];
-        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
-            .unwrap()
-            .unwrap();
-        let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
-        let base = if crate_dir == "adlc-conformance" {
-            CORE_AND_CONFORMANCE_COMMAND.to_owned()
-        } else {
-            format!("cargo nextest run --offline -p {crate_dir}")
-        };
-        assert_eq!(
-            narrowed.command,
-            format!(
-                "{base} -E 'package(={crate_dir}) & kind(=test) & binary(=it) & (test(/^{test_module}::/))'"
-            ),
-            "{crate_dir}"
-        );
-    }
-    // A change to an inline test module in the library and a shared test file that an
-    // integration test includes by path narrows to both targets without a whole suite.
-    let changed = [
-        "crates/adlc-core/src/session_title.rs".to_string(),
-        "crates/adlc-next/tests/support/builder_session.rs".to_string(),
-    ];
-    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
-        .unwrap()
-        .unwrap();
-    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
-    assert_eq!(
-        narrowed.command,
-        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=it) & (test(/^full_lifecycle::/))'"
-    );
-    // A shared test file that the library includes under `#[cfg(test)]` runs in the library
-    // test target, with the filter of the module that includes it.
-    let changed = ["crates/adlc-packs/tests/support/hostile_config_unit.rs".to_string()];
-    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
-        .unwrap()
-        .unwrap();
-    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
-    assert_eq!(
-        narrowed.command,
-        "cargo nextest run --offline -p adlc-packs -E 'package(=adlc-packs) & (kind(=lib) | kind(=proc-macro)) & (test(/^hostile_config_unit::/))'"
+    let docs: Vec<_> = scopes
+        .iter()
+        .filter(|scope| scope["paths"] == serde_json::json!(DOCS_PATHS))
+        .collect();
+    assert_eq!(docs.len(), 1, "expected exactly one scope for docs");
+    assert_eq!(docs[0]["command"], DOCS_COMMAND);
+    assert!(
+        adlc_core::doctor::non_code_scope_lines(&root).is_empty(),
+        "doctor must not warn about this repository's test.scopes"
     );
     let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
     let root_clippy: Vec<_> = checks
@@ -277,139 +216,6 @@ fn repository_config_is_accepted_by_every_reader() {
         );
     }
 
-    let scoped = select_test_command(
-        &root,
-        adlc_packs::config::At::Worktree,
-        &[
-            "crates/adlc-gate/src/git.rs".into(),
-            "crates/adlc-gate/tests/gate.rs".into(),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(scoped.command, "cargo nextest run --offline -p adlc-gate");
-    assert_eq!(
-        scoped.paths.unwrap(),
-        ["crates/adlc-gate/**", "docs/decisions/**"]
-    );
-    let scripts = select_test_command(
-        &root,
-        adlc_packs::config::At::Worktree,
-        &[
-            ".github/scripts/pr-intake.ts".into(),
-            ".github/scripts/pr-intake.test.ts".into(),
-            ".github/workflows/pr-intake.yml".into(),
-            ".github/ISSUE_TEMPLATE/bug_report.yml".into(),
-            "CONTRIBUTING.md".into(),
-            "install.sh".into(),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(scripts.command, "node .github/scripts/run-tests.ts");
-    let installer = select_test_command(
-        &root,
-        adlc_packs::config::At::Worktree,
-        &["install.sh".into()],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(installer.command, "node .github/scripts/run-tests.ts");
-    for files in [
-        vec![".github/workflows/ci.yml".into()],
-        vec!["Cargo.toml".into()],
-        vec![".adlc/config.json".into()],
-        vec![
-            "crates/adlc-next/src/main.rs".into(),
-            "docs/contract.md".into(),
-            ".adlc/config.json".into(),
-        ],
-    ] {
-        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.command, full_command);
-        assert!(selected.paths.is_none());
-        assert!(selected.more.is_empty());
-    }
-    // No one scope covers gate and core changes, so the two covering scopes run in turn.
-    for files in [
-        vec![
-            "crates/adlc-gate/src/git.rs".into(),
-            "crates/adlc-next/src/main.rs".into(),
-        ],
-        vec![
-            "crates/adlc-gate/src/git.rs".into(),
-            "crates/adlc-next/src/main.rs".into(),
-            "docs/contract.md".into(),
-        ],
-    ] {
-        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.command, CORE_AND_CONFORMANCE_COMMAND);
-        assert_eq!(selected.more.len(), 1);
-        assert_eq!(
-            selected.more[0].command,
-            "cargo nextest run --offline -p adlc-gate"
-        );
-    }
-    // The OpenCode adapter has its own narrow scope, so no other entry covers its files. With a
-    // file that only another entry covers, both commands run, in config order.
-    for (case, files, commands) in [
-        (
-            "opencode file alone",
-            vec!["adapters/opencode/undo.mjs"],
-            vec![OPENCODE_COMMAND],
-        ),
-        (
-            "opencode plugin, readme and tests",
-            vec![
-                "adapters/opencode/undo.mjs",
-                "adapters/opencode/README.md",
-                "adapters/opencode/test/failure-cause.test.mjs",
-                "adapters/opencode/test/phased-budget.test.mjs",
-            ],
-            vec![OPENCODE_COMMAND],
-        ),
-        (
-            "opencode file and a core file",
-            vec![
-                "adapters/opencode/undo.mjs",
-                "crates/adlc-core/src/worktree.rs",
-            ],
-            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
-        ),
-        (
-            "opencode file and a contract change",
-            vec!["adapters/opencode/index.ts", "docs/contract.md"],
-            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
-        ),
-        (
-            "claude code adapter file alone",
-            vec!["adapters/claude-code/hook.mjs"],
-            vec![CORE_AND_CONFORMANCE_COMMAND],
-        ),
-        (
-            "opencode file and a claude code file",
-            vec![
-                "adapters/opencode/undo.mjs",
-                "adapters/claude-code/hook.mjs",
-            ],
-            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
-        ),
-        (
-            "an adapter folder without a scope",
-            vec!["adapters/other/hook.mjs"],
-            vec![full_command],
-        ),
-    ] {
-        let files: Vec<String> = files.into_iter().map(String::from).collect();
-        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.commands(), commands, "{case}");
-    }
     assert!(
         static_checks(
             &root,
@@ -492,10 +298,11 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "conformance/vectors/adapter/**",
     "conformance/vectors/feedback/**",
     "conformance/vectors/learn/**",
-    "docs/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str =
     "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
+const DOCS_PATHS: &[&str] = &["docs/*"];
+const DOCS_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact rule_pack_vectors::contract_lists_every_built_in_rule_pack vectors::cited_sections_exist_in_the_contract";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
 const VECTOR_FOLDERS: &[&str] = &[
     "evidence",
@@ -517,84 +324,325 @@ const VECTOR_FOLDERS: &[&str] = &[
 // that compare an installed plugin or skill with the adapter's files.
 const OPENCODE_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-next -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration adapter_binary_missing adapter_opencode_";
 
-#[test]
-fn repository_core_and_contract_changes_use_core_and_conformance_tests() {
-    assert_selected_test_command(
-        &["crates/adlc-next/src/main.rs", "docs/contract.md"],
-        CORE_AND_CONFORMANCE_COMMAND,
-        Some(CORE_AND_CONFORMANCE_PATHS),
-    );
+const FULL_COMMAND: &str = "cargo nextest run --workspace --offline";
+const GATE_COMMAND: &str = "cargo nextest run --offline -p adlc-gate";
+const NODE_COMMAND: &str = "node .github/scripts/run-tests.ts";
+const GATE_PATHS: &[&str] = &["crates/adlc-gate/**", "docs/decisions/**"];
+const SCRIPTS_PATHS: &[&str] = &[
+    ".github/scripts/**",
+    ".github/workflows/pr-intake.yml",
+    ".github/ISSUE_TEMPLATE/**",
+    "CONTRIBUTING.md",
+    "install.sh",
+];
+
+struct ExpectedMore {
+    command: &'static str,
+    paths: Option<&'static [&'static str]>,
 }
 
-#[test]
-fn repository_conformance_and_contract_changes_use_core_and_conformance_tests() {
-    assert_selected_test_command(
-        &[
-            "crates/adlc-conformance/tests/it/vectors.rs",
-            "docs/contract.md",
-        ],
-        CORE_AND_CONFORMANCE_COMMAND,
-        Some(CORE_AND_CONFORMANCE_PATHS),
-    );
+struct SelectionCase {
+    name: &'static str,
+    files: &'static [&'static str],
+    command: &'static str,
+    paths: Option<&'static [&'static str]>,
+    more: &'static [ExpectedMore],
 }
 
-#[test]
-fn repository_core_or_conformance_alone_runs_both_crates_tests() {
-    for files in [
-        &["crates/adlc-next/src/main.rs"][..],
-        &["crates/adlc-conformance/src/vectors.rs"],
-        &["docs/contract.md"],
-        &["adapters/claude-code/hook.mjs"],
-        &[
-            "adapters/claude-code/hook.mjs",
-            "crates/adlc-core/src/worktree.rs",
-        ],
-    ] {
-        assert_selected_test_command(
-            files,
-            CORE_AND_CONFORMANCE_COMMAND,
-            Some(CORE_AND_CONFORMANCE_PATHS),
-        );
-    }
-}
+const NO_MORE: &[ExpectedMore] = &[];
+const GATE_MORE: &[ExpectedMore] = &[ExpectedMore {
+    command: GATE_COMMAND,
+    paths: Some(GATE_PATHS),
+}];
+const OPENCODE_MORE: &[ExpectedMore] = &[ExpectedMore {
+    command: OPENCODE_COMMAND,
+    paths: Some(OPENCODE_PATHS),
+}];
+const DOCS_MORE: &[ExpectedMore] = &[ExpectedMore {
+    command: DOCS_COMMAND,
+    paths: Some(DOCS_PATHS),
+}];
 
 #[test]
-fn repository_contract_conformance_data_and_core_use_core_and_conformance_tests() {
-    // Only the shared scope of adlc-next and adlc-core reads the adapter, feedback and learn vectors.
-    assert_selected_test_command(
-        &[
-            "crates/adlc-next/src/main.rs",
-            "crates/adlc-schema/src/lib.rs",
-            "docs/contract.md",
-            "conformance/vectors/adapter/dispatch.jsonl",
-            "conformance/vectors/feedback/items.jsonl",
-            "conformance/vectors/learn/retire.jsonl",
-        ],
-        CORE_AND_CONFORMANCE_COMMAND,
-        Some(CORE_AND_CONFORMANCE_PATHS),
-    );
-}
-
-#[test]
-fn repository_contract_top_level_vectors_and_core_use_core_and_conformance_tests() {
-    // Only the adlc-conformance walk reads vector files directly under conformance/vectors.
-    assert_selected_test_command(
-        &[
-            "docs/contract.md",
-            "conformance/vectors/x.jsonl",
-            "crates/adlc-core/src/x.rs",
-        ],
-        CORE_AND_CONFORMANCE_COMMAND,
-        Some(CORE_AND_CONFORMANCE_PATHS),
-    );
-}
-
-#[test]
-fn repository_vector_data_and_core_use_core_and_the_vector_scope_tests() {
+fn repository_changed_files_select_the_expected_test_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join(".adlc/config.json")).unwrap();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let scopes = value["test"]["scopes"].as_array().unwrap();
+
+    let cases: &[SelectionCase] = &[
+        SelectionCase {
+            name: "gate source and test",
+            files: &[
+                "crates/adlc-gate/src/git.rs",
+                "crates/adlc-gate/tests/gate.rs",
+            ],
+            command: GATE_COMMAND,
+            paths: Some(GATE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "gate source and decision record",
+            files: &[
+                "crates/adlc-gate/src/git.rs",
+                "docs/decisions/0202-scoped-test-commands.md",
+            ],
+            command: GATE_COMMAND,
+            paths: Some(GATE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "scripts files",
+            files: &[
+                ".github/scripts/pr-intake.ts",
+                ".github/scripts/pr-intake.test.ts",
+                ".github/workflows/pr-intake.yml",
+                ".github/ISSUE_TEMPLATE/bug_report.yml",
+                "CONTRIBUTING.md",
+                "install.sh",
+            ],
+            command: NODE_COMMAND,
+            paths: Some(SCRIPTS_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "install script",
+            files: &["install.sh"],
+            command: NODE_COMMAND,
+            paths: Some(SCRIPTS_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "ci workflow",
+            files: &[".github/workflows/ci.yml"],
+            command: FULL_COMMAND,
+            paths: None,
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "workspace manifest",
+            files: &["Cargo.toml"],
+            command: FULL_COMMAND,
+            paths: None,
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "repository config",
+            files: &[".adlc/config.json"],
+            command: FULL_COMMAND,
+            paths: None,
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "core main, contract and config",
+            files: &[
+                "crates/adlc-next/src/main.rs",
+                "docs/contract.md",
+                ".adlc/config.json",
+            ],
+            command: FULL_COMMAND,
+            paths: None,
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "gate and core",
+            files: &[
+                "crates/adlc-gate/src/git.rs",
+                "crates/adlc-next/src/main.rs",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: GATE_MORE,
+        },
+        SelectionCase {
+            name: "gate, core and contract",
+            files: &[
+                "crates/adlc-gate/src/git.rs",
+                "crates/adlc-next/src/main.rs",
+                "docs/contract.md",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: &[
+                ExpectedMore {
+                    command: DOCS_COMMAND,
+                    paths: Some(DOCS_PATHS),
+                },
+                ExpectedMore {
+                    command: GATE_COMMAND,
+                    paths: Some(GATE_PATHS),
+                },
+            ],
+        },
+        SelectionCase {
+            name: "gate and contract",
+            files: &["crates/adlc-gate/src/git.rs", "docs/contract.md"],
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
+            more: GATE_MORE,
+        },
+        SelectionCase {
+            name: "opencode file alone",
+            files: &["adapters/opencode/undo.mjs"],
+            command: OPENCODE_COMMAND,
+            paths: Some(OPENCODE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "opencode plugin, readme and tests",
+            files: &[
+                "adapters/opencode/undo.mjs",
+                "adapters/opencode/README.md",
+                "adapters/opencode/test/failure-cause.test.mjs",
+                "adapters/opencode/test/phased-budget.test.mjs",
+            ],
+            command: OPENCODE_COMMAND,
+            paths: Some(OPENCODE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "opencode file and a core file",
+            files: &[
+                "adapters/opencode/undo.mjs",
+                "crates/adlc-core/src/worktree.rs",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: OPENCODE_MORE,
+        },
+        SelectionCase {
+            name: "opencode file and a contract change",
+            files: &["adapters/opencode/index.ts", "docs/contract.md"],
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
+            more: OPENCODE_MORE,
+        },
+        SelectionCase {
+            name: "claude code adapter file alone",
+            files: &["adapters/claude-code/hook.mjs"],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "opencode file and a claude code file",
+            files: &[
+                "adapters/opencode/undo.mjs",
+                "adapters/claude-code/hook.mjs",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: OPENCODE_MORE,
+        },
+        SelectionCase {
+            name: "an adapter folder without a scope",
+            files: &["adapters/other/hook.mjs"],
+            command: FULL_COMMAND,
+            paths: None,
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "core main and contract",
+            files: &["crates/adlc-next/src/main.rs", "docs/contract.md"],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: DOCS_MORE,
+        },
+        SelectionCase {
+            name: "conformance test and contract",
+            files: &[
+                "crates/adlc-conformance/tests/it/vectors.rs",
+                "docs/contract.md",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: DOCS_MORE,
+        },
+        SelectionCase {
+            name: "core main alone",
+            files: &["crates/adlc-next/src/main.rs"],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "conformance source alone",
+            files: &["crates/adlc-conformance/src/vectors.rs"],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "contract alone",
+            files: &["docs/contract.md"],
+            command: DOCS_COMMAND,
+            paths: Some(DOCS_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "claude code adapter and core file",
+            files: &[
+                "adapters/claude-code/hook.mjs",
+                "crates/adlc-core/src/worktree.rs",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "contract, schema, adapter, feedback and learn vectors",
+            files: &[
+                "crates/adlc-next/src/main.rs",
+                "crates/adlc-schema/src/lib.rs",
+                "docs/contract.md",
+                "conformance/vectors/adapter/dispatch.jsonl",
+                "conformance/vectors/feedback/items.jsonl",
+                "conformance/vectors/learn/retire.jsonl",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: DOCS_MORE,
+        },
+        SelectionCase {
+            name: "contract, top-level vector and core",
+            files: &[
+                "docs/contract.md",
+                "conformance/vectors/x.jsonl",
+                "crates/adlc-core/src/x.rs",
+            ],
+            command: CORE_AND_CONFORMANCE_COMMAND,
+            paths: Some(CORE_AND_CONFORMANCE_PATHS),
+            more: DOCS_MORE,
+        },
+    ];
+    for case in cases {
+        let files: Vec<String> = case.files.iter().map(|file| (*file).to_owned()).collect();
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.command, case.command, "{}", case.name);
+        let paths: Option<Vec<String>> = case
+            .paths
+            .map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
+        assert_eq!(selected.paths, paths, "{}", case.name);
+        assert_eq!(selected.more.len(), case.more.len(), "{}", case.name);
+        for (selected_more, expected_more) in selected.more.iter().zip(case.more) {
+            assert_eq!(
+                selected_more.command, expected_more.command,
+                "{}",
+                case.name
+            );
+            let paths: Option<Vec<String>> = expected_more
+                .paths
+                .map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
+            assert_eq!(Some(selected_more.paths.clone()), paths, "{}", case.name);
+        }
+        let mut commands = vec![case.command];
+        commands.extend(case.more.iter().map(|more| more.command));
+        assert_eq!(selected.commands(), commands, "{}", case.name);
+    }
+
+    // Vector data runs the shared core scope and the scope of its folder.
     for (data, folder) in [
         ("conformance/vectors/evidence/scrub.jsonl", "evidence"),
         ("conformance/vectors/gate/practices.jsonl", "gate"),
@@ -638,7 +686,7 @@ fn repository_vector_data_and_core_use_core_and_the_vector_scope_tests() {
         .unwrap();
         assert_eq!(
             selected.commands(),
-            [CORE_AND_CONFORMANCE_COMMAND, command],
+            [CORE_AND_CONFORMANCE_COMMAND, DOCS_COMMAND, command],
             "{data}"
         );
     }
@@ -648,78 +696,100 @@ fn repository_vector_data_and_core_use_core_and_the_vector_scope_tests() {
         "conformance/README.md",
     ] {
         assert_selected_test_command(
+            data,
             &["crates/adlc-next/src/main.rs", "docs/contract.md", data],
-            "cargo nextest run --workspace --offline",
+            FULL_COMMAND,
             None,
+        );
+    }
+
+    // A change to an inline test module in the library and a shared test file that an
+    // integration test includes by path narrows to both targets without a whole suite.
+    let changed = [
+        "crates/adlc-core/src/session_title.rs".to_string(),
+        "crates/adlc-next/tests/support/builder_session.rs".to_string(),
+    ];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    assert_eq!(
+        narrowed.command,
+        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=it) & (test(/^full_lifecycle::/))'",
+        "inline module and shared file"
+    );
+    // A shared test file that the library includes under `#[cfg(test)]` runs in the library
+    // test target, with the filter of the module that includes it.
+    let changed = ["crates/adlc-packs/tests/support/hostile_config_unit.rs".to_string()];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    assert_eq!(
+        narrowed.command,
+        "cargo nextest run --offline -p adlc-packs -E 'package(=adlc-packs) & (kind(=lib) | kind(=proc-macro)) & (test(/^hostile_config_unit::/))'",
+        "shared included test file"
+    );
+    let changed = ["crates/adlc-next/tests/it/worktree.rs".to_string()];
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+        .unwrap()
+        .unwrap();
+    let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+    // A literal module filter here would make the selector treat that module as shared.
+    let module = Path::new(&changed[0])
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        narrowed.command,
+        format!(
+            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=it) & (test(/^{module}::/))'"
+        ),
+        "narrowed adlc-next integration test"
+    );
+    for (crate_dir, test_module) in [
+        ("adlc-conformance", "affected_tests_contract"),
+        ("adlc-evidence", "batch_parity"),
+        ("adlc-gate", "bot_accounts"),
+        ("adlc-models", "model_base_parse"),
+        ("adlc-mutator", "language_free"),
+        ("adlc-packs", "autocrlf_config"),
+        ("adlc-review", "binary_files"),
+        ("adlc-signals", "no_judge_scope"),
+        ("adlc-ticket", "missing_plan_files"),
+    ] {
+        let changed = [format!("crates/{crate_dir}/tests/it/{test_module}.rs")];
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
+            .unwrap()
+            .unwrap();
+        let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
+        let base = if crate_dir == "adlc-conformance" {
+            CORE_AND_CONFORMANCE_COMMAND.to_owned()
+        } else {
+            format!("cargo nextest run --offline -p {crate_dir}")
+        };
+        assert_eq!(
+            narrowed.command,
+            format!(
+                "{base} -E 'package(={crate_dir}) & kind(=test) & binary(=it) & (test(/^{test_module}::/))'"
+            ),
+            "{crate_dir}"
         );
     }
 }
 
-#[test]
-fn repository_gate_and_decision_changes_use_gate_tests() {
-    assert_selected_test_command(
-        &[
-            "crates/adlc-gate/src/git.rs",
-            "docs/decisions/0202-scoped-test-commands.md",
-        ],
-        "cargo nextest run --offline -p adlc-gate",
-        Some(&["crates/adlc-gate/**", "docs/decisions/**"]),
-    );
-}
-
-#[test]
-fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
-    // No one scope covers both files: the core-and-conformance scope covers the
-    // contract and the gate scope covers the gate, so both run in turn.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let selected = select_test_command(
-        &root,
-        adlc_packs::config::At::Worktree,
-        &[
-            "crates/adlc-gate/src/git.rs".into(),
-            "docs/contract.md".into(),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(selected.command, CORE_AND_CONFORMANCE_COMMAND);
-    assert_eq!(
-        selected.paths,
-        Some(
-            CORE_AND_CONFORMANCE_PATHS
-                .iter()
-                .map(|path| (*path).to_owned())
-                .collect()
-        )
-    );
-    assert_eq!(selected.more.len(), 1);
-    assert_eq!(
-        selected.more[0].command,
-        "cargo nextest run --offline -p adlc-gate"
-    );
-    assert_eq!(
-        selected.more[0].paths,
-        ["crates/adlc-gate/**", "docs/decisions/**"]
-    );
-    assert_eq!(
-        selected.commands(),
-        [
-            CORE_AND_CONFORMANCE_COMMAND,
-            "cargo nextest run --offline -p adlc-gate"
-        ]
-    );
-}
-
-fn assert_selected_test_command(files: &[&str], command: &str, paths: Option<&[&str]>) {
+fn assert_selected_test_command(row: &str, files: &[&str], command: &str, paths: Option<&[&str]>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files: Vec<_> = files.iter().map(|file| (*file).to_owned()).collect();
     let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
         .unwrap()
         .unwrap();
-    assert_eq!(selected.command, command);
+    assert_eq!(selected.command, command, "{row}");
     assert_eq!(
         selected.paths,
-        paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
+        paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect()),
+        "{row}"
     );
-    assert!(selected.more.is_empty());
+    assert!(selected.more.is_empty(), "{row}");
 }

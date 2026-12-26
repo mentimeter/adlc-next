@@ -79,9 +79,9 @@ impl Compiled {
         input: &Input,
         budget: &mut Duration,
     ) -> Result<Vec<Hit>, ()> {
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         let result = self.check(rule, tree, input, start, *budget);
-        *budget = budget.saturating_sub(start.elapsed());
+        *budget = budget.saturating_sub(adlc_base::clock::since(start));
         result
     }
 
@@ -115,7 +115,7 @@ impl Compiled {
         let mut out = Vec::new();
         for matched in main {
             for finding in matched.get("finding").into_iter().flatten() {
-                if start.elapsed() >= budget {
+                if adlc_base::clock::since(start) >= budget {
                     return Err(());
                 }
                 let holds = |relation: &crate::rules::Relation, contexts: &Found<'_>| {
@@ -150,7 +150,7 @@ impl Compiled {
                 }
             }
         }
-        if start.elapsed() >= budget {
+        if adlc_base::clock::since(start) >= budget {
             return Err(());
         }
         Ok(out)
@@ -166,13 +166,13 @@ fn matches<'a>(
     start: Instant,
     budget: Duration,
 ) -> Result<Vec<Captures<'a>>, ()> {
-    if start.elapsed() >= budget {
+    if adlc_base::clock::since(start) >= budget {
         return Err(());
     }
     let mut cursor = QueryCursor::new();
     let mut cancelled = false;
     let mut progress = |_: &tree_sitter::QueryCursorState| {
-        cancelled = start.elapsed() >= budget;
+        cancelled = adlc_base::clock::since(start) >= budget;
         if cancelled {
             ControlFlow::Break(())
         } else {
@@ -187,7 +187,7 @@ fn matches<'a>(
     );
     let mut out = Vec::new();
     while let Some(matched) = found.next() {
-        if start.elapsed() >= budget {
+        if adlc_base::clock::since(start) >= budget {
             return Err(());
         }
         let mut captures: Captures<'_> = BTreeMap::new();
@@ -200,7 +200,7 @@ fn matches<'a>(
         out.push(captures);
     }
     drop(found);
-    if cancelled || cursor.did_exceed_match_limit() || start.elapsed() >= budget {
+    if cancelled || cursor.did_exceed_match_limit() || adlc_base::clock::since(start) >= budget {
         Err(())
     } else {
         Ok(out)
@@ -271,12 +271,12 @@ pub(crate) fn nesting(
     input: &Input,
     budget: &mut Duration,
 ) -> Result<Vec<Hit>, ()> {
-    let start = Instant::now();
+    let start = adlc_base::clock::now();
     let config = rule.nesting.as_ref().expect("nesting matcher");
     let mut out = Vec::new();
     let mut stack = vec![(tree.root_node(), 0)];
     while let Some((node, depth)) = stack.pop() {
-        if start.elapsed() >= *budget {
+        if adlc_base::clock::since(start) >= *budget {
             *budget = Duration::ZERO;
             return Err(());
         }
@@ -293,6 +293,6 @@ pub(crate) fn nesting(
             stack.push((child, depth));
         }
     }
-    *budget = budget.saturating_sub(start.elapsed());
+    *budget = budget.saturating_sub(adlc_base::clock::since(start));
     Ok(out)
 }

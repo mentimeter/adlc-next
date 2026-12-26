@@ -10,7 +10,7 @@ use std::{
     cell::Cell,
     fs::{File, TryLockError},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// The number of slots, or `off`. Unset, empty or `auto` gives [`auto`].
@@ -136,7 +136,7 @@ pub(crate) fn current() -> Option<Slots> {
 /// `f` with the slots of this thread's call, for a thread that the call starts.
 pub(crate) fn carried<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let slots = current();
-    move || using(slots, f)
+    adlc_base::clock::carried(move || using(slots, f))
 }
 
 /// Whether a command of `kind` is heavy: the test, check, static, baseline and mutant
@@ -161,9 +161,7 @@ pub(crate) fn waited_total() -> Duration {
 /// The time since `start` without the slot waits of this thread since then. `waited` is
 /// [`waited_total`] at `start`.
 pub(crate) fn ran_since(start: std::time::Instant, waited: Duration) -> Duration {
-    start
-        .elapsed()
-        .saturating_sub(waited_total().saturating_sub(waited))
+    adlc_base::clock::since(start).saturating_sub(waited_total().saturating_sub(waited))
 }
 
 /// How long this thread waited for the slot that it holds, the first time a command asks.
@@ -198,12 +196,13 @@ pub(crate) fn take(kind: Kind, waiting: impl FnOnce(usize)) -> Option<Held> {
 /// Takes one of `slots`, and waits while every one is held. The limit is best effort: when
 /// the folder or a slot file cannot be used, the command runs without a slot.
 pub(crate) fn take_from(slots: &Slots, waiting: impl FnOnce(usize)) -> Held {
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     let mut waiting = Some(waiting);
     let held = |file| {
         HOLDING.with(|holding| holding.set(true));
-        WAITED.with(|waited| waited.set(started.elapsed()));
-        WAITED_TOTAL.with(|total| total.set(total.get().saturating_add(started.elapsed())));
+        WAITED.with(|waited| waited.set(adlc_base::clock::since(started)));
+        WAITED_TOTAL
+            .with(|total| total.set(total.get().saturating_add(adlc_base::clock::since(started))));
         Held { _file: file }
     };
     if std::fs::create_dir_all(&slots.dir).is_err() {
@@ -229,7 +228,7 @@ pub(crate) fn take_from(slots: &Slots, waiting: impl FnOnce(usize)) -> Held {
         if let Some(waiting) = waiting.take() {
             waiting(slots.total);
         }
-        std::thread::sleep(POLL);
+        adlc_base::clock::wait_until(adlc_base::clock::now() + POLL);
     }
 }
 
@@ -323,7 +322,7 @@ mod tests {
 
     /// The fake check: it notes how many fake checks run with it, and whether it runs in a
     /// slot, then sleeps.
-    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nsleep 0.4\nrm \"running/$$\"\n";
+    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nsleep 0.12\nrm \"running/$$\"\n";
 
     fn waiting_record(run: &Path) -> Option<Value> {
         let bytes = std::fs::read(run.join(command::running::FILE)).ok()?;
@@ -422,9 +421,12 @@ mod tests {
                     .spawn()
                     .unwrap();
                 let holder = Kill(child);
-                let since = Instant::now();
+                let since = adlc_base::clock::now();
                 while !dir.join("held").exists() {
-                    assert!(since.elapsed() < Duration::from_secs(60), "{name}");
+                    assert!(
+                        adlc_base::clock::since(since) < Duration::from_secs(60),
+                        "{name}"
+                    );
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 holder
@@ -452,10 +454,10 @@ mod tests {
                             scope.spawn(carried(move || {
                                 command::recording_groups_in(&run, || {
                                     barrier.wait();
-                                    let since = Instant::now();
+                                    let since = adlc_base::clock::now();
                                     let before = waited_total();
                                     let ran = command::run_test(top, text, limits).unwrap();
-                                    let wall = since.elapsed();
+                                    let wall = adlc_base::clock::since(since);
                                     let record: Value = serde_json::from_slice(
                                         &std::fs::read(run.join(command::running::FILE)).unwrap(),
                                     )
@@ -473,17 +475,20 @@ mod tests {
                     if let Some(holder) = &_holder {
                         // The waiting check shows in the record that `status` reads.
                         let run = top.join("run-0");
-                        let since = Instant::now();
+                        let since = adlc_base::clock::now();
                         let waiting = loop {
                             if let Some(waiting) = waiting_record(&run) {
                                 break waiting;
                             }
-                            assert!(since.elapsed() < Duration::from_secs(60), "{name}");
+                            assert!(
+                                adlc_base::clock::since(since) < Duration::from_secs(60),
+                                "{name}"
+                            );
                             std::thread::sleep(Duration::from_millis(20));
                         };
                         assert_eq!(waiting["slots"], row.total.unwrap(), "{name}");
                         assert!(waiting["since"].as_u64().is_some(), "{name}");
-                        std::thread::sleep(Duration::from_millis(600));
+                        std::thread::sleep(Duration::from_millis(250));
                         assert!(
                             top.join("seen").read_dir().unwrap().next().is_none(),
                             "{name}"
@@ -580,9 +585,9 @@ mod tests {
             .spawn()
             .unwrap();
         let holder = Kill(child);
-        let since = Instant::now();
+        let since = adlc_base::clock::now();
         while !slots.dir.join("held").exists() {
-            assert!(since.elapsed() < Duration::from_secs(60));
+            assert!(adlc_base::clock::since(since) < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         }
         holder
@@ -625,10 +630,13 @@ mod tests {
                     // Without settings of its own, `b` would wait for `a`'s held slot.
                     assert_eq!(current(), None, "repository b keeps the limit off");
                     // The holder of `a`'s slot does not make `b` wait: `b` has no limit.
-                    let since = Instant::now();
+                    let since = adlc_base::clock::now();
                     let ran = command::run_test(&top, "./check", &limits).unwrap();
                     assert!(ran.passed());
-                    (since.elapsed() < Duration::from_secs(30), current())
+                    (
+                        adlc_base::clock::since(since) < Duration::from_secs(30),
+                        current(),
+                    )
                 })
             });
             (b_call.join().unwrap(), a_call.join().unwrap())
@@ -654,10 +662,10 @@ mod tests {
                     })
                 })
             });
-            let since = Instant::now();
+            let since = adlc_base::clock::now();
             while waiting_record(&run).is_none() {
                 assert!(
-                    since.elapsed() < Duration::from_secs(60),
+                    adlc_base::clock::since(since) < Duration::from_secs(60),
                     "no waiting entry"
                 );
                 std::thread::sleep(Duration::from_millis(20));

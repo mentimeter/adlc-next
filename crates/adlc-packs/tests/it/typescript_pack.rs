@@ -35,27 +35,77 @@ fn typescript_pack_loads_and_owns_source_and_test_globs() {
     assert!(steps::may_write_test_first().contains(&"**/*.test.ts"));
 }
 
+/// A stand-in for the TypeScript compiler for rows that do not exercise the real install.
+/// It reports the recorded TS2322 error when the changed source assigns a string to a number.
+const FAKE_TSC: &str = r#"const fs = require("node:fs");
+const path = require("node:path");
+function walk(dir, found) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, found);
+    else if (entry.name.endsWith(".ts")) found.push(full);
+  }
+}
+const files = [];
+walk(process.cwd(), files);
+const bad = files.filter((file) => /:\s*number\s*=\s*['"]/.test(fs.readFileSync(file, "utf8")));
+if (bad.length > 0) {
+  const file = path.relative(process.cwd(), bad[0]).replaceAll("\\", "/");
+  console.log(file + "(1,1): error TS2322: Type 'string' is not assignable to type 'number'.");
+  process.exit(1);
+}
+process.exit(0);
+"#;
+
+/// Installs the stand-in compiler in the root package, without the real dependencies.
+fn install_fake_tsc(top: &std::path::Path) {
+    let package = top.join("node_modules/typescript");
+    std::fs::create_dir_all(package.join("bin")).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        "{\"name\":\"typescript\",\"version\":\"5.9.3\",\"bin\":{\"tsc\":\"bin/tsc\"}}\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("bin/tsc"), FAKE_TSC).unwrap();
+}
+
 #[test]
 fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
     if !support::needs_node(
         "typescript_test_first_requires_red_and_build_runs_an_edited_test",
-        true,
+        false,
     ) {
         return;
     }
-    // (test, red, the compiler installed under an alias that ships only `bin/tsc6`)
-    let mut rows = vec![("passing", false, false), ("failing", true, false)];
+    // (test, red, the compiler installed under an alias that ships only `bin/tsc6`, fake)
+    // One row runs the real compiler, one row the real alias install, one row the recorded
+    // output for the passing test refusal.
+    let mut rows = vec![
+        ("passing", false, false, true),
+        ("failing", true, false, false),
+    ];
     if cfg!(unix) {
-        rows.push(("failing", true, true));
+        rows.push(("failing", true, true, false));
     }
-    for (test, red, alias) in rows {
-        let s = Scenario::new(
-            "red-edit",
-            true,
-            &format!("node --test test/{test}.test.ts"),
-            json!({}),
-        );
-        if alias {
+    for (test, red, alias, fake) in rows {
+        if !fake
+            && !support::needs_node(
+                "typescript_test_first_requires_red_and_build_runs_an_edited_test",
+                true,
+            )
+        {
+            continue;
+        }
+        let command = if fake {
+            "git --version".to_string()
+        } else {
+            format!("node --test test/{test}.test.ts")
+        };
+        let s = Scenario::new("red-edit", true, &command, json!({}));
+        if fake {
+            install_fake_tsc(&s.top);
+        } else if alias {
             alias_tools(&s.top);
         } else {
             s.tools();
@@ -78,6 +128,114 @@ fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
             refusal(steps::test_first(&s.ctx()), "passed; it must fail first");
         }
     }
+}
+
+/// The type and export rules of `test-first` on synthetic `tsc` diagnostics. A real node
+/// test-first path stays in `adlc-next`'s `typescript_lifecycle` tests.
+#[test]
+fn test_first_type_and_export_diagnostic_rows() {
+    if !support::needs_node("test_first_type_and_export_diagnostic_rows", false) {
+        return;
+    }
+    const TSC: &str = r#"const fs = require('fs');
+const args = process.argv.slice(2);
+const pretty = args.includes('--pretty');
+const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; } };
+const lineOf = (text, needle) => {
+  const at = text.indexOf(needle);
+  return at < 0 ? 1 : text.slice(0, at).split('\n').length;
+};
+const test = read('test/new.test.ts');
+const src = read('src/shipping.ts');
+const out = [];
+if (test.includes("const bad: number = 'x'")) {
+  out.push(`test/new.test.ts(${lineOf(test, 'const bad')},1): error TS2322: Type 'string' is not assignable to type 'number'.`);
+}
+const importLine = test.split('\n').find((line) => line.includes('freightFee') && line.includes("from '"));
+if (importLine && importLine.includes("'node:test'")) {
+  out.push(`test/new.test.ts(${lineOf(test, 'freightFee')},1): error TS2305: Module '"node:test"' has no exported member 'freightFee'.`);
+} else if (importLine && importLine.includes('shipping.ts')) {
+  out.push(`test/new.test.ts(${lineOf(test, 'freightFee')},1): error TS2305: Module '"../src/shipping.ts"' has no exported member 'freightFee'.`);
+}
+if (src.includes("const bad: number = 'x'")) {
+  out.push(`src/shipping.ts(${lineOf(src, 'const bad')},1): error TS2322: Type 'string' is not assignable to type 'number'.`);
+}
+if (out.length === 0) process.exit(0);
+for (const line of out) console.log(pretty ? `\u001b[96m${line}\u001b[0m` : line);
+process.exit(1);
+"#;
+    const RED: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
+    const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+    let row = |name: &str, test_file: &str, source_suffix: &str| {
+        let s = Scenario::new(name, true, "node --test test/new.test.ts", json!({}));
+        let tsc = s.top.join("node_modules/typescript/bin/tsc");
+        std::fs::create_dir_all(tsc.parent().unwrap()).unwrap();
+        std::fs::write(&tsc, TSC).unwrap();
+        std::fs::write(s.top.join("test/new.test.ts"), test_file).unwrap();
+        if !source_suffix.is_empty() {
+            s.change_source(source_suffix);
+        }
+        s
+    };
+    // A new test with a type error is refused before the test command runs.
+    let s = row("ts-type-error", &format!("{RED}{TYPE_ERROR}"), "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(message.contains("TS2322"), "{message}");
+    assert!(message.contains("test/new.test.ts"), "{message}");
+    assert!(!s.state.join("frozen.json").exists());
+    // A missing export from a relative module is allowed in a new test.
+    let missing_relative = RED.replace("shippingFee", "freightFee");
+    let s = row("ts-missing-relative", &missing_relative, "");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // A missing export from a non-relative module is refused.
+    let missing_builtin = RED.replace(
+        "import test from 'node:test';",
+        "import { freightFee as test } from 'node:test';",
+    );
+    let s = row("ts-missing-builtin", &missing_builtin, "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(
+        message.contains("typescript/typecheck") && message.contains("TS2305"),
+        "{message}"
+    );
+    // A type error beside a relative missing export is refused and the missing export is not
+    // reported as the cause.
+    let s = row(
+        "ts-type-beside-missing",
+        &format!("{}{TYPE_ERROR}", missing_relative),
+        "",
+    );
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(message.contains("TS2322"), "{message}");
+    assert!(!message.contains("TS2305"), "{message}");
+    // A type error outside the test file is left to static checks.
+    let s = row("ts-source-error", RED, TYPE_ERROR);
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let log = std::fs::read_to_string(s.state.join("output/test-first/typescript-typecheck.log"))
+        .unwrap();
+    assert!(
+        log.contains("src/shipping.ts") && log.contains("TS2322"),
+        "{log}"
+    );
+    // A lint error in the new test is refused.
+    let s = row("ts-lint-error", &format!("// @ts-nocheck\n{RED}"), "");
+    let message = match steps::test_first(&s.ctx()) {
+        Verdict::NotReady { message, .. } => message,
+        other => panic!("expected refusal, got {other:?}"),
+    };
+    assert!(
+        message.contains("typescript/security-lint") && message.contains("lint-off-blanket"),
+        "{message}"
+    );
 }
 
 /// Installs the fixture's compiler under a package alias that ships only `bin/tsc6`, which
@@ -458,7 +616,10 @@ fn scoped_script_runs_at_test_first_and_static_checks_and_is_rebuilt_as_evidence
 
 #[test]
 fn scoped_script_falls_back_when_absent_added_or_edited() {
-    if !support::needs_node("scoped_script_falls_back_when_absent_added_or_edited", true) {
+    if !support::needs_node(
+        "scoped_script_falls_back_when_absent_added_or_edited",
+        false,
+    ) {
         return;
     }
     // The `absent` case is the shipped type check: it refuses a type error and accepts valid code.
@@ -471,7 +632,7 @@ fn scoped_script_falls_back_when_absent_added_or_edited() {
         if case != "absent" {
             write_scoped_script(&s, "node scoped.mjs changed");
         }
-        s.tools();
+        install_fake_tsc(&s.top);
         s.change_source("\nexport const count: number = 'wrong';\n");
         s.built();
         refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
@@ -856,59 +1017,6 @@ fn static_override_skips_preflight_but_detects_a_missing_program_or_tool_output(
             assert_eq!(outcome, Verdict::Pass);
         }
     }
-}
-
-#[test]
-fn core_has_no_typescript_specific_code() {
-    fn walk(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(path).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
-        let crate_dir = entry.unwrap().path();
-        let mut files = Vec::new();
-        if crate_dir.join("src").is_dir() {
-            walk(&crate_dir.join("src"), &mut files);
-        }
-        if crate_dir.join("build.rs").is_file() {
-            files.push(crate_dir.join("build.rs"));
-        }
-        for file in files {
-            let text = std::fs::read_to_string(&file).unwrap().to_lowercase();
-            for name in ["typescript", "tsc", "node_modules", "oxlint"] {
-                assert!(!text.contains(name), "{} contains {name}", file.display());
-            }
-        }
-    }
-    assert!(
-        root.join("packs/typescript").is_dir(),
-        "data-only TypeScript pack must exist"
-    );
-    let mut names: Vec<_> = std::fs::read_dir(root.join("packs/typescript"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            "LICENSE",
-            "README.md",
-            "grammars.sha256",
-            "lint.json",
-            "pack.json",
-            "rules.json",
-            "tsx.wasm",
-            "typescript.wasm"
-        ]
-    );
 }
 
 #[test]

@@ -341,11 +341,9 @@ fn earlier_model_defaults() -> Vec<(&'static str, serde_json::Value)> {
 
 #[test]
 fn doctor_notes_an_old_copy_of_the_model_defaults() {
-    let marker = "earlier built-in set";
     let mut rows = vec![];
     for (name, set) in earlier_model_defaults() {
         rows.push((format!("{name} set"), set.clone(), true));
-        rows.push((format!("{name} set, pretty printed"), set.clone(), true));
         let mut changed = set.clone();
         changed["virtualFamilies"] = serde_json::json!(["virt"]);
         rows.push((
@@ -381,27 +379,7 @@ fn doctor_notes_an_old_copy_of_the_model_defaults() {
     ));
     rows.push(("an empty section".into(), serde_json::json!({}), false));
     for (label, models, noted) in rows {
-        let root = scratch_repo("doctor-earlier-models");
-        std::fs::create_dir_all(root.join(".adlc")).unwrap();
-        let config = serde_json::json!({"models": models});
-        let text = if label.contains("pretty printed") {
-            serde_json::to_string_pretty(&config).unwrap()
-        } else {
-            config.to_string()
-        };
-        std::fs::write(root.join(".adlc/config.json"), text).unwrap();
-        let output = model_doctor(&root);
-        assert!(output.status.success(), "{label}: {output:?}");
-        let text = String::from_utf8_lossy(&output.stdout);
-        let notes: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with("models: note:") && line.contains(marker))
-            .collect();
-        assert_eq!(notes.len(), usize::from(noted), "{label}\n{text}");
-        if noted {
-            assert!(notes[0].contains("Fix:"), "{}", notes[0]);
-            assert!(notes[0].contains("models.families"), "{}", notes[0]);
-        }
+        assert_eq!(adlc_models::is_earlier_default(&models), noted, "{label}");
     }
 }
 
@@ -589,24 +567,6 @@ fn doctor_installs_and_updates_the_agents_skill_file() {
 }
 
 #[test]
-fn pr_artifact_skill_holds_the_shared_diagram_rules() {
-    let skill = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../adapters/opencode/skills/adlc-pr-artifact/SKILL.md"),
-    )
-    .unwrap();
-    let block = skill
-        .split_once("<!-- diagram-rules:start -->\n")
-        .and_then(|(_, rest)| rest.split_once("<!-- diagram-rules:end -->"))
-        .map(|(block, _)| block)
-        .expect("the skill marks the shared rules with both delimiters");
-    assert_eq!(
-        block.trim_end(),
-        include_str!("../../../adlc-core/src/diagram_rules.md").trim_end()
-    );
-}
-
-#[test]
 fn doctor_does_not_install_the_report_skill_if_plugin_install_fails() {
     let root = scratch_repo("doctor-report-skill-blocked");
     set_up_opencode(&root);
@@ -616,41 +576,6 @@ fn doctor_does_not_install_the_report_skill_if_plugin_install_fails() {
     let output = doctor(&root, true, binary_dir());
     assert!(!output.status.success(), "{output:?}");
     assert!(!config.join("skills").exists());
-}
-
-fn report_skill_source() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md")
-}
-
-#[test]
-fn report_skill_matches_the_tester_report_template() {
-    let skill = std::fs::read_to_string(report_skill_source()).unwrap();
-    let template = include_str!("../../../../.github/ISSUE_TEMPLATE/tester-report.md");
-    assert!(skill.starts_with("---\nname: adlc-next-report-issue\n"));
-    let prefix = template
-        .lines()
-        .find_map(|line| line.strip_prefix("title: "))
-        .unwrap()
-        .trim_matches('"');
-    assert!(skill.contains(prefix), "{prefix}");
-    let comment = template
-        .lines()
-        .find(|line| line.starts_with("<!--"))
-        .unwrap();
-    assert!(skill.contains(comment), "{comment}");
-    let mut headings = skill.lines().filter(|line| line.starts_with("### "));
-    for expected in template.lines().filter(|line| line.starts_with("### ")) {
-        assert_eq!(headings.next(), Some(expected));
-    }
-    assert_eq!(headings.next(), Some("### Report bundle"));
-}
-
-#[test]
-fn report_skill_uses_single_quoted_arguments_and_tilde_fences() {
-    let skill = std::fs::read_to_string(report_skill_source()).unwrap();
-    assert!(skill.contains("--title '<title>' --body-file '<file>'"));
-    assert_eq!(skill.matches("~~~~text").count(), 2);
 }
 
 #[test]

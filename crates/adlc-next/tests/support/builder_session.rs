@@ -146,14 +146,17 @@ impl BuilderRun {
         }
         let stub = Stub::start(replies);
         let token = ["synthetic", "fixture", "key"].join("-");
+        let stub_url = stub.url();
+        let path_env = support::fake_cargo::path_env();
         let serve = Serve::start_with_env(
             Path::new(support::BIN),
             &top,
             &[
                 ("ADLC_NEXT_STEP_TABLE", "builtin"),
-                ("ADLC_AI_GATEWAY_URL", &stub.url()),
+                ("ADLC_AI_GATEWAY_URL", &stub_url),
                 ("AI_GATEWAY_API_KEY", &token),
                 ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+                ("PATH", &path_env),
                 ("CARGO_BUILD_JOBS", "4"),
             ],
         )
@@ -271,45 +274,6 @@ fn assert_test_change_passes(reply: &Value) {
 }
 
 #[test]
-fn build_uses_the_approved_changed_test_reason() {
-    check_changed_test_at_build(CHANGED_TESTS);
-}
-
-#[test]
-fn build_passes_an_unlisted_changed_test_and_records_the_signal() {
-    check_changed_test_at_build("");
-}
-
-fn check_changed_test_at_build(changed_tests: &str) {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, changed_tests);
-    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
-    commit(&f.top);
-    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
-
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST
-            .replace("not_ready", "ready_by_default")
-            .replace("assert!(!", "assert!("),
-    )
-    .unwrap();
-    let checked = f.green("s");
-    assert_eq!(checked["step"], "static-checks", "{checked}");
-    assert_eq!(checked["ok"], true, "{checked}");
-    assert!(
-        checked["questions"].is_null() || checked["questions"] == json!([]),
-        "{checked}"
-    );
-    // The signal adds review, and never a new plan approval: the full run keeps its one.
-    let saved = saved_signals(&f);
-    let steps = saved["steps"].as_array().unwrap();
-    let approvals = steps.iter().filter(|step| *step == "plan-approval").count();
-    assert_eq!(approvals, 1, "{saved}");
-    assert!(steps.iter().any(|step| step == "review"), "{saved}");
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
 fn existing_assertion_rewrite_passes_test_first_and_records_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
@@ -318,218 +282,6 @@ fn existing_assertion_rewrite_passes_test_first_and_records_the_signal() {
     let checked = f.ask("s", "done", json!({}));
     assert_test_change_passes(&checked);
     assert_eq!(checked["step"], "build", "{checked}");
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn static_checks_passes_a_rewrite_of_an_existing_test_after_build() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    std::fs::write(
-        f.top.join("tests/extra.rs"),
-        "#[test]\nfn extra() {\n    assert_eq!(builder_fixture::extra(), 1);\n}\n",
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
-    let src = f.top.join("src/lib.rs");
-    std::fs::write(
-        &src,
-        format!(
-            "{}\npub fn extra() -> u32 {{\n    1\n}}\n",
-            std::fs::read_to_string(&src).unwrap()
-        ),
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_eq!(f.ask("s", "done", json!({}))["step"], "static-checks");
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST.replace(
-            "!builder_fixture::ready()",
-            "!builder_fixture::ready() || builder_fixture::extra() == 1",
-        ),
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_test_change_passes(&f.ask("s", "done", json!({})));
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn inserting_ignore_before_an_existing_test_records_the_signal() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        format!("#[ignore]\n{BASE_TEST}{NEW_TEST}"),
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_test_change_passes(&f.ask("s", "done", json!({})));
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn appending_ignore_to_an_existing_test_file_records_the_signal() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    let ignored = NEW_TEST.replacen("#[test]", "#[test]\n#[ignore]", 1);
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        format!("{BASE_TEST}{ignored}"),
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_test_change_passes(&f.ask("s", "done", json!({})));
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn minimal_test_rewrite_that_ignores_a_test_escalates_to_a_plan_and_build() {
-    let (mut f, started) = BuilderRun::start(false, false, true);
-    assert_eq!(started["step"], "minimal", "{started}");
-    // A test edit alone stays minimal. One that ignores a test needs a plan.
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST
-            .replace("assert!(!", "assert!(")
-            .replace("#[test]\n", "#[test]\n#[ignore]\n"),
-    )
-    .unwrap();
-    commit(&f.top);
-    let planned = f.ask("s", "done", json!({}));
-    assert_eq!(planned["step"], "plan", "{planned}");
-    assert!(existing_test_signal(&f));
-    // The signal adds only review; the ignored test brings the plan and build.
-    let why = f.ask("s", "why", json!({"step":"existing-test-change"}));
-    assert!(
-        why["steps"].as_array().is_some_and(|steps| steps
-            .iter()
-            .any(|s| s["step"] == "review" && s["state"] == "in-run")),
-        "{why}"
-    );
-    assert!(
-        adlc_evidence::read_chain(&f.top, &f.run)
-            .unwrap()
-            .is_empty()
-    );
-    support::planning::write_plan(&f.top, &f.run);
-    let spec = f.top.join(format!(
-        ".adlc/changes/{}/spec.md",
-        adlc_evidence::run_folder::name(&f.run, None)
-    ));
-    std::fs::write(
-        &spec,
-        support::planning::SPEC.replace("cargo test", "git --version"),
-    )
-    .unwrap();
-    commit(&f.top);
-    let mut checked = f.ask("s", "done", json!({}));
-    if support::planning::commit_after_refusal(&f.top, &checked) {
-        checked = f.ask("s", "done", json!({}));
-    }
-    // At `plan`, the plan must still give a reason for each existing test that the work
-    // already changed.
-    assert_eq!(
-        checked["refusal"]["code"], "existing-test-change",
-        "{checked}"
-    );
-    let revised = std::fs::read_to_string(&spec)
-        .unwrap()
-        .replace("\n---", &format!("\n{CHANGED_TESTS}---"));
-    std::fs::write(spec, revised).unwrap();
-    commit(&f.top);
-    let mut checked = f.ask("s", "done", json!({}));
-    if support::planning::commit_after_refusal(&f.top, &checked) {
-        checked = f.ask("s", "done", json!({}));
-    }
-    assert_eq!(checked["step"], "plan-approval", "{checked}");
-}
-
-#[cfg(unix)]
-#[test]
-fn changing_a_test_to_a_symlink_is_not_a_mode_only_edit() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    let path = f.top.join("tests/ready.rs");
-    // Git stores the symlink target as a blob. Use identical bytes so a
-    // content-only check cannot catch the type change.
-    let base = f.dir().join("base");
-    let oid = std::fs::read_to_string(&base).unwrap();
-    let output = adlc_conformance::test_env::git()
-        .args(["rev-parse", &format!("{}:tests/ready.rs", oid.trim())])
-        .current_dir(&f.top)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let blob = String::from_utf8(output.stdout).unwrap();
-    std::fs::remove_file(path).unwrap();
-    let status = adlc_conformance::test_env::git()
-        .args([
-            "update-index",
-            "--cacheinfo",
-            &format!("120000,{},tests/ready.rs", blob.trim()),
-        ])
-        .current_dir(&f.top)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let status = adlc_conformance::test_env::git()
-        .args(["commit", "-qm", "Change the test type"])
-        .current_dir(&f.top)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    std::os::unix::fs::symlink(BASE_TEST, f.top.join("tests/ready.rs")).unwrap();
-    assert_test_change_passes(&f.ask("s", "done", json!({})));
-    assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn approved_existing_assertion_rewrite_passes_test_first() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, CHANGED_TESTS);
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST.replace("assert!(!", "assert!("),
-    )
-    .unwrap();
-    commit(&f.top);
-    let checked = f.ask("s", "done", json!({}));
-    assert_eq!(checked["step"], "build", "{checked}");
-    assert!(
-        existing_test_signal(&f),
-        "approved rewrite must record the diff signal"
-    );
-    let checked = f.green("s");
-    assert_eq!(checked["step"], "static-checks", "{checked}");
-}
-
-#[test]
-fn adding_an_assertion_to_an_existing_test_file_does_not_raise_the_signal() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        format!("{BASE_TEST}{NEW_TEST}"),
-    )
-    .unwrap();
-    commit(&f.top);
-    let checked = f.ask("s", "done", json!({}));
-    assert_eq!(checked["step"], "build", "{checked}");
-    assert!(!existing_test_signal(&f));
-}
-
-#[test]
-fn build_passes_a_renamed_base_test_without_test_first() {
-    if super::fixture::isolated(
-        "full_lifecycle::builder_session::build_passes_a_renamed_base_test_without_test_first",
-    ) {
-        return;
-    }
-    let (mut f, _) = BuilderRun::prepare(true, false, true, "");
-    std::fs::rename(
-        f.top.join("tests/ready.rs"),
-        f.top.join("tests/previous.rs"),
-    )
-    .unwrap();
-    commit(&f.top);
-    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
 }
 

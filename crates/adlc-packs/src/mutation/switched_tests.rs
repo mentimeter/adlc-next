@@ -1,7 +1,7 @@
 //! The stages and the verdict rules of the switched build, with scripts in place of a
 //! build tool (contract, "Mutation: switched build").
 use super::{incremental::Rechecks, switched::*, *};
-use adlc_mutator::{Reach, Site, SwitchVars};
+use adlc_mutator::{Reach, Site, SwitchAbsence, SwitchVars};
 use std::os::unix::fs::PermissionsExt;
 
 const RELATED: &str = "./runner test --kept";
@@ -83,7 +83,7 @@ cleared() {
 }
 case " $* " in
   *" list "*)
-    if [ -f "$control/slow-build" ]; then sleep 4; fi
+    if [ -f "$control/slow-build" ]; then touch "$control/slow-build-started"; sleep 4; fi
     if [ -f "$control/broken" ]; then exit 1; fi
     printf '%s\n' 'not json' \
       '{"executable":"/bin/one","target":{"kind":["test"],"name":"one"},"profile":{"test":true}}' \
@@ -162,7 +162,7 @@ if [ "$others" = 1 ] && [ -z "$exact" ] && [ -f "$control/doc" ]; then
   if [ "$active" = 10 ]; then printf 'test doc ... FAILED\n'; failed=1; else printf 'test doc ... ok\n'; fi
 fi
 if [ "$active" = 7 ]; then printf 'test delta ... FAILED\n'; failed=1; fi
-if [ "$active" = 8 ]; then sleep 4; fi
+if [ "$active" = 8 ]; then touch "$control/hang-started"; sleep 4; fi
 if [ "$active" = 0 ]; then
   if [ "$one" = 1 ] && [ -f "$control/orphan" ]; then printf '9 /bin/child\n' >> "$dir/reach/none"; fi
   if [ "$two" = 1 ] && [ "$one" = 0 ] && [ -f "$control/broken-line" ]; then printf 'no number\n' >> "$dir/reach/$unit"; fi
@@ -293,7 +293,7 @@ impl World {
                 kept,
                 kept_fresh,
                 key,
-                deadline: Instant::now() + budget,
+                deadline: adlc_base::clock::now() + budget,
                 selected,
                 packs: std::slice::from_ref(&self.pack),
                 reuse_only,
@@ -348,7 +348,7 @@ impl World {
                 mutant.outcome = "invalid".into();
             }
         }
-        let deadline = Instant::now() + budget;
+        let deadline = adlc_base::clock::now() + budget;
         let dir = self.switched_dir();
         let mut runner = CommandRunner {
             switched: Build::new(&dir, prepared, SELECTED, &mutants, KEY, record),
@@ -412,7 +412,7 @@ impl World {
             }
         }
         let prepared = prepared();
-        let deadline = Instant::now() + budget;
+        let deadline = adlc_base::clock::now() + budget;
         let dir = self.switched_dir();
         let build = Build::new(&dir, &prepared, SELECTED, &mutants, KEY, record).unwrap();
         let packs = std::slice::from_ref(&self.pack);
@@ -705,6 +705,13 @@ fn the_stages_copy_build_measure_and_save_each_part() {
 fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
     let world = World::new("switched-cut");
     world.set("slow-build");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let _advance = crate::test_advance::AdvanceAfter::new(
+        &clock,
+        world.control.join("slow-build-started"),
+        Duration::from_secs(2),
+    );
     let mut record = Value::Null;
     // The budget leaves room for the copy under load, and still cuts the build.
     let stages = world.prepare(KEY, &mut record, Duration::from_secs(2));
@@ -715,6 +722,7 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
             advanced: true
         }
     );
+    drop(_advance);
     // The copy and the name are saved. The build is not.
     assert_eq!(record["status"], "building");
     assert_eq!(record["copied"], true);
@@ -769,13 +777,19 @@ fn a_call_cut_in_the_build_goes_on_from_the_saved_stage() {
 fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     let world = World::new("switched-cut-often");
     world.set("slow-build");
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     let mut record = Value::Null;
     for call in 1..=MAX_CUTS {
         // The first call also makes and checks the copy. On a loaded runner that can use up a
         // short budget before the build starts, and a cut before the build does not count.
-        // The build sleeps for 4 seconds, so a 2-second budget still cuts it.
+        // The build waits for a release, and the manual clock moves past the budget.
         let budget = Duration::from_millis(if call == 1 { 2000 } else { 300 });
+        let marker = world.control.join("slow-build-started");
+        let _ = fs::remove_file(&marker);
+        let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, budget);
         let stages = world.prepare(KEY, &mut record, budget);
+        drop(_advance);
         assert!(
             matches!(stages, Stages::Cut { .. }),
             "call {call}: {record}"
@@ -785,10 +799,15 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
             "call {call}: {record}"
         );
     }
+    let marker = world.control.join("slow-build-started");
+    let _ = fs::remove_file(&marker);
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_millis(300));
     assert_eq!(
         world.prepare(KEY, &mut record, Duration::from_millis(300)),
         Stages::Done
     );
+    drop(_advance);
     assert_eq!(record["status"], "unavailable");
     assert!(
         record["note"]
@@ -825,12 +844,19 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     world.set("slow-build");
     world.cap.set(Some(Duration::from_secs(1)));
     let mut record = Value::Null;
-    let began = Instant::now();
+    let marker = world.control.join("slow-build-started");
+    let _ = fs::remove_file(&marker);
+    let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_secs(1));
+    let began = adlc_base::clock::now();
     assert_eq!(
         world.prepare(KEY, &mut record, Duration::from_secs(60)),
         Stages::Done
     );
-    assert!(began.elapsed() < Duration::from_secs(4), "{record}");
+    drop(_advance);
+    assert!(
+        adlc_base::clock::since(began) < Duration::from_secs(4),
+        "{record}"
+    );
     assert_eq!(record["status"], "unavailable", "{record}");
     assert_eq!(record["tried"], true, "{record}");
     assert!(
@@ -1229,6 +1255,12 @@ fn the_copy_holds_the_tracked_settings_and_no_run_data() {
         "{}\n"
     );
     assert!(!copy.join(".adlc/changes").exists());
+    // The copy is a Git repository of its own, so tests that find the clone of their folder
+    // see it.
+    assert!(copy.join(".git/HEAD").is_file());
+    assert!(copy.join(".git/objects").is_dir());
+    assert!(!copy.join(".git/objects/info/alternates").exists());
+    assert!(!copy.join(".git/commondir").exists());
     // A run's state is in the Git folder. The write guard and some test runners treat every
     // path under a Git folder as Git's own, so there the copy and its build are in the system
     // temporary folder, in a folder that only the owner can enter.
@@ -1544,14 +1576,20 @@ fn only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_wit
 fn a_run_that_proves_nothing_goes_the_classic_way() {
     let world = World::new("switched-unclear");
     let record = world.ready();
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let marker = world.control.join("hang-started");
     // Mutant 8 hangs on the copy. With its full limit, the classic run decides.
     let before = world.calls().len();
+    let _advance =
+        crate::test_advance::AdvanceAfter::new(&clock, marker.clone(), Duration::from_secs(1));
     let ran = world.run(
         &record,
         &[8],
         Duration::from_secs(1),
         Duration::from_secs(60),
     );
+    drop(_advance);
     assert_eq!(ran[0]["path"], "classic");
     assert_eq!(ran[0]["classicReason"], "verdict-undecided", "{}", ran[0]);
     assert_eq!(ran[0]["outcome"], "survived");
@@ -1560,6 +1598,8 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         ["8|none|0|test --unit two --kept", "||0|test --kept"]
     );
     // With less than its full limit, it stays pending and nothing else runs.
+    let _ = fs::remove_file(&marker);
+    let _advance = crate::test_advance::AdvanceAfter::new(&clock, marker, Duration::from_secs(1));
     let before = world.calls().len();
     let ran = world.run(
         &record,
@@ -1567,6 +1607,7 @@ fn a_run_that_proves_nothing_goes_the_classic_way() {
         Duration::from_secs(60),
         Duration::from_secs(1),
     );
+    drop(_advance);
     assert_eq!(ran[0]["outcome"], "pending");
     assert!(ran[0].get("path").is_none());
     assert!(ran[0].get("classicReason").is_none(), "{}", ran[0]);
@@ -1790,6 +1831,173 @@ fn each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run() {
         text.contains("4 of them ran only the single tests that reach the mutant."),
         "{text}"
     );
+}
+
+#[test]
+fn a_mutant_that_no_test_reaches_survives_without_a_run() {
+    let world = World::new("switched-unreached");
+    let record = world.ready();
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[2],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(
+        ran[0]["reach"],
+        json!({"units":0,"complete":true}),
+        "{}",
+        ran[0]
+    );
+    // No command ran: a rebuild and a test run take far longer.
+    assert_eq!(world.calls().len(), before);
+}
+
+#[test]
+fn mutants_without_a_switch_absence_keep_their_classic_reason() {
+    for (absence, code, index) in [
+        (SwitchAbsence::OutsideCode, "outside-code", 1usize),
+        (SwitchAbsence::NoSwitch, "noswitch", 4usize),
+    ] {
+        let mut world = World::new(&format!("switched-absence-{code}"));
+        world.mutants[index].wrap = None;
+        world.mutants[index].switch_absence = Some(absence);
+        let record = world.ready();
+        assert_eq!(record["status"], "ready", "{record}");
+        assert!(record["dropped"].is_null(), "{record}");
+        let id = world.mutants[index].id.clone();
+        assert!(record["numbers"].get(&id).is_none(), "{record}");
+        let ran = world.run(
+            &record,
+            &[index + 1],
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        assert_eq!(ran[0]["path"], "classic", "{}", ran[0]);
+        assert_eq!(ran[0]["classicReason"], code, "{}", ran[0]);
+        assert_eq!(ran[0]["command"], RELATED, "{}", ran[0]);
+        assert_eq!(ran[0]["tests"], "related", "{}", ran[0]);
+        assert!(ran[0].get("reach").is_none(), "{}", ran[0]);
+    }
+}
+
+#[test]
+fn a_child_with_a_cleared_environment_keeps_its_unit_and_the_unit_decides() {
+    let world = World::new("switched-cleared");
+    world.set("cleared");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    assert_eq!(reach["complete"], true, "{reach}");
+    let plan = plan_of(&world, &record, 2);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: None,
+            complete: true,
+            command: Some("./runner test --unit one --kept".into()),
+        }
+    );
+    let ran = world.run(
+        &record,
+        &[2],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["command"], RELATED, "{}", ran[0]);
+    assert_eq!(ran[0]["tests"], "related", "{}", ran[0]);
+    assert_eq!(ran[0]["stoppedAt"], "test alpha ... FAILED", "{}", ran[0]);
+}
+
+#[test]
+fn a_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs() {
+    let world = World::new("switched-thread");
+    world.set("thread");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    assert_eq!(reach["complete"], true, "{reach}");
+    let plan = plan_of(&world, &record, 6);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 2,
+            tests: None,
+            complete: true,
+            command: Some("./runner test --unit one --unit two --kept".into()),
+        }
+    );
+    let ran = world.run(
+        &record,
+        &[6],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["stoppedAt"], "test gamma ... FAILED", "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["units"], 2, "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["complete"], true, "{}", ran[0]);
+}
+
+#[test]
+fn a_test_that_panics_in_setup_keeps_its_reach() {
+    let world = World::new("switched-should-panic");
+    world.set("should-panic");
+    world.set("by-test");
+    let record = world.ready();
+    let plan = plan_of(&world, &record, 11);
+    assert_eq!(plan.reach.tests, Some(1), "{plan:?}");
+    assert_eq!(
+        plan.reach.command.as_deref(),
+        Some("./runner test --unit one --kept -- --exact beta")
+    );
+    let ran = world.run(
+        &record,
+        &[11],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    // The test panics on purpose after it reached the switch. Its run is no failure of the
+    // baseline, and the single test lets the mutant survive.
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    assert_eq!(ran[0]["reach"]["tests"], 1, "{}", ran[0]);
+}
+
+#[test]
+fn a_test_whose_name_starts_another_name_runs_alone() {
+    let world = World::new("switched-prefix");
+    world.set("prefix");
+    world.set("by-test");
+    let record = world.ready();
+    let plan = plan_of(&world, &record, 5);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: Some(1),
+            complete: true,
+            command: Some("./runner test --unit one --kept -- --exact alpha".into()),
+        }
+    );
+    assert_eq!(plan.tests, ["alpha"]);
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[5],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch", "{}", ran[0]);
+    for call in &world.calls()[before..] {
+        assert!(!call.contains("alpha_two"), "{call}");
+    }
 }
 
 #[test]

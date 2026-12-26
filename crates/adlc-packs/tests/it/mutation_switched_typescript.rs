@@ -77,9 +77,9 @@ import { fee } from \"../src/fees.ts\";
 assert.ok(fee(200) > 0);
 ";
 
-/// The ways the compiler is installed: as itself, or under a package alias that ships
-/// only `bin/tsc6` and names it in the `bin` field.
-const INSTALLS: [&str; 2] = ["tsc", "tsc6"];
+/// One compiler install: the real package. The alias install is covered by the TypeScript
+/// pack rows.
+const INSTALLS: [&str; 1] = ["tsc"];
 
 fn repository(name: &str, install: &str) -> adlc_conformance::fixture::Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -176,17 +176,18 @@ fn by_id(result: &Value) -> BTreeMap<&str, &Value> {
         .collect()
 }
 
+/// The switched and classic rules of the TypeScript pack, with the real compiler. The test
+/// makes one mutation run and checks each kind of verdict from it.
 #[test]
-fn typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them() {
+fn typescript_switched_build_decides_mutants_and_runs_type_errors_the_classic_way() {
     let Some(results) = results() else {
         return;
     };
     for (install, result) in results {
+        // Switched build: each test file is a unit, and a kill names its failed test file.
         let record = &result["switched"];
         assert_eq!(record["status"], "ready", "{install}: {result}");
-        assert_eq!(record["status"], "ready", "{result}");
         let saved = &record["commands"][RELATED];
-        // Each test file of the runner's report is a unit, and the type check ran first.
         assert_eq!(
             saved["units"],
             json!([["tests/fees.test.ts"], ["tests/weak.test.ts"]])
@@ -203,38 +204,25 @@ fn typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_
         );
         assert_eq!(saved["reach"]["complete"], true);
         let mutants = by_id(result);
-        // A kill on the switched build names the failed test file.
         let killed = mutants["src/fees.ts:2:14:gt-to-gte"];
         assert_eq!(killed["outcome"], "killed", "{killed}");
         assert_eq!(killed["path"], "switch");
         assert_eq!(killed["killingFile"], json!({"file": "tests/fees.test.ts"}));
         assert_eq!(killed["reach"]["units"], 2);
-        // The reach record names the command of every test file that reaches the mutant.
         assert_eq!(
             killed["reach"]["command"],
             "node vitest run tests/fees.test.ts tests/weak.test.ts --isolate"
         );
-        // A mutant that only a weak test file reaches survives on the units that reach it.
         let survived = mutants["src/fees.ts:2:16:integer-plus-one"];
         assert_eq!(survived["outcome"], "survived", "{survived}");
         assert_eq!(survived["path"], "switch");
-        // No test file reaches `unused`, so its mutant survives without a run.
         let unreached = mutants["src/fees.ts:9:12:multiply-to-add"];
         assert_eq!(unreached["outcome"], "survived", "{unreached}");
         assert_eq!(unreached["path"], "switch");
         assert_eq!(unreached["reach"], json!({"units": 0, "complete": true}));
-    }
-}
 
-#[test]
-fn typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way() {
-    let Some(results) = results() else {
-        return;
-    };
-    // The aliased compiler checks the types as the real one does.
-    for (install, result) in results {
-        let record = &result["switched"];
-        let mutants = by_id(result);
+        // Classic path: a mutant that does not type-check behind its switch runs the
+        // classic way. The aliased compiler checks the types as the real one does.
         for id in [
             "src/fees.ts:3:12:return-undefined",
             "src/fees.ts:13:10:return-zero",

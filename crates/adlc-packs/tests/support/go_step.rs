@@ -97,8 +97,113 @@ const TEST: &str = "billing/refund_test.go";
 const FAILS_IN_ITS_BODY: &str = "package billing\n\nimport \"testing\"\n\nfunc TestRefundReturnsTheAmount(t *testing.T) {\n\tif Refund(100) != 100 {\n\t\tt.Fatal(\"the refund is wrong\")\n\t}\n}\n";
 const FIXED: &str = "package billing\n\n// Refund returns the amount to pay back for a refund request.\nfunc Refund(amount int) int {\n\treturn amount\n}\n";
 
+/// A stand-in for `go` that delegates to the real tool when `.git/use-real-go` or
+/// `.git/use-real-tools` exists. Otherwise it prints the recorded `go test -json` results for
+/// the module layouts, or the recorded `go vet` diagnostic.
+const FAKE_GO: &str = r#"#!/bin/sh
+delegate() {
+  tool="$1"
+  shift
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    case "$dir" in "$ADLC_TEST_FAKE_TOOLS"*) continue ;; esac
+    if [ -x "$dir/$tool" ] && [ ! -d "$dir/$tool" ]; then
+      IFS=$old_ifs
+      exec "$dir/$tool" "$@"
+    fi
+  done
+  IFS=$old_ifs
+  exit 127
+}
+if [ -f .git/use-real-go ] || [ -f .git/use-real-tools ]; then
+  delegate go "$@"
+fi
+for arg in "$@"; do
+  if [ "$arg" = "vet" ]; then
+    file=$(cat .git/fake-go-vet-file 2>/dev/null)
+    if [ -n "$file" ] && grep -q 'Sprintf' "$file"; then
+      printf '%s:8:20: Sprintf format %%d has arg "text" of wrong type string\n' "$file"
+      exit 1
+    fi
+    exit 0
+  fi
+done
+prefix=""
+if [ -f backend/go.mod ]; then prefix="backend/"; fi
+refund="${prefix}billing/refund.go"
+test_file="${prefix}billing/refund_test.go"
+if [ ! -f go.mod ] && [ ! -f go.work ] && [ ! -f backend/go.mod ]; then
+  if [ -f "$refund" ] && grep -q 'return amount' "$refund"; then exit 0; fi
+  echo "--- FAIL: TestRefundReturnsTheAmount (0.00s)"
+  exit 1
+fi
+if [ ! -f "$refund" ] || ! grep -q 'return amount' "$refund"; then
+  echo "--- FAIL: TestRefundReturnsTheAmount (0.00s)"
+  echo "FAIL	example.test/shop/billing	0.00s"
+  exit 1
+fi
+json=""
+for arg in "$@"; do
+  if [ "$arg" = "-json" ]; then json=1; fi
+done
+if [ -f "$test_file" ] && grep -q 't.Skip' "$test_file"; then
+  if [ -n "$json" ]; then
+    echo '{"Action":"run","Package":"example.test/shop/billing","Test":"TestRefundReturnsTheAmount"}'
+    echo '{"Action":"skip","Package":"example.test/shop/billing","Test":"TestRefundReturnsTheAmount"}'
+    echo '{"Action":"pass","Package":"example.test/shop/billing"}'
+  fi
+  exit 0
+fi
+if [ -n "$json" ]; then
+  echo '{"Action":"run","Package":"example.test/shop/billing","Test":"TestRefundReturnsTheAmount"}'
+  echo '{"Action":"pass","Package":"example.test/shop/billing","Test":"TestRefundReturnsTheAmount"}'
+  echo '{"Action":"pass","Package":"example.test/shop/billing"}'
+else
+  echo "ok	example.test/shop/billing	0.00s"
+fi
+exit 0
+"#;
+
+/// A stand-in for `gofmt` that delegates for `.git/use-real-tools` and otherwise names an
+/// unformatted file from the recorded source text.
+const FAKE_GOFMT: &str = r#"#!/bin/sh
+delegate() {
+  tool="$1"
+  shift
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    case "$dir" in "$ADLC_TEST_FAKE_TOOLS"*) continue ;; esac
+    if [ -x "$dir/$tool" ] && [ ! -d "$dir/$tool" ]; then
+      IFS=$old_ifs
+      exec "$dir/$tool" "$@"
+    fi
+  done
+  IFS=$old_ifs
+  exit 127
+}
+if [ -f .git/use-real-tools ]; then delegate gofmt "$@"; fi
+for arg in "$@"; do
+  case "$arg" in -*) continue ;; esac
+  if [ -f "$arg" ] && grep -q 'return   amount' "$arg"; then
+    printf '%s\n' "$arg"
+    exit 1
+  fi
+done
+exit 0
+"#;
+
 #[test]
 fn build_proves_the_tests_of_test_first_from_the_json_results_of_go_test() {
+    if support::with_fake_tools(
+        "steps::go_step::build_proves_the_tests_of_test_first_from_the_json_results_of_go_test",
+        &[("go", FAKE_GO), ("gofmt", FAKE_GOFMT)],
+    )
+    .is_none()
+    {
+        return;
+    }
     if skip_without_go(
         "go_step::build_proves_the_tests_of_test_first_from_the_json_results_of_go_test",
     ) {
@@ -120,6 +225,10 @@ fn build_proves_the_tests_of_test_first_from_the_json_results_of_go_test() {
             command,
             layout,
         );
+        // Keep one real `go test` row: the first row with the module at the repository root.
+        if layout == Layout::Root && command == "go test ./..." {
+            std::fs::write(s.top.join(".git/use-real-go"), "").unwrap();
+        }
         let test = format!("{}{TEST}", layout.folder());
         std::fs::write(s.top.join(&test), FAILS_IN_ITS_BODY).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{command}");
@@ -195,7 +304,12 @@ const VET_FAILS: &str = "package billing\n\nimport \"fmt\"\n\n// Refund returns 
 
 #[test]
 fn go_static_checks_refuse_an_unformatted_file_and_a_vet_failure() {
-    if skip_without_go("go_step::go_static_checks_refuse_an_unformatted_file_and_a_vet_failure") {
+    if support::with_fake_tools(
+        "steps::go_step::go_static_checks_refuse_an_unformatted_file_and_a_vet_failure",
+        &[("go", FAKE_GO), ("gofmt", FAKE_GOFMT)],
+    )
+    .is_none()
+    {
         return;
     }
     // Each row: label, layout, changed files, the check ids that run, the refused check.
@@ -257,10 +371,22 @@ fn go_static_checks_refuse_an_unformatted_file_and_a_vet_failure() {
         ),
     ];
     for (label, layout, change, runs, refused) in rows {
+        let real = label == "go-static-clean";
+        if real
+            && skip_without_go(
+                "go_step::go_static_checks_refuse_an_unformatted_file_and_a_vet_failure",
+            )
+        {
+            continue;
+        }
         let s = scenario_in(label, "go test ./...", layout);
         for (path, text) in change {
             std::fs::write(s.top.join(path), text).unwrap();
         }
+        if real {
+            std::fs::write(s.top.join(".git/use-real-tools"), "").unwrap();
+        }
+        std::fs::write(s.top.join(".git/fake-go-vet-file"), change[0].0).unwrap();
         assert_eq!(steps::record_minimal(&s.ctx()), Verdict::Pass, "{label}");
         // A check that does not run says so, with the files that turn it on.
         let instruction = steps::static_check_instruction(&s.top, &s.state)

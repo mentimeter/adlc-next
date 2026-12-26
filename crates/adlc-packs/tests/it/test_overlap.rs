@@ -115,7 +115,7 @@ impl Scenario {
             run: RUN,
             folder: RUN,
             run_dir: &self.state,
-            deadline: std::time::Instant::now() + steps::STEP_BUDGET,
+            deadline: adlc_base::clock::now() + steps::STEP_BUDGET,
             tests_required: false,
             config_only_no_test: false,
             frozen_at: None,

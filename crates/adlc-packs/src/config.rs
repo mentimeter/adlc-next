@@ -717,11 +717,34 @@ pub fn test_git_config(top: &Path, at: At<'_>) -> Result<GitConfig, PackError> {
         .unwrap_or_default())
 }
 
+/// One configured `test.scopes` entry: its path globs and test command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestScopeEntry {
+    pub paths: Vec<String>,
+    pub command: String,
+}
+
+/// The configured `test.scopes` entries, in config order. Empty without a test config.
+pub fn test_scope_entries(top: &Path, at: At<'_>) -> Result<Vec<TestScopeEntry>, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| {
+            test.scopes
+                .into_iter()
+                .map(|scope| TestScopeEntry {
+                    paths: scope.paths,
+                    command: scope.command,
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The paths of each `test.scopes` entry. Empty without a test config.
 pub fn test_scope_paths(top: &Path, at: At<'_>) -> Result<Vec<Vec<String>>, PackError> {
-    Ok(test_config(top, at)?
-        .map(|test| test.scopes.into_iter().map(|scope| scope.paths).collect())
-        .unwrap_or_default())
+    Ok(test_scope_entries(top, at)?
+        .into_iter()
+        .map(|scope| scope.paths)
+        .collect())
 }
 
 /// One configured `test.scopes` entry for test result reuse (contract §11.1, "Test results

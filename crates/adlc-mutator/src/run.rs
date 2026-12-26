@@ -58,7 +58,7 @@ fn write(path: &Path, temporary: &Path, bytes: &[u8], advance: bool) -> Result<(
         let _ = fs::remove_file(temporary);
     }
     replaced?;
-    let now = SystemTime::now();
+    let now = adlc_base::clock::system_now();
     let time = if advance {
         now.max(last + Duration::from_secs(2))
     } else {
@@ -202,7 +202,7 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
             .write(true)
             .open(&target)
             .map_err(error)?;
-        let now = SystemTime::now();
+        let now = adlc_base::clock::system_now();
         if file.metadata().and_then(|m| m.modified()).map_err(error)? > now {
             file.set_modified(now).map_err(error)?;
             file.sync_all().map_err(error)?;
@@ -238,7 +238,7 @@ impl ResetTimes {
             fs::OpenOptions::new()
                 .write(true)
                 .open(file)
-                .and_then(|file| file.set_modified(SystemTime::now()))
+                .and_then(|file| file.set_modified(adlc_base::clock::system_now()))
                 .map_err(error)?;
         }
         self.0.clear();
@@ -346,7 +346,7 @@ fn run_inner(
         if mutants[index].outcome != "pending" {
             continue;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(adlc_base::clock::now());
         if left.is_zero() {
             break;
         }
@@ -364,7 +364,7 @@ fn run_inner(
             break;
         }
         let mutant = &mut mutants[index];
-        let start = Instant::now();
+        let start = adlc_base::clock::now();
         let waited = runner.waited();
         // The time that `before_classic` took, which is no part of the mutant's time.
         let mut gate = Duration::ZERO;
@@ -390,10 +390,10 @@ fn run_inner(
         if ran.is_none() {
             // The source holds its original bytes here. The runner may need a run on it before
             // the first mutant that it writes into the source.
-            let started = Instant::now();
+            let started = adlc_base::clock::now();
             let waited_before = runner.waited();
             let go = runner.before_classic(deadline)?;
-            gate = started.elapsed();
+            gate = adlc_base::clock::since(started);
             // The gate's own waits are in `gate` already.
             gate_waited = runner.waited().saturating_sub(waited_before);
             if !go {
@@ -496,8 +496,7 @@ fn run_inner(
             }
             .into();
         }
-        mutant.ms = start
-            .elapsed()
+        mutant.ms = adlc_base::clock::since(start)
             .saturating_sub(gate)
             .saturating_sub(
                 runner

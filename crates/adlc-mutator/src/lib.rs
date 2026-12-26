@@ -444,6 +444,6 @@ pub trait Runner {
     }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {
-        deadline.saturating_duration_since(Instant::now())
+        deadline.saturating_duration_since(adlc_base::clock::now())
     }
 }

@@ -140,6 +140,7 @@ fn hold(work: &Work, point: &str, path: &str) {
         .as_ref()
         .is_some_and(|(at, file)| at == point && file == path)
     {
+        let _ = std::fs::write(work.top.join(".git/lint-worker-held"), point);
         loop {
             std::thread::park();
         }
@@ -157,7 +158,7 @@ pub(crate) fn lint_files(
     let mut prepared = BTreeMap::<usize, crate::lint::PreparedNewTests>::new();
     let mut linted = false;
     let stop = |linted: bool, sink: &dyn Sink| {
-        Instant::now() >= deadline || (linted && sink.reserve_spent())
+        adlc_base::clock::now() >= deadline || (linted && sink.reserve_spent())
     };
     for file in &work.files {
         sink.file(&file.path);
@@ -234,7 +235,7 @@ pub(crate) fn lint_files(
             )
             .with_cause("code-changed"));
         }
-        if Instant::now() >= deadline {
+        if adlc_base::clock::now() >= deadline {
             return Ok(End::Cut);
         }
         sink.clean(file)?;
@@ -425,7 +426,7 @@ impl<W: Write> Sink for WorkerSink<W> {
         self.send(json!({"file": path}));
     }
     fn reserve_spent(&self) -> bool {
-        Instant::now() >= self.reserve
+        adlc_base::clock::now() >= self.reserve
     }
     fn clean(&mut self, file: &File) -> Result<(), PackError> {
         self.send(json!({"clean": file.path}));
@@ -440,7 +441,7 @@ pub fn lint_worker_main() -> i32 {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return 1;
     }
-    let started = Instant::now();
+    let started = adlc_base::clock::now();
     let mut sink = WorkerSink {
         out: std::io::stdout().lock(),
         reserve: started,
@@ -494,7 +495,7 @@ pub(crate) fn run(
     reserve: Instant,
     parent: &mut dyn Parent,
 ) -> Result<End, PackError> {
-    let now = Instant::now();
+    let now = adlc_base::clock::now();
     let input = request(
         work,
         deadline.saturating_duration_since(now),
@@ -533,10 +534,16 @@ pub(crate) fn run(
         .map(|file| (file.path.as_str(), file))
         .collect();
     loop {
-        let wait = parent.kill_at().saturating_duration_since(Instant::now());
-        let line = match lines.recv_timeout(wait) {
+        let wait = parent
+            .kill_at()
+            .saturating_duration_since(adlc_base::clock::now());
+        if wait.is_zero() {
+            return Ok(End::Cut);
+        }
+        let slice = adlc_base::clock::poll_slice(wait);
+        let line = match lines.recv_timeout(slice) {
             Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Ok(End::Cut),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(worker_error("The lint worker stopped without a result."));
             }

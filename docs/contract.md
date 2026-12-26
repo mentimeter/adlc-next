@@ -6555,8 +6555,8 @@ no part of the checkout. The switched folder also holds the build and the folder
   compiler names the line of `else`, not the line of the switch, so the syntax check cannot drop that switch. The
   mutants in that block run the classic path. The pinning checks are `a_switch_that_does_not_parse_is_left_out` in
   [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs) and
-  `rust_mutant_in_a_let_else_block_has_no_switch_and_the_copy_builds` in
-  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs).
+  `mutants_without_a_switch_absence_keep_their_classic_reason` in
+  [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - Each mutant has a number in the build. Nested nodes give nested switches, so only one mutant is ever active.
 - The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree. After the files
   are written, the core runs `git init` in the copy with the isolated Git of the core: without the person's config,
@@ -7224,7 +7224,7 @@ The scenarios in [`mutation_recheck_steps.rs`](../crates/adlc-packs/tests/suppor
 tests in [`recheck_tests.rs`](../crates/adlc-packs/src/mutation/recheck_tests.rs) pin these rules. The scenarios
 `after_a_test_edit_each_earlier_kill_runs_only_its_killing_test`,
 `a_kept_chain_saves_the_killing_test_with_its_own_command` and
-`a_one_line_test_edit_reruns_no_mutant_in_full_and_takes_less_time` pin the killing test.
+`a_one_line_test_edit_reruns_no_mutant_in_full` pin the killing test.
 
 Packs are data. The TypeScript, Rust and Python forms live in each pack's `pack.json`:
 
@@ -7791,8 +7791,8 @@ The checks are `each_earlier_survivor_gets_one_transition`,
 `reuse_counts_each_finished_mutant_once_and_names_why_it_ran_in_full` in
 [`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs),
 `the_first_line_of_a_test_run_ends_the_build_phase` in [`phases.rs`](../crates/adlc-packs/src/command/phases.rs),
-`rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way` in
-[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs), and
+`mutants_on_the_lines_of_a_build_error_lose_their_switch` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
 `new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-next/tests/it/mutation_step.rs).
 
@@ -10708,6 +10708,31 @@ and that no entry covers, and the test data files that `test.dataFiles` covers a
   line names.
 - `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
   [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
+
+**Non-code scopes.** A `test.scopes` entry can map paths that hold no code to a command that runs whole packages or
+the whole suite. A change to a file under those paths then runs a broad command.
+
+The rule reads the working-tree `.adlc/config.json`, the tracked files and the built-in packs. A path is a code path
+when a built-in pack owns, tests or declares test modules for a tracked file that the path glob matches. A command is
+broad when it has no test filter, no `--exact` and no file arguments.
+
+`doctor` and `init` print one `non-code-scope` line for each entry, in config order, when its command is broad and one
+of these holds:
+
+- Every path matches no code file, such as only documents, Markdown files or images.
+- A mix of code and non-code paths holds a whole top-level non-code folder, such as `docs/**`.
+
+| Line | When |
+|---|---|
+| `non-code-scope: warning: test.scopes paths <paths> map to the broad command <command>. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them.` | Such an entry. |
+| `non-code-scope: warning: <error>` | Doctor cannot read the config. |
+
+- The warning does not fail doctor or init.
+- A repository without such an entry gets no line.
+- The doctor rows of `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) and
+  `present_owned_values_and_this_repository_are_unchanged` in
+  [`init.rs`](../crates/adlc-next/tests/cli/init.rs) pin this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
@@ -29038,6 +29063,12 @@ narrows its runs as "`base-proof`" says.
 The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
+- `doctor` and `init` print one `non-code-scope` line for each entry whose paths hold no code file of a built-in pack,
+  or whose mix of code and non-code paths holds a whole top-level non-code folder such as `docs/**`,
+  when its command runs whole packages or the whole suite. The line names the paths and the fix: give those paths
+  their own scope with a command that names the tests that read them. A command is broad when it has no test filter,
+  no `--exact` and no file arguments. The warning does not fail `doctor` or `init`. See "Non-code scopes" under
+  "Check the setup: `adlc-next doctor`".
 
 With a related build, `build` and the build checks of `static-checks` do not run these commands. They run the related
 tests instead. See "Related test selection".

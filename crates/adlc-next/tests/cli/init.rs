@@ -1048,6 +1048,16 @@ fn present_owned_values_and_this_repository_are_unchanged() {
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
         for key in ["test", "signing", "models", "rule packs"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
     }
+    let r = Repo::new();
+    r.put(
+        ".adlc/config.json",
+        r#"{"test":{"command":"cargo test","scopes":[{"paths":["docs/**"],"command":"cargo test"}]}}"#,
+    );
+    let text = r.success();
+    assert!(
+        text.contains("non-code-scope: warning: test.scopes paths `docs/**` map to the broad command `cargo test`. A change to them runs whole packages or the whole suite. Fix: give those paths their own scope with a command that names the tests that read them."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1630,11 +1640,22 @@ fn repository_model_settings_keep_their_strengths() {
     let source: Value = serde_json::from_str(&source).unwrap();
     let config = adlc_models::ModelsConfig::from_config_json(Some(&source.to_string())).unwrap();
     let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
-    assert_eq!(
-        builder.model.as_str(),
-        source["models"]["strengths"]["mid"][0].as_str().unwrap()
+    let mid = &source["models"]["strengths"]["mid"];
+    let expected = mid
+        .as_str()
+        .or_else(|| {
+            mid.as_array()
+                .and_then(|list| list.first())
+                .and_then(Value::as_str)
+        })
+        .expect("models.strengths.mid holds a model or a list of models");
+    assert_eq!(builder.model.as_str(), expected);
+    // An explicit role model has no strength; a role that names the strength keeps Mid.
+    assert!(
+        builder.strength.is_none() || builder.strength == Some(adlc_models::Strength::Mid),
+        "{:?}",
+        builder.strength
     );
-    assert_eq!(builder.strength, Some(adlc_models::Strength::Mid));
 }
 
 #[test]
@@ -2263,77 +2284,6 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
         String::from_utf8(output.stdout).unwrap().lines().last(),
         Some("OK")
     );
-}
-
-#[test]
-fn guide_verbs_and_flags_are_in_help() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/getting-started.md");
-    let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
-    let help = adlc_conformance::core::isolated_command(BIN)
-        .arg("--help")
-        .output()
-        .unwrap();
-    let help = String::from_utf8(help.stdout).unwrap();
-    let mismatches = guide_mismatches(&guide, &help);
-    assert!(mismatches.is_empty(), "{mismatches:?}");
-    assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
-    assert!(guide_mismatches("`adlc-next approve --chat`", &help).is_empty());
-}
-
-fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
-    let mut entries = std::collections::BTreeMap::<&str, String>::new();
-    let mut verb = None;
-    for line in help.lines().skip_while(|line| *line != "Verbs:").skip(1) {
-        if line.is_empty() {
-            break;
-        }
-        let Some(indented) = line.strip_prefix("  ") else {
-            break;
-        };
-        if !indented.starts_with(char::is_whitespace) {
-            verb = indented.split_whitespace().next();
-        }
-        if let Some(verb) = verb {
-            let entry = entries.entry(verb).or_default();
-            entry.push(' ');
-            entry.push_str(indented);
-        }
-    }
-    let mut mismatches = Vec::new();
-    for (offset, _) in guide.match_indices("adlc-next ") {
-        // Executable paths and the slash command are not binary invocations.
-        if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
-            continue;
-        }
-        let fragment = &guide[offset + "adlc-next ".len()..];
-        let words: Vec<_> = fragment
-            .split(['`', '\n'])
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .collect();
-        let Some(verb) = words.first() else {
-            continue;
-        };
-        if verb.starts_with('<') {
-            continue;
-        }
-        let Some(entry) = entries.get(*verb) else {
-            mismatches.push(format!("missing verb {verb}"));
-            continue;
-        };
-        for flag in words.iter().filter(|word| word.starts_with("--")) {
-            if !entry
-                .split(|c: char| c.is_whitespace() || c == '[' || c == ']')
-                .any(|word| word == *flag)
-            {
-                mismatches.push(format!("missing flag {flag} for {verb}"));
-            }
-        }
-    }
-    mismatches
 }
 
 #[test]

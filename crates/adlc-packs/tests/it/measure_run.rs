@@ -68,11 +68,27 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
         ),
         (
             "timeout",
-            "sleep 5\n",
+            "echo run >> $STARTED\nexec sleep 5\n",
             measure(existing.clone(), 1, &["src/**"]),
             Outcome::Inconclusive,
             0,
             "did not finish within 1 seconds",
+        ),
+        (
+            "a command that changes a tracked file on the base side",
+            "[ \"$ADLC_MEASURE_SIDE\" = base ] && echo more >> src/a.txt\n$PASSING",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Inconclusive,
+            1,
+            "changed a tracked file on the base side",
+        ),
+        (
+            "a command that exits with an error",
+            "echo starting; echo 'Error: the gateway key is not set' >&2; exit 7\n",
+            measure(existing.clone(), 60, &["src/**"]),
+            Outcome::Inconclusive,
+            0,
+            "exited with code 7 on the base side",
         ),
         (
             "a failing first trial runs the extra trials",
@@ -102,13 +118,22 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
     ];
     for (name, script, measure, expect, files, part) in rows {
         let top = support::scratch("measure-run");
-        let script = script.replace("$PASSING", PASSING);
+        let started_scratch = adlc_conformance::fixture::Scratch::temp("measure-run-started");
+        let started = started_scratch.path.join("started");
+        let script = script
+            .replace("$PASSING", PASSING)
+            .replace("$STARTED", &format!("'{}'", started.display()));
         write(&top, "tools/measure.sh", &script);
         write(&top, "src/a.txt", "one\n");
         support::commit(&top);
         let base = support::git(&top, &["rev-parse", "HEAD"]);
         write(&top, "src/a.txt", "two\n");
         support::commit(&top);
+        let clock = (name == "timeout").then(adlc_base::clock::Manual::new);
+        let _clock = clock.as_ref().map(adlc_base::clock::Manual::install);
+        let _advance = clock.as_ref().map(|clock| {
+            support::AdvanceEach::new(clock, started.clone(), std::time::Duration::from_secs(1))
+        });
         let ran = measure_run::measure(
             &top,
             &base,
@@ -117,6 +142,7 @@ fn a_measurement_runs_each_side_per_trial_and_names_what_it_could_not_do() {
             &BTreeSet::new(),
         )
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        drop(_advance);
         let Ran::Measured(measured) = ran else {
             panic!("{name}: the measurement did not start");
         };

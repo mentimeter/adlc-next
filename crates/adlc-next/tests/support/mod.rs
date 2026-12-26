@@ -2,6 +2,7 @@
 //! The test binary loads this module once, in `tests/it/main.rs`. See [disk measurements](README.md).
 #![allow(dead_code)]
 
+pub mod fake_cargo;
 pub mod model;
 pub mod notifier;
 pub mod planning;

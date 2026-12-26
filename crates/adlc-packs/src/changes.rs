@@ -1091,7 +1091,7 @@ impl LineDiffDir {
             let path = std::env::temp_dir().join(format!(
                 "adlc-pack-lines-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now()
+                adlc_base::clock::system_now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_err(|e| error(e.to_string()))?
                     .as_nanos(),

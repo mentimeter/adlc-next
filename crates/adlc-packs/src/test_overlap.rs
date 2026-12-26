@@ -44,6 +44,20 @@ pub(crate) struct Entry {
     pub log: String,
 }
 
+/// The snapshots around a test command: before it ran and after the checks ran.
+pub(crate) struct Snapshots<'a> {
+    pub before: &'a Value,
+    pub now: &'a Value,
+}
+
+/// One passing test command whose ledger entry waits for the post-check snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingRecord {
+    pub command: String,
+    pub id: String,
+    pub ms: u64,
+}
+
 /// One reused test result for a statement's `reused-test-results` evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReusedResult {
@@ -174,16 +188,38 @@ pub(crate) fn record(
     ms: u64,
     before: &Value,
 ) -> bool {
-    let Ok(base) = changes::base(ctx.run_dir) else {
-        return false;
-    };
     let Ok(now) = changes::snapshot(ctx.top, ctx.run_dir) else {
         return false;
     };
-    if now != *before {
+    record_with_snapshots(
+        ctx,
+        step,
+        command_text,
+        id,
+        ms,
+        Snapshots { before, now: &now },
+        None,
+    )
+}
+
+/// [`record`] with the post-command snapshot that the caller already read.
+pub(crate) fn record_with_snapshots(
+    ctx: &Ctx,
+    step: &str,
+    command_text: &str,
+    id: &str,
+    ms: u64,
+    snapshots: Snapshots<'_>,
+    tree: Option<&str>,
+) -> bool {
+    let Snapshots { before, now } = snapshots;
+    if now != before {
         return false;
     }
-    let Some(tree) = head_tree(ctx.top) else {
+    let Ok(base) = changes::base(ctx.run_dir) else {
+        return false;
+    };
+    let Some(tree) = tree.map(str::to_owned).or_else(|| head_tree(ctx.top)) else {
         return false;
     };
     let entry = Entry {
@@ -225,6 +261,28 @@ pub(crate) fn record(
             return false;
         }
         entries.remove(0);
+    }
+}
+
+/// Records the passing test commands that waited for `now`, the snapshot after the checks.
+pub(crate) fn record_pending(
+    ctx: &Ctx,
+    step: &str,
+    pending: &[PendingRecord],
+    before: &Value,
+    now: &Value,
+    tree: Option<&str>,
+) {
+    for pending in pending {
+        record_with_snapshots(
+            ctx,
+            step,
+            &pending.command,
+            &pending.id,
+            pending.ms,
+            Snapshots { before, now },
+            tree,
+        );
     }
 }
 
@@ -594,6 +652,22 @@ fn stale_for_paths(
 /// current tree are reused; every other command runs. A damaged ledger or unreadable input
 /// reuses nothing and never refuses.
 pub(crate) fn settle(ctx: &Ctx, step: &str, commands: &[String]) -> Settled {
+    if commands.is_empty() || load(ctx.run_dir).is_empty() {
+        return Settled::default();
+    }
+    let Ok(current) = changes::snapshot(ctx.top, ctx.run_dir) else {
+        return Settled::default();
+    };
+    settle_with(ctx, step, commands, &current)
+}
+
+/// [`settle`] with the change snapshot that the caller already read.
+pub(crate) fn settle_with(
+    ctx: &Ctx,
+    step: &str,
+    commands: &[String],
+    current_raw: &Value,
+) -> Settled {
     let mut settled = Settled::default();
     if commands.is_empty() {
         return settled;
@@ -607,10 +681,7 @@ pub(crate) fn settle(ctx: &Ctx, step: &str, commands: &[String]) -> Settled {
     if entries.is_empty() {
         return settled;
     }
-    let Ok(current_raw) = changes::snapshot(ctx.top, ctx.run_dir) else {
-        return settled;
-    };
-    let current = normalized(ctx.folder, &current_raw);
+    let current = normalized(ctx.folder, current_raw);
     let Ok(base) = changes::base(ctx.run_dir) else {
         return settled;
     };
@@ -819,7 +890,6 @@ mod tests {
     use super::*;
     use crate::steps::{Ctx, STEP_BUDGET};
     use adlc_conformance::fixture::Scratch;
-    use std::time::Instant;
 
     fn put(top: &Path, path: &str, text: &str) {
         let path = top.join(path);
@@ -890,7 +960,7 @@ mod tests {
             run: "run",
             folder: "run",
             run_dir: run,
-            deadline: Instant::now() + STEP_BUDGET,
+            deadline: adlc_base::clock::now() + STEP_BUDGET,
             tests_required: false,
             config_only_no_test: false,
             frozen_at: None,

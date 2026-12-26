@@ -2,6 +2,7 @@
 //! hardened Git reader that the lower crates use.
 
 mod atomic;
+pub mod clock;
 mod error;
 pub mod git_deadline;
 mod object_id;
