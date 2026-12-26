@@ -1,0 +1,64 @@
+{
+  "decisions": [
+    {
+      "answer": "Plain next step",
+      "answeredAt": 1798303321821,
+      "askedAt": 1798303256728,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Plain next step",
+        "Keep the terminal command",
+        "Sentence in details only"
+      ],
+      "question": "The end-of-run report (unresolved.rs) shows its next step as one terminal command: run `adlc-next resume --run <id>` in a terminal. The owner-note check (owner_message.rs) accepts only a reply word or exactly one command as the next step, and the report already has its 2 allowed short lines. Example: a run ends at step build; the chat part today reads \"Next: to give the agent another try, run `adlc-next resume --run T-1` in a terminal.\" How should the report show the resume step without the command?",
+      "reply": "1",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798303416862,
+      "id": "approval-f9733e0e066c",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MASKAGJVWA370V3VBRDX3QZC",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The chat part ends with \"Next: resume the run to give the agent new tries at step build.\" The owner-note shape gets a third kind of next step: a plain request with no command. The contract's owner-note rule and the owner-note vector change to match.",
+            "label": "Plain next step"
+          },
+          {
+            "effect": "The report keeps `adlc-next resume --run <id>`. All other owner texts change. The end-of-run report stays an exception to the issue's rule.",
+            "label": "Keep the terminal command"
+          },
+          {
+            "effect": "The chat part has no next step. The resume sentence moves to the folded details. The contract's \"one recommended action\" rule for the report changes to none.",
+            "label": "Sentence in details only"
+          }
+        ],
+        "reason": "The issue asks for the command to go, and only this option keeps one visible next step for the owner.",
+        "recommended": "Plain next step",
+        "text": "The end-of-run report (unresolved.rs) shows its next step as one terminal command: run `adlc-next resume --run <id>` in a terminal. The owner-note check (owner_message.rs) accepts only a reply word or exactly one command as the next step, and the report already has its 2 allowed short lines. Example: a run ends at step build; the chat part today reads \"Next: to give the agent another try, run `adlc-next resume --run T-1` in a terminal.\" How should the report show the resume step without the command?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
