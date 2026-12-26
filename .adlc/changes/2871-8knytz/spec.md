@@ -23,10 +23,8 @@ A run id is unique on the machine, but the owner must enter the run's repository
 - Other commands that take `--run`, such as `next`, `done`, `approve`, `move`, `repin` and `feedback`.
 - A new personal run index. The lookup reads the existing personal repository list.
 - Chat actions, such as the stop confirmation from a chat.
-
-## Known gaps
-
-- A run whose repository is not in the list is found only from its own repository. This covers runs in temporary folders and runs whose list entry was skipped.
+- A run whose repository is not in the list: it is found only from its own repository. This covers runs in temporary folders and runs whose list entry was skipped.
+- No existing check, vector or assertion is weakened, and new cases are table rows or unit tests: a rule for how the work is done, not an outcome that a check shows.
 
 ## Changed tests
 
@@ -68,6 +66,9 @@ A run id is unique on the machine, but the owner must enter the run's repository
 - Test: `crates/adlc-next/tests/lifecycle/stop.rs`.
 - Unchanged: the `--remote` forms take no local lookup.
   - `crates/adlc-next/tests/owner/remote_decision.rs`
+- Unchanged: the shared `unknown_run` refusal and the `feedback` lookup keep their text.
+  - `crates/adlc-next/tests/cli/feedback.rs`
+  - `crates/adlc-next/tests/retroactive/retroactive.rs`
 
 ### Checks
 
