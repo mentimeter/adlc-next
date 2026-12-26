@@ -6,7 +6,7 @@ use adlc_review::state::{Group, State};
 use adlc_review::step::Kind;
 use adlc_review::verify::Verdict;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The log event that opens a feedback round.
@@ -27,6 +27,181 @@ pub(super) fn retroactive(st: &RunState) -> Option<Value> {
         }
     }
     Some(Value::Object(part))
+}
+
+/// The label of a changed test file that passes on the base and is not proof.
+const PASS_ON_BASE_LABEL: &str = "passes on base, not proof";
+
+/// The base-test counts of a retroactive run (contract §7.2, "Run stats"). `None` when the
+/// run is not retroactive or its last passing base-proof evidence has no per-file results.
+pub(super) fn base_tests(
+    dir: &Path,
+    entries: &[Value],
+    st: &RunState,
+    top: Option<&Path>,
+) -> Option<Value> {
+    st.retroactive.as_ref()?;
+    let proof: Value = std::fs::read(dir.join("base-proof.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    if proof["schema"] != "adlc.base-proof/1" {
+        return None;
+    }
+    let mut classes = Vec::new();
+    if let Ok(Some(state)) = adlc_review::state::load_kind(dir, Kind::Review) {
+        for result in state.history.iter().chain(&state.results) {
+            if result.id == "tests" {
+                classes.extend(result.pass_on_base_classes.iter().cloned());
+            }
+        }
+    }
+    let removed = removed_repairs(top, st);
+    base_tests_from(&proof, entries, &classes, removed)
+}
+
+/// The counts from the base-proof evidence, the log's refused pass-on-base tries, the
+/// `tests` reviewer's classes and the removal count. It holds counts only, never paths.
+fn base_tests_from(
+    proof: &Value,
+    entries: &[Value],
+    classes: &[adlc_review::pass_on_base::ClassEntry],
+    removed: u64,
+) -> Option<Value> {
+    let results = proof["baseResults"].as_array()?;
+    if results.is_empty() && removed == 0 {
+        return None;
+    }
+    let mut counts = BTreeMap::<&'static str, u64>::new();
+    for entry in results {
+        let category = match entry["runBFailure"].as_str() {
+            Some("test-failure") => "failsByTestFailure",
+            Some("build-failure") => "failsByBuildOrLoad",
+            Some(_) => "unknown",
+            None => match entry["result"].as_str() {
+                Some("passes") => "passes",
+                Some("fails") => "failsByTestFailure",
+                _ => "notRun",
+            },
+        };
+        *counts.entry(category).or_default() += 1;
+    }
+    let (had_refusal, refused_paths) = refused_pass_on_base(entries);
+    let mut strengthened = 0u64;
+    let mut added = 0u64;
+    if had_refusal {
+        for entry in results {
+            if !entry["runBFailure"].is_string() {
+                continue;
+            }
+            let path = entry["path"].as_str().unwrap_or_default();
+            if refused_paths.contains(path) {
+                strengthened += 1;
+            } else {
+                added += 1;
+            }
+        }
+    }
+    let pass_paths: BTreeSet<&str> = results
+        .iter()
+        .filter(|entry| {
+            entry["label"] == PASS_ON_BASE_LABEL
+                || (entry["runBFailure"].is_null() && entry["result"] == "passes")
+        })
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    let mut latest = BTreeMap::<&str, adlc_review::pass_on_base::PassClass>::new();
+    for entry in classes {
+        if pass_paths.contains(entry.path.as_str()) {
+            latest.insert(entry.path.as_str(), entry.class);
+        }
+    }
+    let class_count = |class: adlc_review::pass_on_base::PassClass| {
+        latest.values().filter(|value| **value == class).count() as u64
+    };
+    let mut part = Map::new();
+    let result = |key: &str| counts.get(key).copied().unwrap_or(0);
+    part.insert(
+        "results".into(),
+        json!({
+            "failsByTestFailure": result("failsByTestFailure"),
+            "failsByBuildOrLoad": result("failsByBuildOrLoad"),
+            "passes": result("passes"),
+            "notRun": result("notRun"),
+            "unknown": result("unknown"),
+        }),
+    );
+    part.insert(
+        "repairs".into(),
+        json!({
+            "strengthened": strengthened,
+            "added": added,
+            "removed": removed,
+        }),
+    );
+    if !latest.is_empty() {
+        use adlc_review::pass_on_base::PassClass;
+        part.insert(
+            "classes".into(),
+            json!({
+                "preservesBehaviour": class_count(PassClass::PreservesBehaviour),
+                "behaviourAlreadyOnBase": class_count(PassClass::BehaviourAlreadyOnBase),
+                "weak": class_count(PassClass::Weak),
+                "duplicate": class_count(PassClass::Duplicate),
+                "incorrect": class_count(PassClass::Incorrect),
+                "other": class_count(PassClass::Other),
+            }),
+        );
+    }
+    Some(Value::Object(part))
+}
+
+/// The refused pass-on-base tries in the log: whether any happened, and the changed test
+/// paths that the refusal listed. A later proving try compared with them separates a
+/// strengthened file from an added one.
+fn refused_pass_on_base(entries: &[Value]) -> (bool, BTreeSet<String>) {
+    let mut had = false;
+    let mut paths = BTreeSet::new();
+    for entry in entries {
+        if entry["request"]["op"] != "done" || entry["reply"]["ok"] != false {
+            continue;
+        }
+        let refusal = &entry["reply"]["refusal"];
+        let message = refusal["message"].as_str().unwrap_or_default();
+        let pass = entry["cause"] == "base-proof-passes-on-base"
+            || refusal["code"] == "base-proof-passes-on-base"
+            || message.starts_with("The tests pass on the base, so they prove nothing.");
+        if !pass {
+            continue;
+        }
+        had = true;
+        let Some((_, rest)) = message.split_once("Changed tests:") else {
+            continue;
+        };
+        for segment in rest.trim_end_matches('.').split("; ") {
+            let Some(after) = segment.trim_start().strip_prefix('`') else {
+                continue;
+            };
+            let Some((path, _)) = after.split_once('`') else {
+                continue;
+            };
+            if !path.is_empty() {
+                paths.insert(path.to_owned());
+            }
+        }
+    }
+    (had, paths)
+}
+
+/// The number of branch tests that a repair removed, from the run's `test-removals.json`
+/// record when it has one. A run without that record has no removal.
+fn removed_repairs(top: Option<&Path>, st: &RunState) -> u64 {
+    let Some(top) = top else {
+        return 0;
+    };
+    crate::signals::removal_records(top, st.folder())
+        .ok()
+        .flatten()
+        .map_or(0, |records| records.removals.len() as u64)
 }
 
 /// The kind of a feedback item from its id: `R3` and `S1` are findings, and `review-comment-61`
@@ -347,5 +522,229 @@ mod tests {
             let got = scope(&paths(&changed), &paths(&planned), "T-1").unwrap_or(Value::Null);
             assert_eq!(got, want, "{changed:?}");
         }
+    }
+
+    /// Each row: a base-proof evidence entry, the log's tries, the reviewer's classes and the
+    /// expected counts. The mapper returns the `baseTests` part or null when it is left out.
+    #[test]
+    fn base_test_counts_show_each_result_repair_and_class() {
+        use adlc_review::pass_on_base::{ClassEntry, PassClass};
+        let proof = |entries: Value| json!({"schema":"adlc.base-proof/1", "baseResults":entries});
+        let refused = |path: &str| {
+            json!({
+                "request": {"op": "done"},
+                "reply": {
+                    "ok": false,
+                    "refusal": {
+                        "code": "not-ready",
+                        "message": format!("The tests pass on the base, so they prove nothing. Run A result: exit code 0. Changed tests: `{path}`: passes on base, not proof.")
+                    }
+                },
+                "cause": "base-proof-passes-on-base"
+            })
+        };
+        let results = |fails_by_test: u64, build: u64, passes: u64, not_run: u64, unknown: u64| {
+            json!({
+                "failsByTestFailure": fails_by_test,
+                "failsByBuildOrLoad": build,
+                "passes": passes,
+                "notRun": not_run,
+                "unknown": unknown,
+            })
+        };
+        let repairs = |strengthened: u64, added: u64, removed: u64| json!({"strengthened": strengthened, "added": added, "removed": removed});
+        let classes = |weak: u64| {
+            if weak == 0 {
+                Value::Null
+            } else {
+                json!({
+                    "preservesBehaviour": 0,
+                    "behaviourAlreadyOnBase": 0,
+                    "weak": weak,
+                    "duplicate": 0,
+                    "incorrect": 0,
+                    "other": 0,
+                })
+            }
+        };
+        struct Row {
+            name: &'static str,
+            proof: Value,
+            log: Vec<Value>,
+            classes: Vec<ClassEntry>,
+            removed: u64,
+            results: Value,
+            repairs: Value,
+            class_counts: Value,
+        }
+        let rows = [
+            Row {
+                name: "fails by a reported test failure",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"unknown","runBFailure":"test-failure"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(1, 0, 0, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "fails by build or load",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"unknown","runBFailure":"build-failure"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(0, 1, 0, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "passes on the base",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"passes","label":"passes on base, not proof"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(0, 0, 1, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "not run",
+                proof: proof(json!([{"path":"tests/a.rs","result":"unknown"}])),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(0, 0, 0, 1, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "unknown failure kind",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"unknown","runBFailure":"unexplained"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(0, 0, 0, 0, 1),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "base test fails",
+                proof: proof(json!([{"path":"tests/a.rs","result":"fails"}])),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(1, 0, 0, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "refused pass-on-base then strengthened",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"passes","runBFailure":"test-failure"}]),
+                ),
+                log: vec![refused("tests/a.rs")],
+                classes: vec![],
+                removed: 0,
+                results: results(1, 0, 0, 0, 0),
+                repairs: repairs(1, 0, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "refused pass-on-base then added",
+                proof: proof(json!([
+                    {"path":"tests/a.rs","result":"passes","label":"passes on base, not proof"},
+                    {"path":"tests/b.rs","result":"unknown","runBFailure":"test-failure"}
+                ])),
+                log: vec![refused("tests/a.rs")],
+                classes: vec![],
+                removed: 0,
+                results: results(1, 0, 1, 0, 0),
+                repairs: repairs(0, 1, 0),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "removed branch test",
+                proof: proof(
+                    json!([{"path":"tests/pass.rs","result":"passes","label":"passes on base, not proof"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 1,
+                results: results(0, 0, 1, 0, 0),
+                repairs: repairs(0, 0, 1),
+                class_counts: classes(0),
+            },
+            Row {
+                name: "reviewer class recorded for a pass-on-base file",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"passes","label":"passes on base, not proof"}]),
+                ),
+                log: vec![],
+                classes: vec![ClassEntry {
+                    path: "tests/a.rs".into(),
+                    class: PassClass::Weak,
+                }],
+                removed: 0,
+                results: results(0, 0, 1, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(1),
+            },
+            Row {
+                name: "no class when the reviewer gives none",
+                proof: proof(
+                    json!([{"path":"tests/a.rs","result":"passes","label":"passes on base, not proof"}]),
+                ),
+                log: vec![],
+                classes: vec![],
+                removed: 0,
+                results: results(0, 0, 1, 0, 0),
+                repairs: repairs(0, 0, 0),
+                class_counts: classes(0),
+            },
+        ];
+        for row in rows {
+            let got = base_tests_from(&row.proof, &row.log, &row.classes, row.removed).unwrap();
+            assert_eq!(got["results"], row.results, "{}", row.name);
+            assert_eq!(got["repairs"], row.repairs, "{}", row.name);
+            assert_eq!(
+                got.get("classes").cloned().unwrap_or(Value::Null),
+                row.class_counts,
+                "{}",
+                row.name
+            );
+        }
+        // The removal count reads the run's test-removals.json record when it has one.
+        let top = crate::testutil::Scratch::temp("base-test-removals");
+        let folder = top.join(".adlc/changes/T-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let record = json!({
+            "schema": "adlc.test-removals/1",
+            "removals": [{
+                "path": "tests/a.rs",
+                "test": "old",
+                "blob": "0000000000000000000000000000000000000000",
+                "commit": "0000000000000000000000000000000000000000",
+                "base": {"result": "passed", "log": "ok"},
+                "head": {"result": "absent", "log": "gone"},
+                "reason": {"kind": "duplicate", "detail": "Another test checks it."}
+            }]
+        });
+        std::fs::write(folder.join("test-removals.json"), record.to_string()).unwrap();
+        let st: RunState = serde_json::from_value(json!({
+            "run": "T-1", "request": "Synthetic request", "session": "s-1", "open": 0,
+            "status": "open", "flail": {}, "waiting_for": "agent", "questions": [],
+            "answers": [],
+        }))
+        .unwrap();
+        assert_eq!(removed_repairs(Some(&top), &st), 1);
     }
 }

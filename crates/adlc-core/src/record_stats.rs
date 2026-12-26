@@ -517,6 +517,35 @@ const FINDING_COUNTS: [&str; 6] = [
     "followUps",
 ];
 
+/// The base-test totals of the counted sections: their count and the sums by group and key.
+type BaseTestTotals = (u64, BTreeMap<&'static str, BTreeMap<&'static str, u64>>);
+
+/// The base-test count keys of each part, in the order of the totals and text.
+const BASE_TEST_GROUPS: [(&str, &[&str]); 3] = [
+    (
+        "results",
+        &[
+            "failsByTestFailure",
+            "failsByBuildOrLoad",
+            "passes",
+            "notRun",
+            "unknown",
+        ],
+    ),
+    ("repairs", &["strengthened", "added", "removed"]),
+    (
+        "classes",
+        &[
+            "preservesBehaviour",
+            "behaviourAlreadyOnBase",
+            "weak",
+            "duplicate",
+            "incorrect",
+            "other",
+        ],
+    ),
+];
+
 /// The totals of the parts beside `steps` over the `stats` sections of the runs: the
 /// retroactive runs, the planned scope, the feedback rounds and the review findings by
 /// reviewer (contract §7.1, "Run stats from the records"). A part that no section holds has
@@ -528,6 +557,7 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
     let mut findings = BTreeMap::<(String, String), (BTreeSet<usize>, [u64; 6])>::new();
     let mut changes = CoreChanges::default();
     let mut classic: Option<(u64, u64, BTreeMap<String, u64>)> = None;
+    let mut base_tests: Option<BaseTestTotals> = None;
     for (index, stats) in sections.into_iter().enumerate() {
         changes.add(&stats["cores"]);
         if let Some(part) = stats
@@ -549,6 +579,32 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
         if let Some(part) = stats.get("retroactive").filter(|part| part.is_object()) {
             retroactive.0 += 1;
             retroactive.1.add(part["commits"].as_u64());
+        }
+        if let Some(part) = stats.get("baseTests").filter(|part| part.is_object()) {
+            let totals = base_tests.get_or_insert_with(|| {
+                let groups = BASE_TEST_GROUPS
+                    .iter()
+                    .map(|(group, keys)| {
+                        (
+                            *group,
+                            keys.iter()
+                                .map(|key| (*key, 0u64))
+                                .collect::<BTreeMap<_, _>>(),
+                        )
+                    })
+                    .collect();
+                (0, groups)
+            });
+            totals.0 += 1;
+            for (group, keys) in BASE_TEST_GROUPS {
+                for key in keys {
+                    *totals
+                        .1
+                        .get_mut(group)
+                        .and_then(|map| map.get_mut(key))
+                        .expect("base-test count key") += part[group][*key].as_u64().unwrap_or(0);
+                }
+            }
         }
         if let Some(part) = stats.get("scope").filter(|part| part.is_object()) {
             let unplanned = part["unplanned"].as_u64().unwrap_or(0);
@@ -610,6 +666,14 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
             "classic": classic,
             "reasons": reasons,
         });
+    }
+    if let Some((runs, groups)) = base_tests {
+        let mut part = serde_json::Map::new();
+        part.insert("runs".into(), json!(runs));
+        for (group, counts) in groups {
+            part.insert(group.into(), json!(counts));
+        }
+        totals["baseTests"] = Value::Object(part);
     }
     totals
 }
@@ -924,6 +988,24 @@ pub fn render_totals(totals: &Value) -> (String, bool) {
             "\nretroactive runs: {}, with {}{mark} commits\n",
             n(part, "runs"),
             n(part, "commits")
+        ));
+    }
+    let part = &totals["baseTests"];
+    if n(part, "runs") > 0 {
+        let group = |name: &str, keys: &[&str]| -> String {
+            keys.iter()
+                .map(|key| format!("{key} {}", n(&part[name], key)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        for (name, keys) in BASE_TEST_GROUPS {
+            lines.push(format!("{name}: {}", group(name, keys)));
+        }
+        out.push_str(&format!(
+            "\nbase tests: {} runs; {}\n",
+            n(part, "runs"),
+            lines.join("; ")
         ));
     }
     let part = &totals["scope"];

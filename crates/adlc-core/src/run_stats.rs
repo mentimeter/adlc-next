@@ -381,6 +381,18 @@ pub fn build(
     now: u64,
     writer: Option<&Value>,
 ) -> Option<Value> {
+    build_at(dir, entries, st, now, writer, None)
+}
+
+/// [`build`], with the repository root when known.
+fn build_at(
+    dir: &Path,
+    entries: &[Value],
+    st: &RunState,
+    now: u64,
+    writer: Option<&Value>,
+    top: Option<&Path>,
+) -> Option<Value> {
     let first = parts::round_starts(entries)
         .first()
         .copied()
@@ -417,6 +429,9 @@ pub fn build(
     }
     if let Some(work) = parts::retroactive(st) {
         section.insert("retroactive".into(), work);
+    }
+    if let Some(tests) = parts::base_tests(dir, entries, st, top) {
+        section.insert("baseTests".into(), tests);
     }
     let findings = parts::findings(dir);
     if !findings.is_empty() {
@@ -694,7 +709,7 @@ pub(crate) fn refresh(st: &mut RunState, dir: &Path, top: &Path) {
         return;
     }
     let scope = parts::read_scope(top, dir, st);
-    st.stats = build(dir, &entries, st, now, core);
+    st.stats = build_at(dir, &entries, st, now, core, Some(top));
     if let Some(Value::Object(section)) = st.stats.as_mut()
         && let Some(scope) = scope
     {

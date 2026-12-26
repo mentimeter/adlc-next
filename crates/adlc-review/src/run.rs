@@ -48,6 +48,14 @@ pub struct ReviewResult {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub removal_confirmations: Vec<adlc_packs::test_removal::Confirmation>,
+    /// The tests reviewer's classes for changed test files that pass on the run base, when it
+    /// gave any.
+    #[serde(
+        default,
+        rename = "passOnBaseClasses",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pass_on_base_classes: Vec<crate::pass_on_base::ClassEntry>,
 }
 pub(crate) struct PromptProvider<'a> {
     provider: &'a dyn Provider,
@@ -302,6 +310,7 @@ pub fn run_second_opinion(
         error,
         harness: false,
         removal_confirmations: vec![],
+        pass_on_base_classes: vec![],
     })
 }
 pub fn run_reviewers(
@@ -428,6 +437,7 @@ pub(crate) fn run_packet_variants(
                 error,
                 harness: false,
                 removal_confirmations: vec![],
+                pass_on_base_classes: vec![],
             });
         }
         Ok(results)

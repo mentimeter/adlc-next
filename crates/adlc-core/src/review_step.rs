@@ -679,6 +679,7 @@ mod tests {
             error: error.map(Into::into),
             harness: false,
             removal_confirmations: vec![],
+            pass_on_base_classes: vec![],
         }
     }
 
