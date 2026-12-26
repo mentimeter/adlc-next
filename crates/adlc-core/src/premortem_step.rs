@@ -779,19 +779,57 @@ mod tests {
 
     #[test]
     fn owner_sees_the_accepted_items_in_order() {
-        let dir = crate::testutil::temp_dir("premortem-owner");
-        assert!(list(&dir).is_empty());
-        assert_eq!(sentence(&dir, "Premortem:"), None);
         let items = vec![
             json!({"kind": "ambiguity", "text": "Empty input is not covered. "}),
             json!({"kind": "failure-cause", "text": "A retry could bill twice."}),
         ];
-        save_items(&dir, &items, "harness").unwrap();
-        assert_eq!(list(&dir), items);
-        assert_eq!(
-            sentence(&dir, "Premortem:").unwrap(),
-            "Premortem: 1. (ambiguity) Empty input is not covered. 2. (failure-cause) A retry could bill twice."
-        );
+        let cover = |entries: Value| json!({"schema": COVER_SCHEMA, "items": entries});
+        let unrecorded = "Premortem: Open: 1. (ambiguity) Empty input is not covered. — unrecorded. 2. (failure-cause) A retry could bill twice. — unrecorded.";
+        for (index, (name, record, want)) in [
+            ("no-cover", None, unrecorded),
+            ("invalid-cover", Some(cover(json!([]))), unrecorded),
+            (
+                "all-covered",
+                Some(cover(json!([
+                    {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
+                    {"item": 2, "status": "covered", "by": "spec.md: Done when line 2"}
+                ]))),
+                "Premortem: Covered: 1 (tests/list.rs: quiet_prints_ids), 2 (spec.md: Done when line 2).",
+            ),
+            (
+                "covered-and-dismissed",
+                Some(cover(json!([
+                    {"item": 1, "status": "covered", "by": "tests/list.rs: quiet_prints_ids"},
+                    {"item": 2, "status": "dismissed", "reason": "The spec already says what an empty list prints."}
+                ]))),
+                "Premortem: Covered: 1 (tests/list.rs: quiet_prints_ids). Open: 2. (failure-cause) A retry could bill twice. — dismissed: The spec already says what an empty list prints.",
+            ),
+            (
+                "all-dismissed",
+                Some(cover(json!([
+                    {"item": 1, "status": "dismissed", "reason": "The spec settles empty input."},
+                    {"item": 2, "status": "dismissed", "reason": "No Done-when line asks for retries."}
+                ]))),
+                "Premortem: Open: 1. (ambiguity) Empty input is not covered. — dismissed: The spec settles empty input. 2. (failure-cause) A retry could bill twice. — dismissed: No Done-when line asks for retries.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = crate::testutil::temp_dir(&format!("premortem-owner-{index}"));
+            assert!(list(&dir).is_empty());
+            assert_eq!(sentence(&dir, "Premortem:"), None);
+            save_items(&dir, &items, "harness").unwrap();
+            assert_eq!(list(&dir), items);
+            if let Some(record) = record {
+                std::fs::write(dir.join(COVER_FILE), record.to_string()).unwrap();
+            }
+            assert_eq!(
+                sentence(&dir, "Premortem:").as_deref(),
+                Some(want),
+                "{name}"
+            );
+        }
     }
 
     #[test]
