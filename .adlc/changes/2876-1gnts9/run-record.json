@@ -38,6 +38,16 @@
   },
   "run": "T-01MASBKJJ99R4VJE22TR1GNTS9",
   "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The spec settles the no-record case: an older run without a record uses the phase of the step before the open step in its schedule. The new intro applies when the recorded phase differs from the open step's phase.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
     "premortem.json": {
       "items": [
         {
