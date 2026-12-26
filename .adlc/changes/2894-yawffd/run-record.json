@@ -59,6 +59,65 @@
       "source": "owner"
     }
   ],
+  "followUps": [
+    {
+      "group": "disputed",
+      "id": "R4",
+      "line": 2900,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reason": "The origin vector passed. HarnessJudge drives the actual start signal triage dispatch: contract §5 says the triage subagent returns via judge-dispatch, and replies_from treats judgeReplies and triageReplies as names for the same packet replies. Both vector labels exercise that dispatch, assert no notice on its refusal, then assert the fixed notice on the accepted start. A variant using the current field name can test that spelling, but the proposed separate triage refusal cannot exercise a different dispatch here.",
+      "reviewer": "spec-diff",
+      "risk": "missing-test",
+      "severity": "medium",
+      "step": "review",
+      "text": "Done when 5 says that a triage retry shows no notice, but the `triage-retry` vector shares the `judge-refusal` arm. That arm answers only the judge, with a `behavior-change`/`unclear-request` verdict, so no triage packet is ever dispatched or refused. The triage retry path of the start origin notice stays untested, although the vector name says that it is tested. Add a run where triage refuses and the retry then succeeds, and check that the triage refusal has no notice and the success has exactly one."
+    },
+    {
+      "group": "disputed",
+      "id": "R5",
+      "line": 937,
+      "path": "adapters/opencode/undo.mjs",
+      "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
+      "reviewer": "fix",
+      "risk": "stale-owner-delete",
+      "severity": "medium",
+      "step": "review",
+      "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
+    },
+    {
+      "group": "followUps",
+      "id": "R1",
+      "line": 1430,
+      "path": "crates/adlc-core/src/engine/adapter.rs",
+      "reviewer": "security",
+      "risk": "unbounded-input",
+      "severity": "low",
+      "step": "review",
+      "text": "The new `leader-notice` op accepts any non-empty `wait` text with no length cap, unlike `startOrigin`, which is limited to 512 bytes. The core logs it through `log_delivery` and `persist` before it checks that the wait matches the open run. Each report appends the full string to `log.jsonl` and to the stored request. The caller is the local adapter for the holder session, so this is a small log-growth and consistency risk and not an exploitable hole. Cap the length, and skip the log write when `wait` is not the current wait."
+    },
+    {
+      "group": "followUps",
+      "id": "R2",
+      "line": 2588,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reviewer": "spec-diff",
+      "risk": "weak-test",
+      "severity": "low",
+      "step": "review",
+      "text": "The `delivery-failed` arm checks `expect[\"notices\"] == 2` against the constant in the vector and never against a count from the core. The `new-wait` arm does the same with `firstNotices`/`secondNotices`. If someone edits the vector, the run fails, but the code is not checked. Count the notices that the replies return, as `resend-idle` does."
+    },
+    {
+      "group": "followUps",
+      "id": "R3",
+      "line": 2588,
+      "path": "crates/adlc-next/tests/owner/remote_run.rs",
+      "reviewer": "tests",
+      "risk": "weak-assertion",
+      "severity": "low",
+      "step": "review",
+      "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+    }
+  ],
   "level": {
     "changes": [
       {
@@ -133,7 +192,145 @@
         "recommended": "Twice, one minute apart",
         "text": "How often should the core send the wake again when the lead has not received it?"
       }
-    ]
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1461,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "lost-retry",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "If another operation holds the run lock when the plugin reports a wake delivery, this returns success without recording the report or arming a resend. The plugin treats that reply as final, so a failed or unacknowledged wake is never retried while the child stays idle. This can occur when the lead or holder accesses the same run concurrently."
+        },
+        {
+          "line": 910,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "lost-wake",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "This clears whichever timer is currently stored for the session, not necessarily the one associated with this delivery. If delivery of a first wait is delayed while the child advances to a second wait and arms its retry, the first wait's later report returns without a wake and clears the second wait's timer. The second wait then has no retry even if its lead never calls status."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-fix1-1",
+          "reason": "The deletion is in the synchronous abort path, not in a delayed wake continuation. The diff guards the wake reply updates, and the verifier’s probe confirmed that releasing the old reply did not prevent the newer reply from arming its timer.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 937,
+          "path": "adapters/opencode/undo.mjs",
+          "risk": "stale-owner-delete",
+          "severity": "medium",
+          "tag": null,
+          "text": "`owners.delete(id)` runs unconditionally. A delayed earlier wake call that resumed after a newer call stored its owner can reach this line and delete the newer call's entry. The newer call's later `owns()` checks then return false, so its delayed reply skips `clear(); arm(...)` and the wake loses its retry timer. Delete the entry only when `owns()` is true."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 1430,
+          "path": "crates/adlc-core/src/engine/adapter.rs",
+          "risk": "unbounded-input",
+          "severity": "low",
+          "text": "The new `leader-notice` op accepts any non-empty `wait` text with no length cap, unlike `startOrigin`, which is limited to 512 bytes. The core logs it through `log_delivery` and `persist` before it checks that the wait matches the open run. Each report appends the full string to `log.jsonl` and to the stored request. The caller is the local adapter for the holder session, so this is a small log-growth and consistency risk and not an exploitable hole. Cap the length, and skip the log write when `wait` is not the current wait."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2900,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 5 says that a triage retry shows no notice, but the `triage-retry` vector shares the `judge-refusal` arm. That arm answers only the judge, with a `behavior-change`/`unclear-request` verdict, so no triage packet is ever dispatched or refused. The triage retry path of the start origin notice stays untested, although the vector name says that it is tested. Add a run where triage refuses and the retry then succeeds, and check that the triage refusal has no notice and the success has exactly one."
+        },
+        {
+          "line": 2806,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "The planner hand-back case should show whether the main holder's turn end after `next` still carries the wake (spec Changes, Holder check; D2). The test takes the notice from `planner_end` or else from `main_end`, so it passes whichever turn carries it. If the planner's turn end shows the notice, the main turn end is silent for that wait, and the test still passes. The contract now says that 'the main holder's turn end after `next` still carries the wake', and this case does not prove that sentence. Assert which turn end carries the notice."
+        },
+        {
+          "line": 2588,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "weak-test",
+          "severity": "low",
+          "tag": null,
+          "text": "The `delivery-failed` arm checks `expect[\"notices\"] == 2` against the constant in the vector and never against a count from the core. The `new-wait` arm does the same with `firstNotices`/`secondNotices`. If someone edits the vector, the run fails, but the code is not checked. Count the notices that the replies return, as `resend-idle` does."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "line": 2900,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The `\"judge-refusal\" | \"triage-retry\"` arm runs the same `HarnessJudge` (`judgeReplies`) flow for both vector lines and never triggers a triage refusal or sends `triageReplies`, so `start-origin.triage-retry` does not test a triage retry and runs a duplicate `Serve` subprocess."
+        },
+        {
+          "line": 2588,
+          "path": "crates/adlc-next/tests/owner/remote_run.rs",
+          "risk": "weak-assertion",
+          "severity": "low",
+          "text": "In the `\"delivery-failed\"` and `\"new-wait\"` arms (lines 2588, 2693 and 2727), `expect[\"notices\"]`, `expect[\"firstNotices\"]` and `expect[\"secondNotices\"]` are compared to hardcoded `json!(2)` and `json!(3)` literals instead of comparing a counted number of notices from the run against the vector fields."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2893'",
+                "exit": 3
+              },
+              {
+                "command": "node --test adapters/opencode/test/leader-notice.test.mjs",
+                "exit": 0
+              },
+              {
+                "command": "node --input-type=module -e 'import assert from \"node:assert/strict\"; import fs from \"node:fs\"; const source = fs.readFileSync(\"adapters/opencode/undo.mjs\", \"utf8\").split(\"function turnEnded(\")[1].split(\"// Forward OpenCode\")[0]; const timers = new Set(), wakes = new Map(); const turnEnded = new Function(\"setTimeout\", \"clearTimeout\", `return function turnEnded(${source}`)(fn => (timers.add(fn), fn), fn => timers.delete(fn)); const retry = {wakeAfterMs: 60000}; let finishOld, finishNew; const oldReply = new Promise(r => {finishOld = r}); const newReply = new Promise(r => {finishNew = r}); const wake = turnEnded({}, (_id, _op, args) => args.aborted ? Promise.resolve({}) : args.wake ? oldReply : args.turnId === \"new\" ? newReply : Promise.resolve(retry), wakes, {apply(){}}, {apply(){}}, {current(){}}); await wake(\"child\", false, \"initial\"); const fired = wakes.get(\"child\"); assert.ok(timers.delete(fired)); fired(); await wake.aborted(\"child\"); const newer = wake(\"child\", false, \"new\"); finishOld(retry); await Promise.resolve(); assert.equal(wakes.has(\"child\"), false); finishNew(retry); await newer; assert.ok(timers.has(wakes.get(\"child\"))); await wake.aborted(\"child\"); assert.equal(timers.size, 0); console.log(\"Late old wake leaves the new owner intact; an abort clears the active timer.\");'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "adapters/opencode/undo.mjs",
+              "adapters/opencode/test/leader-notice.test.mjs",
+              ".adlc/changes/2894-yawffd/spec.md",
+              ".adlc/changes/2894-yawffd/review-verdicts.json"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "Line 937 is in wake.aborted, not a continuation of wake. It invalidates the current owner and clears its timer synchronously before its first await. A delayed wake can only reach the guarded updates after its awaits; it cannot reach this deletion. The fake-timer probe held an old scheduled wake reply across an abort and a newer wake, then released the old reply first. The newer reply still armed its timer, and a subsequent abort cleared it. All three leader-notice tests passed. The suggested owns() guard cannot be used at line 937: owns is local to wake, and aborted must invalidate the current owner rather than check ownership of an earlier call.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
   },
   "schema": "adlc.run-record/1"
 }

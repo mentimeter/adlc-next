@@ -1,1 +1,0 @@
-{"checks":[{"id":"R1-fix1-1","upheld":true,"reason":"The deletion is in the synchronous abort path, not in a delayed wake continuation. The diff guards the wake reply updates, and the verifier’s probe confirmed that releasing the old reply did not prevent the newer reply from arming its timer."}]}
