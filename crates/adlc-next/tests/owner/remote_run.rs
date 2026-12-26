@@ -2780,6 +2780,7 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                 std::fs::write(
                     model
                         .repo
+                        // adlc-lint-ignore run-data-reference -- writes the planner question fixture for the waiting run
                         .join(format!(".adlc/changes/{folder}/questions.json")),
                     question.to_string(),
                 )
@@ -3006,6 +3007,7 @@ fn a_lead_chat_answers_a_child_question_through_the_plugin() {
     std::fs::write(
         model
             .repo
+            // adlc-lint-ignore run-data-reference -- writes the planner question fixture for the waiting run
             .join(format!(".adlc/changes/{folder}/questions.json")),
         question.to_string(),
     )
