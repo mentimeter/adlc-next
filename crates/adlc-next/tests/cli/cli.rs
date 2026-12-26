@@ -38,10 +38,7 @@ fn run_env(repo: &Path, envs: &[(&str, &str)], args: &[&str]) -> (i32, Value) {
 
 /// A repository list named by `ADLC_NEXT_REPOS`, in its own scratch folder.
 fn repo_list(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, String) {
-    let dir = adlc_conformance::fixture::Scratch::under_target(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &format!("{label}-list"),
-    );
+    let dir = adlc_conformance::target_scratch!(&format!("{label}-list"));
     let path = dir.join("repos.json");
     std::fs::write(&path, "{\"repos\":[]}\n").unwrap();
     let text = path.to_str().unwrap().to_owned();
@@ -1262,10 +1259,7 @@ fn temporary_run_is_found_only_from_its_repository() {
         repo.path(),
         &["commit", "--allow-empty", "-qm", "Synthetic base"],
     );
-    let state = adlc_conformance::fixture::Scratch::under_target(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "cli-lookup-temporary-state",
-    );
+    let state = adlc_conformance::target_scratch!("cli-lookup-temporary-state");
     let start = cli_command(repo.path(), &[], &["start", "Add a note"])
         .env_remove("ADLC_NEXT_REPOS")
         .env("XDG_STATE_HOME", state.path())
