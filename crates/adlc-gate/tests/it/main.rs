@@ -12,7 +12,6 @@ mod duplicate_keys;
 mod exempt_paths;
 mod gate;
 mod practices;
-mod preserved_behaviour;
 mod publication;
 mod retroactive;
 mod stack;

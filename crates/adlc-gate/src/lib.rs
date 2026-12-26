@@ -16,6 +16,8 @@ mod known_base;
 mod mode;
 pub mod policy;
 pub mod practices;
+#[cfg(test)]
+mod preserved_behaviour_tests;
 mod report;
 mod retroactive;
 mod review_eval;
