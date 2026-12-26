@@ -57,16 +57,22 @@
       "from": "request",
       "id": "owner-decision",
       "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/ci.yml is a trust-root path"
     }
   ],
-  "size": "full",
+  "size": "deep",
   "steps": [
     "plan",
     "questions",
     "plan-approval",
     "build",
     "static-checks",
-    "review"
+    "review",
+    "second-opinion"
   ],
   "tests": {
     "required": false,
