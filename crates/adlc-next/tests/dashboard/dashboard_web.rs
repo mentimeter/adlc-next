@@ -1810,3 +1810,139 @@ fn page_files_can_come_from_a_folder() {
     // A file that the folder lacks comes from the binary.
     assert!(!web.get("/app.js").body.is_empty());
 }
+
+/// The dashboard serves another program (an OpenChamber extension's service): `--serve` prints one
+/// JSON line with a fresh in-memory token and exits when its input closes; the snapshot says
+/// whether OpenCode answered; the idle flag is accepted; browser flags are refused with it; and
+/// the settings view can be asked for a registered repository.
+#[test]
+fn the_web_dashboard_serves_another_program() {
+    let path = support::scratch_repo("dashboard-web-serve");
+    let common = common_dir(&path);
+    write_run(&common, RUN_1, Some("topic"), "child");
+
+    // Flags of the browser dashboard cannot be combined with --serve.
+    for args in [
+        &["--serve", "--once"][..],
+        &["--serve", "--json"][..],
+        &["--serve", "--cli"][..],
+        &["--serve", "--no-open"][..],
+    ] {
+        let out = Dashboard::command(&path, args).output().unwrap();
+        assert!(!out.status.success(), "{args:?} must be a usage error");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--serve"), "{args:?}: {stderr}");
+    }
+
+    let mut command = Dashboard::command(&path, &["--serve", "--port", "0"]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let info: Value = serde_json::from_str(line.trim())
+        .unwrap_or_else(|_| panic!("serve mode prints one JSON line, got {line:?}"));
+    let url = info["url"].as_str().expect("a url");
+    let port: u16 = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("a loopback url, got {url}"));
+    let token = info["token"].as_str().expect("a token").to_owned();
+    assert_eq!(token.len(), 64, "a fresh 64 hex token");
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(!line.contains("#code="));
+
+    // The token signs API calls; no browser token was written.
+    let bearer = format!("Bearer {token}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let view = loop {
+        let reply = send(
+            port,
+            "GET",
+            "/api/snapshot",
+            &[("Authorization", &bearer)],
+            None,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        let view = reply.json();
+        if view["ok"] == true && view["runs"].as_array().is_some_and(|runs| runs.len() == 1) {
+            break view;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the snapshot never got ready: {view}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // This computer has no OpenCode service for the dashboard to read, and the snapshot says so.
+    assert_eq!(view["opencodeConnected"], false, "{view}");
+    assert!(
+        view["runs"][0]["session"].is_object(),
+        "the run keeps its session fields"
+    );
+    assert!(
+        !path.join(".local/state/adlc/dashboard-token").exists(),
+        "serve mode never writes the browser's saved token"
+    );
+
+    // The idle flag is accepted and changes nothing else.
+    let origin = format!("http://127.0.0.1:{port}");
+    let idle = send(
+        port,
+        "POST",
+        "/api/idle",
+        &[("Authorization", &bearer), ("Origin", &origin)],
+        Some(&json!({ "idle": true })),
+    );
+    assert_eq!(idle.status, 200, "{}", idle.text());
+    assert_eq!(idle.json(), json!({ "ok": true, "idle": true }));
+
+    // Settings can be asked for the registered repository, and only for one.
+    let wanted = common.to_str().unwrap();
+    let reply = send(
+        port,
+        "GET",
+        &format!("/api/settings?repo={wanted}"),
+        &[("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let body = reply.json();
+    assert_eq!(body["ok"], true, "{body}");
+    assert!(body["settings"].is_array(), "{body}");
+    let refused = send(
+        port,
+        "GET",
+        "/api/settings?repo=/etc",
+        &[("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(refused.status, 404, "{}", refused.text());
+    let working = send(
+        port,
+        "GET",
+        "/api/settings?repo=",
+        &[("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(working.status, 200, "an empty repo is the working folder");
+
+    // Closing the input ends the process, like the service exiting.
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "serve mode kept running after its input closed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+}

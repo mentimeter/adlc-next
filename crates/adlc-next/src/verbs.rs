@@ -256,13 +256,15 @@ pub const VERBS: &[Verb] = &[
             flag("--ascii"),
             valued("--port", Values::Free),
             flag("--no-open"),
+            flag("--serve"),
             valued("--open", Values::DashboardRows),
         ],
         args: &[],
-        help: "  dashboard | dash [--web | --cli | --once | --json] [--all] [--ascii]
+        help: "  dashboard | dash [--web | --cli | --once | --json] [--serve] [--all] [--ascii]
                    [--port N] [--no-open] [--open N]
                           open the web dashboard in your browser; --cli shows the
-                          live terminal view, --once a table",
+                          live terminal view, --once a table; --serve prints one JSON
+                          line {url, token} and exits when its input closes",
     },
     Verb {
         name: "runs",
