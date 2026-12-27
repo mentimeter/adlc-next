@@ -15,7 +15,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, SystemTime},
 };
@@ -27,6 +30,8 @@ const THEME_JS: &str = include_str!("web/theme.js");
 
 /// How often the server collects the runs again.
 const REFRESH: Duration = Duration::from_secs(2);
+/// How often the server collects the runs again while the extension's service says no ADLC view is open.
+const IDLE_REFRESH: Duration = Duration::from_secs(15);
 /// The biggest request head and body that the server reads.
 const MAX_HEAD: usize = 32 * 1024;
 const MAX_BODY: usize = 256 * 1024;
@@ -41,6 +46,9 @@ pub struct Options {
     pub port: u16,
     /// Open the browser at start.
     pub open_browser: bool,
+    /// Headless mode for another program: a fresh token in memory, one JSON line with the
+    /// address and the token, no browser, no stdin commands, and exit when stdin closes.
+    pub serve: bool,
     pub eval: Option<crate::eval::EvalMode>,
 }
 
@@ -68,6 +76,8 @@ struct Shared {
     harnesses: Value,
     /// The Stats page numbers, kept for a minute for each query.
     stats_cache: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
+    /// Set by the extension's service while no ADLC view is open: collect less often.
+    idle: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -172,8 +182,14 @@ pub fn run(options: Options) -> io::Result<()> {
         })?;
     let port = listener.local_addr()?.port();
     let open_browser = options.open_browser;
+    // Serve mode never reuses the saved browser sign-in: its token lives in memory only.
+    let token = if options.serve {
+        secret()?
+    } else {
+        session_token()?
+    };
     let shared = Arc::new(Shared {
-        token: session_token()?,
+        token,
         codes: Mutex::new(Vec::new()),
         port,
         live: Mutex::new(Live {
@@ -192,6 +208,7 @@ pub fn run(options: Options) -> io::Result<()> {
             .filter(|path| path.is_dir()),
         harnesses: installed_harnesses(),
         stats_cache: Mutex::new(std::collections::HashMap::new()),
+        idle: AtomicBool::new(false),
     });
     {
         let shared = Arc::clone(&shared);
@@ -219,6 +236,24 @@ pub fn run(options: Options) -> io::Result<()> {
                         });
                 }
             })?;
+    }
+    if shared.options.serve {
+        // One line for the program that started us, then serve until its input closes.
+        println!(
+            "{}",
+            json!({"url": format!("http://127.0.0.1:{port}"), "token": shared.token})
+        );
+        let _ = io::stdout().flush();
+        let stdin = io::stdin();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdin.lock().read_line(&mut line) {
+                // Input closed: the parent is gone, so stop collecting for nobody.
+                Ok(0) | Err(_) => return Ok(()),
+                Ok(_) => {}
+            }
+        }
     }
     println!("ADLC dashboard: http://127.0.0.1:{port}/");
     if shared.assets.is_some() {
@@ -305,13 +340,19 @@ fn collector(shared: &Shared) {
                 let both: Vec<Row> = view.runs.iter().chain(&recent).cloned().collect();
                 let ids = opencode::session_ids(&both);
                 let watched = opencode::watched_ids(&both, &ids);
-                match opencode::load(&ids, &watched) {
-                    Some(infos) => known.extend(infos),
-                    None => known.clear(),
-                }
+                let opencode_online = match opencode::load(&ids, &watched) {
+                    Some(infos) => {
+                        known.extend(infos);
+                        true
+                    }
+                    None => {
+                        known.clear();
+                        false
+                    }
+                };
                 opencode::apply(&mut view.runs, &known);
                 opencode::apply(&mut recent, &known);
-                let value = snapshot_json(
+                let mut value = snapshot_json(
                     &view,
                     &shared.harnesses,
                     &recent,
@@ -319,6 +360,8 @@ fn collector(shared: &Shared) {
                     all,
                     &shared.options.cwd,
                 );
+                // Whether the OpenCode server that dashboard reads was reachable on this pass.
+                value["opencodeConnected"] = json!(opencode_online);
                 let rows = view.runs.into_iter().chain(recent).collect();
                 Some((value, rows))
             }
@@ -344,9 +387,14 @@ fn collector(shared: &Shared) {
             shared.changed.notify_all();
         }
         live.refresh = false;
+        let wait = if shared.idle.load(Ordering::Relaxed) {
+            IDLE_REFRESH
+        } else {
+            REFRESH
+        };
         let (mut live, _) = shared
             .changed
-            .wait_timeout_while(live, REFRESH, |live| !live.refresh)
+            .wait_timeout_while(live, wait, |live| !live.refresh)
             .unwrap_or_else(|error| error.into_inner());
         live.refresh = false;
     }
@@ -988,8 +1036,41 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/settings") => {
-            let reply = crate::settings::list(&shared.options.cwd)
-                .unwrap_or_else(|error| error.for_owner().to_json());
+            // With `repo`, the view is the one of that registered repository's checkout, so
+            // the Repository and Locked labels name the right repository. Other folders are refused.
+            let cwd = match request.query.get("repo").filter(|repo| !repo.is_empty()) {
+                None => shared.options.cwd.clone(),
+                Some(wanted) => {
+                    let known =
+                        lock(&shared.live).snapshot["repos"]
+                            .as_array()
+                            .is_some_and(|repos| {
+                                repos
+                                    .iter()
+                                    .any(|repo| repo["commonDir"].as_str() == Some(wanted.as_str()))
+                            });
+                    let top = if known {
+                        super::worktrees(&PathBuf::from(wanted))
+                            .into_iter()
+                            .next()
+                            .map(|(top, _)| top)
+                    } else {
+                        None
+                    };
+                    match top {
+                        Some(top) => top,
+                        None => {
+                            return respond_json(
+                                &mut stream,
+                                404,
+                                &json!({"error": "No such repository."}),
+                            );
+                        }
+                    }
+                }
+            };
+            let reply =
+                crate::settings::list(&cwd).unwrap_or_else(|error| error.for_owner().to_json());
             respond_json(&mut stream, 200, &reply)
         }
         ("POST", "/api/settings") => {
@@ -1078,6 +1159,15 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
         ("GET", "/api/snapshot") => {
             let snapshot = lock(&shared.live).snapshot.clone();
             respond_json(&mut stream, 200, &snapshot)
+        }
+        ("POST", "/api/idle") => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            let idle = body["idle"].as_bool().unwrap_or(false);
+            shared.idle.store(idle, Ordering::Relaxed);
+            if !idle {
+                refresh_soon(shared);
+            }
+            respond_json(&mut stream, 200, &json!({"ok": true, "idle": idle}))
         }
         ("GET", "/api/events") => events(stream, shared),
         ("POST", "/api/prefs") => {

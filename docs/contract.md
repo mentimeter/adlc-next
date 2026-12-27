@@ -13719,8 +13719,19 @@ current repository.
 - These flags combine. JSON takes precedence over table output and styling.
 - `--open N` opens the session of row N on a terminal. When output is not a terminal, it prints the command and does
   not run it. `--open` cannot be combined with `--once` or `--json`.
+- `--serve` starts the web dashboard for another program. It prints one JSON line `{"url":"http://127.0.0.1:<port>","token":"<64 hex>"}` on standard output, keeps a fresh token in memory only (it never
+  reads or writes the saved `dashboard-token`), opens no browser, takes no stdin commands, and exits when its input
+  closes. `--serve` cannot be combined with `--once`, `--json`, `--cli`, `--web` or `--no-open`.
 - Other arguments are usage errors. These include `--session` and `--run`. The error names the accepted command.
 - `status` is a separate command with its own meaning.
+
+**The dashboard server.** The web dashboard listens on `127.0.0.1` only, accepts only its own `Host`, requires
+`Origin` on a `POST`, and signs in with the session token (`Authorization: Bearer`). Its snapshot carries
+`opencodeConnected`: `true` when the OpenCode server it reads answered on the last pass, else `false`. `POST
+/api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
+while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
+settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder.
 
 **Open commands.**
 

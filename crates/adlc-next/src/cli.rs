@@ -771,8 +771,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             let mut args = rest.iter();
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "--once" | "--json" | "--all" | "--ascii" | "--web" | "--cli" | "--no-open" => {
-                    }
+                    "--once" | "--json" | "--all" | "--ascii" | "--web" | "--cli" | "--no-open"
+                    | "--serve" => {}
                     "--port" => {
                         port = args
                             .next()
@@ -794,13 +794,22 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     }
                 }
             }
+            let serve = rest.iter().any(|arg| arg == "--serve");
             if explicit_session
                 || run_id.is_some()
                 || (open_number.is_some()
                     && rest.iter().any(|arg| arg == "--once" || arg == "--json"))
+                || (serve
+                    && rest.iter().any(|arg| {
+                        arg == "--once"
+                            || arg == "--json"
+                            || arg == "--cli"
+                            || arg == "--web"
+                            || arg == "--no-open"
+                    }))
             {
                 return Err(usage(
-                    "Use adlc-next dashboard [--web | --cli | --once | --json] [--all] [--ascii] [--port N] [--no-open] [--open N], without --session or --run; --open cannot be combined with --once or --json.",
+                    "Use adlc-next dashboard [--web | --cli | --once | --json] [--serve] [--all] [--ascii] [--port N] [--no-open] [--open N], without --session or --run; --open cannot be combined with --once or --json; --serve cannot be combined with --once, --json, --cli, --web or --no-open.",
                 ));
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
@@ -853,7 +862,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         || (!cli_view
                             && terminal
                             && std::env::var("TERM").ok().as_deref() != Some("dumb"));
-                    if !snapshot_only && web_view {
+                    if serve || (!snapshot_only && web_view) {
                         return Ok(
                             match adlc_core::dashboard::web::run(
                                 adlc_core::dashboard::web::Options {
@@ -861,7 +870,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                                     list: list.clone(),
                                     all: rest.iter().any(|arg| arg == "--all"),
                                     port,
-                                    open_browser: !rest.iter().any(|arg| arg == "--no-open"),
+                                    open_browser: !serve
+                                        && !rest.iter().any(|arg| arg == "--no-open"),
+                                    serve,
                                     eval: eval.clone(),
                                 },
                             ) {
