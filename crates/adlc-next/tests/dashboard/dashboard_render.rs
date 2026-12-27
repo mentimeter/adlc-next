@@ -103,6 +103,8 @@ fn snapshot() -> Dashboard {
                 open: None,
                 branch_url: None,
                 pull_request: None,
+                base: None,
+                head_sha: None,
                 run_part: None,
                 placeholder: None,
                 health: adlc::dashboard::Health::Ok,

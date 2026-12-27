@@ -1953,12 +1953,14 @@ fn the_web_dashboard_serves_another_program() {
 fn why_and_feedback_reach_the_dashboard_server() {
     let path = support::scratch_repo("dashboard-web-why");
     let common = common_dir(&path);
-    write_run(&common, RUN_1, Some("topic"), "child");
+    let mut st = write_run(&common, RUN_1, Some("topic"), "child");
     let dir = state::run_dir(&common, RUN_1);
+    st.branch_pushed = Some("b".repeat(40));
+    state::save_atomic(&dir, &st).unwrap();
     std::fs::write(
         dir.join("signals.json"),
         json!({
-            "base": null,
+            "base": "a".repeat(40),
             "signals": [{"id": "behavior-change", "from": "diff", "reason": "Changes behavior."}],
             "steps": ["plan", "build", "review"],
             "notRun": [],
@@ -1983,9 +1985,11 @@ fn why_and_feedback_reach_the_dashboard_server() {
 
     let web = Dashboard::web(&path);
     let token = web.token();
-    web.snapshot_when(&token, |view| {
+    let view = web.snapshot_when(&token, |view| {
         view["runs"].as_array().is_some_and(|runs| runs.len() == 1)
     });
+    assert_eq!(view["runs"][0]["base"], json!("a".repeat(40)), "{view}");
+    assert_eq!(view["runs"][0]["headSha"], json!("b".repeat(40)), "{view}");
 
     let why = web.api(&token, "GET", &format!("/api/why?run={RUN_1}"), None);
     assert_eq!(why.status, 200, "{}", why.text());
