@@ -434,37 +434,58 @@ pub(crate) fn start_core(entries: &[Value]) -> Option<u64> {
     run_timing(entries).start.core_ms()
 }
 
-/// The closing boundary of a run, if one was recorded.
+/// The closing boundary of a run, if one was recorded (the first finish/stop, for late-usage checks).
 pub(crate) fn finish_time(entries: &[Value]) -> Option<u64> {
     entries
         .iter()
-        .find(|e| {
-            let op = e["request"]["op"].as_str().unwrap_or("");
-            let r = &e["reply"];
-            r["ok"] == true
-                && (op == "stop" && r["status"] == "stopped"
-                    || matches!(op, "start" | "next" | "done" | "answer" | "turn-ended")
-                        && (r["finished"] == true
-                            || r["status"] == "finished"
-                            || r.get("step") == Some(&Value::Null)
-                                && r["position"]
-                                    .as_array()
-                                    .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
-        })
+        .find(|e| is_finish_entry(e))
+        .and_then(|e| e["ts"].as_u64())
+}
+
+fn is_finish_entry(e: &Value) -> bool {
+    let op = e["request"]["op"].as_str().unwrap_or("");
+    let r = &e["reply"];
+    r["ok"] == true
+        && (op == "stop" && r["status"] == "stopped"
+            || matches!(
+                op,
+                "start" | "next" | "done" | "answer" | "turn-ended" | "approve" | "leader-answer"
+            ) && (r["finished"] == true
+                || r["status"] == "finished"
+                || r.get("step") == Some(&Value::Null)
+                    && r["position"]
+                        .as_array()
+                        .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
+}
+
+/// The latest closing boundary of a run whose log leaves it finished or stopped.
+fn latest_finish_time(entries: &[Value]) -> Option<u64> {
+    entries
+        .iter()
+        .rev()
+        .find(|e| is_finish_entry(e))
         .and_then(|e| e["ts"].as_u64())
 }
 
 type Windows = Vec<(String, u64, u64)>;
 
-/// The exact anchors used by the wall-time summary and the run's finish time.
+/// Every visit window of every step in the run log, in chronological order, and the closing
+/// boundary when the log leaves the run finished or stopped. Reopened visits of a step each get
+/// their own window so spend in a reopened round is attributed to that step and its role.
 pub(crate) fn windows(entries: &[Value], now: u64) -> Option<(Windows, Option<u64>)> {
-    let finished = finish_time(entries);
+    let run = run_timing(entries);
+    let finished = match run.state {
+        RunState::Finished | RunState::Stopped => latest_finish_time(entries),
+        RunState::Open => None,
+    };
     let now = finished.unwrap_or(now);
     let mut windows = Vec::new();
-    for (step, timing) in step_timings(entries) {
-        let since = timing.since?;
-        let until = timing.until.unwrap_or(Some(now))?;
-        windows.push((step, since, until));
+    for (step, timing) in run.steps {
+        for visit in timing.visits {
+            let since = visit.since?;
+            let until = visit.until.unwrap_or(Some(now))?;
+            windows.push((step.clone(), since, until));
+        }
     }
     windows.sort_by_key(|(_, since, _)| *since);
     Some((windows, finished))

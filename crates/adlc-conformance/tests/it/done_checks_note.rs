@@ -68,7 +68,16 @@ fn done_checks_note_contract() {
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");

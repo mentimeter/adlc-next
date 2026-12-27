@@ -92,13 +92,28 @@ pub fn recommendation_rule_and_status(bin: &Path) {
         }
         std::fs::write(change.join("questions.json"), json!([question]).to_string()).unwrap();
         fixture::git(&repo.0, &["add", "--", &folder]);
-        fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+        fixture::git(
+            &repo.0,
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic plan",
+                "--",
+                &folder,
+            ],
+        );
         let mut reply = ask(&mut serve, &mut id, "done", json!({}));
         if reply["refusal"]["code"] == "uncommitted-changes" {
             fixture::git(&repo.0, &["add", "--", &folder]);
             fixture::git(
                 &repo.0,
-                &["commit", "-qm", "Synthetic run fields", "--", &folder],
+                &[
+                    "commit",
+                    "-qm",
+                    "chore(plan): synthetic run fields",
+                    "--",
+                    &folder,
+                ],
             );
             reply = ask(&mut serve, &mut id, "done", json!({}));
         }

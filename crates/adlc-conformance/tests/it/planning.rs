@@ -982,13 +982,28 @@ fn numbered_and_unclear_answers_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, &mut id, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, &mut id, "done", json!({}));
     }
@@ -1091,13 +1106,28 @@ fn question_prompt_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, &mut id, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, &mut id, "done", json!({}));
     }
@@ -1198,13 +1228,28 @@ fn question_page_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, &mut id, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, &mut id, "done", json!({}));
     }

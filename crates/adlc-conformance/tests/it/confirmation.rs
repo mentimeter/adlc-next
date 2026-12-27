@@ -543,13 +543,28 @@ fn relay_skip_team_review_keeps_plan_approval_open() {
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, "owner", "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, "owner", "done", json!({}));
     }

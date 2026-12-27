@@ -9520,6 +9520,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `template-headings` | The run base has one template, and a visible heading of it is missing from the description, or the headings are out of order. |
 | `spec-link` | The certified commit holds `.adlc/changes/<run>/spec.md`, and no link is an `https:` blob URL of that path at a commit of 7 to 64 lowercase hexadecimal digits. |
 | `spec-line` | No `- See [spec](url).` list item with that link is in the first section. The first section ends at the second heading of the highest level. |
+| `closing-keyword` | The run names a GitHub issue, and no visible line closes it with a GitHub closing keyword such as `Closes #N`, `Fixes owner/repo#N` or `Resolves https://github.com/owner/repo/issues/N` outside code and comments. A cross-repository issue requires `owner/repo#N` or its URL. |
 | `lead` | The first visible line that is not a heading is not prose: a list item, a table, a quote, a fence or HTML. |
 | `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block never closes. |
@@ -9816,8 +9817,9 @@ Two more rules shape commit subjects:
 - The owner's personal `commit.subjectRule` (§12): a template that the agent fills best effort, such as
   `{type}({scope}): {title-50} {emoji}` or `{type}({scope}): {title-50} ({ticket-id})`. The placeholders are `{type}`,
   `{scope}`, `{emoji}`, `{title-N}` and `{ticket-id}`. `{type}` is the commit type such as `feat` or `fix`; `{scope}`
-  is the scope such as `dashboard`. ADLC does not refuse a commit whose subject differs from the template. The
-  repository's pattern wins over it.
+  is the scope such as `dashboard`; `{emoji}` is one emoji that fits the change, picked once per run and reused in the
+  title and every commit, never a negative or hostile emoji. ADLC does not refuse a commit whose subject differs from
+  the template. The repository's pattern wins over it.
 
 The builder's brief, and the instruction of each step other than `pull-request`, end with a `Commit subject pattern:`
 line when one is set, and a `Commit subject template:` line when the personal template differs from the default
@@ -9830,9 +9832,12 @@ itself, one commit at a time: a commit with the subject `chore(adlc): record the
 `chore(adlc): restore the run record` and the shape of a record commit (§7.2, "Folded run files"), and a commit with
 the subject `chore(plan): update run fields` that changes only the run's `ticket.json`. It never leaves out the commits
 under such a commit. A commit with one of these subjects and any other change still counts. When the subject of a
-commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. ADLC then
-pushes nothing. The agent rewords the commits, for example with `git commit --amend`, and calls `done` again.
-`done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
+commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. At `plan`,
+`questions` and `plan-approval`, when the repository sets no `commit.subjectPattern`, or its pattern accepts
+`chore(plan): update plan files`, each remaining commit that changes only the run folder's plan files (`ticket.json`,
+`spec.md`, `questions.json` or `practices.json`) must start with `chore(plan): ` and a non-empty summary; otherwise
+`done` refuses `commit-subject` and names those commits. ADLC then pushes nothing. The agent rewords the commits, for example with `git commit --amend`, and calls
+`done` again. `done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
 [`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pins the rule.
 
 #### `pull-request`: CI-skip markers
@@ -10257,21 +10262,20 @@ approved spec, the changed files, the source files and the changed import lines,
 `{"answer": "yes" | "no", "confidence": <0 to 1>}`. The chance of yes is the confidence of a yes, or one minus the
 confidence of a no.
 
-The judge goes through the harness (§5, "The judge through the harness"), once for each change key: at the `done`
-before the first review step, and at the first `done` of `pull-request` when review changed the code. That `done`
-refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run folder keeps the answer as
-`artifacts/tour-judge.json`, by change key, and the log adds an `architecture-tour-judge` event. The run wants
-a tour only when the chance of yes is above the threshold of its level. The thresholds are provisional: 0.85 at
-`complex` and 0.6 at `most`. When unsure, the run skips the tour. So a reply that does not match the schema, an
-empty reply, a repeat without the reply, or an adapter without `judgeDispatch` gives no tour. When the answer asks
-for a tour at `pull-request` and the `done` has no `text`, ADLC does not run the check. It answers with the packet and a notice
-that asks for the tour.
+The judge goes through the harness (§5, "The judge through the harness"), once per run, and again only when the run's
+derived size level grows past the level it judged: at the `done` before a review step, and at `pull-request` when no
+current verdict exists. That `done` refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run
+folder keeps the answer as `artifacts/tour-judge.json`, with the change key and the judged size level, and the log adds
+an `architecture-tour-judge` event. The run wants a tour only when the chance of yes is above the threshold of its
+level. The thresholds are provisional: 0.85 at `complex` and 0.6 at `most`. When unsure, the run skips the tour. So a
+reply that does not match the schema, an empty reply, a repeat without the reply, or an adapter without `judgeDispatch`
+gives no tour. When the answer asks for a tour at `pull-request` and the `done` has no `text`, ADLC does not run the
+check. It answers with the packet and a notice that asks for the tour.
 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. ADLC keeps an
-accepted tour, the judge's answer and the count of refused answers by the **change key** of that commit: a digest of
-the files that the run base to the commit changes outside `.adlc/`, with their contents. Review commits its answers in
-the run folder, which keeps the key. So a tour written during review covers the certified commit when review changed
-no code.
+accepted tour and the count of refused answers by the **change key** of that commit: a digest of the files that the run
+base to the commit changes outside `.adlc/`, with their contents. Review commits its answers in the run folder, which
+keeps the key. So a tour written during review covers the certified commit when review changed no code.
 
 ADLC asks for a tour while it keeps none for the change key, at two points:
 
@@ -17422,8 +17426,15 @@ When ADLC writes the record:
 
 How ADLC commits the record:
 
-- The commit has the tip of the run branch as its only parent. It adds or changes the record, and deletes the folded
-  run files (see "Folded run files"). It changes nothing else. Its message is `chore(adlc): record the run`.
+- The commit has the tip of the run branch as its only parent, or amends that tip when the tip is an unpushed,
+  unreferenced `chore(adlc): record the run` commit of the same run with the shape of a record commit (not pushed to
+  `origin`, not the branch's recorded pushed or early-draft commit, not the run base, and not the subject of any
+  statement). It adds or changes the record, and deletes the folded run files (see "Folded run files"). It changes
+  nothing else. Its message is `chore(adlc): record the run`.
+- During `review` and `second-opinion`, before checking `done`, ADLC folds consecutive unpushed, unreferenced
+  `chore(adlc): record review answers` commits at the tip of the run branch that change only foldable run files under
+  `.adlc/changes/<run>/` into one commit with the same tree. Pushed commits, commits named by a statement, merge commits
+  and commits that touch any other file stay as they are.
 - ADLC writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
 - Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
@@ -25121,6 +25132,10 @@ unchanged.
 - The verifier runs it through the harness shell, not through ADLC's isolated run.
 
 #### Restores that a review refusal asks for
+
+In `review` and `second-opinion`, the guard narrows `mayWrite` to the current review phase: reviewer, verifier,
+dismissal and fix-review phases may write only their own answer files under `.adlc/changes/<run>/`, and the guard denies
+writes to other files before they happen. The fixer phase keeps its allowed write scope (and its fix reply file).
 
 In `review` and `second-opinion`, a pending answer refusal (§6, "Review: routes for reviewers") lets the agent run one
 exact command line. ADLC builds it from these parts:
@@ -34138,6 +34153,11 @@ acts under the run lock, where it checks the leader rules and the waits again. T
 | The run's re-pin offer (`repin`) | Accepts it, with the offered proxy addresses |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
+
+**Stale holder answers.** When a leader chat has already answered a question and the holder chat later sends `answer`
+for that same question (single or in a batch), ADLC does not refuse `unknown-question`. It returns the current packet
+with a plain `notice` stating that the leader chat already recorded the answer, so the holder continues without losing a
+turn. A duplicate `leader-answer` from the leader chat still refuses `unknown-question`.
 
 **A leader's plan approval.** ADLC signs it with `Adlc-Actor: leader`, never `person` (§9.3), with the run's
 signer. It runs every check of the owner's remote approval, such as team review and the plan checks. It also refuses

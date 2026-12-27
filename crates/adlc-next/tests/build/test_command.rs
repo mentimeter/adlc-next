@@ -94,7 +94,12 @@ impl Run {
 
     fn commit(&self, path: &str) {
         self.git(&["add", "--", path]);
-        self.git(&["commit", "-m", "Synthetic fixture", "--", path]);
+        let subject = if path.starts_with(".adlc/changes/") {
+            "chore(plan): synthetic fixture"
+        } else {
+            "Synthetic fixture"
+        };
+        self.git(&["commit", "-m", subject, "--", path]);
     }
 
     fn done(&self) -> Value {

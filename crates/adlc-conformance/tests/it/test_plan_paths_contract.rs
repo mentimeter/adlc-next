@@ -97,7 +97,16 @@ fn test_plan_paths_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     let commit_plan = || {
         fixture::git(&repo.0, &["add", "--", &folder]);
-        fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+        fixture::git(
+            &repo.0,
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic plan",
+                "--",
+                &folder,
+            ],
+        );
     };
 
     // The inline test module is not a path test-first may write: fail closed at plan.

@@ -99,7 +99,10 @@ impl Fixture {
             .unwrap();
         }
         git(&self.path, &["add", "-f", "--", &folder]);
-        git(&self.path, &["commit", "-m", "Record plan", "--", &folder]);
+        git(
+            &self.path,
+            &["commit", "-m", "chore(plan): record plan", "--", &folder],
+        );
         folder
     }
 

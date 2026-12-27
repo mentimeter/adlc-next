@@ -103,7 +103,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     )
     .unwrap();
     git(&path, &["add", "-A"]);
-    git(&path, &["commit", "-q", "-m", "Plan"]);
+    git(&path, &["commit", "-q", "-m", "chore(plan): plan"]);
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     let mut before = state::load(&repo.common_dir, &run).unwrap();

@@ -248,3 +248,114 @@ fn incomplete_and_old_and_unreadable_evidence_are_not_zero() {
     fs::write(dir.0.join("usage.jsonl"), "broken\n").unwrap();
     assert!(run_usage::summary(&dir.0, &log(), &state(), 350).is_null());
 }
+
+#[test]
+fn reopened_review_round_and_variant_models_attribute_spend_to_their_roles() {
+    let dir = Dir::new();
+    let entries = vec![
+        json!({"ts":100,"request":{"op":"start"},"reply":{"ok":true,"step":"build",
+            "dispatch":{"role":"builder","model":"team/mid","gatewayModel":"vmc/adlc-mid","brief":"Build round 1"}}}),
+        json!({"ts":200,"request":{"op":"done"},"reply":{"ok":true,"step":"review",
+            "dispatches":[{"role":"reviewer.correctness","model":"team/correctness","brief":"Review round 1"}]}}),
+        // Review reopens build, then reopens review for round 2.
+        json!({"ts":300,"request":{"op":"done"},"reply":{"ok":true,"step":"build",
+            "dispatch":{"role":"builder","model":"team/mid","gatewayModel":"vmc/adlc-mid","brief":"Build round 2"}}}),
+        json!({"ts":400,"request":{"op":"done"},"reply":{"ok":true,"step":"review",
+            "dispatches":[{"role":"reviewer.correctness","model":"team/correctness","brief":"Review round 2"}]}}),
+        json!({"ts":500,"request":{"op":"done"},"reply":{"ok":true,"step":null,"finished":true}}),
+    ];
+    // Round 1 reviewer matched by brief, reopened round 2 reviewer matched by model with #high
+    // variant (even though two different briefs were issued for reviewer.correctness), and
+    // reopened round 2 builder matched by gatewayModel.
+    for (session, call, model, prompt, msg_id, created, completed) in [
+        (
+            "rev-1",
+            "c-rev-1",
+            "team/correctness",
+            "Review round 1",
+            "m-rev-1",
+            220,
+            250,
+        ),
+        (
+            "build-2",
+            "c-build-2",
+            "vmc/adlc-mid",
+            "altered prompt",
+            "m-build-2",
+            320,
+            350,
+        ),
+        (
+            "rev-2",
+            "c-rev-2",
+            "team/correctness#high",
+            "altered prompt 2",
+            "m-rev-2",
+            420,
+            460,
+        ),
+        (
+            // A late message whose brief matches Review round 1 after the step moved.
+            "rev-late",
+            "c-rev-late",
+            "other/model",
+            "Review round 1",
+            "m-rev-late",
+            310,
+            315,
+        ),
+    ] {
+        run_usage::record(
+            &dir.0,
+            &report(
+                session,
+                Some("holder"),
+                dispatch(call, model, prompt),
+                vec![message(msg_id, created, Some(completed), 1000)],
+            ),
+        )
+        .unwrap();
+    }
+    let path = dir.0.join("usage.jsonl");
+    let mut lines: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for entry in &mut lines {
+        match entry["call"].as_str() {
+            Some("c-rev-1") => entry["reportedAt"] = json!(210),
+            Some("c-build-2") => entry["reportedAt"] = json!(310),
+            Some("c-rev-2") => entry["reportedAt"] = json!(410),
+            Some("c-rev-late") => entry["reportedAt"] = json!(305),
+            _ => {}
+        }
+    }
+    fs::write(
+        &path,
+        lines.iter().map(|e| format!("{e}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let result = run_usage::summary(&dir.0, &entries, &state(), 600);
+    let harness = &result["harness"];
+    assert!(
+        harness["byRole"].get("unknown").is_none(),
+        "no unknown spend expected: {harness}"
+    );
+    assert_eq!(harness["byRole"]["reviewer.correctness"]["messages"], 3);
+    assert_eq!(harness["byRole"]["builder"]["messages"], 1);
+    assert_eq!(harness["unattributedMessages"], 0);
+    // Both visits of review (200..300 and 400..500) aggregate into byStep["review"].
+    assert_eq!(harness["byStep"]["review"]["wallMs"], 200);
+    assert_eq!(harness["byStep"]["review"]["messages"], 2);
+    assert_eq!(
+        harness["byStep"]["review"]["byRole"]["reviewer.correctness"]["messages"],
+        2
+    );
+    assert_eq!(harness["byStep"]["build"]["wallMs"], 200);
+    assert_eq!(
+        harness["byStep"]["build"]["byRole"]["builder"]["messages"],
+        1
+    );
+}
