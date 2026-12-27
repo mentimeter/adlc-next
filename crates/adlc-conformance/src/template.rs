@@ -34,7 +34,8 @@ pub struct Template {
 /// a source folder can go into the name. `build` gets an empty folder and fills it. It must not write the folder's own path
 /// into a file, because the folder moves after the build. A git repository qualifies: git
 /// keeps no absolute path for its own work tree. `build` returns a note that the template
-/// keeps.
+/// keeps. No other process may write a folder that `build` copies. In a git repository, turn
+/// off automatic maintenance: a commit starts it, and it goes on in the background.
 pub fn prepared(name: &str, build: impl FnOnce(&Path) -> String) -> Template {
     let exe = std::env::current_exe().unwrap();
     let built = std::fs::metadata(&exe)
@@ -234,7 +235,13 @@ pub fn copy(from: &Path, to: &Path) {
             copy(&entry.path(), &target);
         } else {
             assert!(kind.is_file(), "cannot copy {:?}", entry.path());
-            std::fs::copy(entry.path(), &target).unwrap();
+            std::fs::copy(entry.path(), &target).unwrap_or_else(|error| {
+                panic!(
+                    "Cannot copy {} to {}: {error}. Make sure that no process still writes the source folder.",
+                    entry.path().display(),
+                    target.display()
+                )
+            });
         }
     }
 }

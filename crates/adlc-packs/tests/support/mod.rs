@@ -6,9 +6,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A new Git repository in a scratch folder that is removed when it drops.
+///
+/// The repository starts no automatic maintenance. Without this, each `git commit` starts
+/// `git maintenance run --auto --detach`, which holds `.git/objects/maintenance.lock` after
+/// the commit ends. A template build that copies the repository can then list the lock file
+/// and fail to copy it once the background process removes it.
 pub fn scratch(label: &str) -> Scratch {
     let path = adlc_conformance::target_scratch!(&format!("pack-{label}"));
     git(&path, &["init", "--quiet", "--initial-branch=master"]);
+    // The same settings as `git config` for each key, written in one step: each git start
+    // costs a lot on Windows.
+    let config = path.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
+    std::fs::write(&config, text).unwrap();
     path
 }
 
