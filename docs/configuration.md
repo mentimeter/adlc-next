@@ -18,7 +18,9 @@ every setting, with its exact rules.
 Commit the file before you start a run.
 
 > `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.
-> The gate always reads it from the base branch, never from the change under review.
+> The dashboard repository settings page sends a request that changes only this file. That request takes the
+> minimal path, and a person reviews the pull request. The gate always reads it from the base branch, never from the
+> change under review.
 
 ### Test command
 

@@ -625,6 +625,9 @@ pub fn in_scope_text(text: &str) -> String {
 }
 
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
+    if crate::config_request::is_request(text) {
+        return RuleOutcome::default();
+    }
     let in_scope = in_scope_text(text);
     let raised = sentence_path_signals(&in_scope, repo, |_| false);
     let mut outcome = RuleOutcome {

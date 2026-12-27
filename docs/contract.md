@@ -1679,6 +1679,22 @@ Rules for the request scan:
 - The diff check after the build still raises the signal when the build changes a path that the scan leaves out or
   that a sentence only names. The scope scan raises it at `plan` when the plan's `scope` lists the path.
 
+#### Repository settings requests
+
+The dashboard repository settings page sends a request that changes only `.adlc/config.json`. It takes the `minimal`
+path, and a person reviews the pull request.
+
+- The request text starts with `Update .adlc/config.json in <repository> `, holds the sentence
+  `by merging exactly this change, as a JSON merge patch: a null removes the key. Change nothing else.`, and ends with a
+  `json` code fence that holds a JSON object. The repository name is nonempty and on one line.
+  [`config_request`](../crates/adlc-signals/src/config_request.rs) holds the exact rule.
+- The request scan raises no signal for this request, and the judge is asked no question about it.
+- The diff scan raises no signal while the diff from the run base to HEAD changes only `.adlc/config.json` as an
+  added or modified regular text file, without a mode or link change, and recognized files of the run's own folder
+  under `.adlc/changes/`. Any other changed path gives the normal signals for the whole diff. An unreadable
+  working-tree config still adds the usual `repo-config` `sensitive-code`.
+- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "request"` pin the request rule.
+
 Rules for every text scan, of the request and of the spec:
 
 - An absolute path, one that starts with `/`, names a file on a machine, not a path of the repository. It raises no
@@ -2354,7 +2370,8 @@ Deleted and renamed-away paths count too. ADLC reads `policy` and `floorPaths` f
 and from the working tree. It uses the union of both.
 
 The fixed human gate `policyChange` covers this signal: a person always approves the plan. The express lane never approves
-it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
+it (§6). A repository settings request raises no signal while its diff changes only `.adlc/config.json` (§5,
+"Repository settings requests"). The vectors in `conformance/vectors/signals/` pin these rules.
 
 #### Run levels
 
@@ -2919,6 +2936,7 @@ place of `trust-root-change` only when it adds lines without changing or removin
 - A mode change, rename, link, binary or unreadable file keeps `trust-root-change`. So does a path that another
   built-in root or repository setting protects.
 - The request, spec and scope scans keep their path rules. They can raise `trust-root-change` before the diff exists.
+  A repository settings request is the exception (§5, "Repository settings requests").
 - `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late
   `instruction-change` keeps the approval of the same plan (§5, "Signals after approval").
 - An additive `REVIEW.md` change also raises `team-rule-change`. That signal adds review to record the review eval that
@@ -35545,8 +35563,9 @@ ADLC names the control of each key, its phase and the typed default, in
 - The request starts only when the preview has no problem. It is a new request, as the dashboard's New request starts
   it, with the text `Update .adlc/config.json in <repository> by merging exactly this change, as a JSON merge patch:
   a null removes the key. Change nothing else.` and the patch, pretty-printed in a `json` code block.
-- The run changes a trust root, so it raises `trust-root-change` (§5). The new values apply to runs only after its pull
-  request merges.
+- The request changes a trust root, but it changes only `.adlc/config.json`. It raises no signal and takes the
+  `minimal` path (§5, "Repository settings requests"). A person reviews its pull request. The new values apply to runs
+  only after that pull request merges.
 
 #### Dashboard
 

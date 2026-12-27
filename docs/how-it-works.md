@@ -122,6 +122,7 @@ can add steps.
 
 These changes raise no `behavior-change`, so they also take the `minimal` path:
 
+- a repository settings request from the dashboard that changes only `.adlc/config.json`;
 - copy, formatting and styling, such as CSS classes, colors, sizes and spacing;
 - test edits that skip or delete no test;
 - formatter and linter ignore lists;
