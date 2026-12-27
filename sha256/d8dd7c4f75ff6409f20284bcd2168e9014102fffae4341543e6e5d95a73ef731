@@ -1,0 +1,1 @@
+{"schema":"adlc.tests-review/1","behaviours":[{"behaviour":"ADLC reads the same template and checks a description against its headings, as before.","preserved":true}],"testWeakened":false}
