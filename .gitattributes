@@ -2,3 +2,9 @@
 # embedded prompts compare text byte for byte, and the repository holds LF only.
 * text=auto eol=lf
 *.wasm binary
+
+# The OpenChamber bundles come from `bun run build` in apps/openchamber. Mark them generated, so GitHub folds
+# their diffs and ADLC leaves them out of the review material. Review the sources that build them instead.
+apps/openchamber/build/service/main.js linguist-generated
+apps/openchamber/ui/page/main.js linguist-generated
+apps/openchamber/ui/panel/main.js linguist-generated
