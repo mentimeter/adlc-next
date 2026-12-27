@@ -1,5 +1,8 @@
 //! The inline test module vectors (contract 11.1).
+use adlc_packs::test_data::{TestData, counted_diff};
 use adlc_packs::test_modules::{self, Change, Modules};
+use adlc_signals::{Diff, FileChange, RepoRules, Status, WideCounts, wide_counts};
+use std::collections::BTreeSet;
 
 fn text(lines: &serde_json::Value) -> String {
     let lines: Vec<&str> = lines
@@ -107,6 +110,56 @@ fn test_module_vectors() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn counted_diff_leaves_out_inline_test_module_lines() {
+    let old = "pub fn answer() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 1);\n    }\n}\n";
+    let module_only = old.replace("assert_eq!(answer(), 1);", "assert_eq!(answer(), 2);");
+    let mixed = old
+        .replacen("    1\n", "    2\n", 1)
+        .replace("assert_eq!(answer(), 1);", "assert_eq!(answer(), 2);");
+    let unparsed = "pub fn answer() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 2);\n    }\n";
+    for (name, before, after, expected) in [
+        ("module-only change", old, module_only, Some(0)),
+        ("mixed change", old, mixed, Some(2)),
+        ("unparsed new side", old, unparsed, None),
+        ("unparsed old side", unparsed, old, None),
+    ] {
+        let diff = Diff {
+            files: vec![FileChange {
+                path: "src/lib.rs".into(),
+                status: Status::Modified,
+                old: Some(before.into()),
+                new: Some(after.into()),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                old_link: false,
+                new_link: false,
+                generated: false,
+                same_bytes: false,
+            }],
+            ..Diff::default()
+        };
+        let rules = RepoRules::default();
+        let whole = wide_counts(&diff, &rules, &|_| false, Some(&BTreeSet::new()));
+        let counted = counted_diff(&diff, &TestData::none());
+        let got = wide_counts(&counted, &rules, &|_| false, Some(&BTreeSet::new()));
+        let lines = expected.unwrap_or(whole.lines);
+        assert_eq!(
+            got,
+            WideCounts {
+                lines,
+                files: 1,
+                modules: Some(1),
+            },
+            "{name}"
+        );
+        if let Some(lines) = expected {
+            assert!(whole.lines > lines, "{name}: whole diff {whole:?}");
+        }
+    }
 }
 
 /// Reading module files keeps the digest of each file that declares no module and has no

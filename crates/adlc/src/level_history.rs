@@ -419,6 +419,7 @@ mod tests {
             plan_practice: None,
             rules_unavailable: false,
             scope_failed: false,
+            scope_counts: None,
             fit: None,
         }
     }
@@ -493,7 +494,24 @@ mod tests {
 
         let mut scope = facts("light", "full", vec![]);
         scope.scope_failed = true;
-        assert_eq!(cause(&scope).origin, "plan scope");
+        scope.scope_counts = Some(WideCounts {
+            lines: 10,
+            files: 2,
+            modules: Some(2),
+        });
+        let got = cause(&scope);
+        assert_eq!(
+            (got.origin.as_str(), got.files, got.modules),
+            ("plan scope", Some(2), Some(2))
+        );
+
+        let mut scope_unknown = facts("light", "full", vec![]);
+        scope_unknown.scope_failed = true;
+        let got = cause(&scope_unknown);
+        assert_eq!(
+            (got.origin.as_str(), got.files, got.modules),
+            ("plan scope", None, None)
+        );
 
         let light = fit(63, Some(1), true);
         let mut line = facts("light", "full", vec![]);
