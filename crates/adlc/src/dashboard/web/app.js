@@ -1049,7 +1049,7 @@
     const navName = S.repo ? ((S.snap.repos || []).find((r) => r.commonDir === S.repo) || {}).name : S.nav === 'all' ? 'Runs' : (GROUPS.find((g) => g.id === S.nav) || {}).name;
     const selected = runs().filter((r) => S.sel.has(r.run));
     let html = `<div class="hd"><div class="grow"><h1 class="title">${esc(navName || 'Runs')}</h1><div class="sub">${list.length === runs().length ? plural(list.length, 'run', 'runs') : `${list.length} of ${runs().length} runs`}</div></div>
-      <div class="seg" role="group" aria-label="View"><button data-viewmode="list" aria-pressed="${S.view === 'list'}">${ic('list')}List</button><button data-viewmode="board" aria-pressed="${S.view === 'board'}">${ic('board')}Board</button></div></div>`;
+      <div class="seg" role="group" aria-label="View"><button data-viewmode="board" aria-pressed="${S.view === 'board'}">${ic('board')}Board</button><button data-viewmode="list" aria-pressed="${S.view === 'list'}">${ic('list')}List</button></div></div>`;
     if (selected.length) {
       html += `<div class="selbar">${selected.length} selected<span class="spacer"></span>${actionButtons(selected, { counts: true, dark: true })}<button class="pill sm" data-act="clear" title="Clear">${ic('close')}</button></div>`;
     }
