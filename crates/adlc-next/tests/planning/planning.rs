@@ -4307,7 +4307,8 @@ fn planner_brief_carries_the_pull_request_title_rules() {
     let long_rule = vec!["w"; 60].join(" ");
     let long_rule_shown = format!("{}…", vec!["w"; 50].join(" "));
     // (name, repository rule, owner rule, owner rule shown in the brief)
-    let rows: &[(&str, Option<&str>, Option<&str>, Option<&str>)] = &[
+    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let rows: &[Row] = &[
         ("owner-rule-only", None, Some("Use imperative verbs"), None),
         ("repository-rule-only", Some("Name the area"), None, None),
         (
