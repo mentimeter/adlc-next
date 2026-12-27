@@ -153,6 +153,10 @@
       "complete": true,
       "findings": []
     },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
     "review-verdicts.json": {
       "verdicts": [
         {
@@ -271,6 +275,95 @@
             "testMs": 0,
             "usage": [],
             "wallMs": 76239
+          }
+        ]
+      },
+      {
+        "costUsd": {
+          "complete": false,
+          "value": 0.0
+        },
+        "extraSteps": {
+          "pr-level": 2
+        },
+        "items": {
+          "check": 2
+        },
+        "round": 2,
+        "scope": {
+          "carried": [
+            "frozen-test"
+          ],
+          "reviewers": [
+            "tests"
+          ],
+          "secondOpinion": "run",
+          "signals": [],
+          "size": "quick"
+        },
+        "source": "chat",
+        "steps": [
+          {
+            "adlcMs": 92635,
+            "buildMs": 357,
+            "phase": 4,
+            "startedAt": 1798377084717,
+            "step": "build",
+            "testMs": 27978,
+            "usage": [
+              {
+                "costUsd": {
+                  "complete": false,
+                  "value": null
+                },
+                "model": "vercel/vmc/adlc-mid",
+                "role": "main",
+                "tokens": {},
+                "tokensComplete": false
+              }
+            ],
+            "wallMs": 131075
+          },
+          {
+            "adlcMs": 12656,
+            "buildMs": 0,
+            "phase": 4,
+            "startedAt": 1798377215792,
+            "step": "static-checks",
+            "testMs": 0,
+            "usage": [],
+            "wallMs": 14680
+          },
+          {
+            "adlcMs": 7891,
+            "buildMs": 0,
+            "phase": 4,
+            "startedAt": 1798377230472,
+            "step": "mutation",
+            "testMs": 0,
+            "usage": [],
+            "wallMs": 9643
+          },
+          {
+            "adlcMs": 5641,
+            "buildMs": 0,
+            "phase": 5,
+            "startedAt": 1798377240115,
+            "step": "review",
+            "testMs": 0,
+            "usage": [
+              {
+                "costUsd": {
+                  "complete": false,
+                  "value": null
+                },
+                "model": "vercel/vmc/adlc-prosecutor-tests",
+                "role": "reviewer.tests",
+                "tokens": {},
+                "tokensComplete": false
+              }
+            ],
+            "wallMs": 160124
           }
         ]
       }
