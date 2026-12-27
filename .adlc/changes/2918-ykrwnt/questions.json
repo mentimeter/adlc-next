@@ -1,0 +1,18 @@
+[
+  {
+    "id": "D1",
+    "text": "A Rust file can change only inside its inline test module. Today such a file counts its changed lines, one file and its module. The request takes out the lines. Example: a light run changes 40 lines in crate A, and only the test module of one file in crate B. Should that file in crate B still count as a file and as a module?",
+    "options": [
+      {
+        "label": "Lines only",
+        "effect": "The file adds no lines but still counts as a file and a module. The example has two modules and becomes full."
+      },
+      {
+        "label": "Lines, file and module",
+        "effect": "A file whose every change is inside its test modules counts for nothing. The example has one module and stays light."
+      }
+    ],
+    "recommended": "Lines only",
+    "reason": "The request names only lines; the file and module counts keep today's rule."
+  }
+]
