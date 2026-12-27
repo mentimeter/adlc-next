@@ -138,6 +138,7 @@ fn error(message: impl Into<String>) -> PackError {
 }
 fn unavailable(message: impl Into<String>) -> PackError {
     let mut error = error(message).with_cause("program-unavailable");
+    error.next = "Fix the command, or report the missing program in `reason` so that the owner can install it, then call done. Put shell pipelines in a repository script and call the script.".into();
     error.kind = crate::ErrorKind::ProgramUnavailable;
     error
 }

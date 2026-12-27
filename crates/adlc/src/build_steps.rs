@@ -19,10 +19,10 @@ macro_rules! format_tests {
 /// their word limit and take the short form; ADLC's refusal of a report names its parts.
 macro_rules! blocker_note {
     (short) => {
-        "Try each local fix inside mayWrite. Never change the machine outside the repository; report a missing tool in `reason`. Still blocked? Call done with `reason`; do not ask."
+        "Fix locally inside mayWrite. Never change the machine outside the repository. Blocked, or a tool missing? Call done with `reason`; do not ask."
     };
     (full) => {
-        "Try local fixes first (untracked setup in the repository, nothing tracked outside mayWrite). Never install, upgrade or remove a tool, package or setting outside the repository; report a missing tool in `reason` with an owner ```bash install command. Still blocked? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
+        "Fix locally inside mayWrite. Never change the machine outside the repository. Blocked, or a tool missing? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
     };
 }
 
@@ -2332,7 +2332,7 @@ mod tests {
             EXISTING_BUILD_BRIEF,
             EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
         ] {
-            let rule = "outside the repository; report a missing tool in `reason`";
+            let rule = "Never change the machine outside the repository.";
             assert!(text.contains(rule), "missing {rule}: {text}");
             assert!(
                 crate::steps::word_count(text) <= crate::steps::MAX_BRIEF_WORDS,
