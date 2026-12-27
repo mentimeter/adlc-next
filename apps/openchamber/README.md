@@ -35,7 +35,9 @@ ADLC.
 - **Clicking a card** opens the chat that needs you (else the run's main chat). If the chat is gone or cannot open, a
   readable message shows.
 - **Replay** (card icon): the run's timeline, oldest first — start, each step visit with its duration,
-  the plan approval, the pull request and the end — from ADLC's `/api/replay`.
+  the plan approval, the pull request and the end — from ADLC's `/api/replay`. **Export JSON** saves the
+  replay as a JSON file in Downloads, or in the home folder when there is no Downloads folder, and shows
+  the path with a copy button.
 - **Why** (card icon): why the run is at its open step, its recorded signals with their reasons, the
   signals and approvals added after approval, and its feedback rounds, from ADLC's `/api/why`.
 - **PR activity** (run details): the pull request's state, conflict and pending checks, and its feedback grouped as
@@ -59,12 +61,10 @@ ADLC.
   (OpenCode `PATCH /api/session/<id>` with `archived: true`); while Shift is held it turns into a red trash icon and
   deletes the chat (`DELETE /api/session/<id>`). A run without a chat only leaves the board. The card is then hidden
   from the ADLC views while the run does not work again. Working runs and runs that need you have no such button. Unarchiving the chat in OpenChamber's Archive page does not restore the card yet.
-- **Every chat of a run**: ADLC's `sessions` list (the open chat and the held, ancestor and child chats) gives each
-  of them the run's mark and lets Work Status find the run from any of them.
+- **Every chat of a run**: ADLC's `sessions` list (the open chat and the held, ancestor and child chats) lets Work
+  Status find the run from any of them.
 - **Work Status**: the host draws the ADLC run of the open chat from the service's `/status` rows: state, progress
   bar, step, who it waits on, an open question, a pull-request chip, and **Stop** (with a confirm) or **Resume**.
-- **Sidebar marks**: each run's chat carries a Remixicon mark with its state (Needs you, Working, Failed, Stalled,
-  Stopped, Done). Open runs also mark their branch in the repository (`{directory, branch}`).
 - **Alerts**: a failure or stall of a run notifies once per state change (`tag run:<id>`), only when **This
   OpenChamber sends alerts** is on (on by default; turn it off on a second OpenChamber). OpenChamber already alerts on
   questions in the chat, so ADLC never repeats those. Claude Code runs are left out. With Control Tower installed
@@ -87,9 +87,9 @@ ADLC.
   (Stalled, Stopped, Done, Abandoned) live in `src/shared/model.ts`, on top of the kit.
 - `service/main.ts` — the local service (Node, bundled): starts `adlc-next dashboard --serve` in your home folder
   (finding the binary, passing `XDG_STATE_HOME` and `ADLC_NEXT_REPOS` when set), reads its `{url, token}` line, polls
-  the snapshot every 3 seconds, sets marks, sends alerts, draws `/status`, and proxies only what the frames need:
+  the snapshot every 3 seconds, sends alerts, draws `/status`, and proxies only what the frames need:
   snapshot, stop/resume/delete (allowlisted), settings, repository view and preview, a repository request
-  (preview first, then `new`), replay, why, the wait routes (`/waits/start`,
+  (preview first, then `new`), replay and replay export, why, the wait routes (`/waits/start`,
   `/waits/check`, `/waits/stop`), and the Done-card chat archive/delete routes (`/done/archive`, `/done/delete`). The
   archive/delete routes call OpenCode's loopback v2 session API with the password from its registration file; the
   password never reaches the frames and is never logged. It tells ADLC to collect slowly (`/api/idle`) while no ADLC
@@ -108,7 +108,7 @@ ADLC.
 | `sessions` | Open (and later compose in) chats. |
 | `instructions` | The branch note: a short text that agents in another chat read while a run owns their folder. |
 | `notify` | The failure and stall alerts you can turn off in the settings. |
-| `service` (`adlc-next` and `opencode` in `exec`) | The local service, always running for marks, alerts and the status rows. It starts `adlc-next dashboard --serve`, and `opencode session export` for JSON file. |
+| `service` (`adlc-next` and `opencode` in `exec`) | The local service, always running for alerts and the status rows. It starts `adlc-next dashboard --serve`, and `opencode session export` for JSON file. |
 | `transcript` (`sessionEvents` with content) | Read a question or approval form ADLC asks, so the card reason and Work Status show it. |
 | `wake` (`waits`) | Let an agent wait on its pull request's feedback or on a child run; OpenChamber asks for it when you enable the extension. |
 

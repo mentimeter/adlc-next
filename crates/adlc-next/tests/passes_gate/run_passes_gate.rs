@@ -5275,7 +5275,8 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     }
 
     // A bounded behavior change starts without approval or test-first. A confirmed tag
-    // raises it to deep, asks for its first approval and proves the test against the base.
+    // raises it to deep, asks for its first approval and adds a second opinion. A raise
+    // after build adds no premortem, test-first or base proof.
     let mut light = Run::open_with_mode(
         true,
         Run::test_config(true, None),
@@ -5372,20 +5373,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     support::signing::approve_signal_plan(&light.repo.0, &light.id);
-    let mut packet = light.call(&["done"]);
-    if packet["step"] == "premortem" {
-        packet = light.call(&["done"]);
-    }
-    assert_eq!(packet["step"], "test-first", "{packet}");
-    light.repo.commit("tests/expected.rs", MINIMAL_TEST);
-    for step in ["build", "static-checks", "mutation"] {
-        let packet = light.call(&["done"]);
-        assert_eq!(packet["step"], step, "light: {packet}");
-    }
-    let mut packet = light.call(&["done"]);
-    if packet["step"] == "review" {
-        packet = light.call(&["done"]);
-    }
+    let packet = light.call(&["done"]);
     assert_eq!(packet["step"], "second-opinion", "{packet}");
     let packet = light.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
@@ -5422,9 +5410,13 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
             .iter()
             .any(|id| id == "sensitive-code")
     );
-    let proof = light.evidence("test-first", "base-proof");
-    assert_eq!(proof["base"], light.base);
-    assert!(proof["runB"].as_i64().is_some_and(|exit| exit != 0));
+    assert!(
+        chain.iter().all(|(_, s)| !matches!(
+            s.predicate.step.as_str(),
+            "premortem" | "test-first" | "base-proof"
+        )),
+        "a raise after build skips premortem and test-first"
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     let output = light.verify();
     assert!(
@@ -9340,37 +9332,22 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     }
     // A scoped test command that only the newer base's config names.
     const NEWER: &str = "cargo test --offline --quiet";
-    // Each case starts from one of three run states, built once: test-first before its first
-    // pass, build with the build work committed, and mutation after the checks of build.
+    // Each case starts from one of two run states, built once: test-first before its first
+    // pass, and build with the build work committed. The engine rows in `base_move.rs` check a
+    // move at each open step; these cases keep the end-to-end paths that differ.
     let mut run = move_at_test_first();
     let at_test_first = Snapshot::take(&run);
     build_after_test_first(&run);
     let at_build = Snapshot::take(&run);
-    let mut at_mutation = None;
     let base = run.base.clone();
     // (case, open step at the move, whether main changes the config)
     for (name, open, config) in [
-        ("at build", "build", false),
         ("at build, with a newer config", "build", true),
-        ("at mutation", "mutation", false),
-        ("at review", "review", false),
         ("at test-first, with no pass", "test-first", false),
     ] {
         match open {
             "test-first" => at_test_first.restore(&run),
-            "review" => {
-                let at_mutation: &Snapshot = at_mutation
-                    .as_ref()
-                    .expect("the case at mutation runs before the case at review");
-                at_mutation.restore(&run);
-                assert_eq!(run.call(&["done"])["step"], "review", "{name}");
-            }
             _ => at_build.restore(&run),
-        }
-        if open == "mutation" {
-            assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
-            assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
-            at_mutation = Some(Snapshot::take(&run));
         }
         run.base = base.clone();
         moved_run_case(&mut run, name, open, config, NEWER, false);

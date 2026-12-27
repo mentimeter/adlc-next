@@ -156,6 +156,7 @@ let sheet:
   | { kind: 'review'; repo: string }
   | null = null;
 let replay: { loading: boolean; entries: ReplayEntry[]; error: string | null } | null = null;
+let replayExporting = false;
 let whyData: { loading: boolean; data: WhyReply | null; error: string | null } | null = null;
 
 let settingsData: SettingsReply | null = null;
@@ -399,6 +400,9 @@ const ADLC_CSS = `
 .adlc-replay-step { font-weight: 400; }
 .adlc-replay-fail { display:inline-flex; align-items:center; vertical-align:middle; color:var(--ct-err); margin-left:0.285714rem; }
 .adlc-replay-fail .ct-i { width:0.857143rem; height:0.857143rem; }
+.adlc-replay-foot { display:flex; align-items:center; justify-content:space-between; gap:0.571429rem; flex-wrap:wrap; margin-top:0.857143rem; padding-top:0.714286rem; border-top:0.071429rem solid var(--ct-border); color:var(--ct-muted); font-size:0.821429rem; }
+.adlc-replay-foot .ct-btn { padding:0.285714rem 0.642857rem; font-size:0.821429rem; }
+.adlc-replay-foot .ct-i { width:0.928571rem; height:0.928571rem; }
 .adlc-tabs { display:flex; gap:0.428571rem; align-items:center; flex-wrap:wrap; padding:0.428571rem 1rem 0; }
 .adlc-opts { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); grid-auto-rows:1fr; gap:0.357143rem; margin-top:0.571429rem; }
 @media (max-width: 560px) { .adlc-opts { grid-template-columns:minmax(0, 1fr); } }
@@ -1457,6 +1461,8 @@ const REPLAY_PHASE_ICON: Record<string, string> = {
   P5: 'search-eye-line',
 };
 
+const DOWNLOAD_ICON = `<svg class="ct-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 20h16"/></svg>`;
+
 function replayIcon(e: Pick<ReplayEntry, 'kind' | 'text'>): { name: string; tone?: Tone } {
   switch (e.kind) {
     case 'start':
@@ -1547,12 +1553,17 @@ function renderReplay(runId: string): string {
         .join('') +
       `</ol>`;
   }
-  return sheetFrame(`<h2>${icon('time-line')}Replay · ${esc(run ? runTitle(run) : 'Run')}</h2><div class="ct-sheet-sub">The run's steps, oldest first.</div>${body}`);
+  const foot =
+    replay && !replay.loading && !replay.error
+      ? `<div class="adlc-replay-foot"><span>${replay.entries.length} ${replay.entries.length === 1 ? 'event' : 'events'} · oldest first</span><button type="button" class="ct-btn" data-act="export-replay" data-run="${esc(runId)}"${replayExporting ? ' disabled' : ''}>${DOWNLOAD_ICON}<span>${replayExporting ? 'Exporting…' : 'Export JSON'}</span></button></div>`
+      : '';
+  return sheetFrame(`<h2>${icon('time-line')}Replay · ${esc(run ? runTitle(run) : 'Run')}</h2><div class="ct-sheet-sub">The run's steps, oldest first.</div>${body}${foot}`);
 }
 
 async function openReplay(runId: string): Promise<void> {
   sheet = { kind: 'replay', runId };
   replay = { loading: true, entries: [], error: null };
+  replayExporting = false;
   render();
   const res = await api('GET', `/replay?run=${encodeURIComponent(runId)}`);
   if (sheet?.kind !== 'replay' || sheet.runId !== runId) return;
@@ -1606,8 +1617,7 @@ function renderWhy(runId: string): string {
     }
     body = parts.join('');
   }
-  return sheetFrame(`<h2>${icon('question-line')}Why · ${esc(title)}</h2><div class="ct-sheet-sub">Why the run is at its step, and what changed its course.</div>${body}
-<div class="ct-row"><button type="button" class="ct-btn" data-act="close">Close</button>${run && canOpenChat(run) ? `<button type="button" class="ct-btn ct-primary" data-act="open-session" data-session="${esc(targetSessionOf(run))}">Open chat</button>` : ''}</div>`);
+  return sheetFrame(`<h2>${icon('question-line')}Why · ${esc(title)}</h2><div class="ct-sheet-sub">Why the run is at its step, and what changed its course.</div>${body}`);
 }
 
 async function openWhy(runId: string): Promise<void> {
@@ -2621,6 +2631,7 @@ function closeSheet(): void {
   sheet = null;
   review = null;
   replay = null;
+  replayExporting = false;
   whyData = null;
   starting = false;
   host.reportPageDirty({ dirty: false });
@@ -2815,6 +2826,28 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
     case 'why': {
       const runId = (el.dataset.run ?? el.dataset.id) as string;
       if (runId) void openWhy(runId);
+      return;
+    }
+    case 'export-replay': {
+      const runId = el.dataset.run as string;
+      if (!runId || replayExporting) return;
+      replayExporting = true;
+      render();
+      const res = await api('POST', '/export-replay', { run: runId });
+      replayExporting = false;
+      if (res.status === 200 && res.body?.ok) {
+        const path = String(res.body.path ?? '');
+        if (sheet?.kind === 'replay' && sheet.runId === runId) render();
+        try {
+          await host.toast({ kind: 'success', message: `Exported to ${path}`, copy: { text: path } });
+        } catch {
+          toast(`Exported to ${path}`);
+          render();
+        }
+      } else {
+        toast(String(res.body?.error ?? 'Could not export the replay.'));
+        render();
+      }
       return;
     }
     case 'chat': {

@@ -26,7 +26,7 @@ export function safeLinks(html) {
     .replace(/<kbd class="sl-hidden md:sl-flex"/g, '<kbd aria-hidden="true" class="sl-hidden md:sl-flex"')
     .replace(/<a\b[^>]*>/g, (tag) => {
     const href = tag.match(/\shref="([^"]*)"/)?.[1] ?? "";
-    if (!/^https?:\/\//.test(href) || href.startsWith(SITE)) return tag;
+    if (!/^https?:\/\//.test(href) || URL.parse(href)?.origin === SITE) return tag;
     const rel = tag.match(/\srel="([^"]*)"/);
     if (!rel) return tag.replace(/^<a\b/, '<a rel="noopener noreferrer"');
     const words = new Set([...rel[1].split(/\s+/).filter(Boolean), "noopener", "noreferrer"]);

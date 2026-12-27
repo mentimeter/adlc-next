@@ -1244,6 +1244,9 @@ the packs in use and says that new tests go only there.
   ("Test data files"). The refusal's next action names the allowed globs, the `test.files` and `test.dataFiles` globs
   too. It also says that an existing file with unit tests, such as a
   `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
+- A refused value that holds whitespace is a command, such as `pnpm run test`, and not a path. Its refusal says so.
+  Its next action moves the command to a `Check` line under `### Checks`. It also says that a change that needs no
+  new test file names no `Test:` line.
 - ADLC does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
@@ -2468,10 +2471,14 @@ a light run. A rules approval never stands for a person's approval. Otherwise th
 - The ticket records `tests.required: false` and `tests.skipReason: "light change"`. ADLC derives these fields;
   the light path does not require an owner-gated plan approval. The skip does not change mutation mode.
 - With no required test, the existing mutation step skips mutation after its preliminary checks, also when mutation is on.
-- A level only grows. If the diff or a later signal raises the level, the run adds the requirements of the higher level
-  that have not run yet. A signal from review can add `premortem` and `second-opinion` after review. After a passed
-  build, a newly required `test-first` uses the existing [`test-first` after `build`](#test-first-after-build) rule. It
-  does not manufacture a failing test.
+- A level only grows. If the diff or a later signal raises the level after `build` has passed, the run adds the
+  requirements of the higher level that have not run yet, except `premortem` and `test-first`. Other requirements still
+  apply, such as `second-opinion`, review lenses, `mutation` and `plan-approval`. A signal from review can add
+  `second-opinion` after review, and `premortem` when the level does not rise. Before `build`, a raise adds `premortem`
+  and `test-first` as usual.
+- After a passed `build`, a newly required `test-first` that is not part of a raise of the level uses the existing
+  [`test-first` after `build`](#test-first-after-build) rule. It does not manufacture a failing test. The gate does not
+  require a `test-first` that a raise after `build` skipped.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
 
@@ -4041,8 +4048,9 @@ proof evidence.
 #### `test-first` after `build`
 
 A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` or when the
-planned change was light (§5). When the diff raises a test-first requirement, including when a light change grows,
-the run reschedules `test-first`, and `build` again, after the passed `build`.
+planned change was light (§5). When the diff raises a test-first requirement without raising the level, the run
+reschedules `test-first`, and `build` again, after the passed `build`. A raise of the level after `build` skips
+`test-first` (§5, "Run levels").
 
 **Production code** is a changed path that the diff rules raise `behavior-change` for, or cannot decide. These paths do
 not count:
@@ -12948,6 +12956,11 @@ rules, so it can be invoked from any point in a message in harnesses that load s
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
 | `/adlc-next-update [<target>]` | Opens ADLC's update page for the target (§7.2, "Core installs"). Starts no run. |
 
+With Claude Code, the `adlc-next` skill sends a new request to the `adlc_next` tool's `command` action before
+`start` (§8, "The `adlc_next` MCP tool"). A hand-off reply gives the owner `worktree.command` word for word, and
+the agent stops without calling `start`. Any other reply is followed as it says. Empty requests, `--handoff <id>`,
+settings and bug reports keep their forms.
+
 `/adlc-next-update` takes one target. Without one, it names the newest release.
 
 | Target | `params` of the page |
@@ -21391,7 +21404,7 @@ start" below. The adapter has these duties:
 
 | Duty | Request to ADLC | ADLC answers |
 |---|---|---|
-| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `approve`, `confirm` | A step packet, confirmation prompt or refusal |
+| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `command`, `approve`, `confirm` | A step packet, command reply, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report the end of a subagent's tool call that `tool-before` carried with `callId` | `tool-after` with the same `callId` | `{"ok":true}` |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
@@ -22921,8 +22934,9 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `approve`, `chat-stop` or `leader-answer`. |
+| `action` | Required. An agent verb, `command`, `approve`, `chat-stop`, `leader-answer` or `leader-opt-in`. |
 | `run`, `request`, `step`, `question`, `text`, `reason` | As in the OpenCode tool. A `done` uses `reason` for a blocker report (§7.2, "Refusals"). |
+| `arguments` | Only for `command`: the owner's request, as `/adlc-next <request>` takes it, word for word. |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to ADLC as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
@@ -22935,6 +22949,14 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | `handoff`, `longChat` | Only for `start`: the hand-off to a fresh session (§7.2, "A long chat at `start`"). |
 
 - The action is ADLC's op of the same name, as in the OpenCode tool. The other fields go to ADLC unchanged.
+- `command` runs ADLC's `command` operation for the owner's request in `arguments` (§7.1, "New work in a
+  worktree"). It returns the reply, with `text` and `worktree` when the request hands off. It saves no request: the
+  adlc-next skill keeps the owner's words for `start`. The action creates no run and leaves every open run unchanged.
+  The skill calls it first for a new request. On a hand-off reply that names `worktree.command`, the agent gives the
+  owner that command word for word and stops without calling `start`. On any other reply the agent follows the reply,
+  and calls `start` when the reply says so. Empty requests, `--handoff <id>`, `settings` and `bug-report` keep their
+  forms.
+- Only `command` takes `arguments`. The hook and the server deny `arguments` on any other action.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
   see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
   (see "The session model under Claude Code").

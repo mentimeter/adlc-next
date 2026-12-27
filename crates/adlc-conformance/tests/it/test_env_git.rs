@@ -390,3 +390,46 @@ fn the_test_process_reads_no_global_git_config_ignore_or_attributes() {
         global.display()
     );
 }
+
+/// The nextest setup script gives every test process a program that replaces the desktop notification.
+/// A child under either helper must see it: a core that the child starts has no other notifier, and on
+/// macOS it would show a real notification.
+#[test]
+fn a_test_child_gets_the_notifier_program_of_the_test_process() {
+    // Plain `cargo test` runs no setup script, so the test process has no notifier to hand on.
+    // Every nextest run checks, as in the git isolation check above. The Windows setup script sets no
+    // notifier, because ADLC has no desktop notification fallback there.
+    let required = cfg!(unix)
+        && (std::env::var_os("NEXTEST").is_some()
+            || std::env::var_os("ADLC_TEST_REQUIRE_GIT_ISOLATION")
+                .is_some_and(|value| value == "1"));
+    let Some(notifier) = std::env::var_os("ADLC_NEXT_NOTIFIER") else {
+        assert!(
+            !required,
+            "ADLC_NEXT_NOTIFIER is not set in the test process. Check scripts/test-git-env.sh."
+        );
+        eprintln!(
+            "Skipping a_test_child_gets_the_notifier_program_of_the_test_process: this test process has no notifier."
+        );
+        return;
+    };
+    let notifier = notifier.to_string_lossy().into_owned();
+    #[cfg(unix)]
+    let (program, args) = ("sh", ["-c", "printf %s \"$ADLC_NEXT_NOTIFIER\""]);
+    #[cfg(windows)]
+    let (program, args) = ("cmd", ["/C", "<nul set /p =%ADLC_NEXT_NOTIFIER%"]);
+    for (label, clean) in [("isolated", false), ("clean", true)] {
+        let mut command = if clean {
+            adlc_conformance::core::clean_command(program)
+        } else {
+            adlc_conformance::core::isolated_command(program)
+        };
+        command.args(args);
+        let output = command.output().unwrap();
+        assert_eq!(
+            text(output),
+            notifier,
+            "{label}: the child does not see the notifier of the test process"
+        );
+    }
+}

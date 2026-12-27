@@ -8,8 +8,8 @@
 
 use crate::claude_code::{
     MCP_ANSWERS, MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_LEADER_ANSWER, MCP_OVERRIDES, MCP_PARAMS,
-    MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, MCP_TRIAGE_REPLIES, mcp_actions, mcp_field_list,
-    owner_relay, takes_reply,
+    MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, MCP_TRIAGE_REPLIES, mcp_actions, mcp_arguments_denial,
+    mcp_field_list, owner_relay, takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -43,6 +43,7 @@ pub fn tool() -> Value {
             "action": {"type": "string", "enum": mcp_actions()},
             "run": text("A run id, when more than one run could match."),
             "request": text("The request text for start: the owner's words, word for word."),
+            "arguments": text("Only for command: the owner's request, as `/adlc-next <request>` takes it, word for word."),
             "context": text("Only for start: your own summary of what the chat agreed before this run, when the chat holds a plan or decisions, even with a request such as go. Never change the request to hold it. Write the agreed outcome, each decision with the owner's own answer, constraints, links and open questions. Under a Decisions: line, write each agreed choice as `- D1 <question> Owner: <answer>`, also those of a ticket that the chat read. ADLC records them as answers from the start context. ADLC keeps it apart from the request, as your words, and removes secrets. At most 16 KiB."),
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer. For approve: the open approval question id of the plan the owner approved, the routes- re-pin question that a route-changed refusal names, or the reopen- question that adlc-next feedback names. For chat-stop: the id of the question that is open in the run while the owner said stop."),
@@ -187,6 +188,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
         request.remove(MCP_OVERRIDES);
     }
     if let Some((message, next)) = crate::claude_code::mcp_artifacts_denial(verb, object) {
+        return Err(refuse(message, next));
+    }
+    if let Some((message, next)) = mcp_arguments_denial(verb, object) {
         return Err(refuse(message, next));
     }
     if owner_relay(verb)
@@ -774,6 +778,14 @@ mod tests {
         );
         assert_eq!(sent[0]["question"], "D1");
         assert!(sent[0].get("harness").is_none());
+        // The command action sends the owner's request as the command op's arguments.
+        let (reply, sent) =
+            call_tool(json!({"session":"s-1","action":"command","arguments":"Add a note"}));
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            sent,
+            vec![json!({"session":"s-1","op":"command","arguments":"Add a note"})]
+        );
     }
 
     #[test]
@@ -902,6 +914,8 @@ mod tests {
             json!({"session":"s-1","action":"next","diagram":"every"}),
             json!({"session":"s-1","action":"next","context":"D1 Owner: CSV."}),
             json!({"session":"s-1","action":"start","request":"go","context":["D1"]}),
+            json!({"session":"s-1","action":"next","arguments":"Add a note"}),
+            json!({"session":"s-1","action":"command","arguments":["Add a note"]}),
             json!({"session":"s-1","action":["next"]}),
             json!({"action":"next"}),
             json!({"session":" ","action":"next"}),

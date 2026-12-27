@@ -1,6 +1,6 @@
-// ADLC extension service: keeps `adlc-next dashboard --serve` running, polls its snapshot, sets
-// sidebar marks, sends alerts for failed or stalled runs, draws the Work Status rows, and proxies
-// the few actions and settings requests the frames need. Built to build/service/main.js (--node).
+// ADLC extension service: keeps `adlc-next dashboard --serve` running, polls its snapshot, sends
+// alerts for failed or stalled runs, draws the Work Status rows, and proxies the few actions and
+// settings requests the frames need. Built to build/service/main.js (--node).
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -16,8 +16,6 @@ import {
   readWaitStopRequest,
   ServiceHostError,
   type GuestSessionEventResult,
-  type ServiceMark,
-  type ServiceMarkTarget,
 } from '@openchamber/sdk';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT ?? '0');
@@ -129,7 +127,6 @@ const state = {
   version: 0,
   snapshotText: '',
   questions: {} as Record<string, OpenQuestion>,
-  marks: new Map<string, { target: ServiceMarkTarget; mark: ServiceMark; json: string }>(),
   instructions: new Map<string, string>(),
   alerted: new Set<string>(),
   lastFrameAt: 0,
@@ -341,6 +338,24 @@ function exportSession(sessionId: string): Promise<{ ok: true; path: string } | 
   });
 }
 
+/** The run's replay as pretty JSON, written to the same folder as a session export. */
+async function exportReplay(run: string): Promise<{ ok: true; path: string } | { ok: false; status: number; error: string }> {
+  const res = await adlcFetch('GET', `/api/replay?run=${encodeURIComponent(run)}`);
+  if (!res) return { ok: false, status: 503, error: 'The ADLC dashboard did not answer.' };
+  if (res.status !== 200 || res.body?.ok !== true) {
+    return { ok: false, status: 502, error: String(res.body?.error ?? `The ADLC dashboard answered ${res.status}.`) };
+  }
+  const safe = run.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(0, 80) || 'run';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const path = join(exportFolder(), `adlc-replay-${safe}-${stamp}.json`);
+  try {
+    writeFileSync(path, `${JSON.stringify(res.body, null, 2)}\n`);
+    return { ok: true, path };
+  } catch {
+    return { ok: false, status: 502, error: `Could not write ${path}.` };
+  }
+}
+
 // ------------------------------------------------------------------ ADLC HTTP calls
 
 async function adlcFetch(method: string, path: string, body?: unknown, timeoutMs = 20000): Promise<{ status: number; body: any } | null> {
@@ -473,78 +488,6 @@ async function markChatRead(sessionId: string): Promise<boolean> {
   return !!viewed && viewed.status >= 200 && viewed.status < 300;
 }
 
-// ------------------------------------------------------------------ marks
-
-const RUN_ICON: Record<string, { icon: string; tone: ServiceMark['tone']; label: string }> = {
-  waiting: { icon: 'question-line', tone: 'warning', label: 'Needs you' },
-  failed: { icon: 'error-warning-line', tone: 'error', label: 'Failed' },
-  stalled: { icon: 'time-line', tone: 'warning', label: 'Stalled' },
-  starting: { icon: 'loader-4-line', tone: 'info', label: 'Starting' },
-  working: { icon: 'loader-4-line', tone: 'info', label: 'Working' },
-  stopped: { icon: 'stop-circle-line', tone: 'neutral', label: 'Stopped' },
-  done: { icon: 'checkbox-circle-line', tone: 'success', label: 'Done' },
-  abandoned: { icon: 'archive-line', tone: 'neutral', label: 'Abandoned' },
-};
-
-function runTargets(run: AdlcRun): ServiceMarkTarget[] {
-  const targets: ServiceMarkTarget[] = [];
-  const plain = (id: string | null | undefined): id is string => !!id && /^[A-Za-z0-9_-]{6,128}$/.test(id);
-  const seen = new Set<string>();
-  if (plain(run.session?.open)) {
-    targets.push({ sessionId: run.session.open });
-    seen.add(run.session.open);
-  }
-  const watch = (run as { sessions?: unknown }).sessions;
-  if (Array.isArray(watch)) {
-    for (const id of watch) if (plain(id as string) && !seen.has(id as string)) {
-      targets.push({ sessionId: id as string });
-      seen.add(id as string);
-    }
-  }
-  if (run.commonDir && run.branch && (run.status === 'open' || !run.status)) {
-    targets.push({ directory: run.commonDir, branch: run.branch });
-  }
-  return targets;
-}
-
-async function updateMarks(runs: AdlcRun[]): Promise<void> {
-  const next = new Map<string, { target: ServiceMarkTarget; mark: ServiceMark; json: string }>();
-  for (const run of runs) {
-    if (run.harness && run.harness !== 'opencode' && run.harness !== 'openchamber') continue;
-    const info = RUN_ICON[run.state] ?? RUN_ICON.working;
-    if (!info) continue;
-    if (run.status === 'finished' && run.state === 'done' && next.size > 120) continue;
-    const phase = run.phaseName || run.label || info.label;
-    const mark: ServiceMark = { icon: info.icon, tone: info.tone, text: `${info.label} · ${phase}` };
-    for (const target of runTargets(run)) {
-      const key = 'sessionId' in target ? `s:${target.sessionId}` : `b:${target.directory}|${target.branch ?? ''}`;
-      next.set(key, { target, mark, json: JSON.stringify(mark) });
-    }
-    if (next.size >= 190) break;
-  }
-  // Remove marks we set before that no longer apply.
-  for (const [key, previous] of state.marks) {
-    if (!next.has(key)) {
-      try {
-        await host.setMark(previous.target, null);
-      } catch {
-        /* the row may be gone */
-      }
-      state.marks.delete(key);
-    }
-  }
-  for (const [key, entry] of next) {
-    const previous = state.marks.get(key);
-    if (previous && previous.json === entry.json) continue;
-    try {
-      await host.setMark(entry.target, entry.mark);
-      state.marks.set(key, entry);
-    } catch {
-      /* marks may be refused at the limit; try again next pass */
-    }
-  }
-}
-
 // ------------------------------------------------------------------ branch note
 
 /**
@@ -661,7 +604,6 @@ async function pollOnce(): Promise<void> {
   state.snapshotText = text;
   state.snapshot = res.body as Snapshot;
   state.version += 1;
-  await updateMarks(state.snapshot.runs ?? []);
   await syncInstructions(state.snapshot.runs ?? []);
   await checkAlerts(state.snapshot.runs ?? []);
   emitChanged();
@@ -1183,6 +1125,18 @@ const server = createServer(async (req, res) => {
       }
       const result = await exportSession(sessionId);
       send(res, result.ok ? 200 : 502, result);
+      return;
+    }
+
+    if (method === 'POST' && path === '/export-replay') {
+      const doc = json<{ run?: unknown }>(await readBody(req));
+      const run = typeof doc?.run === 'string' ? doc.run.trim() : '';
+      if (!run || run.length > 200) {
+        send(res, 400, { ok: false, error: 'Not a run id.' });
+        return;
+      }
+      const result = await exportReplay(run);
+      send(res, result.ok ? 200 : result.status, result);
       return;
     }
 

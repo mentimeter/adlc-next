@@ -130,7 +130,9 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
 
 /// The variables of the test process that [`clean_command`] passes on. A program needs them to
 /// start, to find other programs and to make temporary files, on Unix and on Windows.
-const PASSED_ON: [&str; 13] = [
+/// `ADLC_NEXT_NOTIFIER` is the program that nextest gives every test process in place of a desktop
+/// notification. A core that a child starts must get it too, or the test shows a notification.
+const PASSED_ON: [&str; 14] = [
     "PATH",
     "HOME",
     "TMPDIR",
@@ -144,6 +146,7 @@ const PASSED_ON: [&str; 13] = [
     "COMSPEC",
     "PATHEXT",
     "SYSTEMDRIVE",
+    "ADLC_NEXT_NOTIFIER",
 ];
 
 /// Starts a test child with an empty environment, plus [`PASSED_ON`] and the defaults of
@@ -650,7 +653,19 @@ impl HarnessJudge {
 
     /// Ask `serve` for `request`, and answer each `judge-dispatch` refusal by repeating the call
     /// with `judgeReplies`. A `start` request reports the `judgeDispatch` capability.
-    pub fn ask(&mut self, serve: &mut Serve, mut request: Value, timeout: Duration) -> Value {
+    pub fn ask(&mut self, serve: &mut Serve, request: Value, timeout: Duration) -> Value {
+        self.ask_with(
+            |request| {
+                serve
+                    .ask(&request.to_string(), timeout)
+                    .unwrap_or_else(|e| panic!("{e}"))
+            },
+            request,
+        )
+    }
+
+    /// [`HarnessJudge::ask`] over another request channel, such as an in-process engine.
+    pub fn ask_with(&mut self, mut ask: impl FnMut(&Value) -> Value, mut request: Value) -> Value {
         if request["op"] == "start" {
             if !request["capabilities"].is_object() {
                 request["capabilities"] = serde_json::json!({});
@@ -658,9 +673,7 @@ impl HarnessJudge {
             request["capabilities"]["judgeDispatch"] = Value::Bool(true);
         }
         for _ in 0..8 {
-            let reply = serve
-                .ask(&request.to_string(), timeout)
-                .unwrap_or_else(|e| panic!("{e}"));
+            let reply = ask(&request);
             if reply["refusal"]["code"] != "judge-dispatch" {
                 return reply;
             }

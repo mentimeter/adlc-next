@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { brokenLinks, inside, type Site } from "./check-links.ts";
+import { safeLinks } from "../astro.config.mjs";
+import { brokenLinks, decode, inside, type Site } from "./check-links.ts";
 import {
   buildPages, code, dateInWords, factoryData, fence, llmsText, readPost, readPosts, readRuleSources, readStepRules, renderDiagrams,
   rewriteLinks, sitePath, splitTitle, STEPS_FILE, stepsFor, summary,
@@ -212,6 +213,21 @@ test("the link check never reads outside the build output", () => {
   assert.equal(inside("/site/dist", "/a/index.html"), "/site/dist/a/index.html");
   assert.equal(inside("/site/dist", "/../../etc/passwd"), undefined);
   assert.equal(inside("/site/dist", "a/../../dist2/x"), undefined);
+});
+
+test("the link check decodes each entity once", () => {
+  assert.equal(decode("/a/?x=1&amp;y=2"), "/a/?x=1&y=2");
+  assert.equal(decode("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+});
+
+test("only links to the site itself keep their rel", () => {
+  const cases: Array<[string, string]> = [
+    ['<a href="https://adlc.mentimeter.app/guides/">', '<a href="https://adlc.mentimeter.app/guides/">'],
+    ['<a href="https://adlc.mentimeter.app.example.com/">', '<a rel="noopener noreferrer" href="https://adlc.mentimeter.app.example.com/">'],
+    ['<a href="https://example.com/" rel="me">', '<a href="https://example.com/" rel="me noopener noreferrer">'],
+    ['<a href="/guides/">', '<a href="/guides/">'],
+  ];
+  for (const [tag, want] of cases) assert.equal(safeLinks(tag), want, tag);
 });
 
 // The repository that this test file lives in.

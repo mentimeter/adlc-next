@@ -2841,6 +2841,18 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
 /// The reviewers each signal vector must select. Change this list when the
 /// reviewer data changes on purpose.
 const STATED_REVIEWERS: &[(&str, &[&str])] = &[
+    (
+        "steps.raise-after-build-skips-premortem-and-test-first",
+        &["correctness", "security", "tests"],
+    ),
+    (
+        "steps.floor-raise-after-build-skips-premortem-and-test-first",
+        &["correctness", "tests"],
+    ),
+    (
+        "steps.raise-before-build-keeps-premortem-and-test-first",
+        &["correctness", "security", "tests"],
+    ),
     ("steps.round-scope-empty-tweak", &[]),
     ("steps.round-scope-carried-risk-runs-second-opinion", &[]),
     ("steps.round-scope-wide-change-adds-spec-diff", &[]),

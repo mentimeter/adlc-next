@@ -21,6 +21,8 @@ struct Run {
     env: Vec<(&'static str, String)>,
     key: String,
     table: &'static str,
+    /// Call ADLC in this process, as the engine tests do.
+    in_process: bool,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
 }
@@ -105,6 +107,7 @@ impl Run {
             env: vec![],
             key: ["test", "key"].join("-"),
             table: "signals-fixture",
+            in_process: false,
             _scratch: scratch,
         }
     }
@@ -169,9 +172,35 @@ impl Run {
                 ["test", "key"].join("-")
             },
             table,
+            in_process: false,
             _scratch: scratch,
         };
         (run, note["note"].clone())
+    }
+    /// Call ADLC in this process instead of through the binary.
+    fn in_process(mut self) -> Self {
+        self.in_process = true;
+        self
+    }
+    fn table(&self) -> adlc::steps::StepTable {
+        match self.table {
+            "builtin" => adlc::steps::builtin(),
+            "signals-fixture" => adlc::steps::signals_fixture(),
+            "stubs" => adlc::steps::stubs(),
+            "planning" => adlc::steps::planning(),
+            "build-steps" => adlc::steps::build_steps(),
+            other => panic!("unknown step table {other}"),
+        }
+    }
+    fn engine(&self) -> adlc::engine::Engine {
+        let settings = self.repo.join(".git/signals-settings.json");
+        std::fs::write(
+            &settings,
+            // The person already chose notifications, so start asks no notification question.
+            r#"{"pullRequest":{"hold":true},"worktree":{"mode":"off"},"notify":{"waiting":false}}"#,
+        )
+        .unwrap();
+        support::held_engine(self.repo.clone(), self.table()).with_settings(Some(settings))
     }
     /// The folder of the template `name` of [`Run::prepared`], which a call built before.
     fn template(name: &str) -> PathBuf {
@@ -206,6 +235,24 @@ impl Run {
         if matches!(args.first(), Some(&"start" | &"done")) {
             return self.judged(args, path);
         }
+        if self.in_process {
+            assert!(path.is_none(), "the in-process call takes no PATH override");
+            let mut request = json!({"op": args[0], "session": "cli"});
+            match args {
+                ["status"] | ["next"] | ["rebase"] => {}
+                ["why"] | ["why", _] => {
+                    if let Some(step) = args.get(1) {
+                        request["step"] = json!(step);
+                    }
+                }
+                ["answer", question, text] => {
+                    request["question"] = json!(question);
+                    request["text"] = json!(text);
+                }
+                _ => panic!("unsupported in-process call {args:?}"),
+            }
+            return self.engine().handle(&request);
+        }
         let mut command = support::command();
         if let Some(path) = path {
             command.env("PATH", path);
@@ -234,6 +281,18 @@ impl Run {
             // A blocker report, as the agent sends it through the harness tool.
             ["done", "--reason", reason] => request["reason"] = json!(reason),
             _ => panic!("unsupported call {args:?}"),
+        }
+        if self.in_process {
+            assert!(path.is_none(), "the in-process call takes no PATH override");
+            let engine = self.engine();
+            let reply = if self.key.is_empty() {
+                engine.handle(&request)
+            } else {
+                self.judge
+                    .borrow_mut()
+                    .ask_with(|request| engine.handle(request), request)
+            };
+            return reply;
         }
         let url = self.stub.url();
         let path = path.map(|path| path.to_string_lossy().into_owned());
@@ -1106,7 +1165,7 @@ fn docs_only_diff_is_minimal() {
     if signing_fixture::isolated("signals::docs_only_diff_is_minimal") {
         return;
     }
-    let r = Run::new("signals-docs");
+    let r = Run::new("signals-docs").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     assert_eq!(p["ok"], true, "{p}");
     assert_eq!(p["step"], "minimal", "{p}");
@@ -4510,7 +4569,7 @@ fn why_trust_root_change_names_reason_and_steps() {
     if signing_fixture::isolated("signals::why_trust_root_change_names_reason_and_steps") {
         return;
     }
-    let r = Run::new("signals-why");
+    let r = Run::new("signals-why").in_process();
     r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let p = r.call(&["why", "trust-root-change"]);
     assert_eq!(p["ok"], true, "{p}");
@@ -4535,7 +4594,7 @@ fn request_signal_survives_quiet_diff() {
     if signing_fixture::isolated("signals::request_signal_survives_quiet_diff") {
         return;
     }
-    let r = Run::new("signals-kept");
+    let r = Run::new("signals-kept").in_process();
     let template = if cfg!(unix) {
         Some(Run::template("base"))
     } else {
@@ -4574,7 +4633,7 @@ fn dropped_signal_refuses_until_restored() {
     if signing_fixture::isolated("signals::dropped_signal_refuses_until_restored") {
         return;
     }
-    let r = Run::new("signals-dropped");
+    let r = Run::new("signals-dropped").in_process();
     let mut p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = p["run"].as_str().unwrap().to_owned();
     for question in p["questions"].as_array().unwrap() {
@@ -4639,7 +4698,7 @@ fn chain_only_signal_stays_in_certificate_without_request_or_diff_support() {
     ) {
         return;
     }
-    let r = Run::new("signals-chain-only-certificate");
+    let r = Run::new("signals-chain-only-certificate").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap().to_owned();
     assert_eq!(r.saved(&id)["signals"], json!([]));
@@ -4677,7 +4736,7 @@ fn rewritten_signal_base_refuses_a_minimal_certificate() {
     if signing_fixture::isolated("signals::rewritten_signal_base_refuses_a_minimal_certificate") {
         return;
     }
-    let r = Run::new("signals-rewritten-base");
+    let r = Run::new("signals-rewritten-base").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     let head = commit_workflow(&r);
@@ -4702,7 +4761,7 @@ fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
     ) {
         return;
     }
-    let r = Run::new("signals-legacy-state");
+    let r = Run::new("signals-legacy-state").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
@@ -4730,7 +4789,7 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     {
         return;
     }
-    let r = Run::new("signals-missing-digest");
+    let r = Run::new("signals-missing-digest").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     let repo = adlc::git::discover(&r.repo).unwrap();
@@ -4776,7 +4835,7 @@ fn missing_signal_state_refuses_done() {
     if signing_fixture::isolated("signals::missing_signal_state_refuses_done") {
         return;
     }
-    let r = Run::new("signals-missing-done");
+    let r = Run::new("signals-missing-done").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     commit_workflow(&r);
@@ -4796,7 +4855,7 @@ fn missing_signal_state_refuses_each_signal_reader() {
     if signing_fixture::isolated("signals::missing_signal_state_refuses_each_signal_reader") {
         return;
     }
-    let r = Run::new("signals-missing-readers");
+    let r = Run::new("signals-missing-readers").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     let repo = adlc::git::discover(&r.repo).unwrap();
@@ -4823,7 +4882,7 @@ fn diff_recompute_recovers_signal_without_an_earlier_statement() {
     ) {
         return;
     }
-    let r = Run::new("signals-recompute-only");
+    let r = Run::new("signals-recompute-only").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap().to_owned();
     commit_workflow(&r);
@@ -4873,7 +4932,7 @@ fn premortem_not_run_is_recorded_without_asking_a_person() {
     if signing_fixture::isolated("signals::premortem_not_run_is_recorded_without_asking_a_person") {
         return;
     }
-    let r = Run::new("signals-premortem");
+    let r = Run::new("signals-premortem").in_process();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
@@ -4906,7 +4965,7 @@ fn judge_unavailable_adds_signals() {
     if signing_fixture::isolated("signals::judge_unavailable_adds_signals") {
         return;
     }
-    let mut r = Run::new("signals-no-key");
+    let mut r = Run::new("signals-no-key").in_process();
     r.key.clear();
     let p = r.call(&["start", "Improve it"]);
     let s = r.saved(p["run"].as_str().unwrap());
@@ -4998,7 +5057,8 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
             {"signal":"behavior-change","verdict":"none","reason":"docs"},
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
-    );
+    )
+    .in_process();
     r.table = "builtin";
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
@@ -5086,7 +5146,8 @@ fn spec_paths_ignore_appendix_and_run_folder() {
             {"signal":"behavior-change","verdict":"none","reason":"docs"},
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
-    );
+    )
+    .in_process();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
@@ -5203,6 +5264,7 @@ fn spec_boundary_run() -> Run {
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
     )
+    .in_process()
 }
 
 fn assert_spec_trust_signal(saved: &Value, path: &str, packet: &Value) {
@@ -5229,7 +5291,8 @@ fn spec_paths_raise_sensitive_code_when_current_config_is_broken() {
             {"signal":"behavior-change","verdict":"none","reason":"docs"},
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
-    );
+    )
+    .in_process();
     let started = r.call(&["start", "Clarify the documentation"]);
     assert_eq!(started["step"], "plan", "{started}");
     let id = started["run"].as_str().unwrap();
@@ -5255,7 +5318,7 @@ fn diff_uses_removed_base_patterns_and_adds_steps() {
     if signing_fixture::isolated("signals::diff_uses_removed_base_patterns_and_adds_steps") {
         return;
     }
-    let r = Run::new("signals-base-config");
+    let r = Run::new("signals-base-config").in_process();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::create_dir_all(r.repo.join("auth")).unwrap();
     std::fs::write(
@@ -5358,7 +5421,7 @@ fn minimal_checks_scripts_under_the_run_directory() {
     if signing_fixture::isolated("signals::minimal_checks_scripts_under_the_run_directory") {
         return;
     }
-    let r = Run::new("signals-run-script");
+    let r = Run::new("signals-run-script").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     assert_eq!(p["step"], "minimal");
     let dir = r.repo.join(".adlc/changes/x");
@@ -5384,7 +5447,7 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
     ) {
         return;
     }
-    let r = Run::new("signals-planner-ids");
+    let r = Run::new("signals-planner-ids").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     let id_folder = adlc_evidence::run_folder::name(id, None);
@@ -5503,7 +5566,7 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     ) {
         return;
     }
-    let r = Run::new("signals-branch-base");
+    let r = Run::new("signals-branch-base").in_process();
     let git = |args: &[&str]| {
         let out = adlc_conformance::test_env::git()
             .args(args)
@@ -5541,7 +5604,7 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     // Text on the default branch remains a normal run, even with commits ahead.
     git(&["branch", "-M", "main"]);
     let p = r.call(&["start", "Edit README.md"]);
-    let id = p["run"].as_str().unwrap();
+    let id = p["run"].as_str().unwrap_or_else(|| panic!("{p}"));
     assert_eq!(p["step"], "minimal");
     assert_eq!(r.saved(id)["base"], base);
     // This run must make its own change before checking the whole branch.
@@ -5564,7 +5627,7 @@ fn why_uses_saved_step_states_for_present_and_absent_signals() {
     ) {
         return;
     }
-    let r = Run::new("signals-why-saved");
+    let r = Run::new("signals-why-saved").in_process();
     let p = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = p["run"].as_str().unwrap();
     let mut saved = r.saved(id);
@@ -5832,7 +5895,7 @@ fn run_base_ignores_replace_graft() {
     if signing_fixture::isolated("signals::run_base_ignores_replace_graft") {
         return;
     }
-    let r = Run::new("signals-replace-graft");
+    let r = Run::new("signals-replace-graft").in_process();
     let (base, head) = branch_before_start(&r, "refs/remotes/origin/main");
     let side = signing_fixture::git(
         &r.repo,
@@ -5886,7 +5949,7 @@ fn chain_signal_schedules_its_steps() {
     if signing_fixture::isolated("signals::chain_signal_schedules_its_steps") {
         return;
     }
-    let r = Run::new("signals-chain-steps");
+    let r = Run::new("signals-chain-steps").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     adlc_evidence::not_run(&adlc_evidence::NotRun {
@@ -5935,7 +5998,7 @@ fn broken_chain_refuses_before_deriving_steps() {
     if signing_fixture::isolated("signals::broken_chain_refuses_before_deriving_steps") {
         return;
     }
-    let r = Run::new("signals-broken-chain");
+    let r = Run::new("signals-broken-chain").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     signing_fixture::git(
@@ -5977,7 +6040,7 @@ fn chain_signal_keeps_provenance_after_plan_round_trip() {
     if signing_fixture::isolated("signals::chain_signal_keeps_provenance_after_plan_round_trip") {
         return;
     }
-    let r = Run::new("signals-chain-ticket");
+    let r = Run::new("signals-chain-ticket").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     adlc_evidence::not_run(&adlc_evidence::NotRun {
@@ -6040,7 +6103,7 @@ fn remote_main_and_master_fallbacks_record_start_head_and_classify_branch() {
         return;
     }
     for name in ["main", "master"] {
-        let r = Run::new("signals-base-ref");
+        let r = Run::new("signals-base-ref").in_process();
         let reference = format!("refs/remotes/origin/{name}");
         let (base, head) = branch_before_start(&r, &reference);
         let p = r.call(&["start", "Edit README.md"]);
@@ -6105,7 +6168,7 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     {
         return;
     }
-    let r = Run::new("signals-old-base");
+    let r = Run::new("signals-old-base").in_process();
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
     let mut saved = r.saved(id);
@@ -6140,7 +6203,7 @@ fn local_origin_named_branches_cannot_shadow_remote_base_candidates() {
         return;
     }
     for name in ["main", "master"] {
-        let r = Run::new("signals-shadowed-base");
+        let r = Run::new("signals-shadowed-base").in_process();
         let reference = format!("refs/remotes/origin/{name}");
         let (base, _) = branch_before_start(&r, &reference);
         let local = format!("origin/{name}");
@@ -6986,7 +7049,7 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     ) {
         return;
     }
-    let mut r = Run::new("signals-minimal-static-retry");
+    let mut r = Run::new("signals-minimal-static-retry").in_process();
     r.table = "builtin";
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
@@ -7018,7 +7081,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     ) {
         return;
     }
-    let mut r = Run::new("signals-minimal-static-code");
+    let mut r = Run::new("signals-minimal-static-code").in_process();
     r.table = "builtin";
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
@@ -7068,7 +7131,7 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
     if signing_fixture::isolated("signals::version_only_dependency_bump_takes_the_minimal_path") {
         return;
     }
-    let mut r = Run::new("signals-dependency-bump");
+    let mut r = Run::new("signals-dependency-bump").in_process();
     r.table = "builtin";
     let manifest = |version: &str| {
         format!("{{\n  \"name\": \"web\",\n  \"dependencies\": {{ \"vite\": \"{version}\" }}\n}}\n")
@@ -7240,7 +7303,7 @@ fn generated_files_need_a_companion_change_to_stay_minimal() {
         return;
     }
     for (with_docs, expected) in [(true, "static-checks"), (false, "plan")] {
-        let mut r = Run::new("signals-generated");
+        let mut r = Run::new("signals-generated").in_process();
         r.table = "builtin";
         std::fs::write(
             r.repo.join(".gitattributes"),
@@ -7312,7 +7375,7 @@ fn minimal_static_checks_still_require_a_non_ignored_change() {
     ) {
         return;
     }
-    let mut r = Run::new("signals-minimal-static-empty");
+    let mut r = Run::new("signals-minimal-static-empty").in_process();
     r.table = "builtin";
     r.call(&["start", "Edit README.md"]);
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
@@ -7771,7 +7834,7 @@ fn planner_run_fields_are_normalized_against_core_state_not_the_draft() {
     ) {
         return;
     }
-    let r = Run::new("signals-draft-normalization");
+    let r = Run::new("signals-draft-normalization").in_process();
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
     let id_folder = adlc_evidence::run_folder::name(id, None);
@@ -8039,7 +8102,8 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
             {"signal":"behavior-change","verdict":"none","reason":"docs"},
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
-    );
+    )
+    .in_process();
     let started = r.call(&["start", "Clarify the documentation"]);
     let id = started["run"].as_str().unwrap();
     let id_folder = adlc_evidence::run_folder::name(id, None);
@@ -8108,7 +8172,8 @@ fn questions_without_a_question_only_asks_for_done() {
             {"signal":"behavior-change","verdict":"none","reason":"docs"},
             {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
         ]}),
-    );
+    )
+    .in_process();
     let started = r.call(&["start", "Clarify the documentation"]);
     let id = started["run"].as_str().unwrap();
     support::planning::write_plan(&r.repo, id);
@@ -8133,7 +8198,7 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     ) {
         return;
     }
-    let r = Run::new("signals-interrupted-rename");
+    let r = Run::new("signals-interrupted-rename").in_process();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     let dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
@@ -8322,7 +8387,7 @@ fn ids(value: &Value) -> Vec<&str> {
 
 /// A run with no judge, its plan written and `retractions` set in the ticket.
 fn retracting(label: &str, request: &str, retractions: Value) -> (Run, String, Value) {
-    let mut r = Run::new(label);
+    let mut r = Run::new(label).in_process();
     r.key.clear();
     // The built-in table has every step, so start records no not-run statement with the signals.
     r.table = "builtin";
@@ -8343,7 +8408,7 @@ fn no_judge_records_judge_unavailable_once() {
     if signing_fixture::isolated("signals::no_judge_records_judge_unavailable_once") {
         return;
     }
-    let mut r = Run::new("signals-judge-unavailable");
+    let mut r = Run::new("signals-judge-unavailable").in_process();
     r.key.clear();
     let started = r.call(&["start", "Improve the export"]);
     let id = started["run"].as_str().unwrap().to_string();
@@ -8516,10 +8581,7 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         )
         .unwrap();
         r.commit_all();
-        let mut packet = r.call(&["done"]);
-        if packet["step"] == "premortem" {
-            packet = r.call(&["done"]);
-        }
+        let packet = r.call(&["done"]);
         assert_eq!(r.saved(&id)["size"], expected, "{label}: {packet}");
         let saved = r.saved(&id);
         let level = &saved["levelChanges"];
@@ -8542,24 +8604,25 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
             );
             assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
             support::signing::approve_signal_plan(&r.repo, &id);
-            packet = r.call(&["done"]);
-            if packet["step"] == "premortem" {
-                packet = r.call(&["done"]);
-            }
-            assert_eq!(packet["step"], "test-first", "{label}: {packet}");
-            std::fs::create_dir_all(r.repo.join("tests")).unwrap();
-            std::fs::write(r.repo.join("tests/export.rs"), "#[test]\nfn rows() {}\n").unwrap();
-            r.commit_all();
-            let refused = r.call(&["done"]);
-            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            let packet = r.call(&["done"]);
+            assert_eq!(packet["step"], "build", "{label}: {packet}");
+            let saved = r.saved(&id);
+            let steps: Vec<&str> = saved["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step.as_str().unwrap())
+                .collect();
             assert!(
-                state_dir.join("output/test-first/run-b.log").is_file(),
-                "{label}: {refused}"
+                !steps.contains(&"premortem") && !steps.contains(&"test-first"),
+                "{label}: {steps:?}"
             );
             assert!(
                 r.chain(&id)
                     .iter()
-                    .all(|s| s["predicate"]["step"] != "test-first")
+                    .all(|s| s["predicate"]["step"] != "premortem"
+                        && s["predicate"]["step"] != "test-first"),
+                "{label}"
             );
         } else {
             assert!(level.is_null(), "{label}: {level}");
@@ -9080,7 +9143,7 @@ fn the_planner_cannot_retract_a_rule_signal() {
     if signing_fixture::isolated("signals::the_planner_cannot_retract_a_rule_signal") {
         return;
     }
-    let mut r = Run::new("signals-retract-rule");
+    let mut r = Run::new("signals-retract-rule").in_process();
     r.key.clear();
     r.table = "builtin";
     r.configure_test_command();

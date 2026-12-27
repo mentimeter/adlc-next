@@ -7,6 +7,7 @@ type Run = {
   status: string;
   conclusion: string | null;
   head_repository: { full_name: string } | null;
+  path?: string;
 };
 type Job = { id: number; name: string; conclusion: string; html_url?: string };
 type Comment = { body: string; user?: { login: string } };
@@ -17,8 +18,10 @@ type Input = {
   jobs: Job[];
   issue: Issue | null;
   comments: Comment[];
-  // Jobs of the run the open issue last recorded, read only when the decisive run is green.
+  // Jobs of the run the open issue last recorded, read only when every decisive run is green.
   recorded?: Job[];
+  // Jobs of every decisive green run of each watched workflow, read when an issue is open.
+  passedJobs?: Job[];
 };
 type Action =
   | { type: "createIssue"; title: string; body: string; labels: string[] }
@@ -35,6 +38,11 @@ const labels = [
 const watchMarker = /<!-- main-watch:v1 run=\d+:\d+ -->/;
 const failedConclusions = ["failure", "timed_out", "cancelled", "startup_failure"];
 const inconclusive = ["cancelled", "skipped", "neutral", "stale", "action_required"];
+const decisiveEvents = ["push", "workflow_dispatch", "schedule"];
+const watchSources = [
+  { workflow: "ci.yml", events: ["push", "workflow_dispatch"] },
+  { workflow: "codeql.yml", events: ["push", "workflow_dispatch", "schedule"] },
+];
 
 function validateRepository(repository: string): void {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
@@ -51,7 +59,7 @@ function checkedId(id: number): number {
 
 function decisiveRun(runs: Run[], repository: string): Run | undefined {
   for (const run of runs) {
-    if (!["push", "workflow_dispatch"].includes(run.event) ||
+    if (!decisiveEvents.includes(run.event) ||
         run.head_branch !== "main" || run.head_repository?.full_name !== repository) continue;
     if (run.status !== "completed") {
       // A re-run replaces the previous attempt; do not fall back to an older run.
@@ -65,6 +73,25 @@ function decisiveRun(runs: Run[], repository: string): Run | undefined {
     }
     return run;
   }
+}
+
+// The newest decisive run of each watched workflow, newest first. A newer green run of one workflow
+// never hides a failed run of the other workflow.
+export function decisiveRuns(runs: Run[], repository: string): Run[] {
+  const byWorkflow = new Map<string, Run[]>();
+  for (const run of runs) {
+    const key = run.path ?? "";
+    const group = byWorkflow.get(key);
+    if (group) group.push(run);
+    else byWorkflow.set(key, [run]);
+  }
+  const latest: Run[] = [];
+  for (const group of byWorkflow.values()) {
+    const run = decisiveRun(group, repository);
+    if (run) latest.push(run);
+  }
+  latest.sort((a, b) => b.id - a.id);
+  return latest;
 }
 
 // The run and attempt of the last marker the watch wrote on the issue.
@@ -85,13 +112,17 @@ function isWatchIssue(issue: Issue | null): issue is Issue {
 export function decide(input: Input): { actions: Action[] } {
   validateRepository(input.repository);
   const actions: Action[] = [];
-  const run = decisiveRun(input.runs, input.repository);
-  if (!run) return { actions };
-  checkedId(run.id);
-  checkedId(run.run_attempt);
-  if (!/^[a-fA-F0-9]{40}$/.test(run.head_sha)) {
-    throw new Error("GitHub returned an invalid commit SHA; check the run and retry the main watch.");
+  const decisive = decisiveRuns(input.runs, input.repository);
+  if (!decisive.length) return { actions };
+  for (const candidate of decisive) {
+    checkedId(candidate.id);
+    checkedId(candidate.run_attempt);
+    if (!/^[a-fA-F0-9]{40}$/.test(candidate.head_sha)) {
+      throw new Error("GitHub returned an invalid commit SHA; check the run and retry the main watch.");
+    }
   }
+  const failedRun = decisive.find((candidate) => candidate.conclusion !== "success");
+  const run = failedRun ?? decisive[0];
   const issue = isWatchIssue(input.issue) ? input.issue : null;
   const marker = `<!-- main-watch:v1 run=${run.id}:${run.run_attempt} -->`;
   if (issue && (issue.body.includes(marker) || input.comments.some((comment) =>
@@ -102,10 +133,11 @@ export function decide(input: Input): { actions: Action[] } {
   const links = `[Run](${root}/actions/runs/${run.id}) at [${sha7}](${root}/commit/${run.head_sha}).
 
 See [the red-main rule](${root}/blob/main/CONTRIBUTING.md#a-red-main).`;
-  if (run.conclusion === "success") {
+  if (!failedRun) {
     // A green run that did not run a job the issue recorded as failed, such as a Linux-only
     // run after a Windows failure, says nothing about that job. Leave the issue open.
-    const passed = new Set(input.jobs.filter((job) => job.conclusion === "success").map((job) => job.name));
+    const passed = new Set((input.passedJobs ?? input.jobs)
+      .filter((job) => job.conclusion === "success").map((job) => job.name));
     if (issue && !(input.recorded ?? []).some((job) =>
       failedConclusions.includes(job.conclusion) && !passed.has(job.name))) {
       actions.push({ type: "createComment", body: `${marker}\nCI on main is green again.\n\n${links}` });
@@ -186,19 +218,21 @@ export async function runWatch(options: Options): Promise<void> {
       if (!(error instanceof GitHubError) || error.status !== 422) throw error;
     }
   }
-  // One list per event that decides main. A fork can name its branch main, so its
-  // pull_request runs share head_branch main; an unfiltered page could hold only those.
+  // One list per watched workflow and per event that decides main. A fork can name its branch main,
+  // so its pull_request runs share head_branch main; an unfiltered page could hold only those.
   const runs: Run[] = [];
-  for (const event of ["push", "workflow_dispatch"]) {
-    const { workflow_runs: batch } = await request<{ workflow_runs: Run[] }>(
-      `${repoPath}/actions/workflows/ci.yml/runs?branch=main&event=${event}&per_page=30`,
-    );
-    runs.push(...batch);
+  for (const source of watchSources) {
+    for (const event of source.events) {
+      const { workflow_runs: batch } = await request<{ workflow_runs: Run[] }>(
+        `${repoPath}/actions/workflows/${source.workflow}/runs?branch=main&event=${event}&per_page=30`,
+      );
+      runs.push(...batch);
+    }
   }
   // Newest first, as GitHub lists them. A run id grows with each new run.
   runs.sort((a, b) => b.id - a.id);
-  const run = decisiveRun(runs, options.repository);
-  if (!run) return;
+  const decisive = decisiveRuns(runs, options.repository);
+  if (!decisive.length) return;
   async function list<T>(path: string): Promise<T[]> {
     const items: T[] = [];
     for (let page = 1; ; page++) {
@@ -220,10 +254,17 @@ export async function runWatch(options: Options): Promise<void> {
       if (batch.jobs.length < 100) return jobs;
     }
   }
-  const jobs = run.conclusion !== "success" || issue ? await jobsOf(run.id, run.run_attempt) : [];
-  const recorded = issue && run.conclusion === "success" ? recordedRun(issue, comments) : undefined;
+  const failedRun = decisive.find((run) => run.conclusion !== "success");
+  const jobs = failedRun ? await jobsOf(failedRun.id, failedRun.run_attempt) : [];
+  const passedJobs: Job[] = [];
+  if (!failedRun && issue) {
+    for (const run of decisive) passedJobs.push(...await jobsOf(run.id, run.run_attempt));
+  }
+  const recorded = issue && !failedRun ? recordedRun(issue, comments) : undefined;
   const recordedJobs = recorded ? await jobsOf(recorded.id, recorded.attempt) : [];
-  const result = decide({ repository: options.repository, runs, jobs, issue, comments, recorded: recordedJobs });
+  const result = decide({
+    repository: options.repository, runs, jobs, issue, comments, recorded: recordedJobs, passedJobs,
+  });
   for (const action of result.actions) {
     switch (action.type) {
       case "createIssue":

@@ -56,12 +56,41 @@
       {
         "paths": [
           ".github/scripts/**",
-          ".github/workflows/pr-intake.yml",
+          ".github/workflows/**",
+          ".github/actions/**",
           ".github/ISSUE_TEMPLATE/**",
           "CONTRIBUTING.md",
           "install.sh"
         ],
         "command": "node .github/scripts/run-tests.ts"
+      },
+      {
+        "paths": [
+          ".config/nextest.toml",
+          "Cargo.toml"
+        ],
+        "command": "node .github/scripts/run-tests.ts"
+      },
+      {
+        "paths": [
+          "Cargo.lock",
+          "package.json"
+        ],
+        "command": "cargo nextest run --offline -p adlc-mutator -p adlc-next -- --exact language_free::engine_and_pack_loader_have_no_language_specific_code doctor_checks::node_check_uses_the_rule_of_the_tests"
+      },
+      {
+        "paths": [
+          ".cargo/config.toml",
+          "clippy.toml",
+          "rust-toolchain.toml"
+        ],
+        "command": "cargo clippy --offline --all-targets -- -D warnings"
+      },
+      {
+        "paths": [
+          "tsconfig.json"
+        ],
+        "command": "node node_modules/typescript/bin/tsc --noEmit"
       },
       {
         "paths": [

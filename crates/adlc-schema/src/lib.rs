@@ -5944,6 +5944,7 @@ pub const SPECS: &[Spec] = &[
             req("signals", Ty::StrList),
             req("available", Ty::StrList),
             opt("bounded", Ty::Bool),
+            opt("afterBuild", Ty::Bool),
             opt(
                 "previousSize",
                 Ty::OneOf(&[
@@ -7962,6 +7963,9 @@ mod tests {
             vector["previousSize"] = serde_json::json!(size);
             super::check_vector(file, &vector).unwrap();
         }
+        let mut vector = base.clone();
+        vector["afterBuild"] = serde_json::json!(true);
+        super::check_vector(file, &vector).unwrap();
         for size in ["quick", "light", "full", "deep"] {
             let mut vector = base.clone();
             vector["expect"]["size"] = serde_json::json!(size);

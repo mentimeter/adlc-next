@@ -5,8 +5,9 @@ import { join, relative, resolve, sep } from "node:path";
 
 export type Site = Map<string, { ids: Set<string>; links: string[] }>;
 
-const decode = (text: string) =>
-  text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+// &amp; comes last, so an escaped entity such as &amp;lt; stays the text &lt;.
+export const decode = (text: string) =>
+  text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 // The path inside dist/, or undefined when the path leaves it. Pages and links never read outside the build output.
 export function inside(dist: string, path: string): string | undefined {
