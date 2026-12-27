@@ -14291,6 +14291,9 @@ The fields follow these rules:
   session has a session-start record, else `opencode`. An unreadable `state.json` gives null.
 - `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session. For a Claude
   Code run, a child session `<session_id>:<agent_id>` then becomes `<session_id>`.
+- `session.leader` is the recorded leader chat of `session.open` (or of the holder) when one exists and differs from
+  `session.open`. It is omitted otherwise. While a led run waits for the owner, the owner's prompt shows in
+  `session.leader`.
 - `folder` is the worktree whose branch matches the run.
 - `open` is null without that folder or without a holder session. For an OpenCode run, the command is
   `opencode --session <session.open>`. For a Claude Code run, it is `claude --resume <session.open>`. It is also null
