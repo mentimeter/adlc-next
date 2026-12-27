@@ -624,17 +624,11 @@ fn run_json(
     value
 }
 
-/// The pull request number and page URL that the run's `pull-request.json` records.
+/// The pull request number and page URL from the run state (`pullRequest`), as the run record keeps them.
 fn recorded_pull_request(row: &Row) -> Option<Value> {
-    let dir = crate::state::run_dir(&row.common_dir, &row.run);
-    let record: Value = std::fs::read(dir.join("pull-request.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
-    let number = record["number"].as_u64().filter(|number| *number > 0)?;
-    let url = record["url"]
-        .as_str()
-        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))?;
-    Some(json!({"url": url, "number": number}))
+    row.pull_request
+        .as_ref()
+        .map(|pr| json!({"url": pr.url, "number": pr.number}))
 }
 
 /// The timeline of one run for the replay view: when it started, each step visit, the plan
@@ -682,10 +676,17 @@ fn replay_json(row: &Row, now: u64) -> Value {
         }
     }
     if let Some(pr) = recorded_pull_request(row) {
-        let printer_at = crate::timing::step_stats(&entries, now)
-            .into_iter()
-            .find(|stats| stats.step == "pull-request")
-            .and_then(|stats| stats.rounds.first().and_then(|round| round.started_at))
+        let logged = entries
+            .iter()
+            .find(|line| line["event"] == "pull-request")
+            .and_then(|line| line["ts"].as_u64());
+        let printer_at = logged
+            .or_else(|| {
+                crate::timing::step_stats(&entries, now)
+                    .into_iter()
+                    .find(|stats| stats.step == "pull-request")
+                    .and_then(|stats| stats.rounds.first().and_then(|round| round.started_at))
+            })
             .unwrap_or(row.times.last_event);
         events.push((
             printer_at,

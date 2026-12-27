@@ -2370,6 +2370,9 @@ impl Engine {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;
                     st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
+                    // The pull request the step recorded, for the run record and the dashboard.
+                    st.pull_request =
+                        state::PullRequestRef::read(&state::run_dir(&repo.common_dir, &st.run));
                     st.waiting_for = WaitingFor::Owner;
                     if st.planning_dirty.as_ref().is_some_and(|dirty| {
                         matches!(dirty.step.as_str(), "test-first" | "mutation")

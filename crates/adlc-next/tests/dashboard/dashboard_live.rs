@@ -63,6 +63,7 @@ fn row(n: usize, state: State) -> Row {
             cwd: PathBuf::from("/example"),
         }),
         branch_url: None,
+        pull_request: None,
         run_part: None,
         placeholder: None,
         health: adlc::dashboard::Health::Ok,

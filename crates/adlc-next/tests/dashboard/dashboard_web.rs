@@ -1953,8 +1953,13 @@ fn the_web_dashboard_serves_another_program() {
 fn run_rows_carry_their_chats_pull_request_and_replay() {
     let path = support::scratch_repo("dashboard-web-replay");
     let common = common_dir(&path);
-    let _st = write_run(&common, RUN_1, Some("topic"), "child");
+    let mut st = write_run(&common, RUN_1, Some("topic"), "child");
     let dir = state::run_dir(&common, RUN_1);
+    st.pull_request = Some(state::PullRequestRef {
+        url: "https://github.com/acme/billing-api/pull/57".into(),
+        number: 57,
+    });
+    state::save_atomic(&dir, &st).unwrap();
     let t0 = now() - 10_000;
     let lines = [
         json!({"ts": t0, "request": {"op": "start"}, "reply": {"ok": true, "step": "plan"}, "ms": 5}),
@@ -1963,6 +1968,7 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
         json!({"ts": t0 + 2000, "request": {"op": "answer"}, "reply": {"ok": true, "step": "plan", "waitingFor": "agent"}, "ms": 5}),
         json!({"ts": t0 + 3000, "request": {"op": "next"}, "reply": {"ok": true, "step": "test-first", "waitingFor": "agent"}, "ms": 5}),
         json!({"ts": t0 + 4000, "request": {"op": "next"}, "reply": {"ok": true, "step": "pull-request", "waitingFor": "agent"}, "ms": 5}),
+        json!({"ts": t0 + 4500, "event": "pull-request", "number": 57, "url": "https://github.com/acme/billing-api/pull/57"}),
     ];
     std::fs::write(
         dir.join("log.jsonl"),
@@ -1970,11 +1976,6 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
             .iter()
             .map(|line| format!("{line}\n"))
             .collect::<String>(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("pull-request.json"),
-        json!({"number": 57, "url": "https://github.com/acme/billing-api/pull/57", "headSha": "0123456789abcdef0123456789abcdef01234567"}).to_string(),
     )
     .unwrap();
 
@@ -1993,7 +1994,7 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
         .collect();
     assert!(sessions.contains(&"child"), "{sessions:?}");
     assert_eq!(run["sessions"].as_array().unwrap().len(), sessions.len());
-    // The recorded pull request.
+    // The recorded pull request comes from run state, which the run record also keeps.
     assert_eq!(
         run["pullRequest"],
         json!({"url": "https://github.com/acme/billing-api/pull/57", "number": 57})

@@ -13731,7 +13731,7 @@ current repository.
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
-folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that the run's `pull-request.json` records or `null` when it has none. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404.
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that run state keeps for the run (the same `pullRequest` that its run record holds) or `null` when it has none. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404.
 
 **Open commands.**
 
@@ -16924,6 +16924,7 @@ know about a run. Only ADLC writes it, from run state and the run folder. It hol
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 | `level` | The level that `start` chose, each later change with its cause, and the final diff facts, for `stats --records` |
 | `planWarnings` | The best-effort plan warnings: inferred or missing Check links and answers without a spec link |
+| `pullRequest` | The pull request that the run's `pull-request` step recorded: `url` and `number` |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -16936,7 +16937,7 @@ tests that failed outside the change (see "Tests outside the change"), `headFail
 failures of a retroactive run, `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"), `level` once the run recorded its level
-(see "Level in the record"), and `planWarnings` when the plan has warnings. It has one entry for each recorded answer,
+(see "Level in the record"), `planWarnings` when the plan has warnings, and `pullRequest` once the `pull-request` step recorded a pull request: `{"url": ..., "number": ...}`, the same `pullRequest` that run state keeps. It has one entry for each recorded answer,
 in the order ADLC recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry

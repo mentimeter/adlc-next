@@ -127,6 +127,30 @@ impl Need {
 }
 
 /// An answer, kept word for word.
+/// The pull request that the run's `pull-request` step recorded: its number and page URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestRef {
+    pub url: String,
+    pub number: u64,
+}
+
+impl PullRequestRef {
+    /// Reads the run's `pull-request.json` when it holds a positive number and an http(s) URL.
+    pub fn read(dir: &Path) -> Option<Self> {
+        let record: Value = std::fs::read(dir.join("pull-request.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+        let number = record["number"].as_u64().filter(|number| *number > 0)?;
+        let url = record["url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))?;
+        Some(Self {
+            url: url.to_owned(),
+            number,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub question: String,
@@ -651,6 +675,14 @@ pub struct RunState {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub pull_request_held: bool,
+    /// The pull request that the `pull-request` step recorded, written into the run record. Absent
+    /// before the pull request exists.
+    #[serde(
+        default,
+        rename = "pullRequest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pull_request: Option<PullRequestRef>,
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
     /// Time in milliseconds that failed `build` checks have taken since the last pass, move
@@ -2573,6 +2605,7 @@ pub(crate) mod tests {
             close: None,
             certificate_deferred: false,
             pull_request_held: false,
+            pull_request: None,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             build_failure_ms: 0,
             setup_refusals: BTreeMap::new(),

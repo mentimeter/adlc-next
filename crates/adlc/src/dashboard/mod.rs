@@ -200,6 +200,10 @@ pub struct Row {
     /// The branch's page on the repository's GitHub origin. Only the expanded live row uses it.
     #[serde(skip)]
     pub branch_url: Option<String>,
+    /// The pull request that the run's `pull-request` step recorded, from run state (also in the
+    /// run record). Absent before the pull request exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<crate::state::PullRequestRef>,
     /// The estimated part of the whole run that is done, in thousandths: see [`run_part`].
     /// `None` when it was not estimated: the progress then counts completed steps only. Only
     /// the live view and the table use it.
@@ -870,6 +874,7 @@ pub(crate) fn row(
         folder,
         open,
         branch_url: None,
+        pull_request: st.pull_request.clone(),
         run_part: None,
         placeholder: None,
         health,
@@ -912,6 +917,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         folder: None,
         open: None,
         branch_url: None,
+        pull_request: None,
         run_part: None,
         placeholder: None,
         health: Health::Error,
