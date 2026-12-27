@@ -204,6 +204,12 @@ pub struct Row {
     /// run record). Absent before the pull request exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<crate::state::PullRequestRef>,
+    /// The run's base commit from `signals.json`, for the host's change view. Absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The run branch head that ADLC last pushed, for the host's change view. Absent until a push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     /// The estimated part of the whole run that is done, in thousandths: see [`run_part`].
     /// `None` when it was not estimated: the progress then counts completed steps only. Only
     /// the live view and the table use it.
@@ -875,6 +881,11 @@ pub(crate) fn row(
         open,
         branch_url: None,
         pull_request: st.pull_request.clone(),
+        base: crate::signals::load(dir)
+            .ok()
+            .flatten()
+            .and_then(|signals| signals.base),
+        head_sha: st.branch_pushed.clone(),
         run_part: None,
         placeholder: None,
         health,
@@ -918,6 +929,8 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         open: None,
         branch_url: None,
         pull_request: None,
+        base: None,
+        head_sha: None,
         run_part: None,
         placeholder: None,
         health: Health::Error,

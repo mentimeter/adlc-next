@@ -641,12 +641,13 @@ export function plan(
         for (const entry of row) {
           const [binary, test] = entry.split(" ");
           const resolved = mappedBinary(binary, test);
-          if (resolved === undefined) {
-            const name = binary.split("::")[0];
-            addTests(name, `package(=${name})`);
+          const name = resolved?.split("::")[0];
+          // A map older than a crate rename, or a test whose target the map names but the workspace
+          // does not, runs the crate's whole tests instead of a package the workspace lacks.
+          if (resolved === undefined || !name || !byName.has(name)) {
+            addTests(owner.name, `package(=${owner.name})`);
             continue;
           }
-          const name = resolved.split("::")[0];
           const binaries = mapped.get(name) ?? mapped.set(name, new Map()).get(name)!;
           binaries.set(resolved, (binaries.get(resolved) ?? new Set()).add(test));
         }

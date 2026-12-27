@@ -22,6 +22,8 @@ pub const FIELD_LIMIT: usize = 200;
 pub const ITEM_LIMIT: usize = 100;
 /// The most characters of the quoted line in a reply draft.
 pub const QUOTE_LIMIT: usize = 200;
+/// The most characters of a failing check's log excerpt.
+pub const EXCERPT_LIMIT: usize = 800;
 /// Check conclusions that count as a CI failure.
 pub const FAILED_CONCLUSIONS: &[&str] = &[
     "failure",
@@ -82,6 +84,47 @@ fn cut(text: &str, limit: usize) -> (String, bool) {
 
 fn text_of(body: &str) -> (String, bool) {
     cut(body, TEXT_LIMIT)
+}
+
+/// A short excerpt of a failing check's log: up to three failure annotations, else the first
+/// lines of the check output text. Scrubbed and cut to [`EXCERPT_LIMIT`] characters. `null`
+/// when GitHub gave neither.
+fn check_excerpt(run: &Value) -> Value {
+    let mut lines: Vec<String> = Vec::new();
+    for annotation in run["annotations"].as_array().into_iter().flatten().take(3) {
+        let message = annotation["message"].as_str().unwrap_or_default().trim();
+        if message.is_empty() {
+            continue;
+        }
+        let path = annotation["path"].as_str().unwrap_or_default();
+        let line = annotation["start_line"].as_u64();
+        let place = match (path.is_empty(), line) {
+            (true, _) => String::new(),
+            (false, Some(line)) => format!("{path}:{line}"),
+            (false, None) => path.to_string(),
+        };
+        if place.is_empty() {
+            lines.push(message.to_string());
+        } else {
+            lines.push(format!("{place}: {message}"));
+        }
+    }
+    if lines.is_empty()
+        && let Some(text) = run["output"]["text"].as_str()
+    {
+        lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(3)
+            .map(str::to_owned)
+            .collect();
+    }
+    if lines.is_empty() {
+        return Value::Null;
+    }
+    let (text, _) = cut(&lines.join("\n"), EXCERPT_LIMIT);
+    json!(text)
 }
 
 /// A short field from GitHub, scrubbed and cut to [`FIELD_LIMIT`] characters.
@@ -226,7 +269,7 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
             "ci",
             "check",
             id,
-            json!({"untrusted":true,"id":format!("check-{id}"),"group":"ci","kind":"check","name":short(&json!(name)),"conclusion":conclusion,"author":short(&run["app"]["slug"]),"url":short(&json!(url)),"text":text,"truncated":truncated,"replyDraft":null,"postWith":null}),
+            json!({"untrusted":true,"id":format!("check-{id}"),"group":"ci","kind":"check","name":short(&json!(name)),"conclusion":conclusion,"author":short(&run["app"]["slug"]),"url":short(&json!(url)),"text":text,"truncated":truncated,"excerpt":check_excerpt(run),"replyDraft":null,"postWith":null}),
         );
     }
     for status in list("statuses")? {
@@ -360,6 +403,23 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
             .count()
     };
     let counts = json!({"ci":count("ci"),"review":count("review"),"bot":count("bot"),"run":count(RUN_GROUP),"outside":count(OUTSIDE_GROUP)});
+    // Conflict: GitHub reports mergeable false or mergeable_state "dirty"; null when neither
+    // field says.
+    let mergeable_state = pull["mergeable_state"].as_str();
+    let conflict = match (pull["mergeable"].as_bool(), mergeable_state) {
+        (Some(false), _) | (_, Some("dirty")) => Some(true),
+        (Some(true), _) => Some(false),
+        (_, Some(state)) if !state.is_empty() && state != "unknown" => Some(false),
+        _ => None,
+    };
+    // Any check run or commit status on the head that has not finished.
+    let pending = list("checkRuns")?.iter().any(|run| {
+        run["status"]
+            .as_str()
+            .is_some_and(|status| status != "completed")
+    }) || list("statuses")?
+        .iter()
+        .any(|status| status["state"] == "pending");
     Ok(json!({
         "pullRequest": {
             "number": number,
@@ -369,6 +429,8 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
             "headSha": head,
             "headMoved": head != recorded_head,
             "draft": pull["draft"].as_bool(),
+            "conflict": conflict,
+            "pending": pending,
         },
         "counts": counts,
         "omitted": items.len().saturating_sub(ITEM_LIMIT),

@@ -451,6 +451,23 @@ impl Engine {
         request: &Value,
         reply: &mut Value,
     ) {
+        self.leader_status_wait_inner(repo, st, session, request, reply);
+        if reply.get("leaderWait").is_some()
+            && let Some(line) = crate::openchamber::leader_instruction(&st.run)
+        {
+            let text = reply["instruction"].as_str().unwrap_or_default().to_owned();
+            reply["instruction"] = json!(format!("{text} {line}").trim());
+        }
+    }
+
+    fn leader_status_wait_inner(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        session: &str,
+        request: &Value,
+        reply: &mut Value,
+    ) {
         if reply["ok"] != true
             || st.eval
             || st.status != RunStatus::Open

@@ -1947,6 +1947,84 @@ fn the_web_dashboard_serves_another_program() {
     assert!(status.success(), "{status}");
 }
 
+/// `/api/why` explains the run's open step, recorded signals and course changes, and
+/// `/api/feedback` passes the feedback reply or its refusal (a run without a pull request).
+#[test]
+fn why_and_feedback_reach_the_dashboard_server() {
+    let path = support::scratch_repo("dashboard-web-why");
+    let common = common_dir(&path);
+    let mut st = write_run(&common, RUN_1, Some("topic"), "child");
+    let dir = state::run_dir(&common, RUN_1);
+    st.branch_pushed = Some("b".repeat(40));
+    state::save_atomic(&dir, &st).unwrap();
+    std::fs::write(
+        dir.join("signals.json"),
+        json!({
+            "base": "a".repeat(40),
+            "signals": [{"id": "behavior-change", "from": "diff", "reason": "Changes behavior."}],
+            "steps": ["plan", "build", "review"],
+            "notRun": [],
+            "reviewers": [],
+            "size": "small"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("log.jsonl"),
+        [
+            json!({"ts": now() - 5000, "event": "plan-approved"}),
+            json!({"ts": now() - 4000, "event": "signal-after-approval", "signal": "behavior-change", "reason": "The build changed behavior."}),
+            json!({"ts": now() - 3000, "event": "feedback-round", "round": 1, "items": ["R1"], "steps": ["build"]}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>(),
+    )
+    .unwrap();
+
+    let web = Dashboard::web(&path);
+    let token = web.token();
+    let view = web.snapshot_when(&token, |view| {
+        view["runs"].as_array().is_some_and(|runs| runs.len() == 1)
+    });
+    assert_eq!(view["runs"][0]["base"], json!("a".repeat(40)), "{view}");
+    assert_eq!(view["runs"][0]["headSha"], json!("b".repeat(40)), "{view}");
+
+    let why = web.api(&token, "GET", &format!("/api/why?run={RUN_1}"), None);
+    assert_eq!(why.status, 200, "{}", why.text());
+    let body = why.json();
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["run"], RUN_1);
+    assert!(body["step"]["why"].is_string(), "{body}");
+    assert_eq!(body["signals"][0]["id"], "behavior-change", "{body}");
+    assert_eq!(body["signals"][0]["reason"], "Changes behavior.", "{body}");
+    assert_eq!(
+        body["addedAfterApproval"][0]["signal"], "behavior-change",
+        "{body}"
+    );
+    assert_eq!(body["rounds"][0]["round"], 1, "{body}");
+    assert_eq!(body["rounds"][0]["items"], json!(["R1"]), "{body}");
+
+    // No pull request record: the feedback endpoint returns the refusal JSON.
+    let feedback = web.api(&token, "GET", &format!("/api/feedback?run={RUN_1}"), None);
+    assert_eq!(feedback.status, 200, "{}", feedback.text());
+    let body = feedback.json();
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["refusal"]["code"], "no-pull-request", "{body}");
+
+    // A run the snapshot does not hold answers 404 on both.
+    for endpoint in ["why", "feedback"] {
+        let missing = web.api(
+            &token,
+            "GET",
+            &format!("/api/{endpoint}?run=T-ffffffffffffffffffffffffffff"),
+            None,
+        );
+        assert_eq!(missing.status, 404, "{endpoint}: {}", missing.text());
+    }
+}
+
 /// Each run row names its chats and its recorded pull request, and `/api/replay` gives the
 /// run's timeline: the start, the step visits in order, the plan approval, the pull request.
 #[test]

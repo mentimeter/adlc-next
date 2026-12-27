@@ -192,7 +192,7 @@ pub(crate) mod read {
 }
 
 /// The repeat plan approvals that the log records, each with its cause and paths.
-fn reapprovals(entries: &[Value]) -> Vec<Value> {
+pub(crate) fn reapprovals(entries: &[Value]) -> Vec<Value> {
     entries
         .iter()
         .filter(|entry| entry["event"] == "approval-reopened")
@@ -211,7 +211,7 @@ fn reapprovals(entries: &[Value]) -> Vec<Value> {
 
 /// The signals that the run raised after a passing plan approval, each once with its first
 /// reason, in the order the log records them (contract §5, "Signals after approval").
-fn added_after_approval(entries: &[Value]) -> Vec<Value> {
+pub(crate) fn added_after_approval(entries: &[Value]) -> Vec<Value> {
     let mut added: Vec<Value> = Vec::new();
     for entry in entries
         .iter()

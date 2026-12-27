@@ -64,6 +64,8 @@ fn row(n: usize, state: State) -> Row {
         }),
         branch_url: None,
         pull_request: None,
+        base: None,
+        head_sha: None,
         run_part: None,
         placeholder: None,
         health: adlc::dashboard::Health::Ok,

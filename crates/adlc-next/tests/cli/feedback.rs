@@ -53,6 +53,8 @@ fn feedback_vectors_pass() {
             ("state", "state"),
             ("merged", "merged"),
             ("draft", "draft"),
+            ("conflict", "conflict"),
+            ("pending", "pending"),
         ] {
             if let Some(expected) = expect.get(key) {
                 let actual = match key {
@@ -91,7 +93,7 @@ fn item_text_and_drafts_go_through_the_evidence_scrubber() {
         "reviewComments": [],
         "comments": [{"id":1,"user":{"login":"reader","type":"User"},"body":format!("Token {secret} leaked.")}],
         "reviews": [],
-        "checkRuns": [{"id":2,"name":"scan","status":"completed","conclusion":"failure","output":{"title":format!("Found {secret}"),"summary":null}}],
+        "checkRuns": [{"id":2,"name":"scan","status":"completed","conclusion":"failure","output":{"title":format!("Found {secret}"),"summary":null},"annotations":[{"path":"src/lib.rs","start_line":1,"message":format!("Leaked {secret}")} ]}],
         "statuses": [],
         "incomplete": [],
     });
@@ -198,7 +200,7 @@ fn stub_feedback(server: &pull_server::Server, head: &str) {
     server.respond_path(
         &format!("{base}/pulls/7"),
         200,
-        json!({"number":7,"html_url":"https://github.com/example/project/pull/7","state":"open","merged":false,"user":{"login":"writer","type":"User"},"head":{"sha":head}}),
+        json!({"number":7,"html_url":"https://github.com/example/project/pull/7","state":"open","merged":false,"mergeable":false,"mergeable_state":"dirty","user":{"login":"writer","type":"User"},"head":{"sha":head}}),
     );
     server.respond_path(
         &format!("{base}/pulls/7/comments?per_page=100&page=1"),
@@ -222,6 +224,11 @@ fn stub_feedback(server: &pull_server::Server, head: &str) {
         &format!("{base}/commits/{head}/check-runs?per_page=100"),
         200,
         json!({"total_count":1,"check_runs":[{"id":31,"name":"rust","status":"completed","conclusion":"failure","html_url":"https://github.com/example/project/runs/31","app":{"slug":"github-actions"},"output":{"title":"Tests failed","summary":null}}]}),
+    );
+    server.respond_path(
+        &format!("{base}/check-runs/31/annotations?per_page=100"),
+        200,
+        json!([{"path":"src/lib.rs","start_line":12,"message":"Expected 1, got 2"} ]),
     );
     server.respond_path(
         &format!("{base}/commits/{head}/status?per_page=100"),
@@ -250,6 +257,12 @@ fn lists_feedback_from_the_stub_host_and_changes_nothing() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["run"], fx.run.as_str());
     assert_eq!(reply["pullRequest"]["headMoved"], false);
+    assert_eq!(reply["pullRequest"]["conflict"], true);
+    assert_eq!(reply["pullRequest"]["pending"], false);
+    assert_eq!(
+        reply["items"][0]["excerpt"],
+        "src/lib.rs:12: Expected 1, got 2"
+    );
     assert_eq!(
         reply["counts"],
         json!({"ci":1,"review":2,"bot":1,"run":0,"outside":0})
@@ -276,7 +289,13 @@ fn lists_feedback_from_the_stub_host_and_changes_nothing() {
     );
     // It only reads: every request is a GET, nothing is posted, and the run folder is unchanged.
     let requests = server.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 6, "{requests:?}");
+    assert_eq!(requests.len(), 7, "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.contains("/check-runs/31/annotations")),
+        "{requests:?}"
+    );
     assert!(
         requests.iter().all(|line| line.starts_with("GET ")),
         "{requests:?}"

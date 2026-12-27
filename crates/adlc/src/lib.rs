@@ -87,6 +87,7 @@ mod named_issue;
 pub mod native_question;
 mod next_step;
 pub mod node_version;
+mod openchamber;
 pub(crate) mod owner_check;
 mod owner_message;
 pub mod owner_page;

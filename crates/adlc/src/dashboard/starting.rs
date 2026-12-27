@@ -79,6 +79,8 @@ pub(super) fn row(repo: &Repository, dir: &Path, run: String, now: u64) -> Optio
         open: None,
         branch_url: None,
         pull_request: None,
+        base: None,
+        head_sha: None,
         run_part: None,
         placeholder: None,
         health: super::Health::Ok,

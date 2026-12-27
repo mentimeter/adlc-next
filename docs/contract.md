@@ -10354,13 +10354,17 @@ line and no statement, and posts nothing.
 - It reads the pull request, its review comments, its comments and its reviews. Each list reads at most three pages
   of 100.
 - It reads the check runs and the commit statuses of the pull request's current head. Each reads one page of 100.
+- It reads the failure annotations of each failed check run (one page of 100), for the short log excerpt.
 - `incomplete` names each list that has more entries than ADLC read.
 - It finds the host and the credential as the owner read does (§7.2). A failed read refuses `pull-request-host`.
 - It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
 
 The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
 `pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. `pullRequest.draft` is the
-host's draft state of the pull request, or `null` when the host does not give it. For a finished run whose
+host's draft state of the pull request, or `null` when the host does not give it. `pullRequest.conflict` is true when
+GitHub reports `mergeable` false or `mergeable_state` `dirty`, false when `mergeable` is true or `mergeable_state` is
+another known state, and `null` when GitHub gives neither. `pullRequest.pending` is true when any check run on the head
+has not completed or any commit status is `pending`. For a finished run whose
 chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (§7.2, "Feedback
 rounds from the owner's words"), `commit`, the certified commit, and `round`, the round that a reopen opens.
 
@@ -10385,6 +10389,11 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 - `counts` holds the number of items in each group. `counts.review` does not count the items in `outside`.
 - Items come in group order (`ci`, `review`, `bot`, `run`, `outside`), then kind order as in the table, then id
   order. Findings come in the order of their groups. When `items` is full, ADLC leaves out `outside` items first.
+
+A `check` item also has `excerpt`: a short excerpt of the failing log, scrubbed and cut to 800 characters, or `null`
+when GitHub gave none. It holds up to three failure annotations, each as `path:line message` on one line (`path message`
+without a line, `message` without a path, and `path:line: message` when both are present), else the first three
+non-blank lines of the check's output text.
 
 A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It also has:
 
@@ -13731,7 +13740,12 @@ current repository.
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
-folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that run state keeps for the run (the same `pullRequest` that its run record holds) or `null` when it has none. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404.
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that run state keeps for the run (the same `pullRequest` that its run record holds) or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
+pull request as `adlc-next feedback --json` does (§6, "`pull-request`: feedback"), including `pullRequest.conflict`,
+`pullRequest.pending` and each check's `excerpt`; a run without a recorded pull request or without GitHub read access
+returns the refusal JSON. `GET /api/why?run=<id>` returns `{ok, run, step, signals, addedAfterApproval, reapprovals,
+rounds}`: the open step's `{id, label, why}`, the recorded signals with their reasons, the signals added after
+approval, the reopened approvals, and the feedback rounds from the run log.
 
 **Open commands.**
 
@@ -18556,6 +18570,21 @@ empty, and its instruction then says the same.
 When the latest mutation on the current base has readable, valid tool-error evidence (§9.2), the finished packet has
 `mutationToolError` with that record. Its instruction tells the agent to report that mutation did not complete and did
 not pass. A later mutation result removes the field. This also holds when the pull request is held.
+
+#### OpenChamber links and waits
+
+In an OpenChamber chat, the packet instruction also carries the OpenChamber tool calls for the chat's links and
+waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) and in eval runs.
+
+- While the open step is `plan`, `plan-approval` or `questions` and the spec file exists, the instruction tells the
+  agent to link the spec to the chat: `openchamber` tool action `session.link` with `link` `{url, title: "ADLC plan
+  spec", kind: "change"}`, where `url` is the `https://github.com/<owner>/<name>/blob/<branch>/.adlc/changes/<folder>/spec.md`
+  link of the run's branch.
+- When the run finishes with a recorded pull request, the instruction tells the agent to link it (`session.link` with
+  the pull request URL, title `Pull request #<n>`, kind `change`), then start the wait `adlc/pr-feedback` with `args`
+  `{run}` and end its turn.
+- A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
+  `args` `{run}` and end its turn.
 
 #### Packet field: `dispatch`
 

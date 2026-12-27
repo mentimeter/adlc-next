@@ -78,6 +78,24 @@ impl GitHubPullRequests {
             format!("/repos/{repository}/commits/{head}/check-runs"),
             "check_runs",
         )?;
+        // A failing check's failure annotations make the short log excerpt. GitHub leaves the
+        // job log to a zip download, so the annotations are the readable excerpt.
+        let mut check_runs = check_runs;
+        for run in check_runs.iter_mut() {
+            let failed = run["status"] == "completed"
+                && run["conclusion"].as_str().is_some_and(|conclusion| {
+                    crate::feedback::FAILED_CONCLUSIONS.contains(&conclusion)
+                });
+            let Some(id) = run["id"].as_u64().filter(|_| failed) else {
+                continue;
+            };
+            if let Ok(value) = get(format!(
+                "/repos/{repository}/check-runs/{id}/annotations?per_page=100"
+            )) && let Some(list) = value.as_array()
+            {
+                run["annotations"] = json!(list.iter().take(20).cloned().collect::<Vec<_>>());
+            }
+        }
         let statuses = listed(
             "statuses",
             format!("/repos/{repository}/commits/{head}/status"),
