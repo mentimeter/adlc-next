@@ -114,12 +114,14 @@ fn test_module_vectors() {
 
 #[test]
 fn counted_diff_leaves_out_inline_test_module_lines() {
-    let old = "pub fn answer() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 1);\n    }\n}\n";
+    let old = "pub fn answer() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 1);\n    }\n}\n"
+        .to_string();
     let module_only = old.replace("assert_eq!(answer(), 1);", "assert_eq!(answer(), 2);");
     let mixed = old
         .replacen("    1\n", "    2\n", 1)
         .replace("assert_eq!(answer(), 1);", "assert_eq!(answer(), 2);");
-    let unparsed = "pub fn answer() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 2);\n    }\n";
+    let unparsed = "pub fn answer() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 2);\n    }\n"
+        .to_string();
     for (name, before, after, expected) in [
         ("module-only change", old, module_only, Some(0)),
         ("mixed change", old, mixed, Some(2)),
