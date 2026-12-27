@@ -4795,19 +4795,19 @@ mod tests {
             (
                 "a foreign group over lines and its bare path",
                 "",
-                "use adlc_core::{\n    dashboard::{self, State},\n};\nfn f() { dashboard::heavy_load_warning(load); }\n",
+                "use adlc::{\n    dashboard::{self, State},\n};\nfn f() { dashboard::heavy_load_warning(load); }\n",
                 false,
             ),
             (
                 "a foreign group on one line",
                 "",
-                "use adlc_core::{ dashboard::{self, State} };\n",
+                "use adlc::{ dashboard::{self, State} };\n",
                 false,
             ),
             (
                 "a foreign use path and a bare path",
                 "",
-                "use adlc_core::dashboard::State;\nfn f() { dashboard::heavy_load_warning(load); }\n",
+                "use adlc::dashboard::State;\nfn f() { dashboard::heavy_load_warning(load); }\n",
                 false,
             ),
             (
@@ -4849,7 +4849,7 @@ mod tests {
             (
                 "a use that cannot be read",
                 "",
-                "use adlc_core::{\n    dashboard::item\n",
+                "use adlc::{\n    dashboard::item\n",
                 true,
             ),
         ];
@@ -5902,12 +5902,12 @@ mod tests {
     #[test]
     fn cargo_target_packages_names_the_package_of_each_target() {
         let output = "error: test failed, to rerun pass `-p adlc-conformance --test core`\n\
-            error: 3 targets failed:\n    `-p adlc-conformance --test core`\n    `-p adlc-core --test core`\n    `--test report`\n";
+            error: 3 targets failed:\n    `-p adlc-conformance --test core`\n    `-p adlc --test core`\n    `--test report`\n";
         assert_eq!(
             cargo_target_packages(output),
             vec![
                 ("core".to_string(), "adlc-conformance".to_string()),
-                ("core".to_string(), "adlc-core".to_string())
+                ("core".to_string(), "adlc".to_string())
             ]
         );
         assert_eq!(
@@ -6390,7 +6390,7 @@ running 2 tests\nfailures:\n    machine_lock::tests::free\n    deep::case\ntest 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CargoProgress {
     /// The last test binary that Cargo said it started, as Cargo names it, such as
-    /// `tests/report.rs (target/debug/deps/report-0a1b)` or `adlc_core` for doc tests.
+    /// `tests/report.rs (target/debug/deps/report-0a1b)` or `adlc` for doc tests.
     pub last_started: Option<String>,
     /// The test binaries that Cargo started: its `Running` and `Doc-tests` lines.
     pub started: usize,

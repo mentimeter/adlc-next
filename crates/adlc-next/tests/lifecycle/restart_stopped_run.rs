@@ -1,10 +1,10 @@
 use crate::support;
 
-use adlc_conformance::core::Serve;
-use adlc_core::{
+use adlc::{
     git, state,
     stop::{self, Confirm},
 };
+use adlc_conformance::core::Serve;
 use serde_json::{Value, json};
 use std::{
     fs,

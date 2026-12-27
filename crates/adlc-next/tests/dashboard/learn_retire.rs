@@ -3,11 +3,11 @@
 //! reads this repository's history.
 use crate::support;
 
+use adlc::learn::propose::{self, Draft, Host, Learning, Options};
+use adlc::learn::retire::{self, Located, Settings};
+use adlc::learn::{self, Window};
+use adlc::refusal::Refusal;
 use adlc_conformance::vectors;
-use adlc_core::learn::propose::{self, Draft, Host, Learning, Options};
-use adlc_core::learn::retire::{self, Located, Settings};
-use adlc_core::learn::{self, Window};
-use adlc_core::refusal::Refusal;
 use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -705,8 +705,8 @@ fn retire_vectors_pass() {
                     .replace("{lint}", &lint_section(&learning))
                     .replace("{skill}", &skill_file(&learning))
                     .replace("{id}", &learning.id)
-                    .replace("{start}", adlc_core::learn::sanitize::SECTION_START)
-                    .replace("{end}", adlc_core::learn::sanitize::SECTION_END);
+                    .replace("{start}", adlc::learn::sanitize::SECTION_START)
+                    .replace("{end}", adlc::learn::sanitize::SECTION_END);
                 if let Some([from, to]) = v["replace"].as_array().map(Vec::as_slice) {
                     let from = from.as_str().unwrap();
                     assert!(text.contains(from), "{}", case.at());
@@ -860,7 +860,7 @@ fn push_on(repo: &Repo, head: &str, path: &str, text: &str) -> String {
 
 #[test]
 fn learn_verify_binds_the_statement_to_the_pull_request() {
-    use adlc_core::learn::verify;
+    use adlc::learn::verify;
     let mut repo = learned_rule("learn-verify");
     repo.clean_runs(10);
     let outside = support::scratch_repo("learn-verify-out");
@@ -891,7 +891,7 @@ fn learn_verify_binds_the_statement_to_the_pull_request() {
     assert_eq!(repo.state(), before, "verify changes nothing");
 
     fn refused(repo: &Repo, statement: &Path, head: &str) -> &'static str {
-        adlc_core::learn::verify::verify(&repo.dir, statement, head)
+        adlc::learn::verify::verify(&repo.dir, statement, head)
             .unwrap_err()
             .code
     }
@@ -1012,13 +1012,9 @@ fn learn_verify_binds_the_statement_to_the_pull_request() {
 
     // A propose statement binds its own pull request and no other. Here the owner chose an
     // unsigned learn job, so a pull request whose binding holds is still not verified.
-    let workflow = repo.dir.join(adlc_core::learn::ci::WORKFLOW_PATH);
+    let workflow = repo.dir.join(adlc::learn::ci::WORKFLOW_PATH);
     std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
-    std::fs::write(
-        &workflow,
-        adlc_core::learn::ci::unsigned_workflow("0.0.0-test"),
-    )
-    .unwrap();
+    std::fs::write(&workflow, adlc::learn::ci::unsigned_workflow("0.0.0-test")).unwrap();
     repo.commit("Add the unsigned learn job");
     repo.run("acme/app#3", &[("security", "src/api")]);
     repo.run("acme/app#3", &[("security", "src/api")]);

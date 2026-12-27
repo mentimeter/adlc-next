@@ -1,6 +1,6 @@
 use crate::support;
 
-use adlc_core::{engine::Engine, git, state, steps};
+use adlc::{engine::Engine, git, state, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 

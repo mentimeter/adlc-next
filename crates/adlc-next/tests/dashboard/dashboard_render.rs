@@ -1,7 +1,7 @@
 //! Synthetic rendering conformance; terminal policy also runs under a Unix pty.
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     dashboard::{
         self, Dashboard, Group, Hidden, Progress, Row, STALL_AFTER, Session, State, Step, Times,
         render::{self, Style},
@@ -104,7 +104,7 @@ fn snapshot() -> Dashboard {
                 branch_url: None,
                 run_part: None,
                 placeholder: None,
-                health: adlc_core::dashboard::Health::Ok,
+                health: adlc::dashboard::Health::Ok,
             }
         })
         .collect();
@@ -989,7 +989,7 @@ fn colour_only_on_terminal_and_no_color() {
     let path = support::scratch_repo("render-pipe");
     // A session-start record of an outer session. A core that sees that session id without the
     // harness marker refuses, so the record shows that no session id reaches ADLC.
-    let records = adlc_core::launch_env::records_dir(&path.join(".git"));
+    let records = adlc::launch_env::records_dir(&path.join(".git"));
     std::fs::create_dir_all(&records).unwrap();
     let name: String = OUTER_SESSION.bytes().map(|b| format!("{b:02x}")).collect();
     std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();

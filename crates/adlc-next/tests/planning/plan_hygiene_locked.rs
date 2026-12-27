@@ -94,17 +94,12 @@ fn locked_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec() {
     .unwrap();
     assert!(state_dir.join("ticket-lock.json").exists());
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    adlc_core::approve::approve(
-        &adlc_core::git::discover(&model.repo).unwrap(),
-        &run,
-        &mut Yes,
-    )
-    .unwrap();
+    adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), &run, &mut Yes).unwrap();
     let spec = format!("{folder}/spec.md");
     fs::write(
         model.repo.join(&spec),

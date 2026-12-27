@@ -1,7 +1,7 @@
 //! The `runs:` section of `adlc-next doctor`: open runs that need attention.
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     git,
     run_attention::{lines, scan},
     state::{self, RunState},
@@ -87,7 +87,7 @@ fn a_check_group_of_a_dead_core_is_named() {
     // A child that has exited stands for a core that is gone.
     let mut gone = std::process::Command::new("true").spawn().unwrap();
     gone.wait().unwrap();
-    let record = json!({"pgid": 4_000_001, "token": "synthetic", "started": 0, "core": gone.id(), "coreStart": null});
+    let record = json!({"pgid": 4_000_001, "token": "synthetic", "started": 0, "core": gone.id(), "adlcStart": null});
     std::fs::write(groups.join("4000001.json"), record.to_string()).unwrap();
     let (_, findings) = scan(&path, &common, Some("master"));
     assert_eq!(findings.len(), 1, "{findings:?}");

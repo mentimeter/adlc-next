@@ -1,7 +1,7 @@
 //! The `premortem` step: one packet-only spec check through a harness subagent, at most three
 //! items, never blocked on a missing capability.
-use adlc_core::premortem_step::{self, ITEMS_FILE, PACKET_FILE};
-use adlc_core::steps::{CheckCtx, Outcome};
+use adlc::premortem_step::{self, ITEMS_FILE, PACKET_FILE};
+use adlc::steps::{CheckCtx, Outcome};
 use adlc_models::{ModelReply, ScriptedProvider, Usage};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -274,9 +274,9 @@ fn an_accepted_harness_answer_writes_one_spend_line_that_stats_counts() {
         Outcome::Pass
     );
     assert_eq!(f.spend_lines().len(), 1);
-    let rows = adlc_core::stats::tally(&[adlc_core::stats::RunSpend {
+    let rows = adlc::stats::tally(&[adlc::stats::RunSpend {
         // The builder has not written its cover record yet.
-        cover: adlc_core::stats::Cover::of(&f.state),
+        cover: adlc::stats::Cover::of(&f.state),
         run: "runs/r1".into(),
         file: f.state.join("spend.jsonl"),
         text: std::fs::read_to_string(f.state.join("spend.jsonl")).unwrap(),
@@ -317,7 +317,7 @@ fn done_waits_for_the_harness_answer_to_be_committed() {
     git(&f.top, &["init", "-q", "-b", "main"]);
     git(&f.top, &["add", "-A"]);
     git(&f.top, &["commit", "-q", "-m", "chore(plan): plan"]);
-    let repo = adlc_core::git::discover(&f.top).unwrap();
+    let repo = adlc::git::discover(&f.top).unwrap();
     // Before the handover, nothing is required.
     premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
     premortem_step::check_with(&f.ctx(true), true);

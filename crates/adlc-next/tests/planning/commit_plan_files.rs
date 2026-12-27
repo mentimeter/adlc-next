@@ -352,12 +352,12 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     assert_eq!(packet["step"], "plan-approval", "{packet}");
     block_core_commits(&repo, false);
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
+    adlc::approve::approve(&adlc::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
     // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
     // approval is signed").
     block_core_commits(&repo, true);
@@ -510,7 +510,7 @@ fn draft_with_other_run_fields_passes_done_first() {
 
 #[test]
 fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
-    use adlc_core::steps::{Dispatch, DispatchInput};
+    use adlc::steps::{Dispatch, DispatchInput};
     let dispatch = Dispatch {
         role: "planner".into(),
         model: None,
@@ -532,7 +532,7 @@ fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
     );
     assert!(brief.ends_with(&shape), "{brief}");
     assert!(
-        brief.split_whitespace().count() + 7 <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() + 7 <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     assert!(brief.contains("other/change.txt"), "{brief}");
@@ -737,12 +737,12 @@ fn adlc_commits_planning_files_before_test_first() {
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     // Approval is the owner's action, outside the agent's governed tools.
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
+    adlc::approve::approve(&adlc::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
     // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
     // approval is signed").
     // The Appendix is not covered text, so this edit keeps the owner's approval.

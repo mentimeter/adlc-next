@@ -193,7 +193,7 @@ fn write_record(run_dir: &Path, pgid: u32, token: &str, core: u32) {
     let groups = run_dir.join(GROUPS_DIR);
     std::fs::create_dir_all(&groups).unwrap();
     let record =
-        json!({"pgid": pgid, "token": token, "started": 0, "core": core, "coreStart": null});
+        json!({"pgid": pgid, "token": token, "started": 0, "adlc": core, "adlcStart": null});
     std::fs::write(groups.join(format!("{pgid}.json")), record.to_string()).unwrap();
 }
 

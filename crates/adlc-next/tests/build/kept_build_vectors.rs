@@ -2,8 +2,8 @@
 //! copy (`usable`), and which copies cleanup deletes (`prune`).
 #![cfg(unix)]
 
+use adlc::kept_build;
 use adlc_conformance::{fixture::Scratch, vectors};
-use adlc_core::kept_build;
 use serde_json::json;
 use sha2::Digest;
 use std::os::unix::fs::{PermissionsExt, symlink};

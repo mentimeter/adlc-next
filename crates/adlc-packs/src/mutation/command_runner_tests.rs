@@ -404,31 +404,28 @@ fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
             "# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\n{outcomes}\n## Out of scope\n\n---\n\n## Appendix\n### Checks\n{lines}"
         )
     };
-    let selected = "cargo test --offline -p adlc-core";
+    let selected = "cargo test --offline -p adlc";
     let many = (0..10)
-        .map(|n| format!("cargo test -p adlc-core case_{n}"))
+        .map(|n| format!("cargo test -p adlc case_{n}"))
         .collect::<Vec<_>>();
     let many = many.iter().map(String::as_str).collect::<Vec<_>>();
     for (name, command, checks, expected) in [
         (
             "a check of the same runner runs first",
             selected,
-            &["cargo test -p adlc-core --test it mutation_"][..],
-            &["cargo test -p adlc-core --test it mutation_"][..],
+            &["cargo test -p adlc --test it mutation_"][..],
+            &["cargo test -p adlc --test it mutation_"][..],
         ),
         (
             "variables before the runner do not count",
             selected,
-            &["RUST_LOG=off cargo test -p adlc-core waits"],
-            &["RUST_LOG=off cargo test -p adlc-core waits"],
+            &["RUST_LOG=off cargo test -p adlc waits"],
+            &["RUST_LOG=off cargo test -p adlc waits"],
         ),
         (
             "another runner does not run first",
             selected,
-            &[
-                "cargo nextest run -p adlc-core",
-                "grep -q done docs/contract.md",
-            ],
+            &["cargo nextest run -p adlc", "grep -q done docs/contract.md"],
             &[],
         ),
         (
@@ -440,41 +437,41 @@ fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
         (
             "options for the test program stop the early stop, so they do not run first",
             selected,
-            &["cargo test -p adlc-core -- --nocapture"],
+            &["cargo test -p adlc -- --nocapture"],
             &[],
         ),
         (
             "a shell operator makes more than one command",
             selected,
-            &["cargo test -p adlc-core a && cargo test -p adlc-core b"],
+            &["cargo test -p adlc a && cargo test -p adlc b"],
             &[],
         ),
         (
             "a quoted word is not plain",
             selected,
-            &["cargo test -p adlc-core 'a b'"],
+            &["cargo test -p adlc 'a b'"],
             &[],
         ),
         (
             "a repeated check runs once",
             selected,
-            &["cargo test -p adlc-core a", "cargo test -p adlc-core a"],
-            &["cargo test -p adlc-core a"],
+            &["cargo test -p adlc a", "cargo test -p adlc a"],
+            &["cargo test -p adlc a"],
         ),
         ("at most eight run first", selected, &many[..], &many[..8]),
         (
             "an evidence check runs no command",
             selected,
             &[
-                "pull-request: cargo test -p adlc-core timings",
-                "cargo test -p adlc-core a",
+                "pull-request: cargo test -p adlc timings",
+                "cargo test -p adlc a",
             ],
-            &["cargo test -p adlc-core a"],
+            &["cargo test -p adlc a"],
         ),
         (
             "a selected command with an operator has no checks first",
             "cargo test || true",
-            &["cargo test -p adlc-core a"],
+            &["cargo test -p adlc a"],
             &[],
         ),
     ] {

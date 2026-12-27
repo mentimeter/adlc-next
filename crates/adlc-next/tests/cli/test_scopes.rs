@@ -1,8 +1,8 @@
 use crate::support;
 
 #[cfg(unix)]
-use adlc_core::{approve, git};
-use adlc_core::{engine::Engine, steps};
+use adlc::{approve, git};
+use adlc::{engine::Engine, steps};
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::path::Path;

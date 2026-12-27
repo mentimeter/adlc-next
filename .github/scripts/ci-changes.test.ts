@@ -49,7 +49,7 @@ const workspace: Workspace = new Map([
 const scripts: Scripts = new Map([
   ["adapters/opencode/test/plugin.test.mjs", [
     'import { fakeContext } from "./fake-context.mjs";', "import { loadPlugin } from './load-plugin.mjs';",
-    'const core = new URL("./fake-core.mjs", import.meta.url);', "const other = new URL(`./${name}.mjs`, import.meta.url);",
+    'const core = new URL("./fake-adlc.mjs", import.meta.url);', "const other = new URL(`./${name}.mjs`, import.meta.url);",
     'import "./bare.mjs";', 'import "./typed.ts";', 'import "./queried.mjs";', 'import "./listed.mjs";',
     'read(new URL("./listed/case.json", import.meta.url));', 'read(new URL("./globbed/case.json", import.meta.url));',
     'import "./runner.mjs";',
@@ -60,7 +60,7 @@ const scripts: Scripts = new Map([
     'const cases = new URL("./listed/", import.meta.url);', "for (const name of readdirSync(cases)) run(name);",
     'globSync("*.json", { cwd: new URL("./globbed/", import.meta.url) });', "readdirSync(mkdtempSync(tmp));",
   ].join("\n")],
-  ["adapters/opencode/test/fake-context.mjs", 'process.env.ADLC_NEXT_BIN ||= new URL("./fake-core.mjs", import.meta.url);'],
+  ["adapters/opencode/test/fake-context.mjs", 'process.env.ADLC_NEXT_BIN ||= new URL("./fake-adlc.mjs", import.meta.url);'],
   ["adapters/opencode/test/load-plugin.mjs", 'copyFileSync(new URL("../undo.mjs", import.meta.url), dir);\ncopyFileSync(new URL("../entry.ts", import.meta.url), dir);'],
   ["adapters/opencode/test/unrun.test.mjs", 'import "./only-unrun.mjs";'],
   ["adapters/opencode/test/loop-a.mjs", 'import "./loop-b.mjs";'],
@@ -70,7 +70,7 @@ const scripts: Scripts = new Map([
 // helpers too, but they run no test.
 const data: Scripts = new Map([
   ["config/runner.toml", 'command = "node adapters/opencode/test/runner.mjs"'],
-  [".github/workflows/node.yml", "run: node adapters/opencode/test/fake-core.mjs"],
+  [".github/workflows/node.yml", "run: node adapters/opencode/test/fake-adlc.mjs"],
   ["notes/helpers.md", "See adapters/opencode/test/fake-context.mjs."],
 ]);
 const pr = (files: string[]) => plan("pull_request", files, workspace, scripts, data);
@@ -136,7 +136,7 @@ const cases: [string, string[], string[] | null, string | null][] = [
     [".adlc/changes/T-sample/spec.md", ".adlc/changes/T-sample/ticket.json", ".adlc/changes/T-sample/review-verdicts.json"],
     ["adlc-ticket"], "(binary_id(=adlc-ticket::it) & test(/^spec::/))"],
   ["a test helper that a named test reads, also through another helper: only that test",
-    ["adapters/opencode/test/fake-core.mjs"], ["adlc-next"], "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
+    ["adapters/opencode/test/fake-adlc.mjs"], ["adlc-next"], "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
   ["a test helper that a named test imports: only that test", ["adapters/opencode/test/fake-context.mjs"], ["adlc-next"],
     "(binary_id(=adlc-next::suite) & test(/^beta::/))"],
   ["a test helper that a named test and the conformance driver read: both", ["adapters/opencode/test/load-plugin.mjs"],
@@ -181,7 +181,7 @@ for (const [name, files, packages, filter] of cases) {
 
 test("a script names a file by a relative path in a quoted string", () => {
   const found = readersOf(scripts);
-  assert.deepEqual(found.get("adapters/opencode/test/fake-core.mjs"), [
+  assert.deepEqual(found.get("adapters/opencode/test/fake-adlc.mjs"), [
     "adapters/opencode/test/fake-context.mjs", "adapters/opencode/test/plugin.test.mjs",
   ]);
   assert.deepEqual(found.get("adapters/opencode/undo.mjs"), ["adapters/opencode/test/load-plugin.mjs"]);
@@ -280,12 +280,12 @@ test("the workspace comes from each crate's manifest and Rust files", () => {
   }
 });
 
-test("this repository's workspace reads, and a change to adlc-core's library tests adlc-core and adlc-next", () => {
+test("this repository's workspace reads, and a change to adlc's library tests adlc and adlc-next", () => {
   const real = workspaceIn(join(import.meta.dirname, "..", ".."));
-  assert.equal(plan("pull_request", ["crates/adlc-core/src/engine.rs"], real).filter, "package(=adlc-core) | package(=adlc-next)");
+  assert.equal(plan("pull_request", ["crates/adlc/src/engine.rs"], real).filter, "package(=adlc) | package(=adlc-next)");
   // adlc-lint's tests do not use the conformance library, so a change to it does not test adlc-lint.
   const conformance = plan("pull_request", ["crates/adlc-conformance/src/core.rs"], real).packages;
-  assert.ok(conformance?.includes("adlc-core") && !conformance.includes("adlc-lint"), String(conformance));
+  assert.ok(conformance?.includes("adlc") && !conformance.includes("adlc-lint"), String(conformance));
   // A vector that only the schema registry declares tests the schema and conformance suites, not its dependents.
   const vector = plan("pull_request", ["conformance/vectors/retroactive/entry.jsonl"], real);
   assert.deepEqual(vector.packages, ["adlc-conformance", "adlc-schema"]);
@@ -350,12 +350,12 @@ test("in this repository, a change to an OpenCode test helper tests every test t
   const scripts = scriptsIn(root);
   const named = readersOf(scripts);
   const filterOf = (file: string) => plan("pull_request", [file], real, scripts).filter;
-  // The adapter's entry is named by adlc-core's library, and the conformance driver runs it through a helper.
+  // The adapter's entry is named by adlc's library, and the conformance driver runs it through a helper.
   assert.match(plan("pull_request", ["adapters/opencode/index.ts"], real, scripts, dataIn(root)).filter ?? "", /package\(=adlc-conformance\)/);
   const folder = "adapters/opencode/test";
   const helpers = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && !path.endsWith(".test.mjs"));
   const tests = [...scripts.keys()].filter((path) => path.startsWith(`${folder}/`) && path.endsWith(".test.mjs"));
-  assert.ok(tests.length > 0 && helpers.includes(`${folder}/fake-core.mjs`), String(helpers));
+  assert.ok(tests.length > 0 && helpers.includes(`${folder}/fake-adlc.mjs`), String(helpers));
   for (const helper of helpers) {
     const selected = plan("pull_request", [helper], real, scripts);
     assert.ok(selected.filter !== null && !selected.packages?.includes("adlc-lint"), `${helper}: ${selected.reason}`);
@@ -523,8 +523,8 @@ test("a change to the support crate tests only the tests that can use the change
   }
 });
 
-// A workspace for the coverage map: adlc-core uses base and derive, a procedural macro crate. The map has a row for
-// each library file of base and adlc-core but new.rs, which is new, and one for the build script of base. lib.rs of adlc-core reads table.rs with
+// A workspace for the coverage map: adlc uses base and derive, a procedural macro crate. The map has a row for
+// each library file of base and adlc but new.rs, which is new, and one for the build script of base. lib.rs of adlc reads table.rs with
 // include_str!, and macros.rs defines a macro. gone.rs was deleted. The unit test module engine::replay_tests reads a
 // fixture with include_str!, and the map's row of engine.rs does not list its tests.
 const sourced = (name: string, deps: string[], sources: Record<string, string>, procMacro = false): Crate => {
@@ -535,7 +535,7 @@ const sourced = (name: string, deps: string[], sources: Record<string, string>, 
   return { name, deps, devDeps: [], library, tests, modules: new Map([["it", new Set(["cli", "plan"])]]), sources: files, procMacro };
 };
 const mapped: Workspace = new Map([
-  ["core", sourced("adlc-core", ["base", "derive"], {
+  ["core", sourced("adlc", ["base", "derive"], {
     "src/lib.rs": 'mod engine;\nmod macros;\nmod new;\nconst TABLE: &str = include_str!("table.rs");\n',
     "src/engine.rs": "pub fn run() {}\n#[cfg(test)]\nmod replay_tests;\n",
     "src/engine/replay_tests.rs": 'const RECORDED: &str = include_str!("../../tests/fixtures/recorded.jsonl");\n', "src/macros.rs": "macro_rules! step {\n    () => {};\n}\n", "src/new.rs": "pub fn later() {}\n",
@@ -547,51 +547,51 @@ const mapped: Workspace = new Map([
 const coverage: Coverage = {
   commit: "c".repeat(40),
   files: new Map(Object.entries({
-    "crates/core/src/engine.rs": ["adlc-core engine::tests::unit", "adlc-core::it cli::runs"],
-    "crates/core/src/macros.rs": ["adlc-core::it plan::steps"],
-    "crates/core/src/table.rs": ["adlc-core::it plan::steps"],
-    "crates/core/src/gone.rs": ["adlc-core::it plan::steps"],
+    "crates/core/src/engine.rs": ["adlc engine::tests::unit", "adlc::it cli::runs"],
+    "crates/core/src/macros.rs": ["adlc::it plan::steps"],
+    "crates/core/src/table.rs": ["adlc::it plan::steps"],
+    "crates/core/src/gone.rs": ["adlc::it plan::steps"],
     "crates/base/src/lib.rs": ["base parse::tests::reads"],
     "crates/base/build.rs": ["base parse::tests::reads"],
-    "crates/base/src/parse.rs": ["base parse::tests::reads", "adlc-core::it plan::steps", "adlc-core::it plan::r#loop"],
-    "crates/derive/src/lib.rs": ["adlc-core::it cli::runs"],
+    "crates/base/src/parse.rs": ["base parse::tests::reads", "adlc::it plan::steps", "adlc::it plan::r#loop"],
+    "crates/derive/src/lib.rs": ["adlc::it cli::runs"],
   })),
 };
 // The map with a row so long that its filter would pass the limit.
 const crowded: Coverage = {
   ...coverage,
-  files: new Map([...coverage.files, ["crates/core/src/engine.rs", Array.from({ length: 6000 }, (_, i) => `adlc-core::it cli::case_${i}`)]]),
+  files: new Map([...coverage.files, ["crates/core/src/engine.rs", Array.from({ length: 6000 }, (_, i) => `adlc::it cli::case_${i}`)]]),
 };
-const engineTests = "(binary_id(=adlc-core) & test(/^(?:engine::tests::unit)$/)) | (binary_id(=adlc-core::it) & test(/^(?:cli::runs)$/))";
-const wholeBase = "package(=adlc-core) | package(=base)";
+const engineTests = "(binary_id(=adlc) & test(/^(?:engine::tests::unit)$/)) | (binary_id(=adlc::it) & test(/^(?:cli::runs)$/))";
+const wholeBase = "package(=adlc) | package(=base)";
 // Each row: a name, the changed files, the map (or none), and the crates and the filter that the plan selects.
 const coverageCases: [string, string[], Coverage | undefined, string[] | null, string | null][] = [
-  ["map used: a library file runs the tests in its row", ["crates/core/src/engine.rs"], coverage, ["adlc-core"], engineTests],
+  ["map used: a library file runs the tests in its row", ["crates/core/src/engine.rs"], coverage, ["adlc"], engineTests],
   ["map used: a file of a dependency runs its row's tests in each crate, not every test of its dependents", ["crates/base/src/parse.rs"],
-    coverage, ["adlc-core", "base"],
-    "(binary_id(=adlc-core::it) & test(/^(?:plan::r#loop|plan::steps)$/)) | (binary_id(=base) & test(/^(?:parse::tests::reads)$/))"],
+    coverage, ["adlc", "base"],
+    "(binary_id(=adlc::it) & test(/^(?:plan::r#loop|plan::steps)$/)) | (binary_id(=base) & test(/^(?:parse::tests::reads)$/))"],
   ["map used, with a test change: the row's tests and the changed test module", ["crates/core/src/engine.rs", "crates/core/tests/it/plan.rs"],
-    coverage, ["adlc-core"], `(binary_id(=adlc-core::it) & test(/^plan::/)) | ${engineTests}`],
+    coverage, ["adlc"], `(binary_id(=adlc::it) & test(/^plan::/)) | ${engineTests}`],
   ["a row whose filter is too long: each of its test binaries", ["crates/core/src/engine.rs", "crates/base/src/parse.rs"], crowded,
-    ["adlc-core", "base"], "binary_id(=adlc-core::it) | binary_id(=base)"],
-  ["no map, or a map older than the base that does not fit it: whole crates", ["crates/core/src/engine.rs"], undefined, ["adlc-core"],
-    "package(=adlc-core)"],
-  ["a file with no row: its crate", ["crates/core/src/new.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
-  ["a deleted file: its crate", ["crates/core/src/gone.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+    ["adlc", "base"], "binary_id(=adlc::it) | binary_id(=base)"],
+  ["no map, or a map older than the base that does not fit it: whole crates", ["crates/core/src/engine.rs"], undefined, ["adlc"],
+    "package(=adlc)"],
+  ["a file with no row: its crate", ["crates/core/src/new.rs"], coverage, ["adlc"], "package(=adlc)"],
+  ["a deleted file: its crate", ["crates/core/src/gone.rs"], coverage, ["adlc"], "package(=adlc)"],
   ["a file with no row and a file with one: the crate covers the row", ["crates/core/src/new.rs", "crates/core/src/engine.rs"], coverage,
-    ["adlc-core"], "package(=adlc-core)"],
-  ["a build file: its crate and its dependents", ["crates/base/build.rs"], coverage, ["adlc-core", "base"], wholeBase],
-  ["a manifest: its crate and its dependents", ["crates/base/Cargo.toml"], coverage, ["adlc-core", "base"], wholeBase],
+    ["adlc"], "package(=adlc)"],
+  ["a build file: its crate and its dependents", ["crates/base/build.rs"], coverage, ["adlc", "base"], wholeBase],
+  ["a manifest: its crate and its dependents", ["crates/base/Cargo.toml"], coverage, ["adlc", "base"], wholeBase],
   ["Cargo.lock: every crate", ["Cargo.lock", "crates/core/src/engine.rs"], coverage, null, null],
-  ["a file that include_str! reads: its crate", ["crates/core/src/table.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
-  ["a file that defines a macro: its crate", ["crates/core/src/macros.rs"], coverage, ["adlc-core"], "package(=adlc-core)"],
+  ["a file that include_str! reads: its crate", ["crates/core/src/table.rs"], coverage, ["adlc"], "package(=adlc)"],
+  ["a file that defines a macro: its crate", ["crates/core/src/macros.rs"], coverage, ["adlc"], "package(=adlc)"],
   ["map used, with a change to a unit test module that reads a fixture: the row's tests and that module",
-    ["crates/core/src/engine.rs", "crates/core/src/engine/replay_tests.rs"], coverage, ["adlc-core"],
-    `(binary_id(=adlc-core) & test(/^engine::replay_tests::/)) | ${engineTests}`],
-  ["a fixture that a unit test module reads: its crate", ["crates/core/tests/fixtures/recorded.jsonl"], coverage, ["adlc-core"],
-    "package(=adlc-core)"],
-  ["a procedural macro crate: it and its dependents", ["crates/derive/src/lib.rs"], coverage, ["adlc-core", "derive"],
-    "package(=adlc-core) | package(=derive)"],
+    ["crates/core/src/engine.rs", "crates/core/src/engine/replay_tests.rs"], coverage, ["adlc"],
+    `(binary_id(=adlc) & test(/^engine::replay_tests::/)) | ${engineTests}`],
+  ["a fixture that a unit test module reads: its crate", ["crates/core/tests/fixtures/recorded.jsonl"], coverage, ["adlc"],
+    "package(=adlc)"],
+  ["a procedural macro crate: it and its dependents", ["crates/derive/src/lib.rs"], coverage, ["adlc", "derive"],
+    "package(=adlc) | package(=derive)"],
 ];
 
 test("with a coverage map, a library change tests only the tests whose code ran the file", () => {
@@ -610,18 +610,18 @@ test("a coverage map row for a split test target maps each test to the target th
   });
   const old: Coverage = {
     commit: "c".repeat(40),
-    files: new Map([["crates/core/src/engine.rs", ["adlc-core::it cli::runs", "adlc-core::it plan::steps"]]]),
+    files: new Map([["crates/core/src/engine.rs", ["adlc::it cli::runs", "adlc::it plan::steps"]]]),
   };
   const result = plan("pull_request", ["crates/core/src/engine.rs"], split, new Map(), new Map(), old);
-  assert.deepEqual([result.packages, result.filter], [["adlc-core"],
-    "(binary_id(=adlc-core::first) & test(/^(?:cli::runs)$/)) | (binary_id(=adlc-core::second) & test(/^(?:plan::steps)$/))"]);
+  assert.deepEqual([result.packages, result.filter], [["adlc"],
+    "(binary_id(=adlc::first) & test(/^(?:cli::runs)$/)) | (binary_id(=adlc::second) & test(/^(?:plan::steps)$/))"]);
   // A test whose module no target declares runs the whole package, never a filter for the missing binary.
   const unknown: Coverage = {
     commit: "c".repeat(40),
-    files: new Map([["crates/core/src/engine.rs", ["adlc-core::it gone::missing"]]]),
+    files: new Map([["crates/core/src/engine.rs", ["adlc::it gone::missing"]]]),
   };
   const fallback = plan("pull_request", ["crates/core/src/engine.rs"], split, new Map(), new Map(), unknown);
-  assert.deepEqual([fallback.packages, fallback.filter], [["adlc-core"], "package(=adlc-core)"]);
+  assert.deepEqual([fallback.packages, fallback.filter], [["adlc"], "package(=adlc)"]);
 });
 
 // Each row: a name, the commit of the map and the commit of the base, by name, and whether the map fits.

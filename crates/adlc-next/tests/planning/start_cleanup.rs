@@ -1,7 +1,7 @@
 use crate::fixture as repo_fixture;
 
-use adlc_core::engine::Engine;
-use adlc_core::steps::{CheckCtx, Dispatch, Outcome, Step, StepTable};
+use adlc::engine::Engine;
+use adlc::steps::{CheckCtx, Dispatch, Outcome, Step, StepTable};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -271,7 +271,7 @@ fn failed_start_does_not_list_the_repository_on_the_dashboard() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let view = adlc_core::dashboard::collect(&repo.0, None, false, now).unwrap();
+    let view = adlc::dashboard::collect(&repo.0, None, false, now).unwrap();
     assert!(
         view.runs.is_empty(),
         "a failed start leaves no starting row"

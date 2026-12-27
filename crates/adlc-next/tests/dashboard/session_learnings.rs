@@ -2,12 +2,12 @@
 //! Claude Code adapter").
 use crate::support;
 
-use adlc_conformance::vectors;
-use adlc_core::learn::propose::{
+use adlc::learn::propose::{
     self, Baseline, EvidenceRef, Form, LEDGER_SCHEMA, Learning, LedgerWindow,
 };
-use adlc_core::learn::{Kind, fingerprint_id};
-use adlc_core::session_learnings::summary;
+use adlc::learn::{Kind, fingerprint_id};
+use adlc::session_learnings::summary;
+use adlc_conformance::vectors;
 use serde_json::{Value, json};
 use std::path::Path;
 use support::git;
@@ -103,7 +103,7 @@ fn session_learnings_vectors_pass() {
         }
         let text = got.unwrap_or_else(|| panic!("{}: no summary", case.at()));
         assert!(
-            text.len() <= adlc_core::session_learnings::MAX_BYTES,
+            text.len() <= adlc::session_learnings::MAX_BYTES,
             "{}",
             case.at()
         );

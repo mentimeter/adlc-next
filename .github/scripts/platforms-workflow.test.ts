@@ -512,7 +512,7 @@ test("CI runs the Python tests on macOS with the pinned tools", () => {
   assert.doesNotMatch(job(ci, "rust"), /python-macos/);
   const plans = [
     ["the whole workspace", { rust: "true", packages: "--workspace" }, true],
-    ["a plan with adlc-packs", { rust: "true", packages: "-p adlc-core -p adlc-packs" }, true],
+    ["a plan with adlc-packs", { rust: "true", packages: "-p adlc -p adlc-packs" }, true],
     ["a plan without adlc-packs", { rust: "true", packages: "-p adlc-gate" }, false],
     ["no Rust work", { rust: "false", packages: "" }, false],
   ] as const;

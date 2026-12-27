@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
-const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
 test("keeps serve nonces out of agent-visible results and forwards the last 64 on stdin across sessions", async t => {

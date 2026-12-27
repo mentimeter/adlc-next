@@ -1,8 +1,8 @@
 //! Runs `conformance/vectors/planning/settle-question.jsonl`: when the settle question shows
 //! before a plan approval request, and which answer the next approval records.
+use adlc::settle_question::{self, Entry};
+use adlc::state::{Answer, AnswerBy};
 use adlc_conformance::{schema, vectors};
-use adlc_core::settle_question::{self, Entry};
-use adlc_core::state::{Answer, AnswerBy};
 
 const FILE: &str = "planning/settle-question.jsonl";
 

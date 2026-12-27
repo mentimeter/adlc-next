@@ -3,8 +3,8 @@
 //! never change a result.
 use crate::support;
 
+use adlc::engine::Engine;
 use adlc_conformance::fixture::Scratch;
-use adlc_core::engine::Engine;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -29,12 +29,9 @@ enum Named {
 
 #[test]
 fn direct_settings_load_uses_defaults() {
-    let settings = adlc_core::settings::Settings::load().unwrap();
+    let settings = adlc::settings::Settings::load().unwrap();
     assert!(!settings.pull_request_hold);
-    assert_eq!(
-        settings.worktree_mode,
-        adlc_core::settings::WorktreeMode::Reuse
-    );
+    assert_eq!(settings.worktree_mode, adlc::settings::WorktreeMode::Reuse);
 }
 
 #[test]
@@ -130,8 +127,7 @@ fn personal_settings_of_the_test_process_do_not_reach_an_engine_test() {
 
 /// The planner brief of the first packet of a new run.
 fn planner_brief(repo: &Path, settings: Option<PathBuf>) -> String {
-    let engine =
-        Engine::new(repo.to_path_buf(), adlc_core::planning::table()).with_settings(settings);
+    let engine = Engine::new(repo.to_path_buf(), adlc::planning::table()).with_settings(settings);
     let started = support::handle(
         &engine,
         &json!({"op":"start","session":"isolation","request":"Synthetic change"}),

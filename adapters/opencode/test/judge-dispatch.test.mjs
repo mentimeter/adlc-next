@@ -8,7 +8,7 @@ import { fakeContext } from "./fake-context.mjs";
 
 // The option is on by default; only `false` turns it off.
 for (const [option, enabled] of [[undefined, true], [false, false], [true, true], [{ triageDispatch: false }, false], [{ triageDispatch: true, judgeDispatch: false }, true]]) test(`reports judgeDispatch ${enabled} for the plugin option ${JSON.stringify(option)} and forwards judge replies`, { timeout: 5000 }, async t => {
-  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
     const child = spawn(process.execPath, [fixture, "allow"], opts), write = child.stdin.write;

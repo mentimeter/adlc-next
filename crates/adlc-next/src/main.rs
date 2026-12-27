@@ -1,4 +1,4 @@
-//! The `adlc-next` binary: the command line over `adlc-core`.
+//! The `adlc-next` binary: the command line over `adlc`.
 
 mod cli;
 mod completion;
@@ -13,7 +13,7 @@ fn main() {
         std::process::exit(lint_worker::lint_worker_main());
     }
     lint_worker::use_lint_worker(lint_worker::current_binary_worker);
-    adlc_core::settings::allow_personal_file();
+    adlc::settings::allow_personal_file();
     let code = crate::cli::main(args);
     std::process::exit(code);
 }

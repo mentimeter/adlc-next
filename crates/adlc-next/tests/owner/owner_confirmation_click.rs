@@ -155,8 +155,8 @@ fn in_process_confirmation_answer_refuses_eval_process() {
     if let Some(repo) = std::env::var_os("CONFIRM_TEST_REPO") {
         let repo = std::path::PathBuf::from(repo);
         let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
-        let repo = adlc_core::git::discover(&repo).unwrap();
-        let reply = adlc_core::approve::chat(&repo, &request);
+        let repo = adlc::git::discover(&repo).unwrap();
+        let reply = adlc::approve::chat(&repo, &request);
         std::fs::write(repo.top.join("reply.json"), reply.to_string()).unwrap();
         return;
     }
@@ -232,12 +232,12 @@ fn in_process_confirmation_answer_refuses_eval_process() {
 #[test]
 fn eval_process_preserves_non_confirmation_page_routing() {
     if let Some(path) = std::env::var_os("PAGE_ROUTING_TEST_REPO") {
-        let repo = adlc_core::git::discover(std::path::Path::new(&path)).unwrap();
+        let repo = adlc::git::discover(std::path::Path::new(&path)).unwrap();
         let replies: Vec<Value> = ["Other page", "Plan approval"]
             .into_iter()
             .map(|title| {
                 let request = json!({"session":"missing-session","tool":"openchamber_render","input":{"action":"render.page","parameters":{"title":title,"html":"<p>Choose</p>","awaitAnswer":true}},"data":{"button":"Approve"}});
-                adlc_core::approve::chat(&repo, &request)
+                adlc::approve::chat(&repo, &request)
             })
             .collect();
         std::fs::write(
@@ -314,7 +314,7 @@ fn newer_prompt_supersedes_consumed_stop_before_it_runs() {
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let pending_dir = model.repo.join(".git/adlc-next/confirmations");
     let pending = pending_dir.join("732d31.json");
-    let run_lock = adlc_core::state::lock(&dir).unwrap();
+    let run_lock = adlc::state::lock(&dir).unwrap();
     let repo = model.repo.clone();
     let replay_repo = repo.clone();
     let old_prompt = prompt.clone();

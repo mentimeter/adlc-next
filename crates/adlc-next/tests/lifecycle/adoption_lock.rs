@@ -29,7 +29,7 @@ fn conflicting_start_returns_while_run_locked_and_blocks_resume_after_restart() 
     assert_eq!(before["root_session"], "s-1");
 
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let lock = adlc_core::state::lock(&dir).unwrap();
+    let lock = adlc::state::lock(&dir).unwrap();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let reply = model.one(Call::send_with(
@@ -165,7 +165,7 @@ fn unrelated_run_holder_continues_while_blocked_run_is_locked() {
     assert_ne!(other_run, run);
 
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let lock = adlc_core::state::lock(&dir).unwrap();
+    let lock = adlc::state::lock(&dir).unwrap();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let reply = other.ask(

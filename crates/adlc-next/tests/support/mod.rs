@@ -22,8 +22,8 @@ pub fn run_file_text(repo: &std::path::Path, run: &str, file: &str) -> String {
 /// (contract §7.2, "Rules for `done`: the automatic retry"). It counts the `auto-retry` events
 /// of ADLC in the run log. The run state must name the step when the count is not zero.
 pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
-    let discovered = adlc_core::git::discover(repo).unwrap();
-    let dir = adlc_core::state::run_dir(&discovered.common_dir, run);
+    let discovered = adlc::git::discover(repo).unwrap();
+    let dir = adlc::state::run_dir(&discovered.common_dir, run);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap_or_default();
     let count = log
         .lines()
@@ -32,7 +32,7 @@ pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
             event["event"] == "auto-retry" && event["by"] == "core" && event["step"] == step
         })
         .count();
-    let st = adlc_core::state::load(&discovered.common_dir, run).unwrap();
+    let st = adlc::state::load(&discovered.common_dir, run).unwrap();
     let rounds: u32 = st
         .rounds
         .iter()
@@ -47,14 +47,14 @@ pub fn auto_retries(repo: &std::path::Path, run: &str, step: &str) -> usize {
 /// ADLC retries the step itself and asks no one (contract §7.2, "Rules for `done`: the
 /// automatic retry"). Returns the status after the retry.
 pub fn spend_the_automatic_retry(
-    engine: &adlc_core::engine::Engine,
+    engine: &adlc::engine::Engine,
     session: &str,
     repo: &std::path::Path,
     run: &str,
     step: &str,
 ) -> serde_json::Value {
     let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT;
-    for _ in 0..rounds * adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..rounds * adlc::engine::FLAIL_LIMIT {
         handle(engine, &serde_json::json!({"op":"done","session":session}));
     }
     assert_eq!(auto_retries(repo, run, step), rounds as usize);
@@ -214,21 +214,18 @@ pub fn command() -> Command {
 }
 
 /// An in-process engine that reads [`held_settings`], as a binary from [`command`] does.
-pub fn held_engine(cwd: PathBuf, table: adlc_core::steps::StepTable) -> adlc_core::engine::Engine {
-    adlc_core::engine::Engine::new(cwd, table).with_settings(Some(held_settings().to_path_buf()))
+pub fn held_engine(cwd: PathBuf, table: adlc::steps::StepTable) -> adlc::engine::Engine {
+    adlc::engine::Engine::new(cwd, table).with_settings(Some(held_settings().to_path_buf()))
 }
 
-pub fn handle(
-    engine: &adlc_core::engine::Engine,
-    request: &serde_json::Value,
-) -> serde_json::Value {
+pub fn handle(engine: &adlc::engine::Engine, request: &serde_json::Value) -> serde_json::Value {
     engine.handle(request)
 }
 
-pub fn serve(engine: &adlc_core::engine::Engine, request: &serde_json::Value) -> serde_json::Value {
+pub fn serve(engine: &adlc::engine::Engine, request: &serde_json::Value) -> serde_json::Value {
     let mut output = Vec::new();
     {
-        adlc_core::serve::serve(
+        adlc::serve::serve(
             engine,
             std::io::Cursor::new(format!("{request}\n")),
             &mut output,

@@ -452,15 +452,15 @@ fn doctor_installs_then_reports_ok() {
     let plugin = root.join("config/opencode/plugins/adlc-next");
     assert_eq!(
         std::fs::read_to_string(plugin.join("index.ts")).unwrap(),
-        adlc_core::doctor::OPENCODE_PLUGIN
+        adlc::doctor::OPENCODE_PLUGIN
     );
     assert_eq!(
         std::fs::read_to_string(plugin.join("undo.mjs")).unwrap(),
-        adlc_core::doctor::OPENCODE_UNDO
+        adlc::doctor::OPENCODE_UNDO
     );
     assert_eq!(
         std::fs::read_to_string(plugin.join("lifecycle.mjs")).unwrap(),
-        adlc_core::doctor::OPENCODE_LIFECYCLE
+        adlc::doctor::OPENCODE_LIFECYCLE
     );
     let package: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(plugin.join("package.json")).unwrap())
@@ -477,7 +477,7 @@ fn doctor_installs_then_reports_ok() {
     assert!(repaired.status.success(), "{repaired:?}");
     assert_eq!(
         std::fs::read_to_string(plugin.join("lifecycle.mjs")).unwrap(),
-        adlc_core::doctor::OPENCODE_LIFECYCLE
+        adlc::doctor::OPENCODE_LIFECYCLE
     );
 }
 
@@ -527,7 +527,7 @@ fn doctor_installs_and_updates_the_static_skill_files() {
                 .expect("the installed skill marks the shared rules with both delimiters");
             assert_eq!(
                 block.trim_end(),
-                include_str!("../../../adlc-core/src/diagram_rules.md").trim_end()
+                include_str!("../../../adlc/src/diagram_rules.md").trim_end()
             );
         }
         run("up to date", true);
@@ -555,14 +555,14 @@ fn doctor_installs_and_updates_the_agents_skill_file() {
     run("installed", false);
     assert_eq!(
         std::fs::read_to_string(&skill).unwrap(),
-        adlc_core::doctor::NEXT_SKILL
+        adlc::doctor::NEXT_SKILL
     );
     run("up to date", true);
     std::fs::write(&skill, "stale").unwrap();
     run("updated", false);
     assert_eq!(
         std::fs::read_to_string(&skill).unwrap(),
-        adlc_core::doctor::NEXT_SKILL
+        adlc::doctor::NEXT_SKILL
     );
 }
 
@@ -678,7 +678,7 @@ fn doctor_updates_a_stale_plugin() {
     assert!(String::from_utf8_lossy(&r.stdout).contains("updated"));
     assert_eq!(
         std::fs::read_to_string(plugin.join("index.ts")).unwrap(),
-        adlc_core::doctor::OPENCODE_PLUGIN
+        adlc::doctor::OPENCODE_PLUGIN
     );
     assert!(
         serde_json::from_str::<serde_json::Value>(
@@ -1129,7 +1129,7 @@ fn doctor_outside_a_repository_says_that_it_skipped_the_repository_checks() {
         text.lines()
             .filter(|line| line.starts_with("repository:"))
             .collect::<Vec<_>>(),
-        [adlc_core::doctor::OUTSIDE_REPOSITORY_LINE],
+        [adlc::doctor::OUTSIDE_REPOSITORY_LINE],
         "{text}"
     );
     assert!(!text.contains("\npublication:"), "{text}");
@@ -1710,10 +1710,7 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
     assert!(output.status.success(), "{text}");
     assert!(text.lines().any(|line| line == "git-signing: ok"), "{text}");
     let note = line_with(&text, "signing: note:");
-    assert!(
-        note.starts_with(adlc_core::doctor::SIGNING_KEY_NOTE),
-        "{note}"
-    );
+    assert!(note.starts_with(adlc::doctor::SIGNING_KEY_NOTE), "{note}");
     assert!(
         note.contains(&format!(
             "Git signs with {} (ssh-ed25519)",
@@ -1909,7 +1906,7 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
 fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_one() {
     let root = scratch_repo("doctor-proxy-answers");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    let note = adlc_core::doctor::PROXY_ANSWERS_NOTE;
+    let note = adlc::doctor::PROXY_ANSWERS_NOTE;
     for (gates, shown) in [
         (r#"{"level":"standard"}"#, false),
         (r#"{"proxyAnswers":"off"}"#, false),
@@ -2541,10 +2538,10 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
 fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
     let root = scratch_repo("doctor-core-older");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::create_dir_all(root.join("crates/adlc-core")).unwrap();
+    std::fs::create_dir_all(root.join("crates/adlc")).unwrap();
     std::fs::write(
-        root.join("crates/adlc-core/Cargo.toml"),
-        "[package]\nname = \"adlc-core\"\nversion.workspace = true\n",
+        root.join("crates/adlc/Cargo.toml"),
+        "[package]\nname = \"adlc\"\nversion.workspace = true\n",
     )
     .unwrap();
     std::fs::write(

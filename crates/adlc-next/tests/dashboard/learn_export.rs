@@ -3,12 +3,12 @@
 //! reads this repository's history.
 use crate::support;
 
+use adlc::learn;
+use adlc::learn::export::{self, EXPORT_SCHEMA};
+use adlc::learn::propose::{self, Learning};
+use adlc::learn::retire::{self, Located};
+use adlc::learn::sanitize::{SECTION_END, SECTION_START};
 use adlc_conformance::vectors;
-use adlc_core::learn;
-use adlc_core::learn::export::{self, EXPORT_SCHEMA};
-use adlc_core::learn::propose::{self, Learning};
-use adlc_core::learn::retire::{self, Located};
-use adlc_core::learn::sanitize::{SECTION_END, SECTION_START};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -264,7 +264,7 @@ fn the_export_reads_the_default_branch_and_never_copies_text() {
     let checked = export::check(document).unwrap();
     assert_eq!(checked.schema, EXPORT_SCHEMA);
     assert_eq!(checked.base, base);
-    assert_eq!(checked.tool.version, adlc_core::version());
+    assert_eq!(checked.tool.version, adlc::version());
     let mut want = vec![
         (rule.id.clone(), "template"),
         (edited.id.clone(), "edited"),

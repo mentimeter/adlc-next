@@ -1,11 +1,11 @@
 use crate::fixture as signing_fixture;
 use crate::support;
-use adlc_conformance::model_stub::{Response, Stub};
-use adlc_core::{
+use adlc::{
     approve::{self, Confirm, approve},
     engine::Engine,
     git, planning, state, steps,
 };
+use adlc_conformance::model_stub::{Response, Stub};
 use adlc_evidence::*;
 use serde_json::{Value, json};
 use std::{
@@ -65,7 +65,7 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     }
     let mut output = Vec::new();
     {
-        adlc_core::serve::serve(
+        adlc::serve::serve(
             engine,
             std::io::Cursor::new(format!("{req}\n")),
             &mut output,
@@ -2621,7 +2621,7 @@ fn doctor_runs_names_an_approval_with_an_older_schema() {
     let st = planning::approval_statement(&repo, &run, &covered).unwrap();
     let digest = st.predicate.evidence[0].digest.clone();
     append(&repo, &run, st, &Signer::Unsigned).unwrap();
-    let (open, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    let (open, findings) = adlc::run_attention::scan(&repo, &common, None);
     assert_eq!(open, 1);
     assert!(
         findings.iter().all(|f| !f.problem.contains("schema")),
@@ -2635,7 +2635,7 @@ fn doctor_runs_names_an_approval_with_an_older_schema() {
         json!({"hash": digest}).to_string(),
     )
     .unwrap();
-    let (_, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    let (_, findings) = adlc::run_attention::scan(&repo, &common, None);
     let found = findings
         .iter()
         .find(|f| f.problem.contains("older approval schema"));
@@ -2653,10 +2653,10 @@ fn doctor_runs_names_a_run_whose_evidence_came_from_another_core() {
     let mut st = planning::approval_statement(&repo, &run, &covered).unwrap();
     st.predicate.tool.version = "0.0.0-older".into();
     append(&repo, &run, st, &Signer::Unsigned).unwrap();
-    let (_, findings) = adlc_core::run_attention::scan(&repo, &common, None);
+    let (_, findings) = adlc::run_attention::scan(&repo, &common, None);
     let found = findings.iter().find(|f| f.problem.contains("0.0.0-older"));
     let found = found.unwrap_or_else(|| panic!("{findings:?}"));
-    assert!(found.problem.contains(adlc_core::version()), "{found:?}");
+    assert!(found.problem.contains(adlc::version()), "{found:?}");
 }
 
 /// Marks the run as one that publishes to the branch mirror, as `start` does when origin
@@ -2791,7 +2791,7 @@ fn terminal_prompts_show_hidden_characters_as_escapes() {
     // Line breaks stay, so the covered plan still reads as a document.
     assert_eq!(shown.lines().count(), text.split('\n').count());
 
-    let waiver = adlc_core::waive::prompt("build", &format!("Skipped.{esc}]0;title\u{7}"));
+    let waiver = adlc::waive::prompt("build", &format!("Skipped.{esc}]0;title\u{7}"));
     assert!(
         !waiver.contains(esc) && !waiver.contains('\u{7}'),
         "{waiver:?}"
@@ -2864,7 +2864,7 @@ fn plan_approval_carries_the_plan_diagram_at_the_run_level() {
         );
         assert_eq!(
             diagram["rules"],
-            include_str!("../../../adlc-core/src/diagram_rules.md").trim_end(),
+            include_str!("../../../adlc/src/diagram_rules.md").trim_end(),
             "{reply}"
         );
         let id = reply["questions"][0]["id"].as_str().unwrap();

@@ -1,6 +1,6 @@
 use crate::scenario::Scenario;
 use crate::support;
-use adlc_core::{
+use adlc::{
     engine::FLAIL_LIMIT,
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
@@ -961,7 +961,7 @@ fn mutation_runs_after_a_run_file_commit_and_still_counts_the_agent() {
         assert!(
             !subjects
                 .lines()
-                .any(|subject| subject == adlc_core::run_record::COMMIT_MESSAGE),
+                .any(|subject| subject == adlc::run_record::COMMIT_MESSAGE),
             "{name}: {subjects}"
         );
         assert!(

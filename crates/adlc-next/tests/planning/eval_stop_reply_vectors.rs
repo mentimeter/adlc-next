@@ -4,8 +4,8 @@
 use crate::planning_hygiene_vectors;
 use crate::support;
 
+use adlc::{engine::Engine, eval::EvalMode, git, state};
 use adlc_conformance::{fixture::Scratch, vectors::Case};
-use adlc_core::{engine::Engine, eval::EvalMode, git, state};
 use serde_json::{Value, json};
 
 const FILE: &str = "planning/eval-stop-reply.jsonl";
@@ -27,7 +27,7 @@ fn settle(label: &str, policy: Value, broken_models: bool) -> (Value, state::Run
         json!({"schema":"adlc.eval/1","questions":policy}).to_string(),
     )
     .unwrap();
-    let engine = Engine::new(repo.path.clone(), adlc_core::planning::table())
+    let engine = Engine::new(repo.path.clone(), adlc::planning::table())
         .with_eval(Some(EvalMode::load(&repo, &path).unwrap()));
     let started = support::handle(
         &engine,

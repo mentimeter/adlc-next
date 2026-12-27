@@ -820,7 +820,7 @@ fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
 }
 
 fn finished_mutation_packet_rows() {
-    use adlc_core::steps::{Outcome, Step, StepTable};
+    use adlc::steps::{Outcome, Step, StepTable};
     use adlc_evidence::{
         EvidenceKind, MUTATION_TOOL_ERROR_EVIDENCE, MUTATION_TOOL_ERROR_REASON,
         MUTATION_TOOL_ERROR_SCHEMA, MutationToolError, MutationToolErrorKind,
@@ -842,11 +842,11 @@ fn finished_mutation_packet_rows() {
             &top,
             &["commit", "--no-gpg-sign", "-qm", "Synthetic change"],
         );
-        let repo = adlc_core::git::discover(&top).unwrap();
+        let repo = adlc::git::discover(&top).unwrap();
         let run = "T-00000000000000000000000001";
-        let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+        let dir = adlc::state::run_dir(&repo.common_dir, run);
         std::fs::create_dir_all(&dir).unwrap();
-        let st: adlc_core::state::RunState = serde_json::from_value(json!({
+        let st: adlc::state::RunState = serde_json::from_value(json!({
             "run":run,"request":"Synthetic change","branch":repo.branch,"session":"holder",
             "open":1,"status":"finished","pullRequestHeld":held,"flail":{},
             "waiting_for":"owner","questions":[],"answers":[]
@@ -1053,7 +1053,7 @@ fn personal_title_rule_never_reaches_the_builder_dispatch() {
     assert_eq!(next(&mut model), baseline);
     let brief = baseline["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        brief.contains(adlc_core::pull_request_step::COMMIT_SUBJECT_LINE),
+        brief.contains(adlc::pull_request_step::COMMIT_SUBJECT_LINE),
         "{brief}"
     );
 }
@@ -1198,7 +1198,7 @@ fn status_reports_step_timing_and_old_logs_are_unknown() {
     assert_eq!(timing["refused"], 0);
     assert_eq!(timing["causes"], json!({}));
     assert_eq!(timing["commands"], json!({"test":1,"check":2}));
-    assert!(timing["coreMs"].as_u64().is_some());
+    assert!(timing["adlcMs"].as_u64().is_some());
     assert!(timing["wallMs"].as_u64().is_some());
     let path = s.state().join("log.jsonl");
     let old = std::fs::read_to_string(&path)
@@ -1224,7 +1224,7 @@ fn status_reports_step_timing_and_old_logs_are_unknown() {
     std::fs::write(&path, old).unwrap();
     let status = s.ask("status", json!({}));
     assert_eq!(status["timing"]["build"]["done"], 1);
-    assert!(status["timing"]["build"]["coreMs"].is_null(), "{status}");
+    assert!(status["timing"]["build"]["adlcMs"].is_null(), "{status}");
     assert!(status["timing"]["build"]["commands"].is_null(), "{status}");
     std::fs::remove_file(&path).unwrap();
     assert!(s.ask("status", json!({}))["timing"].is_null());
@@ -1522,12 +1522,12 @@ fn cyclic_and_overlong_ancestry_keep_a_block_after_repair() {
         let run = start(&mut model);
         let common = model.repo.join(".git");
         if kind == "cycle" {
-            adlc_core::state::record_parent(&common, "s-2", "link").unwrap();
-            adlc_core::state::record_parent(&common, "link", "s-2").unwrap();
+            adlc::state::record_parent(&common, "s-2", "link").unwrap();
+            adlc::state::record_parent(&common, "link", "s-2").unwrap();
         } else {
-            adlc_core::state::record_parent(&common, "s-2", "parent-0").unwrap();
+            adlc::state::record_parent(&common, "s-2", "parent-0").unwrap();
             for index in 0..34 {
-                adlc_core::state::record_parent(
+                adlc::state::record_parent(
                     &common,
                     &format!("parent-{index}"),
                     &format!("parent-{}", index + 1),
@@ -1822,7 +1822,7 @@ impl OldCoreTools {
         std::fs::write(&releases, format!("{list}\n")).unwrap();
         std::fs::write(
             &compare,
-            "{\"behind\":3,\"total\":3,\"files\":[\"crates/adlc-core/src/steps.rs\"]}\n",
+            "{\"behind\":3,\"total\":3,\"files\":[\"crates/adlc/src/steps.rs\"]}\n",
         )
         .unwrap();
         support::write_executable(

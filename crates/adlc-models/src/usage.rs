@@ -917,6 +917,6 @@ pub fn combine_spend(core: &SpendSummary, harness: Value) -> Value {
     let value = core.run.cost_usd + cost["value"].as_f64().unwrap_or_default();
     let complete =
         value.is_finite() && core.run.cost_complete && cost["complete"].as_bool() == Some(true);
-    json!({"core":{"run":direct(&core.run),"byStep":by_step},"harness":harness,
+    json!({"adlc":{"run":direct(&core.run),"byStep":by_step},"harness":harness,
         "costUsd":{"value":value.is_finite().then_some(value),"complete":complete}})
 }

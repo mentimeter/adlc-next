@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
 test("chunks reports and remembers refused messages until they change", { timeout: 5000 }, async t => {
-  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
     const child = spawn(process.execPath, [fixture, "refuse-usage"], opts), write = child.stdin.write;
@@ -33,7 +33,7 @@ test("chunks reports and remembers refused messages until they change", { timeou
 });
 
 test("reports subagent dispatches and only new or changed assistant usage", { timeout: 5000 }, async t => {
-  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
   const spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
@@ -120,7 +120,7 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
 });
 
 test("sends the chat size of the latest completed assistant message with start", { timeout: 5000 }, async t => {
-  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
     const child = spawn(process.execPath, [fixture, "allow"], opts), write = child.stdin.write;

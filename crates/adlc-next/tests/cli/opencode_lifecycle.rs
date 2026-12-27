@@ -137,23 +137,23 @@ fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
     bed.assert_managed(true);
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[0])).unwrap(),
-        adlc_core::doctor::OPENCODE_PLUGIN
+        adlc::doctor::OPENCODE_PLUGIN
     );
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[3])).unwrap(),
-        adlc_core::doctor::REPORT_SKILL
+        adlc::doctor::REPORT_SKILL
     );
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[5])).unwrap(),
-        adlc_core::doctor::OPENCODE_UNDO
+        adlc::doctor::OPENCODE_UNDO
     );
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[6])).unwrap(),
-        adlc_core::doctor::OPENCODE_LIFECYCLE
+        adlc::doctor::OPENCODE_LIFECYCLE
     );
     assert_eq!(
         fs::read_to_string(bed.root.join(".agents/skills/adlc-next/SKILL.md")).unwrap(),
-        adlc_core::doctor::NEXT_SKILL
+        adlc::doctor::NEXT_SKILL
     );
     let package: serde_json::Value =
         serde_json::from_slice(&fs::read(bed.config.join(MANAGED[1])).unwrap()).unwrap();
@@ -688,7 +688,7 @@ fn lifecycle_commands_refuse_a_symlinked_agents_skill() {
                 );
                 assert_eq!(
                     fs::read_to_string(&skill_file).unwrap(),
-                    adlc_core::doctor::NEXT_SKILL,
+                    adlc::doctor::NEXT_SKILL,
                     "{verb:?} file={link_file}"
                 );
                 assert!(

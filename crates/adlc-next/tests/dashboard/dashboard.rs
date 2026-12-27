@@ -1,7 +1,7 @@
 //! Dashboard conformance: synthetic runs, explicit paths and subprocess isolation.
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     dashboard::{
         self, Health, State,
         derive::{self, LogFacts},
@@ -845,7 +845,7 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
 
 #[test]
 fn claude_code_runs_open_with_resume_and_read_their_own_files() {
-    use adlc_core::claude_code::activity::{Stamp, stamp};
+    use adlc::claude_code::activity::{Stamp, stamp};
     const ID: &str = "0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d";
     struct Case {
         label: &'static str,
@@ -912,10 +912,10 @@ fn claude_code_runs_open_with_resume_and_read_their_own_files() {
             std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
             std::fs::write(&transcript, text).unwrap();
         }
-        adlc_core::launch_env::record(
+        adlc::launch_env::record(
             &common,
             ID,
-            &adlc_core::launch_env::Launch {
+            &adlc::launch_env::Launch {
                 grant: None,
                 eval: None,
                 env_file: None,
@@ -1005,7 +1005,7 @@ fn default_test_starts_do_not_register_repositories() {
         assert!(out.status.success(), "{out:?}");
 
         let path = support::scratch_repo("dashboard-default-engine");
-        let engine = adlc_core::engine::Engine::new(path.path.clone(), adlc_core::steps::stubs());
+        let engine = adlc::engine::Engine::new(path.path.clone(), adlc::steps::stubs());
         let reply = support::handle(
             &engine,
             &json!({"session":"fixture","op":"start","request":"Synthetic in-process request"}),
@@ -1026,7 +1026,7 @@ fn default_test_starts_do_not_register_repositories() {
         let path = support::scratch_repo("dashboard-explicit-engine-list");
         let common = git::discover(&path).unwrap().common_dir;
         let list = home.join("opt-in/repos.json");
-        let engine = adlc_core::engine::Engine::new(path.path.clone(), adlc_core::steps::stubs())
+        let engine = adlc::engine::Engine::new(path.path.clone(), adlc::steps::stubs())
             .with_repo_list(Some(list.clone()));
         let reply = support::handle(
             &engine,
@@ -1088,7 +1088,7 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
     std::fs::create_dir(&home).unwrap();
     // A session-start record of an outer session. A core that sees that session id without the
     // harness marker refuses, so the record shows that no session id reaches the nested core.
-    let records = adlc_core::launch_env::records_dir(&path.join(".git"));
+    let records = adlc::launch_env::records_dir(&path.join(".git"));
     std::fs::create_dir_all(&records).unwrap();
     let name: String = OUTER_SESSION.bytes().map(|b| format!("{b:02x}")).collect();
     std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
@@ -1656,8 +1656,8 @@ fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
 
 mod opencode_data {
     use super::*;
+    use adlc::dashboard::opencode;
     use adlc_conformance::test_paths::fixture_path;
-    use adlc_core::dashboard::opencode;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -1810,7 +1810,7 @@ mod opencode_data {
             .iter()
             .map(|m| (m.speaker, m.at, m.text.as_str()))
             .collect();
-        use adlc_core::dashboard::chat::Speaker;
+        use adlc::dashboard::chat::Speaker;
         assert_eq!(
             shown,
             [
@@ -2418,7 +2418,7 @@ mod opencode_data {
 
     #[test]
     fn openchamber_sessions_and_message_pages() {
-        use adlc_core::dashboard::web_chat;
+        use adlc::dashboard::web_chat;
         const FIRST: &str = "/api/session/s1/message?limit=200&order=desc";
         const NEXT: &str = "/api/session/s1/message?limit=200&cursor=c%202";
         let page = json!({"data": [
@@ -2620,7 +2620,7 @@ fn personal_list_skips_temporary_folders() {
 
 #[test]
 fn collect_warns_about_heavy_load_as_a_cpu_percentage() {
-    use adlc_core::host_load::{self, Sample};
+    use adlc::host_load::{self, Sample};
     let (path, _, _) = fixture("dashboard-heavy-load");
     let rows: [(&str, Option<Sample>, Option<&str>); 4] = [
         ("unknown", None, None),

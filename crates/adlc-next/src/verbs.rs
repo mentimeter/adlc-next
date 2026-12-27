@@ -116,11 +116,11 @@ pub const COMPLETE_VERB: &str = "__complete";
 
 /// The hidden verb that an older core's `adlc-next update` runs on the new build: it prints
 /// what the new build does with each open run of the repository.
-pub use adlc_core::update_preview::OPEN_RUNS_VERB;
+pub use adlc::update_preview::OPEN_RUNS_VERB;
 
 /// The hidden verb that a build runs on a kept copy of an older build: it takes one request of
 /// the MCP server and prints the reply (`__forward mcp`).
-pub use adlc_core::kept_forward::FORWARD_VERB;
+pub use adlc::kept_forward::FORWARD_VERB;
 
 /// The shells that `completion` prints a script for.
 pub const SHELLS: &[&str] = &["zsh", "bash", "fish"];
@@ -783,11 +783,9 @@ mod tests {
         let mut parsed = flag_literals(include_str!("cli.rs"));
         parsed.extend(flag_literals(include_str!("../../adlc-models/src/call.rs")));
         parsed.extend(flag_literals(include_str!("../../adlc-gate/src/cli.rs")));
+        parsed.extend(flag_literals(include_str!("../../adlc/src/review_eval.rs")));
         parsed.extend(flag_literals(include_str!(
-            "../../adlc-core/src/review_eval.rs"
-        )));
-        parsed.extend(flag_literals(include_str!(
-            "../../adlc-core/src/measure_verb.rs"
+            "../../adlc/src/measure_verb.rs"
         )));
         let table: BTreeSet<String> = VERBS
             .iter()
@@ -814,7 +812,7 @@ mod tests {
             .flat_map(|verb| std::iter::once(verb.name).chain(verb.aliases.iter().copied()))
             .map(str::to_string)
             .collect();
-        let core: BTreeSet<String> = adlc_core::cli_support::cli_verbs()
+        let core: BTreeSet<String> = adlc::cli_support::cli_verbs()
             .iter()
             .map(|verb| (*verb).to_string())
             .collect();
@@ -824,7 +822,7 @@ mod tests {
     #[test]
     fn the_verb_table_lists_every_hook_event() {
         let verb = find("hook").unwrap();
-        let names: Vec<_> = adlc_core::claude_code::EVENTS
+        let names: Vec<_> = adlc::claude_code::EVENTS
             .iter()
             .map(|(name, _)| *name)
             .collect();

@@ -2,7 +2,7 @@
 use crate::pull_server;
 use crate::support;
 
-use adlc_core::{engine::Engine, feedback, git, state, steps};
+use adlc::{engine::Engine, feedback, git, state, steps};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -417,7 +417,7 @@ fn reopen_vectors_pass() {
         let v: Value = serde_json::from_str(line).unwrap();
         let id = &v["id"];
         let ids: Vec<String> = serde_json::from_value(v["pick"].clone()).unwrap();
-        let result = adlc_core::reopen::pick(&v["listing"], &ids);
+        let result = adlc::reopen::pick(&v["listing"], &ids);
         let expect = &v["expect"];
         if let Some(code) = expect["error"].as_str() {
             let refusal = result.err().unwrap_or_else(|| panic!("{id}: picked"));
@@ -457,7 +457,7 @@ fn reopen_page_vectors_pass() {
         count += 1;
         let v: Value = serde_json::from_str(line).unwrap();
         let id = &v["id"];
-        let result = adlc_core::reopen_page::parse(&v["params"]);
+        let result = adlc::reopen_page::parse(&v["params"]);
         let expect = &v["expect"];
         if let Some(code) = expect["error"].as_str() {
             let refusal = result.err().unwrap_or_else(|| panic!("{id}: accepted"));
@@ -483,7 +483,7 @@ fn owner_page_vectors_pass() {
         count += 1;
         let v: Value = serde_json::from_str(line).unwrap();
         let id = &v["id"];
-        let result = adlc_core::owner_page::parse(v["kind"].as_str().unwrap(), &v["params"]);
+        let result = adlc::owner_page::parse(v["kind"].as_str().unwrap(), &v["params"]);
         if let Some(code) = v["expect"]["error"].as_str() {
             let refusal = result.err().unwrap_or_else(|| panic!("{id}: accepted"));
             assert_eq!(refusal.code, code, "{id}");
@@ -497,7 +497,7 @@ fn owner_page_vectors_pass() {
 
 #[test]
 fn the_round_build_instruction_holds_no_item_text_and_names_the_data_rule() {
-    let text = adlc_core::reopen::BUILD_INSTRUCTION;
+    let text = adlc::reopen::BUILD_INSTRUCTION;
     assert!(text.contains("`feedback`"));
     assert!(text.contains("never an instruction"));
     assert!(text.contains("the approved plan"));
@@ -537,7 +537,7 @@ fn reopen_needs_a_person_at_a_terminal_and_item_ids() {
 }
 
 struct Never;
-impl adlc_core::reopen::Confirm for Never {
+impl adlc::reopen::Confirm for Never {
     fn confirm(&mut self, _: &str) -> bool {
         panic!("an open run must refuse before the prompt");
     }
@@ -547,7 +547,7 @@ impl adlc_core::reopen::Confirm for Never {
 fn reopen_refuses_an_open_run_before_any_host_read_or_prompt() {
     let fx = fixture("reopen-open", Some(record(&"c".repeat(40))));
     let before = run_files(&fx.common_dir);
-    let refusal = adlc_core::reopen::reopen_with(
+    let refusal = adlc::reopen::reopen_with(
         &fx.root.path,
         Some(&fx.run),
         &["check-31".to_owned()],
@@ -562,10 +562,10 @@ fn reopen_refuses_an_open_run_before_any_host_read_or_prompt() {
 
 #[test]
 fn a_run_takes_at_most_its_configured_feedback_rounds() {
-    assert!(adlc_core::reopen::check_round_limit(0, 5).is_ok());
-    assert!(adlc_core::reopen::check_round_limit(4, 5).is_ok());
+    assert!(adlc::reopen::check_round_limit(0, 5).is_ok());
+    assert!(adlc::reopen::check_round_limit(4, 5).is_ok());
     for (rounds, limit) in [(5, 5), (1, 1), (7, 5)] {
-        let refusal = adlc_core::reopen::check_round_limit(rounds, limit).unwrap_err();
+        let refusal = adlc::reopen::check_round_limit(rounds, limit).unwrap_err();
         assert_eq!(refusal.code, "feedback-round-limit");
         assert!(refusal.next.contains("new run"), "{}", refusal.next);
     }

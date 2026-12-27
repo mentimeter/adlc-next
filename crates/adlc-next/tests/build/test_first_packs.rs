@@ -1,6 +1,6 @@
 //! The planner brief and the test-first packet name only the packs a repository uses.
 use crate::support;
-use adlc_core::{engine::Engine, steps};
+use adlc::{engine::Engine, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 

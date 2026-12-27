@@ -752,7 +752,7 @@ fn mixed_change_narrowing_cases() {
     .unwrap();
     for (dir, name) in [
         ("crates/adlc-conformance", "adlc-conformance"),
-        ("crates/adlc-core", "adlc-core"),
+        ("crates/adlc", "adlc"),
         ("crates/adlc-next", "adlc-next"),
         ("crates/adlc-schema", "adlc-schema"),
     ] {
@@ -769,11 +769,11 @@ fn mixed_change_narrowing_cases() {
         std::fs::write(path, text).unwrap();
     };
     put(
-        "crates/adlc-core/src/lib.rs",
+        "crates/adlc/src/lib.rs",
         "mod practice_records;\npub fn core() {}\n",
     );
     put(
-        "crates/adlc-core/src/practice_records.rs",
+        "crates/adlc/src/practice_records.rs",
         "pub fn record() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn practice() {}\n}\n",
     );
     put("crates/adlc-next/src/lib.rs", "pub fn next() {}\n");
@@ -812,16 +812,16 @@ fn mixed_change_narrowing_cases() {
                     {
                         "paths": [
                             "crates/adlc-conformance/**",
-                            "crates/adlc-core/**",
+                            "crates/adlc/**",
                             "crates/adlc-next/**",
                             "crates/adlc-schema/**",
                             "docs/**"
                         ],
-                        "command": "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema"
+                        "command": "./cargo test --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema"
                     },
                     {
                         "paths": ["conformance/vectors/planning/**"],
-                        "command": "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices"
+                        "command": "./cargo test --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices"
                     }
                 ]
             }
@@ -839,7 +839,7 @@ fn mixed_change_narrowing_cases() {
     let changed = [
         "crates/adlc-next/tests/signals/signals.rs",
         "crates/adlc-next/tests/support/shared_steps.rs",
-        "crates/adlc-core/src/practice_records.rs",
+        "crates/adlc/src/practice_records.rs",
         "crates/adlc-schema/src/lib.rs",
         "docs/contract.md",
         "conformance/vectors/planning/practices.jsonl",
@@ -853,7 +853,7 @@ fn mixed_change_narrowing_cases() {
         "pub fn helper() -> u32 { 1 }\n",
     );
     put(
-        "crates/adlc-core/src/practice_records.rs",
+        "crates/adlc/src/practice_records.rs",
         "pub fn record() -> u32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn practice() {}\n}\n",
     );
     put(
@@ -870,8 +870,8 @@ fn mixed_change_narrowing_cases() {
     let mut ctx = s.ctx();
     ctx.frozen_at = Some(frozen_at);
     let narrowed = "./cargo test --offline -p adlc-next --test signals";
-    let library = "./cargo test --offline -p adlc-core --lib -- practice_records::";
-    let planning = "./cargo test --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices";
+    let library = "./cargo test --offline -p adlc --lib -- practice_records::";
+    let planning = "./cargo test --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema -p adlc-ticket -- --exact planning::practices";
     // Build narrows the same mixed change. The whole target and the library filter run in
     // separate commands, so one target's filter never applies to another target.
     assert_eq!(steps::build(&ctx), Verdict::Pass, "build");

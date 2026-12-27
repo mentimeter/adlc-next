@@ -2,7 +2,7 @@
 //! home and state folder, reads its one-time link from the output, and talks to it over HTTP.
 use crate::support;
 
-use adlc_core::{git, state};
+use adlc::{git, state};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -988,10 +988,10 @@ fn chat_pages_read_the_session() {
         .join(format!("{CLAUDE_SESSION}.jsonl"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, transcript).unwrap();
-    adlc_core::launch_env::record(
+    adlc::launch_env::record(
         &common,
         CLAUDE_SESSION,
-        &adlc_core::launch_env::Launch {
+        &adlc::launch_env::Launch {
             grant: None,
             eval: None,
             env_file: None,
@@ -1091,8 +1091,8 @@ fn stats_reads_committed_run_records_in_window_for_me() {
             "decisions": [{"id":"D1","kind":"planning","source":"owner","askedAt":1000,"answeredAt":5000,"question":"q","answer":"a"}],
             "level": {"start":"light","final":"full"},
             "stats": {"steps": [
-                {"step":"plan","wallMs":wall,"coreMs":100,"ownerWaitMs":0,"refusals":{"plan-rules":2}},
-                {"step":"plan-approval","wallMs":4000,"coreMs":50,"ownerWaitMs":3950,"refusals":{}}
+                {"step":"plan","wallMs":wall,"adlcMs":100,"ownerWaitMs":0,"refusals":{"plan-rules":2}},
+                {"step":"plan-approval","wallMs":4000,"adlcMs":50,"ownerWaitMs":3950,"refusals":{}}
             ]}
         })
         .to_string()

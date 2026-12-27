@@ -367,9 +367,8 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
                 let passed = run.call(&["done"]);
                 assert!(passed["refusal"].is_null(), "{passed}");
                 assert_ne!(passed["step"], "build", "{passed}");
-                let state: adlc_core::state::RunState =
-                    serde_json::from_value(run.state()).unwrap();
-                let record = adlc_core::run_record::build(&state);
+                let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+                let record = adlc::run_record::build(&state);
                 assert_eq!(record["headFailures"][0]["test"], "repair", "{record}");
                 continue;
             }
@@ -448,8 +447,8 @@ fn base_proof_records_a_flaky_base_pass_and_goes_on() {
     assert_eq!(proof["kind"], "test-report", "{proof}");
     assert_eq!(proof["runA"], 0);
     assert_ne!(proof["runB"], 0);
-    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    let record = adlc_core::run_record::build(&state);
+    let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc::run_record::build(&state);
     let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
     assert_eq!(flaky.len(), 1, "{record}");
     assert_eq!(flaky[0]["step"], "base-proof", "{record}");
@@ -950,7 +949,7 @@ fn deleting_the_ticket_seal_after_base_proof_is_refused() {
 }
 
 struct YesStop;
-impl adlc_core::stop::Confirm for YesStop {
+impl adlc::stop::Confirm for YesStop {
     fn confirm(&mut self, _: &str) -> bool {
         true
     }
@@ -1069,8 +1068,8 @@ fn a_run_saved_before_the_retroactive_rename_refuses_and_changes_nothing() {
             assert!(!reply.to_string().contains(".git/"), "{reply}");
         }
         assert!(before == snapshot(), "{files:?}");
-        let repo = adlc_core::git::discover(&run.repo.0).unwrap();
-        adlc_core::stop::stop(&repo, Some(&run.id), &mut YesStop).unwrap();
+        let repo = adlc::git::discover(&run.repo.0).unwrap();
+        adlc::stop::stop(&repo, Some(&run.id), &mut YesStop).unwrap();
         assert_eq!(run.state()["status"], "stopped", "{files:?}");
         assert_eq!(run.chain().len(), before.4, "{files:?}");
     }

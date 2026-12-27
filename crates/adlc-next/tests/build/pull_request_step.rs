@@ -1,6 +1,6 @@
 use crate::fixture;
 use crate::pull_request_checks::checks_since;
-use adlc_core::{
+use adlc::{
     pull_request_step::{PullRequest, PullRequests, check_with, repository_from_origin},
     refusal::Refusal,
     settings::Settings,
@@ -94,14 +94,14 @@ fn passes_open_pr_at_certified_head() {
 }
 #[test]
 fn personal_draft_and_title_rule_change_publication_instructions() {
-    use adlc_core::{engine::Engine, git::discover, state, steps};
+    use adlc::{engine::Engine, git::discover, state, steps};
     use serde_json::json;
     // The engine reads the settings file that the test gives it, not the test process's.
     let fixture = Repo::new();
     let top = fixture.0.clone();
     let path = top.join(".git/settings.json");
     let repo = discover(&top).unwrap();
-    let pull = adlc_core::pull_request_step::step();
+    let pull = adlc::pull_request_step::step();
     let ordinary = pull.instruction.to_owned();
     let builtin = steps::builtin();
     let minimal = builtin
@@ -172,7 +172,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     );
     assert!(!guide.contains("The owner's description rule"), "{guide}");
     assert!(
-        guide.contains(include_str!("../../../adlc-core/src/diagram_rules.md").trim_end()),
+        guide.contains(include_str!("../../../adlc/src/diagram_rules.md").trim_end()),
         "{guide}"
     );
     let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb","descriptionRule":"Lead with the user"}}"#;
@@ -243,7 +243,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     st.open = 1;
     let before = packet(&st);
     assert!(
-        before.contains(adlc_core::pull_request_step::COMMIT_SUBJECT_LINE),
+        before.contains(adlc::pull_request_step::COMMIT_SUBJECT_LINE),
         "{before}"
     );
     std::fs::write(&path, r#"{"pullRequest":{"titleRule":""}}"#).unwrap();
@@ -279,7 +279,7 @@ fn head_moved_after_certificate() {
     );
     // Releasing a held pull request needs the certified commit too: a moved HEAD refuses and
     // names the way back, a HEAD on the certificate gives the certified commit.
-    use adlc_core::pull_request_step::release::certified_head;
+    use adlc::pull_request_step::release::certified_head;
     let (repo, _) = scenario(|_, _| {});
     let certified = git(&repo.0, &["rev-parse", "HEAD"]);
     assert_eq!(
@@ -759,7 +759,7 @@ fn repository_from_origin_url() {
 #[test]
 fn missing_origin_names_the_commands_to_add_fetch_and_set_its_head() {
     let repo = Repo::new();
-    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+    let error = adlc::pull_request_step::GitHubPullRequests::from_env(&repo.0)
         .err()
         .expect("a clone without origin refuses");
     assert_eq!(error.code, "pull-request-host");
@@ -808,7 +808,7 @@ fn missing_token_names_gh_token() {
             "https://github.com/example/project.git",
         ],
     );
-    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+    let error = adlc::pull_request_step::GitHubPullRequests::from_env(&repo.0)
         .err()
         .expect("missing token refuses");
     assert_eq!(error.code, "pull-request-host");
@@ -829,7 +829,7 @@ fn token_lookup_uses_origin_and_api_hosts() {
     const CHILD: &str = "ADLC_PULL_REQUEST_GH_HOST_TEST";
     if let Some(repo) = std::env::var_os(CHILD) {
         let result =
-            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+            adlc::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
         assert!(result.is_ok(), "{:?}", result.err());
         return;
     }
@@ -905,7 +905,7 @@ fn unknown_network_origin_never_falls_back_to_github_com() {
     if let Some(repo) = std::env::var_os(CHILD) {
         let token = std::env::var("GH_TOKEN").unwrap();
         let error =
-            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
+            adlc::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
                 .err()
                 .expect("unknown origin must be refused");
         assert_eq!(error.code, "pull-request-host");
@@ -951,7 +951,7 @@ fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures()
     const CHILD: &str = "ADLC_BINDING_TEST_CHILD";
     if let Some(repo) = std::env::var_os(CHILD) {
         let result =
-            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+            adlc::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
         if std::env::var_os("EXPECT_SUCCESS").is_some() {
             assert!(result.is_ok(), "{:?}", result.err());
         } else {
@@ -1167,7 +1167,7 @@ fn destination_preflight_never_runs_clone_configured_helpers() {
     const CHILD: &str = "ADLC_BINDING_HELPER_CHILD";
     if let Some(repo) = std::env::var_os(CHILD) {
         let error =
-            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
+            adlc::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
                 .err()
                 .expect("clone-configured helpers must refuse");
         assert!(error.message.contains("Cannot read origin"), "{error:?}");
@@ -1234,7 +1234,7 @@ fn destination_preflight_never_runs_clone_configured_helpers() {
 
 #[test]
 fn merged_pull_request_stop_stops_the_run() {
-    use adlc_core::{
+    use adlc::{
         engine::Engine,
         state::Question,
         steps::{Step, StepTable},
@@ -1426,7 +1426,7 @@ fn invalid_certificate_commit_refuses_before_lookup() {
 
 #[test]
 fn instruction_names_the_guide_the_check_and_the_body_file() {
-    let step = adlc_core::pull_request_step::step();
+    let step = adlc::pull_request_step::step();
     assert!(
         step.instruction
             .contains("--title \"…\" --body-file <body file>")
@@ -1434,9 +1434,7 @@ fn instruction_names_the_guide_the_check_and_the_body_file() {
     assert!(step.instruction.contains("Call done with `text`"));
     assert!(step.instruction.contains("pull request guide"));
     assert!(step.instruction.contains("ask the owner before changing"));
-    assert!(
-        adlc_core::steps::word_count(step.instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS
-    );
+    assert!(adlc::steps::word_count(step.instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS);
 }
 
 #[test]
@@ -1508,13 +1506,13 @@ fn the_description_follows_the_template_and_the_spec_of_the_run() {
 
 #[test]
 fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() {
-    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use adlc::{engine::Engine, git::discover, state, steps::StepTable};
     use serde_json::json;
     let repo = Repo::new();
     commit_file(&repo, ".github/pull_request_template.md", "## Why\n");
     let engine = Engine::new(
         repo.0.clone(),
-        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+        StepTable::new(vec![adlc::pull_request_step::step()]).unwrap(),
     );
     let start =
         engine.handle(&json!({"session":"sections","op":"start","request":"Synthetic change"}));
@@ -1523,13 +1521,14 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     // The record that the finish committed holds the run's stats.
     let sha = "0123456789abcdef".repeat(3)[..40].to_owned();
     let stats = json!({"coveredUntil": "finish", "usageStatus": "not-recorded", "reapprovals": [],
-        "cores": [{"build": format!("0.1.0+commit.{sha}"), "commitTime": 1_797_540_000_u64}], "steps": [
-        {"step": "plan", "phase": 1, "wallMs": 2000, "ownerWaitMs": 0, "agentMs": 1950, "coreMs": 50, "refusals": {}, "rounds": [], "usage": []},
+        "adlcBuilds": [{"build": format!("0.1.0+commit.{sha}"), "commitTime": 1_797_540_000_u64}], "steps": [
+        {"step": "plan", "phase": 1, "wallMs": 2000, "ownerWaitMs": 0, "agentMs": 1950, "adlcMs": 50, "refusals": {}, "rounds": [], "usage": []},
     ]});
     commit_file(
         &repo,
-        &adlc_core::run_record::path(start["folder"].as_str().unwrap()),
-        &json!({"schema": adlc_core::run_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
+        &adlc::run_record::path(start["folder"].as_str().unwrap()),
+        &json!({"schema": adlc::run_record::SCHEMA, "run": run, "decisions": [], "stats": stats})
+            .to_string(),
     );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
     let mut review = json!({
@@ -1625,13 +1624,13 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
 
 #[test]
 fn an_oversized_footer_takes_one_checked_cheap_summary_and_reuses_it() {
-    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use adlc::{engine::Engine, git::discover, state, steps::StepTable};
     use serde_json::json;
     let repo = Repo::new();
     commit_file(&repo, ".github/pull_request_template.md", "## Why\n");
     let engine = Engine::new(
         repo.0.clone(),
-        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+        StepTable::new(vec![adlc::pull_request_step::step()]).unwrap(),
     );
     let start = engine.handle(
         &json!({"session":"summary","op":"start","request":"Synthetic change",
@@ -1695,7 +1694,7 @@ fn an_oversized_footer_takes_one_checked_cheap_summary_and_reuses_it() {
 
 #[test]
 fn done_with_text_checks_the_description_and_saves_the_body_file() {
-    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use adlc::{engine::Engine, git::discover, state, steps::StepTable};
     use serde_json::json;
     let repo = Repo::new();
     commit_file(
@@ -1705,7 +1704,7 @@ fn done_with_text_checks_the_description_and_saves_the_body_file() {
     );
     let engine = Engine::new(
         repo.0.clone(),
-        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+        StepTable::new(vec![adlc::pull_request_step::step()]).unwrap(),
     );
     let start =
         engine.handle(&json!({"session":"body-file","op":"start","request":"Synthetic change"}));
@@ -1762,7 +1761,7 @@ fn done_with_text_checks_the_description_and_saves_the_body_file() {
 /// the threshold asks for the tour; any other answer, or none, publishes no tour.
 #[test]
 fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
-    use adlc_core::{engine::Engine, git::discover, state, steps};
+    use adlc::{engine::Engine, git::discover, state, steps};
     use serde_json::json;
     let yes = |confidence: f64| json!({"answer": "yes", "confidence": confidence}).to_string();
     // (name, level for the run, judge reply, judge asked, tour asked)
@@ -1797,7 +1796,7 @@ fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
         let builtin = steps::builtin();
         let minimal = builtin.steps().iter().find(|s| s.id == "minimal").unwrap();
         let table = steps::StepTable::new(vec![
-            adlc_core::pull_request_step::step(),
+            adlc::pull_request_step::step(),
             steps::Step { ..*minimal },
         ])
         .unwrap();
@@ -1864,7 +1863,7 @@ fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
             let dir = state::run_dir(&repo.common_dir, &run);
             let packet = std::fs::read_to_string(dir.join("artifacts/tour-packet.md")).unwrap();
             assert!(
-                packet.contains(include_str!("../../../adlc-core/src/diagram_rules.md").trim_end()),
+                packet.contains(include_str!("../../../adlc/src/diagram_rules.md").trim_end()),
                 "{name}: {packet}"
             );
         }
@@ -1885,9 +1884,9 @@ fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
 }
 
 /// A step table with only `pull-request` and `minimal`, to drive the packet directly.
-fn pull_request_table() -> adlc_core::steps::StepTable {
-    use adlc_core::steps;
-    let pull = adlc_core::pull_request_step::step();
+fn pull_request_table() -> adlc::steps::StepTable {
+    use adlc::steps;
+    let pull = adlc::pull_request_step::step();
     let builtin = steps::builtin();
     let minimal = builtin
         .steps()
@@ -1902,7 +1901,7 @@ fn pull_request_table() -> adlc_core::steps::StepTable {
 /// them from the worktree, also when a turn ends in the main checkout.
 #[test]
 fn turn_end_in_the_main_checkout_gives_the_draft_decision_of_the_worktree() {
-    use adlc_core::{engine::Engine, git::discover, state};
+    use adlc::{engine::Engine, git::discover, state};
     use serde_json::json;
     use std::io::Write;
     let fixture = Repo::new();
@@ -1976,7 +1975,7 @@ fn turn_end_in_the_main_checkout_gives_the_draft_decision_of_the_worktree() {
 /// action. Without a held check, the finished message stays as it is.
 #[test]
 fn finished_message_names_the_draft_hold() {
-    use adlc_core::{engine::Engine, git::discover, state};
+    use adlc::{engine::Engine, git::discover, state};
     use serde_json::json;
     use std::io::Write;
     let fixture = Repo::new();

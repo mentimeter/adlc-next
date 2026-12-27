@@ -1001,12 +1001,12 @@ fn symlinked_session_directory_cannot_authorize_a_confirmation() {
     let actual = model.repo.join(".git/adlc-next/sessions-real");
     std::fs::rename(&sessions, &actual).unwrap();
     std::os::unix::fs::symlink(&actual, &sessions).unwrap();
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
     assert_eq!(
-        adlc_core::state::parent_of(&repo.common_dir, "child").as_deref(),
+        adlc::state::parent_of(&repo.common_dir, "child").as_deref(),
         Some("s-1")
     );
-    assert!(!adlc_core::state::is_self_or_ancestor(
+    assert!(!adlc::state::is_self_or_ancestor(
         &repo.common_dir,
         "child",
         "s-1"
@@ -1036,8 +1036,8 @@ fn cyclic_session_ancestry_cannot_confirm() {
         json!({"session":"child","kind":"stop","params":{"run":run},"reason":"Restart"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    adlc_core::state::record_parent(&repo.common_dir, "s-1", "child").unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    adlc::state::record_parent(&repo.common_dir, "s-1", "child").unwrap();
     let reply = page_from(&model, "s-1", &prompt["confirmPage"], "Yes, stop this run");
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(current(&model, &run)["status"], "open");
@@ -1449,9 +1449,9 @@ fn a_stopped_run_resumes_from_the_page_as_from_the_terminal() {
         last["request"],
         json!({"op":"resume","session":"s-1","run":run,"source":"page"})
     );
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let saved = adlc_core::state::load(&repo.common_dir, &run).unwrap();
-    let record = adlc_core::run_record::build(&saved);
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let saved = adlc::state::load(&repo.common_dir, &run).unwrap();
+    let record = adlc::run_record::build(&saved);
     let kinds: Vec<&str> = record["decisions"]
         .as_array()
         .unwrap()

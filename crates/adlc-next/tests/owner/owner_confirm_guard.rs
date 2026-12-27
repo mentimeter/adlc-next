@@ -5,7 +5,7 @@ use support::model::{Call, Model};
 
 #[test]
 fn acting_cli_variables_are_denied_in_a_broad_step() {
-    use adlc_core::steps::{CheckCtx, Outcome, Step, StepTable};
+    use adlc::steps::{CheckCtx, Outcome, Step, StepTable};
     let repo = support::scratch_repo("guard-acting-variables");
     let commit = adlc_conformance::test_env::git()
         .current_dir(&repo)
@@ -45,7 +45,7 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
         dispatch: None,
     }])
     .unwrap();
-    let engine = adlc_core::engine::Engine::new(linked, table);
+    let engine = adlc::engine::Engine::new(linked, table);
     let start = support::handle(
         &engine,
         &json!({"op":"start","session":"s-1","request":"Add a note"}),

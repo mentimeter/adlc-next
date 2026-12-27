@@ -1,8 +1,8 @@
 //! Finding fingerprints (contract §9.2), the read-only `learn report` and `stats` (§7.1).
 use crate::support;
 
+use adlc::learn::{self, Fingerprint, Record, RunInput};
 use adlc_conformance::vectors;
-use adlc_core::learn::{self, Fingerprint, Record, RunInput};
 use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -382,12 +382,12 @@ fn stats_vectors_pass() {
             .unwrap()
             .iter()
             .enumerate()
-            .map(|(index, lines)| adlc_core::stats::RunSpend {
+            .map(|(index, lines)| adlc::stats::RunSpend {
                 // Without covers, a run has no item. A null cover has no valid record.
                 cover: match v.get("covers").map(|covers| &covers[index]) {
-                    None => adlc_core::stats::Cover::Covered(0),
-                    Some(Value::Null) => adlc_core::stats::Cover::Unrecorded,
-                    Some(n) => adlc_core::stats::Cover::Covered(n.as_u64().unwrap()),
+                    None => adlc::stats::Cover::Covered(0),
+                    Some(Value::Null) => adlc::stats::Cover::Unrecorded,
+                    Some(n) => adlc::stats::Cover::Covered(n.as_u64().unwrap()),
                 },
                 run: format!("runs/r{}", index + 1),
                 file: format!("r{}/spend.jsonl", index + 1).into(),
@@ -399,7 +399,7 @@ fn stats_vectors_pass() {
                     .collect(),
             })
             .collect();
-        let result = adlc_core::stats::tally(&spends);
+        let result = adlc::stats::tally(&spends);
         if let Some(bad) = v["expect"].get("bad") {
             let refusal = result.expect_err(&case.at());
             assert_eq!(refusal.code, "stats-bad-spend", "{}", case.at());
@@ -444,10 +444,10 @@ fn stats_vectors_pass() {
                         .iter()
                         .map(|line| format!("{}\n", line.as_str().unwrap()))
                         .collect();
-                    adlc_core::stats::log_entries(&text)
+                    adlc::stats::log_entries(&text)
                 })
                 .collect();
-            let got = adlc_core::stats::classic_path(&telemetry);
+            let got = adlc::stats::classic_path(&telemetry);
             assert_eq!(&got, want, "{}", case.at());
         }
         // The review raises are checked where the vector states them.
@@ -463,17 +463,17 @@ fn stats_vectors_pass() {
                         .iter()
                         .map(|line| format!("{}\n", line.as_str().unwrap()))
                         .collect();
-                    adlc_core::stats::log_entries(&text)
+                    adlc::stats::log_entries(&text)
                 })
                 .collect();
-            let raises = adlc_core::stats::review_raises(&logs);
+            let raises = adlc::stats::review_raises(&logs);
             let got = json!({"lightRuns": raises.light_runs, "raised": raises.raised,
                 "proposal": raises.proposal()});
             assert_eq!(got, *want, "{}", case.at());
         }
         // The review raises of `stats --records` are checked where the vector states them.
         if let Some(want) = v["expect"].get("recordReviewRaises") {
-            let raises = adlc_core::record_stats::review_raises(v["records"].as_array().unwrap());
+            let raises = adlc::record_stats::review_raises(v["records"].as_array().unwrap());
             let got = json!({"lightRuns": raises.light_runs, "raised": raises.raised,
                 "proposal": raises.proposal()});
             assert_eq!(got, *want, "{}", case.at());
@@ -481,11 +481,11 @@ fn stats_vectors_pass() {
         // The level shares, raises and light misses of `stats --records` are checked where the
         // vector states them.
         if let Some(want) = v["expect"].get("recordLevels") {
-            let levels = adlc_core::record_stats::levels(v["records"].as_array().unwrap());
+            let levels = adlc::record_stats::levels(v["records"].as_array().unwrap());
             assert_eq!(&levels, want, "{}", case.at());
             if let Some(text) = v["expect"].get("recordLevelsText").and_then(Value::as_str) {
                 let mut got = String::new();
-                adlc_core::record_stats::render_levels(&levels, &mut got);
+                adlc::record_stats::render_levels(&levels, &mut got);
                 assert_eq!(got, text, "{}", case.at());
             }
         }
@@ -502,17 +502,17 @@ fn stats_vectors_pass() {
                         .iter()
                         .map(|line| format!("{}\n", line.as_str().unwrap()))
                         .collect();
-                    adlc_core::stats::log_entries(&text)
+                    adlc::stats::log_entries(&text)
                 })
                 .collect();
-            let (steps, run_time) = adlc_core::stats::step_times(&logs);
+            let (steps, run_time) = adlc::stats::step_times(&logs);
             let steps: Vec<Value> = steps
                 .iter()
                 .map(|row| {
                     json!({"step": row.step, "runs": row.runs, "visits": row.visits,
                         "wallP50Ms": row.wall_p50_ms, "wallP90Ms": row.wall_p90_ms,
-                        "wallUnknown": row.wall_unknown, "coreMs": row.core_ms,
-                        "coreComplete": row.core_complete, "buildMs": row.build_ms,
+                        "wallUnknown": row.wall_unknown, "adlcMs": row.adlc_ms,
+                        "adlcComplete": row.adlc_complete, "buildMs": row.build_ms,
                         "testMs": row.test_ms, "refused": row.refused,
                         "causes": row.causes, "causesUnknown": row.causes_unknown})
                 })
@@ -521,8 +521,8 @@ fn stats_vectors_pass() {
             let run_time = json!({"runs": run_time.runs, "finished": run_time.finished,
                 "stopped": run_time.stopped, "open": run_time.open,
                 "p50Ms": run_time.p50_ms, "p90Ms": run_time.p90_ms, "unknown": run_time.unknown,
-                "startCoreMs": run_time.start_core_ms,
-                "startCoreComplete": run_time.start_core_complete});
+                "startAdlcMs": run_time.start_adlc_ms,
+                "startAdlcComplete": run_time.start_adlc_complete});
             assert_eq!(run_time, v["expect"]["runTime"], "{}", case.at());
             if let Some(want) = v["expect"].get("repeats") {
                 let named: Vec<(String, Vec<Value>)> = logs
@@ -530,9 +530,9 @@ fn stats_vectors_pass() {
                     .enumerate()
                     .map(|(index, entries)| (format!("runs/r{}", index + 1), entries.clone()))
                     .collect();
-                let repeats: Vec<Value> = adlc_core::stats::repeats(&named)
+                let repeats: Vec<Value> = adlc::stats::repeats(&named)
                     .iter()
-                    .map(adlc_core::stats::Repeat::to_json)
+                    .map(adlc::stats::Repeat::to_json)
                     .collect();
                 assert_eq!(json!(repeats), *want, "{}", case.at());
             }
@@ -547,7 +547,7 @@ fn premortem_cover_vectors_pass() {
     for case in cases {
         let v = &case.value;
         let count = v["items"].as_u64().unwrap() as usize;
-        let result = adlc_core::premortem_step::covered(&v["record"], count);
+        let result = adlc::premortem_step::covered(&v["record"], count);
         match (v["expect"].get("covered"), v["expect"].get("error")) {
             (Some(covered), None) => {
                 assert_eq!(
@@ -576,9 +576,9 @@ fn spec_examples_vectors_pass() {
     assert!(!cases.is_empty());
     for case in cases {
         let v = &case.value;
-        let result = adlc_core::premortem_step::examples(&v["answer"]);
+        let result = adlc::premortem_step::examples(&v["answer"]);
         // Shadow mode accepts the items whatever the examples hold.
-        let items = adlc_core::premortem_step::items_with(&v["answer"], true);
+        let items = adlc::premortem_step::items_with(&v["answer"], true);
         assert!(items.is_ok(), "{}: {items:?}", case.at());
         if v["expect"]["error"] == true {
             assert!(result.is_err(), "{}: {result:?}", case.at());
@@ -593,7 +593,7 @@ fn spec_examples_vectors_pass() {
         );
         if let Some(examples) = examples {
             assert_eq!(
-                json!(adlc_core::premortem_step::undecided(&examples)),
+                json!(adlc::premortem_step::undecided(&examples)),
                 v["expect"]["undecided"],
                 "{}",
                 case.at()
@@ -759,7 +759,7 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     assert_eq!(
         reply["steps"][0],
         json!({"step":"build","runs":1,"visits":2,"wallP50Ms":10000,"wallP90Ms":10000,
-            "wallUnknown":0,"coreMs":2000,"coreComplete":true,"buildMs":0,"testMs":0,
+            "wallUnknown":0,"adlcMs":2000,"adlcComplete":true,"buildMs":0,"testMs":0,
             "refused":0,"causes":{},"causesUnknown":0})
     );
     assert_eq!(reply["repeats"], json!([]));
@@ -771,7 +771,7 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     assert_eq!(
         reply["runTime"],
         json!({"runs":1,"finished":1,"stopped":0,"open":0,"p50Ms":12000,"p90Ms":12000,"unknown":0,
-            "startCoreMs":1000,"startCoreComplete":true})
+            "startAdlcMs":1000,"startAdlcComplete":true})
     );
     assert_eq!(
         reply["reviewRaises"],
@@ -922,7 +922,7 @@ fn stats_refuses_a_bad_line_a_link_and_bad_flags() {
 
 /// A valid ledger line for a review rule on `category` in `bucket`.
 fn ledger_line(category: &str, bucket: &str, certificate: &str, base: &str) -> String {
-    use adlc_core::learn::propose::{self, Baseline, Form, Learning, LedgerWindow};
+    use adlc::learn::propose::{self, Baseline, Form, Learning, LedgerWindow};
     let fingerprint = learn::fingerprint_id(learn::Kind::Review, category, bucket, None);
     let id = propose::learning_id(&fingerprint);
     let line = Learning {
@@ -1007,9 +1007,9 @@ fn report_names_the_learning_of_each_cluster() {
 }
 
 /// An engine with one step that passes, so the next `done` writes the certificate.
-fn one_step_engine(dir: &Path) -> adlc_core::engine::Engine {
-    use adlc_core::steps::{Outcome, Step, StepTable};
-    adlc_core::engine::Engine::new(
+fn one_step_engine(dir: &Path) -> adlc::engine::Engine {
+    use adlc::steps::{Outcome, Step, StepTable};
+    adlc::engine::Engine::new(
         dir.to_path_buf(),
         StepTable::new(vec![Step {
             id: "no-write",
@@ -1023,7 +1023,7 @@ fn one_step_engine(dir: &Path) -> adlc_core::engine::Engine {
     )
 }
 
-fn ask(engine: &adlc_core::engine::Engine, op: &str) -> Value {
+fn ask(engine: &adlc::engine::Engine, op: &str) -> Value {
     engine.handle(&json!({"session": "test", "op": op, "request": "Check the change"}))
 }
 
@@ -1055,7 +1055,7 @@ fn publish(dir: &Path) -> std::path::PathBuf {
 }
 
 /// Commits the base config, starts a run on a new branch and calls done once.
-fn close_run(dir: &Path, config: Value) -> (adlc_core::engine::Engine, Value) {
+fn close_run(dir: &Path, config: Value) -> (adlc::engine::Engine, Value) {
     std::fs::create_dir_all(dir.join(".adlc")).unwrap();
     std::fs::write(dir.join(".adlc/config.json"), config.to_string()).unwrap();
     git(dir, &["add", "-A"]);
@@ -1234,8 +1234,8 @@ fn vector_runs(runs: &Value) -> Vec<(RunInput, bool)> {
 
 #[test]
 fn learned_vectors_pass() {
-    use adlc_core::learn::learned::{self, Gate, Tracked};
-    use adlc_core::learn::propose::Form;
+    use adlc::learn::learned::{self, Gate, Tracked};
+    use adlc::learn::propose::Form;
     let cases = vectors::load("learn/learned.jsonl").unwrap();
     assert!(!cases.is_empty());
     for case in cases {

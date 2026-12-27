@@ -1,6 +1,6 @@
 use crate::fixture;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{Outcome, Step, StepTable},
 };
@@ -149,7 +149,7 @@ fn start_allows_a_non_clashing_adlc_branch_and_renames_a_mirror_clash() {
         &repo.0,
         &["switch", "--quiet", "-c", "adlc/repository-checks"],
     );
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
@@ -159,7 +159,7 @@ fn start_allows_a_non_clashing_adlc_branch_and_renames_a_mirror_clash() {
 
     let repo = signal_start_repo();
     git(&repo.0, &["switch", "--quiet", "-c", "adlc/cert/x"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
@@ -265,7 +265,7 @@ fn serve_before_slow_push(engine: &Engine, marker: std::path::PathBuf, op: &str)
         ..Wire::default()
     };
     let request = json!({"id":1,"session":"publication-test","op":op,"request":"Clarify documentation","replyBudget":true});
-    { adlc_core::serve::serve(engine, format!("{request}\n").as_bytes(), &mut wire) }.unwrap();
+    { adlc::serve::serve(engine, format!("{request}\n").as_bytes(), &mut wire) }.unwrap();
     let replies: Vec<Value> = String::from_utf8(wire.bytes)
         .unwrap()
         .lines()
@@ -287,13 +287,13 @@ fn serve_before_slow_push(engine: &Engine, marker: std::path::PathBuf, op: &str)
 fn start_wire_with_origin(phased: bool) -> Vec<Value> {
     let repo = signal_start_repo();
     repo.bare();
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let mut request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyBudget":true});
     if phased {
         request["replyPhases"] = json!(true);
     }
     let mut out = Vec::new();
-    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
+    { adlc::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     String::from_utf8(out)
         .unwrap()
         .lines()
@@ -319,10 +319,10 @@ fn phased_start_announces_git_before_publication() {
 #[test]
 fn phased_start_requires_reply_budget_opt_in() {
     let repo = signal_start_repo();
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyPhases":true});
     let mut out = Vec::new();
-    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
+    { adlc::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -368,10 +368,10 @@ fn phased_named_issue_sends_issue_and_following_git_frames() {
         return;
     }
     let repo = signal_start_repo();
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let request = json!({"id":1,"session":"publication-test","op":"start","request":"Fix example/project#123","replyBudget":true,"replyPhases":true});
     let mut out = Vec::new();
-    { adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
+    { adlc::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out) }.unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -413,7 +413,7 @@ fn build_done_keeps_its_check_budget_and_announces_publication_separately() {
     )
     .unwrap();
     let mut out = Vec::new();
-    adlc_core::serve::serve(
+    adlc::serve::serve(
         &engine,
         &b"{\"id\":1,\"session\":\"publication-test\",\"op\":\"done\",\"replyBudget\":true}\n"[..],
         &mut out,
@@ -450,7 +450,7 @@ fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
         &remote,
         &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
     );
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
     assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
@@ -510,7 +510,7 @@ fn start_refuses_a_stale_origin_default_branch_that_head_already_holds() {
     let repo = signal_start_repo();
     let remote = repo.bare();
     let tip = stale_origin_main(&repo);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "stale-base", "{reply}");
     let message = reply["refusal"]["message"].as_str().unwrap();
@@ -549,7 +549,7 @@ fn start_does_not_refuse_a_stale_base_when_origin_cannot_be_read() {
     stale_origin_main(&repo);
     let old = git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]);
     missing_origin(&repo);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     // Publication still reports the unreadable origin, as before the check.
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
@@ -564,7 +564,7 @@ fn start_publishes_to_the_branch_mirror_when_origin_refuses_only_refs_adlc() {
     let repo = signal_start_repo();
     let remote = repo.bare();
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
     let run = reply["run"].as_str().unwrap().to_owned();
@@ -619,7 +619,7 @@ fn start_refuses_when_the_owner_turned_the_branch_mirror_off() {
     );
     let remote = repo.bare();
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
     assert!(
@@ -640,7 +640,7 @@ fn start_refuses_a_publication_setting_it_does_not_know() {
         r#"{"signing":{"mode":"unsigned"},"worktree":{"mode":"off"},"publication":{"branchMirror":"no"}}"#,
     );
     repo.bare();
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "config", "{reply}");
     assert!(
@@ -700,7 +700,7 @@ fn start_on_a_shallow_clone_refuses_with_the_fetch_and_then_starts() {
         git(&clone.0, &["rev-parse", "--is-shallow-repository"]),
         "true"
     );
-    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(clone.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "signals-diff", "{reply}");
     assert!(
@@ -775,7 +775,7 @@ fn start_refuses_a_base_that_is_the_run_branch_in_a_single_branch_shallow_clone(
         git(&clone.0, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
         "refs/remotes/origin/feature"
     );
-    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(clone.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["refusal"]["code"], "base-is-run-branch", "{reply}");
     let next = reply["refusal"]["next"].as_str().unwrap();
@@ -829,7 +829,7 @@ fn start_keeps_a_shallow_clone_of_the_default_branch_that_is_the_run_branch() {
         !git(&clone.0, &["config", "--get-all", "remote.origin.fetch"]).contains('*'),
         "a depth-1 clone tracks one branch"
     );
-    let engine = Engine::new(clone.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(clone.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
 }
@@ -841,7 +841,7 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
     // Like a ruleset that blocks deletion: origin keeps the mirror probe branch.
     git(&remote, &["config", "receive.denyDeletes", "true"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
     let probes = git(
@@ -861,7 +861,7 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
     assert!(notice.contains(&expected), "{reply}");
     // A second run on the same origin reuses the kept branch.
     git(&repo.0, &["switch", "--quiet", "-c", "second"]);
-    let second = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let second = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let again = {
         second.handle(&json!({"session": "second-run", "op": "start", "request": "Clarify more"}))
     };

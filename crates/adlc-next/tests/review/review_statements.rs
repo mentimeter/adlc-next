@@ -2,7 +2,7 @@ use crate::fixture as signing_fixture;
 use crate::review_support as review_fixture;
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn clean(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(ctx, Some(&StandIn::default()))
+    adlc::review_step::check_with_provider(ctx, Some(&StandIn::default()))
 }
 fn finding(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(
+    adlc::review_step::check_with_provider(
         ctx,
         Some(&StandIn {
             finding: true,
@@ -24,7 +24,7 @@ fn finding(ctx: &CheckCtx) -> Outcome {
     )
 }
 fn unavailable(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(ctx, None)
+    adlc::review_step::check_with_provider(ctx, None)
 }
 fn dirty_check(ctx: &CheckCtx) -> Outcome {
     if ctx.on_done {
@@ -50,7 +50,7 @@ fn committing_check(ctx: &CheckCtx) -> Outcome {
     clean(ctx)
 }
 fn medium_finding(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(
+    adlc::review_step::check_with_provider(
         ctx,
         Some(&review_fixture::FixedReply(
             json!({"findings":[{"severity":"medium","path":"guide.md","line":1,"text":"Synthetic claim to verify"}]}),
@@ -113,7 +113,7 @@ impl Run {
             repo.top.clone(),
             StepTable::new(vec![Step {
                 check,
-                ..adlc_core::review_step::step()
+                ..adlc::review_step::step()
             }])
             .unwrap(),
         );
@@ -238,7 +238,7 @@ impl Run {
         // A finish that leaves findings unfixed commits the run record on top of the checked
         // head. The statement keeps the commit before it.
         let message = git(&self.repo.top, &["log", "-1", "--format=%s", "HEAD"]);
-        let checked = if message.trim() == adlc_core::run_record::COMMIT_MESSAGE {
+        let checked = if message.trim() == adlc::run_record::COMMIT_MESSAGE {
             "HEAD^"
         } else {
             "HEAD"
@@ -300,19 +300,19 @@ impl Run {
         let steps = vec!["review", "minimal", "static-checks"];
         // Custom tables skip signals::start. Supply its original run-start
         // baseline in both stores when switching to a signal-driven table.
-        let repo = adlc_core::git::discover(&self.repo.top).unwrap();
-        let mut state = adlc_core::state::load(&repo.common_dir, &self.id).unwrap();
-        state.signal_base = Some(adlc_core::state::SignalBase {
+        let repo = adlc::git::discover(&self.repo.top).unwrap();
+        let mut state = adlc::state::load(&repo.common_dir, &self.id).unwrap();
+        state.signal_base = Some(adlc::state::SignalBase {
             base: Some(self.base.clone()),
             start_head: Some(self.base.clone()),
         });
-        let table = adlc_core::steps::builtin();
+        let table = adlc::steps::builtin();
         table.bind(&dir).unwrap();
         self.engine = support::held_engine(self.repo.top.clone(), table);
         let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"quick"}).to_string();
         state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         std::fs::write(dir.join("signals.json"), bytes).unwrap();
-        adlc_core::state::save_atomic(&dir, &state).unwrap();
+        adlc::state::save_atomic(&dir, &state).unwrap();
     }
     fn stage_builtin_review(&mut self) {
         self.prepare_builtin_ticket();
@@ -344,7 +344,7 @@ impl Run {
         );
     }
     fn keep_minimal_after_review(&mut self, check: fn(&CheckCtx) -> Outcome) {
-        let builtin = adlc_core::steps::builtin();
+        let builtin = adlc::steps::builtin();
         let minimal = builtin
             .steps()
             .iter()
@@ -353,7 +353,7 @@ impl Run {
         let table = StepTable::new(vec![
             Step {
                 check,
-                ..adlc_core::review_step::step()
+                ..adlc::review_step::step()
             },
             Step {
                 id: minimal.id,
@@ -392,9 +392,9 @@ fn builtin_review_refuses_an_unreadable_approval_before_packet_lookup() {
             &spec,
         );
         run.commit();
-        let covered = adlc_core::planning::covered_plan(&run.repo.top, &run.id).unwrap();
+        let covered = adlc::planning::covered_plan(&run.repo.top, &run.id).unwrap();
         let statement =
-            adlc_core::planning::approval_statement(&run.repo.top, &run.id, &covered).unwrap();
+            adlc::planning::approval_statement(&run.repo.top, &run.id, &covered).unwrap();
         adlc_evidence::append_person(
             &run.repo.top,
             &run.id,
@@ -462,8 +462,8 @@ fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
     let record = run.dir().join(format!("review-model-r1-{reviewer}.json"));
     assert!(record.exists());
     std::fs::remove_file(&record).unwrap();
-    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    let repo = adlc::git::discover(&run.repo.top).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
     state.builder = Some("builder-child".into());
     state.session = "builder-child".into();
     let packet = run.engine.packet(&state, &repo).unwrap();
@@ -485,8 +485,8 @@ fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
 
     // A verifier or reviewer that calls done must not receive the next dispatch.
     let run = Run::new(unavailable, false);
-    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
-    adlc_core::state::record_parent(&repo.common_dir, "review-child", "review-statement").unwrap();
+    let repo = adlc::git::discover(&run.repo.top).unwrap();
+    adlc::state::record_parent(&repo.common_dir, "review-child", "review-statement").unwrap();
     let child = {
         run.engine
             .handle(&json!({"session":"review-child", "op":"done"}))
@@ -548,7 +548,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             .contains("in parallel"),
         "{reply}"
     );
-    let root = adlc_core::git::discover(&run.repo.top).unwrap().top;
+    let root = adlc::git::discover(&run.repo.top).unwrap().top;
     let decide = |tool: &str, args: Value| {
         run.engine.handle(
             &json!({"session":"review-statement","op":"tool-before","tool":tool,"args":args}),
@@ -697,10 +697,10 @@ fn a_review_statement_names_its_endpoint_and_autofix_level() {
         ),
     ] {
         let run = Run::new(check, false);
-        let repo = adlc_core::git::discover(&run.repo.top).unwrap();
-        let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+        let repo = adlc::git::discover(&run.repo.top).unwrap();
+        let mut state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
         state.review_autofix = recorded;
-        adlc_core::state::save_atomic(&run.dir(), &state).unwrap();
+        adlc::state::save_atomic(&run.dir(), &state).unwrap();
         // The review takes the level that the run recorded at start.
         let reply = run.call("done");
         assert_eq!(reply["ok"], true, "{name}: {reply}");
@@ -1513,19 +1513,19 @@ fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
     let length = adlc_evidence::read_chain(&run.repo.top, &run.id)
         .unwrap()
         .len();
-    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
+    let repo = adlc::git::discover(&run.repo.top).unwrap();
     // Steps outside the waivable set, and steps with no not-run statement, are refused.
     for (step, code) in [
         ("plan-approval", "bad-request"),
         ("certificate", "bad-request"),
         ("mutation", "nothing-to-waive"),
     ] {
-        let refusal = adlc_core::waive::waive(&repo, &run.id, step, &mut |_| true).unwrap_err();
+        let refusal = adlc::waive::waive(&repo, &run.id, step, &mut |_| true).unwrap_err();
         assert_eq!(refusal.code, code, "{step}: {}", refusal.message);
     }
     // A cancelled waiver signs nothing.
     let mut shown = String::new();
-    let refusal = adlc_core::waive::waive(&repo, &run.id, "review", &mut |text| {
+    let refusal = adlc::waive::waive(&repo, &run.id, "review", &mut |text| {
         shown = text.into();
         false
     })
@@ -1538,7 +1538,7 @@ fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
             .len(),
         length
     );
-    let commit = adlc_core::waive::waive(&repo, &run.id, "review", &mut |_| true).unwrap();
+    let commit = adlc::waive::waive(&repo, &run.id, "review", &mut |_| true).unwrap();
     assert_eq!(
         adlc_evidence::actor(&run.repo.top, &commit).unwrap(),
         "person"
@@ -1562,7 +1562,7 @@ fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
     // The review stays not-run; the waiver never promotes it to pass.
     assert_eq!(run.reviews(), reviews);
     // A second waiver of the same statement returns the first.
-    let again = adlc_core::waive::waive(&repo, &run.id, "review", &mut |_| {
+    let again = adlc::waive::waive(&repo, &run.id, "review", &mut |_| {
         panic!("an existing waiver needs no new confirmation")
     })
     .unwrap();

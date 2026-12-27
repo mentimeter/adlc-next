@@ -3,7 +3,7 @@
 
 use crate::support;
 
-use adlc_core::{engine::Engine, steps};
+use adlc::{engine::Engine, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 use support::model::assert_refusal;
@@ -69,7 +69,7 @@ fn at_plan_approval(
 fn serve(engine: &Engine, requests: &[Value]) -> Vec<Value> {
     let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
     let mut output = Vec::new();
-    adlc_core::serve::serve(engine, input.as_bytes(), &mut output).unwrap();
+    adlc::serve::serve(engine, input.as_bytes(), &mut output).unwrap();
     std::str::from_utf8(&output)
         .unwrap()
         .lines()

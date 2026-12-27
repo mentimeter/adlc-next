@@ -12,6 +12,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "adlc"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "adlc",
+ "adlc-base",
+ "adlc-conformance",
+ "adlc-evidence",
+ "adlc-gate",
+ "adlc-models",
+ "adlc-packs",
+ "adlc-paths",
+ "adlc-review",
+ "adlc-signals",
+ "adlc-ticket",
+ "ed25519-compact",
+ "jiff",
+ "libc",
+ "png",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "signal-hook",
+]
+
+[[package]]
 name = "adlc-base"
 version = "0.1.0-alpha.6"
 dependencies = [
@@ -32,32 +58,6 @@ dependencies = [
  "adlc-schema",
  "serde_json",
  "sha2 0.11.3",
-]
-
-[[package]]
-name = "adlc-core"
-version = "0.1.0-alpha.6"
-dependencies = [
- "adlc-base",
- "adlc-conformance",
- "adlc-core",
- "adlc-evidence",
- "adlc-gate",
- "adlc-models",
- "adlc-packs",
- "adlc-paths",
- "adlc-review",
- "adlc-signals",
- "adlc-ticket",
- "ed25519-compact",
- "jiff",
- "libc",
- "png",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "signal-hook",
 ]
 
 [[package]]
@@ -139,9 +139,9 @@ dependencies = [
 name = "adlc-next"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc",
  "adlc-base",
  "adlc-conformance",
- "adlc-core",
  "adlc-evidence",
  "adlc-gate",
  "adlc-models",
