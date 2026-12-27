@@ -1,0 +1,47 @@
+{
+  "decisions": [],
+  "id": "T-01MAVJH1HSH2HMGAY48A1CN3N9",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(planning): apply title rules to the draft pull request title",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "in https://github.com/mentimeter/adlc-next/pull/2940 i just noticed that when p5 was about to mark as done, it replaced the title `feat(signals): count only production code for the light level` to `feat(signals): count only production code for the light level 🧪` presumably to match my user preferences. my preferences should have been applied all the way back from the draft pr! this should be switching around."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/engine/packet.rs",
+    "crates/adlc/src/pull_request_step.rs",
+    "crates/adlc-next/tests/planning/planning.rs",
+    "docs/contract.md",
+    "docs/configuration.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes when the tool applies the user's PR title preferences (at draft PR creation instead of when p5 marks done), which changes workflow logic."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Apply pull request title rules from the draft pull request"
+}

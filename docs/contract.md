@@ -9360,8 +9360,10 @@ After a `done` that leaves `review` open, or `second-opinion` when the run has n
    with a stack base (§3, "The stack base") opens it against the parent branch while HEAD still carries the parent's
    tip. The `pull-request` instruction then names `gh pr create --base <parent branch>` the same way.
 
-The interim title is the pull request title of the ticket (`pullRequestTitle`), then the plan title. The team review
-draft takes the same two titles, then `Plan review`. A run without a `plan` step uses the first valid title of this list:
+The interim title is the pull request title of the ticket (`pullRequestTitle`), then the plan title. The planning
+agent gets the title rules for `pullRequestTitle`, so the pull request title that the plan writes already follows
+them. The team review draft takes the same two titles, then `Plan review`. A run without a `plan` step uses the first
+valid title of this list:
 
 1. the pull request title;
 2. the plan title;
@@ -9815,10 +9817,12 @@ The instruction says how to write the title, and the guide repeats it:
 
 The agent tries once and does not ask. The `pull-request` instruction ends with `Repository title rule: <text>`, then
 `Title rule: <text>` when the personal template differs from `{type}({scope}): {title-50}`, each on its own line that
-is never cut. The repository's `pullRequest.titlePattern` is the only title rule that the check enforces.
+is never cut. The planning agent's brief carries the repository's and the owner's title rules for `pullRequestTitle`
+only. A long rule is shortened to keep the brief within its word limit. An eval run gets no title rule line. The
+repository's `pullRequest.titlePattern` is the only title rule that the check enforces.
 
 Commit subjects keep the conventional commit form. The builder's brief and the `build` and `minimal` instructions say
-"Write each commit subject as `type(scope): summary`." The title rules never reach a planner or builder brief.
+"Write each commit subject as `type(scope): summary`." The title rules never reach the builder's brief.
 
 Two more rules shape commit subjects:
 
@@ -34608,8 +34612,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   instruction ends with a `Title rule:` line when the template differs from `{type}({scope}): {title-50}`, on its own
   line that is never cut. `{title-N}` is a short title that fits N characters. An empty value goes back to
   `{type}({scope}): {title-50}`. The repository's `pullRequest.titleRule` wins over it. The template applies to the
-  pull request title only. It never reaches a planner or builder brief, the `minimal` instruction or a commit subject
-  (§6, "`pull-request`: the title and commit subjects").
+  pull request title only. The planner's brief carries the title rules for `pullRequestTitle` only. The template
+  never reaches the builder's brief, the `minimal` instruction or a commit subject (§6, "`pull-request`: the title
+  and commit subjects").
 - `pullRequest.descriptionRule`: the guide file of the `pull-request` step quotes it under "The owner's description
   rule", as data about the description. It never removes a heading of the repository's template.
 - `commit.subjectRule`: a template for commit subjects, filled best effort by the agent. The builder's brief and the

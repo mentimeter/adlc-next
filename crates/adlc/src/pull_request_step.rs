@@ -81,6 +81,54 @@ pub(crate) fn tail(
     Ok(text)
 }
 
+/// The most words of title rule text that a planner brief carries, so the brief stays
+/// within its word limit. A longer rule keeps its first words and ends with an ellipsis.
+const PLANNER_TITLE_RULE_WORDS: usize = 50;
+
+fn shorten_rule(rule: &str, budget: usize) -> String {
+    let words: Vec<&str> = rule.split_whitespace().collect();
+    if words.len() <= budget {
+        return rule.trim().to_owned();
+    }
+    format!("{}…", words[..budget].join(" "))
+}
+
+/// The pull request title rules for a planner brief: the repository's rule and the owner's
+/// personal rule, for `pullRequestTitle` only. Empty when neither rule is set. The repository
+/// rule wins over the owner's personal rule.
+pub(crate) fn planner_title_rules(
+    top: &Path,
+    dir: &Path,
+    settings: &Settings,
+) -> Result<String, Refusal> {
+    let config = guide::base_config(top, dir)?;
+    let repository = guide::title_rule(config.as_ref())?;
+    let personal = settings.pull_request_title_rule.trim();
+    let personal_applies = crate::settings::title_rule_sentence(personal).is_some();
+    if repository.is_none() && !personal_applies {
+        return Ok(String::new());
+    }
+    let budget = if repository.is_some() && personal_applies {
+        PLANNER_TITLE_RULE_WORDS / 2
+    } else {
+        PLANNER_TITLE_RULE_WORDS
+    };
+    let mut text = String::from("Title rules: `pullRequestTitle` only; the repository rule wins.");
+    if let Some(rule) = repository {
+        text.push_str(&format!(
+            "\nRepository title rule: {}",
+            shorten_rule(&rule, budget)
+        ));
+    }
+    if personal_applies {
+        let rule = shorten_rule(personal, budget);
+        if let Some(sentence) = crate::settings::title_rule_sentence(&rule) {
+            text.push_str(&format!("\n{sentence}"));
+        }
+    }
+    Ok(text)
+}
+
 /// The id of the owner question whether to keep the description of the branch's pull request.
 /// ADLC no longer asks it. A run that asked it earlier still records its answer.
 pub const DESCRIPTION_QUESTION: &str = "pr-description";

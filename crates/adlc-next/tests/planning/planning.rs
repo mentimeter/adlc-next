@@ -4238,7 +4238,7 @@ fn start_dispatches_the_planner() {
 }
 
 #[test]
-fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_never_does() {
+fn personal_question_levels_change_only_the_planner_brief() {
     let mut model = Model::asking_first("personal-planning");
     let request = "Export rows. ".repeat(220);
     let started = model.one(Call::send_with("start", json!({"request":request})));
@@ -4260,7 +4260,6 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         for defaults in [
             r#"{"questions":{"level":"default"}}"#,
             r#"{"pullRequest":{"titleRule":""}}"#,
-            r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
             r#"{"branch":{"nameRule":""}}"#,
             r#"{"branch":{"nameRule":"topic/{ticket-id}"}}"#,
             r#"{"notify":{"waiting":false}}"#,
@@ -4279,7 +4278,10 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             let mut packet = next(&mut model);
             let brief = packet["dispatch"]["brief"].as_str().unwrap();
             assert!(brief.contains(expected), "{brief}");
-            assert!(!brief.contains("Use imperative verbs"), "{brief}");
+            assert!(
+                brief.contains("Title rule: Use imperative verbs"),
+                "{brief}"
+            );
             assert!(
                 adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
                 "{brief}"
@@ -4297,6 +4299,101 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
+    }
+}
+
+#[test]
+fn planner_brief_carries_the_pull_request_title_rules() {
+    let long_rule = vec!["w"; 60].join(" ");
+    let long_rule_shown = format!("{}…", vec!["w"; 50].join(" "));
+    // (name, repository rule, owner rule, owner rule shown in the brief)
+    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let rows: &[Row] = &[
+        ("owner-rule-only", None, Some("Use imperative verbs"), None),
+        ("repository-rule-only", Some("Name the area"), None, None),
+        (
+            "both-rules",
+            Some("Name the area"),
+            Some("Use imperative verbs"),
+            None,
+        ),
+        (
+            "placeholders",
+            None,
+            Some("{type}({scope}): {title-50} {emoji}"),
+            None,
+        ),
+        (
+            "long-rule",
+            None,
+            Some(long_rule.as_str()),
+            Some(long_rule_shown.as_str()),
+        ),
+    ];
+    for (name, repository, owner, shown_owner) in rows {
+        let mut model =
+            Model::builtin(&format!("planning-title-rules-{name}")).with_personal_settings();
+        if let Some(rule) = repository {
+            std::fs::write(
+                model.repo.join(".adlc/config.json"),
+                json!({
+                    "signing":{"mode":"unsigned"},
+                    "test":{"command":"git status --short"},
+                    "pullRequest":{"titleRule":rule}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            support::planning::commit(&model.repo, ".adlc/config.json");
+        }
+        let settings = match owner {
+            Some(rule) => json!({"pullRequest":{"titleRule":rule}}),
+            None => json!({}),
+        };
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            settings.to_string(),
+        )]);
+        let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+        assert_eq!(started["ok"], true, "{name}: {started}");
+        let packet = model.one(Call::send_with("next", json!({"id":"preferences"})));
+        let brief = packet["dispatch"]["brief"].as_str().unwrap();
+        assert!(
+            brief.contains("`pullRequestTitle` only") && brief.contains("repository rule wins"),
+            "{name}: {brief}"
+        );
+        assert!(
+            adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
+            "{name}: {brief}"
+        );
+        match repository {
+            Some(rule) => assert!(
+                brief.contains(&format!("Repository title rule: {rule}")),
+                "{name}: {brief}"
+            ),
+            None => assert!(!brief.contains("Repository title rule:"), "{name}: {brief}"),
+        }
+        match owner {
+            Some(rule) => {
+                let shown = (*shown_owner).unwrap_or(rule);
+                assert!(
+                    brief.contains(&format!("Title rule: {shown}")),
+                    "{name}: {brief}"
+                );
+                let expected_legend = rule.contains('{');
+                assert_eq!(
+                    brief.contains("Fill the placeholders best effort"),
+                    expected_legend,
+                    "{name}: {brief}"
+                );
+            }
+            None => assert!(!brief.contains("Title rule:"), "{name}: {brief}"),
+        }
+        if repository.is_some() && owner.is_some() {
+            let repository_at = brief.find("Repository title rule:").unwrap();
+            let owner_at = brief.find("Title rule:").unwrap();
+            assert!(repository_at < owner_at, "{name}: {brief}");
+        }
     }
 }
 

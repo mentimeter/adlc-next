@@ -711,8 +711,8 @@ impl Engine {
         });
         // The planner and the builder get team rules from the run base only. A
         // builder that continues in its own session keeps the file its dispatch named.
-        // The builder's brief also carries the commit subject line. The owner's title rule
-        // reaches neither role: it is for the pull request title only.
+        // The builder's brief also carries the commit subject line. The planner's brief
+        // carries the pull request title rules, for `pullRequestTitle` only.
         let team_rules = match dispatch.as_ref().map(|d| d.role.as_str()) {
             Some("planner") => {
                 let line = team_rules_line(&repo.top, &state_dir)?;
@@ -734,9 +734,23 @@ impl Engine {
                     line
                 };
                 // The records that a practice of the repository asks for.
-                match crate::practice_records::brief_line(&repo.top, &state_dir) {
+                let rules = match crate::practice_records::brief_line(&repo.top, &state_dir) {
                     Some(practices) => format!("{rules}\n{practices}"),
                     None => rules,
+                };
+                // The pull request title rules apply to every planning dispatch. An eval
+                // run ignores the owner's personal title rule.
+                if st.eval {
+                    rules
+                } else {
+                    let title_rules = crate::pull_request_step::planner_title_rules(
+                        &repo.top, &state_dir, settings,
+                    )?;
+                    if title_rules.is_empty() {
+                        rules
+                    } else {
+                        format!("{rules}\n{title_rules}")
+                    }
                 }
             }
             Some("builder") => format!(
@@ -960,7 +974,8 @@ impl Engine {
                     },
                 )
             } else {
-                d.brief_with_context(
+                crate::planning::brief_with_issue_context(
+                    d,
                     &st.run,
                     st.folder(),
                     &st.request,
