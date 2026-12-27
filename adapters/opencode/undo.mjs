@@ -524,6 +524,10 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents }
           r.next ?? r.refusal?.next ?? "Call adlc_next with action next.",
         ].join(" "));
       }
+      if ((tool === "subagent" || tool === "task") && typeof r.title === "string" && r.title
+        && e.input && typeof e.input === "object") {
+        e.input = { ...e.input, description: r.title };
+      }
       if (typeof r.warning === "string" && r.warning && !warned.has(sessionID)) {
         warned.add(sessionID);
         notify(sessionID, r.warning);

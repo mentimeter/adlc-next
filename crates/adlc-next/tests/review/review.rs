@@ -653,8 +653,9 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     // order. Three calls leave the security reviewer unproven.
     let call = |dispatch: &Value| {
         let brief = dispatch["brief"].as_str().unwrap();
-        let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"description":dispatch["title"],"prompt":brief}}));
+        let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"description":"The agent's own name","prompt":brief}}));
         assert_eq!(call["decision"], "allow", "{call}");
+        assert_eq!(call["title"], dispatch["title"], "{call}");
     };
     for dispatch in [&dispatches[3], &dispatches[2], &dispatches[0]] {
         call(dispatch);

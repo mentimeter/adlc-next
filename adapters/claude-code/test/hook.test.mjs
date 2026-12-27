@@ -57,9 +57,12 @@ function passesWithWarning(stdout, pattern = /adlc-next is unavailable/) {
 }
 
 test("a core deny decision passes through unchanged", () => {
-  const out = hook({ stdout: `${JSON.stringify(DENY)}\n` });
-  assert.equal(out.status, 0);
-  assert.deepEqual(JSON.parse(out.stdout), DENY);
+  const updated = { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { description: "P1 Plan · Write plan", prompt: "p" } } };
+  for (const reply of [DENY, updated]) {
+    const out = hook({ stdout: `${JSON.stringify(reply)}\n` });
+    assert.equal(out.status, 0);
+    assert.deepEqual(JSON.parse(out.stdout), reply);
+  }
 });
 
 test("a silent core allow passes through", () => {
@@ -79,6 +82,8 @@ test("a core that fails on pre-tool-use is an outage, and the call passes with a
     { name: "null", stdout: "null" },
     { name: "list", stdout: "[]" },
     { name: "allow decision", stdout: JSON.stringify(allow) },
+    { name: "allow with updated input", stdout: JSON.stringify({ hookSpecificOutput: { ...allow.hookSpecificOutput, updatedInput: {} } }) },
+    { name: "updated input without an object", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: null } }) },
     { name: "trailing text", stdout: `${JSON.stringify(DENY)} trailing` },
     { name: "message with a decision", stdout: JSON.stringify({ systemMessage: "x", hookSpecificOutput: allow }) },
     { name: "message with another key", stdout: JSON.stringify({ systemMessage: "x", decision: "approve" }) },

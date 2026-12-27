@@ -422,8 +422,12 @@ pub(crate) fn for_point(
                 .dispatch(brief, harness.as_ref()),
             None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
         };
-        // The judge at start decides the signals before the plan, so its title names the plan.
-        let titled = if verb == "start" { "plan" } else { &step };
+        // The judge at start decides before the plan, so its title is in phase `P0 Triage`.
+        let titled = if verb == "start" {
+            crate::session_title::START_STEP
+        } else {
+            &step
+        };
         dispatch["title"] =
             serde_json::json!(crate::session_title::dispatch_title(titled, key, marks));
         dispatch
@@ -453,9 +457,9 @@ pub(crate) fn for_cheap_fallback(
         return None;
     }
     let config = crate::models::load(top).ok()?;
-    // The judge at start decides before the plan, so its title names the plan.
+    // The judge at start decides before the plan, so its title is in phase `P0 Triage`.
     let (verb, titled) = match point {
-        Point::Start => ("start", "plan".to_string()),
+        Point::Start => ("start", crate::session_title::START_STEP.to_string()),
         Point::Done(step) => ("done", step.to_string()),
     };
     let dispatch = move |brief: &str, key: &str, marks: Marks| {
