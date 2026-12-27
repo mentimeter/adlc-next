@@ -54,13 +54,28 @@ fn approval_packet_with_spec(
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(change.join("spec.md"), spec).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(serve, 2, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(serve, 3, "done", json!({}));
     }

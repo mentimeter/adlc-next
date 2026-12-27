@@ -316,7 +316,7 @@ fn done_waits_for_the_harness_answer_to_be_committed() {
     let f = Fixture::new("harness-commit");
     git(&f.top, &["init", "-q", "-b", "main"]);
     git(&f.top, &["add", "-A"]);
-    git(&f.top, &["commit", "-q", "-m", "Plan"]);
+    git(&f.top, &["commit", "-q", "-m", "chore(plan): plan"]);
     let repo = adlc_core::git::discover(&f.top).unwrap();
     // Before the handover, nothing is required.
     premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();

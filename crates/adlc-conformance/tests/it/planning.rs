@@ -880,7 +880,16 @@ fn numbered_and_unclear_answers_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     let answer = |serve: &mut Serve, id: &mut u32, question: &str, text: &str| {
@@ -981,7 +990,16 @@ fn question_prompt_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     assert_eq!(
@@ -1080,7 +1098,16 @@ fn question_page_contract() {
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     let page = &reply["questionPage"];

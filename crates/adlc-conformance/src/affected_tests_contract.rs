@@ -125,7 +125,16 @@ fn commit(repo: &fixture::Repo, run: &str) {
     let run_folder = adlc_base::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
 }
 
 /// Call done until ADLC stops asking to commit its run fields.

@@ -5,11 +5,23 @@
 use crate::{refusal::Refusal, settings::Settings, state::RunState};
 use std::path::Path;
 
-/// The refusal code when a commit of the run breaks the repository's pattern.
+/// The refusal code when a commit of the run breaks the repository's pattern or the plan
+/// commit subject rule.
 pub(crate) const REFUSAL: &str = "commit-subject";
 
 /// The most commits that a refusal names.
 const MAX_NAMED: usize = 10;
+
+/// The required subject prefix for commits that change only the run folder's plan files.
+const PLAN_SUBJECT_PREFIX: &str = "chore(plan): ";
+
+/// A canonical plan commit subject, used to check whether a repository's `commit.subjectPattern`
+/// accepts `chore(plan): …`.
+const PLAN_SUBJECT_EXAMPLE: &str = "chore(plan): update plan files";
+
+/// The run folder's plan files. A commit that changes only these files must use a
+/// `chore(plan): …` subject when the repository's pattern allows it.
+const PLAN_FILES: &[&str] = &["ticket.json", "spec.md", "questions.json", "practices.json"];
 
 /// The repository's `commit.subjectPattern`, from the config of the run base. A pattern that
 /// does not compile refuses.
@@ -91,15 +103,9 @@ fn settled(top: &Path, dir: &Path, st: &RunState) -> Vec<String> {
     commits
 }
 
-/// The commits from the run base to `HEAD` that are not settled and whose subject does not
-/// match `pattern`, as short id and subject. Merge commits are left out, and so is each commit
-/// that ADLC wrote itself ([`core_wrote`]). A commit under such a commit still counts.
-pub(crate) fn violations(
-    top: &Path,
-    dir: &Path,
-    st: &RunState,
-    pattern: &regex::Regex,
-) -> Vec<(String, String)> {
+/// Unsettled non-merge commits from the run base to `HEAD` that ADLC did not write itself,
+/// as `(full id, short id, subject)`.
+fn unsettled_commits(top: &Path, dir: &Path, st: &RunState) -> Vec<(String, String, String)> {
     let Ok(base) = adlc_packs::changes::base(dir) else {
         return Vec::new();
     };
@@ -121,10 +127,61 @@ pub(crate) fn violations(
             let mut parts = line.splitn(3, '\0');
             Some((parts.next()?, parts.next()?, parts.next()?))
         })
-        .filter(|(_, _, subject)| !pattern.is_match(subject))
         .filter(|(full, _, subject)| !core_wrote(top, st.folder(), full, subject))
-        .map(|(_, id, subject)| (id.to_owned(), subject.to_owned()))
+        .map(|(full, id, subject)| (full.to_owned(), id.to_owned(), subject.to_owned()))
         .collect()
+}
+
+/// Whether `subject` is a valid plan commit subject: starts with `chore(plan): ` and has a
+/// non-empty summary.
+fn valid_plan_subject(subject: &str) -> bool {
+    subject
+        .strip_prefix(PLAN_SUBJECT_PREFIX)
+        .is_some_and(|summary| !summary.trim().is_empty())
+}
+
+/// Whether `commit` has one parent, changes at least one file, and changes only the run
+/// folder's plan files (`ticket.json`, `spec.md`, `questions.json`, `practices.json`).
+fn is_plan_files_commit(top: &Path, folder: &str, commit: &str) -> bool {
+    let Some(parents) = git(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            commit,
+        ],
+    ) else {
+        return false;
+    };
+    let [id, parent] = parents.trim().split(' ').collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let Some(raw) = git(
+        top,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "--end-of-options",
+            parent,
+            id,
+        ],
+    ) else {
+        return false;
+    };
+    let prefix = format!(".adlc/changes/{folder}/");
+    let paths: Vec<&str> = raw.split('\0').filter(|path| !path.is_empty()).collect();
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|name| PLAN_FILES.contains(&name))
+        })
 }
 
 /// Whether ADLC wrote `commit` itself: it has the exact subject and the exact shape of a
@@ -243,16 +300,7 @@ fn is_run_fields_commit(top: &Path, folder: &str, commit: &str) -> bool {
         && header[4] == "M"
 }
 
-/// Refuses a `done` while a commit of the run that has not left the machine breaks the
-/// repository's `commit.subjectPattern`.
-pub(crate) fn check(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
-    let Some(pattern) = pattern(top, dir)? else {
-        return Ok(());
-    };
-    let found = violations(top, dir, st, &pattern);
-    if found.is_empty() {
-        return Ok(());
-    }
+fn format_named(found: &[(String, String)]) -> String {
     let named = found
         .iter()
         .take(MAX_NAMED)
@@ -260,19 +308,68 @@ pub(crate) fn check(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal
         .collect::<Vec<_>>()
         .join(", ");
     let more = found.len().saturating_sub(MAX_NAMED);
-    let more = if more > 0 {
-        format!(" and {more} more")
+    if more > 0 {
+        format!("{named} and {more} more")
     } else {
-        String::new()
-    };
-    Err(Refusal::new(
-        REFUSAL,
-        format!(
-            "These commit subjects do not match the repository's commit.subjectPattern `{}`: {named}{more}.",
-            pattern.as_str()
-        ),
-        "Reword each subject to match the pattern, for example with `git commit --amend` for the last commit. Do not push. Then call done again.",
-    ))
+        named
+    }
+}
+
+/// Refuses a `done` while a commit of the run that has not left the machine breaks the
+/// repository's `commit.subjectPattern` or, at a planning step (`plan`, `questions`,
+/// `plan-approval`), changes only the run folder's plan files without a `chore(plan): …`
+/// subject.
+pub(crate) fn check(top: &Path, dir: &Path, st: &RunState, step: &str) -> Result<(), Refusal> {
+    let pattern = pattern(top, dir)?;
+    let check_plan_subjects = matches!(step, "plan" | "questions" | "plan-approval")
+        && pattern
+            .as_ref()
+            .is_none_or(|pattern| pattern.is_match(PLAN_SUBJECT_EXAMPLE));
+    if pattern.is_none() && !check_plan_subjects {
+        return Ok(());
+    }
+    let commits = unsettled_commits(top, dir, st);
+    if commits.is_empty() {
+        return Ok(());
+    }
+    if let Some(pattern) = &pattern {
+        let found: Vec<(String, String)> = commits
+            .iter()
+            .filter(|(_, _, subject)| !pattern.is_match(subject))
+            .map(|(_, id, subject)| (id.clone(), subject.clone()))
+            .collect();
+        if !found.is_empty() {
+            return Err(Refusal::new(
+                REFUSAL,
+                format!(
+                    "These commit subjects do not match the repository's commit.subjectPattern `{}`: {}.",
+                    pattern.as_str(),
+                    format_named(&found),
+                ),
+                "Reword each subject to match the pattern, for example with `git commit --amend` for the last commit. Do not push. Then call done again.",
+            ));
+        }
+    }
+    if check_plan_subjects {
+        let found: Vec<(String, String)> = commits
+            .iter()
+            .filter(|(full, _, subject)| {
+                !valid_plan_subject(subject) && is_plan_files_commit(top, st.folder(), full)
+            })
+            .map(|(_, id, subject)| (id.clone(), subject.clone()))
+            .collect();
+        if !found.is_empty() {
+            return Err(Refusal::new(
+                REFUSAL,
+                format!(
+                    "These commits change only the run folder's plan files and must use a `chore(plan): …` subject: {}.",
+                    format_named(&found),
+                ),
+                "Reword each plan commit subject to start with `chore(plan): `, for example with `git commit --amend -m \"chore(plan): update plan files\"` for the last commit. Do not push. Then call done again.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -516,6 +613,58 @@ mod tests {
                 pushed: false,
                 refused: &["Update things"],
             },
+            Row {
+                name: "plan-only commit without chore(plan) is refused even with no pattern",
+                config: "{}",
+                commits: &[("feat(core): add work", &[(spec, Some("# Spec"))])],
+                pushed: false,
+                refused: &["feat(core): add work"],
+            },
+            Row {
+                name: "plan-only commit with chore(plan) subject passes",
+                config: "{}",
+                commits: &[(
+                    "chore(plan): update plan files",
+                    &[
+                        (spec, Some("# Spec")),
+                        (ticket, Some("{}")),
+                        (".adlc/changes/{folder}/questions.json", Some("[]")),
+                    ],
+                )],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "plan-only commit with blank summary after chore(plan): is refused",
+                config: "{}",
+                commits: &[("chore(plan):", &[(spec, Some("# Spec"))])],
+                pushed: false,
+                refused: &["chore(plan):"],
+            },
+            Row {
+                name: "commit changing plan and code files keeps its feature subject",
+                config: "{}",
+                commits: &[(
+                    "feat(core): add work",
+                    &[(spec, Some("# Spec")), ("src/lib.rs", Some("fn main() {}"))],
+                )],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "pushed plan-only commit is settled",
+                config: "{}",
+                commits: &[("feat(core): add work", &[(spec, Some("# Spec"))])],
+                pushed: true,
+                refused: &[],
+            },
+            Row {
+                name: "plan-only commit with repo pattern that accepts chore(plan) still requires chore(plan)",
+                config: r#"{"commit":{"subjectPattern":"^(feat|fix|chore)(\\(.+\\))?: "}}"#,
+                commits: &[("feat(core): add work", &[(spec, Some("# Spec"))])],
+                pushed: false,
+                refused: &["feat(core): add work"],
+            },
         ];
         for row in rows {
             let name = row.name;
@@ -526,7 +675,7 @@ mod tests {
             if row.pushed {
                 st.branch_pushed = Some(git(&repo, &["rev-parse", "HEAD"]));
             }
-            match check(&repo, &dir, &st) {
+            match check(&repo, &dir, &st, "plan") {
                 Ok(()) => assert!(row.refused.is_empty(), "{name}: expected a refusal"),
                 Err(refusal) => {
                     assert_eq!(refusal.code, REFUSAL, "{name}");
@@ -541,6 +690,12 @@ mod tests {
                 }
             }
         }
+        // Outside planning steps, no plan-subject check runs when no repo pattern is set, so
+        // later steps keep their own protected-plan checks and add no extra git starts.
+        let (repo, dir, st) = run("{}");
+        commit(&repo, "feat(core): edit spec", &[(spec, Some("# Spec"))]);
+        assert!(check(&repo, &dir, &st, "build").is_ok());
+        assert_eq!(check(&repo, &dir, &st, "plan").unwrap_err().code, REFUSAL);
     }
 
     #[test]
@@ -562,22 +717,29 @@ mod tests {
                 "side",
             ],
         );
-        assert!(check(&repo, &dir, &st).is_ok());
+        assert!(check(&repo, &dir, &st, "build").is_ok());
     }
 
     #[test]
     fn the_lines_name_the_pattern_then_the_owner_rule() {
         let (repo, dir, _) = run(r#"{"commit":{"subjectPattern":"^feat: "}}"#);
         let owner = Settings {
-            commit_subject_rule: "{type}({scope}): {title-50} {ticket-id}".into(),
+            commit_subject_rule: "{type}({scope}): {title-50} {emoji} {ticket-id}".into(),
             ..Settings::default()
         };
         let text = lines(&repo, &dir, &owner);
         let pattern = text.find("commit.subjectPattern").unwrap();
         let rule = text
-            .find("Commit subject template: {type}({scope}): {title-50} {ticket-id}")
+            .find("Commit subject template: {type}({scope}): {title-50} {emoji} {ticket-id}")
             .unwrap();
         assert!(pattern < rule, "{text}");
+        assert!(!text.contains("random emoji"), "{text}");
+        assert!(
+            text.contains(
+                "{emoji} is one emoji that fits the change, picked once per run and reused in the title and every commit, never a negative or hostile emoji"
+            ),
+            "{text}"
+        );
         let (repo, dir, _) = run("{}");
         assert!(lines(&repo, &dir, &Settings::default()).is_empty());
     }

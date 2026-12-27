@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub(crate) const KIND: &str = "remote-run";
-const BOUND: &str = "What the click does (checked again before it acts):";
 const PARAMS: [&str; 6] = ["run", "action", "question", "answer", "reply", "commonDir"];
 const ANSWER_LIMIT: usize = 2000;
 
@@ -477,7 +476,7 @@ fn target_question<'a>(
     }
 }
 
-/// The digest of everything the page shows about the action and its target.
+/// The digest of everything the page binds about the action and its target.
 fn binding(
     action: Action,
     st: &RunState,
@@ -737,94 +736,79 @@ fn request_as(
     } else {
         None
     };
-    let step = state::step_id(&dir, st.open).unwrap_or_else(|| "(unknown)".into());
-    let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
-    let folder = target.as_ref().map_or_else(
-        || "(no worktree has this branch)".to_string(),
-        |target| one_line(&target.top.display().to_string()),
-    );
-    // Agent-written text (reason, request, question, options, answer, branch and worktree)
-    // stays on one line each, so it cannot draw a fake field. The bound facts come first
-    // under a fixed header; the agent's reason comes after them.
-    let mut detail = format!(
-        "{BOUND}\nAction: {}\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {folder}\nStep: {step}\nWaiting for: {}\nRequest: {}\nHolder chat: {}\n\nReason: {}\n",
-        parsed.action.as_str(),
-        st.run,
-        one_line(
-            st.named_issue
-                .as_ref()
-                .map_or("(none saved)", |issue| issue.reference.as_str())
-        ),
-        repo.common_dir.display(),
-        waiting.as_str().unwrap_or("(unknown)"),
-        one_line(&st.request),
-        one_line(&st.session),
-        one_line(reason),
-    );
-    if let Some(question) = question.filter(|_| parsed.action != Action::Approve) {
-        detail.push_str(&format!(
-            "Question {}: {}\nOptions: {}\n",
-            question.id,
-            one_line(&question.text),
-            if question.options.is_empty() {
-                "(free text)".to_string()
-            } else {
-                question
-                    .options
-                    .iter()
-                    .map(|option| one_line(option))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            }
-        ));
-    }
-    if let Some(selected) = selected {
-        detail.push_str(&format!(
-            "Selected answer in the plan: {}\n",
-            one_line(&selected.text)
-        ));
-    }
-    if let Some(reply) = parsed.reply {
-        detail.push_str(&format!("Owner's reply: {}\n", one_line(reply)));
-    }
-    let (yes, no, effect) = match parsed.action {
+    let label = crate::confirm::run_label(target.as_ref().unwrap_or(repo), &st);
+    let (yes, no, detail) = match parsed.action {
         Action::Stop => (
             "Yes, stop this run",
             "Keep the run going",
-            "Stopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on ADLC's page in a chat or in a terminal. It does not end an agent that is already running in the holder chat.".to_string(),
-        ),
-        Action::Answer => (
-            "Yes, send this answer",
-            "Do not answer",
-            format!(
-                "Answer: {}\n{}",
-                one_line(answer.as_deref().unwrap_or_default()),
-                if selected.is_some() {
-                    "ADLC records this answer as yours. The planner changes the plan. Nothing is signed."
-                } else {
-                    "ADLC records this answer as yours. The holder chat continues the run."
-                }
+            crate::confirm::short_prompt(
+                &[
+                    &format!("Stop {label}?"),
+                    "Your commits stay. You can resume it later. This does not end an agent that is already running.",
+                ],
+                reason,
             ),
         ),
+        Action::Answer => {
+            let chosen = crate::confirm::plain_cut(answer.as_deref().unwrap_or_default(), 100);
+            let question_line = question
+                .map(|q| format!("Question: {}", crate::confirm::plain_cut(&q.text, 120)))
+                .unwrap_or_default();
+            let action = if selected.is_some() {
+                format!("Change selected answer to \"{chosen}\" for {label}?")
+            } else {
+                format!("Send answer \"{chosen}\" for {label}?")
+            };
+            let effect = match selected {
+                Some(prev) => format!(
+                    "Replaces selected answer \"{}\". The planner updates the plan. Nothing is signed.",
+                    crate::confirm::plain_cut(&prev.text, 80)
+                ),
+                None => "Your answer is recorded and the other chat continues the run.".to_string(),
+            };
+            let reply_line = parsed
+                .reply
+                .map(|r| format!("Note: {}", crate::confirm::plain_cut(r, 120)))
+                .unwrap_or_default();
+            (
+                "Yes, send this answer",
+                "Do not answer",
+                crate::confirm::short_prompt(
+                    &[&action, &question_line, &effect, &reply_line],
+                    reason,
+                ),
+            )
+        }
         Action::Approve => {
             let (text, digest) = approval.as_ref().expect("approval content");
             let shown = approval_shown(text);
+            let header = crate::confirm::short_prompt(
+                &[
+                    &format!("Approve the plan for {label}?"),
+                    "Approving signs this plan as the owner. The other chat continues the run.",
+                ],
+                reason,
+            );
             (
                 "Yes, approve this plan",
                 "Do not approve",
-                format!("Covered plan and notices:\nEach covered line starts with |.\n{shown}\nEnd of covered plan and notices.\nPlan digest: {digest}\nApproving signs this plan as the owner. The holder chat continues the run."),
+                format!(
+                    "{header}\n\nCovered plan and notices:\nEach covered line starts with |.\n{shown}\nEnd of covered plan and notices.\nPlan digest: {digest}"
+                ),
             )
         }
         Action::Retry => (
             "Yes, retry this step",
             "Do not retry",
-            "Retrying clears the step's failed tries and nudges. The holder chat continues the run."
-                .to_string(),
+            crate::confirm::short_prompt(
+                &[
+                    &format!("Retry the waiting step for {label}?"),
+                    "This clears failed tries and nudges. The other chat continues the run.",
+                ],
+                reason,
+            ),
         ),
     };
-    detail.push_str(&format!(
-        "{effect}\nThis page acts once, only for this chat. It does not move the run to this chat."
-    ));
     let mut canonical = json!({"run": st.run, "action": parsed.action.as_str()});
     if let Some(question) = question {
         canonical["question"] = json!(question.id);

@@ -135,7 +135,14 @@ fn run_folder_vectors_execute_through_plan_done() {
             }
             if source == "committed" {
                 repo.git(&["add", "--", &folder]);
-                repo.git(&["commit", "--no-gpg-sign", "-m", "Plan files", "--", &folder]);
+                repo.git(&[
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(plan): update plan files",
+                    "--",
+                    &folder,
+                ]);
             }
         }
         let reply = ask(&mut serve, "done");

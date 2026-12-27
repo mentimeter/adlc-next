@@ -790,7 +790,7 @@ fn restore_commit(
         &[],
         None,
     )?);
-    verify_record_commit(top, &tip, &commit, record, &[])?;
+    verify_record_commit(top, &tip, &tip, &commit, record, &[], st.folder())?;
     run_git(
         top,
         &[
@@ -1269,6 +1269,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     })();
     let _ = std::fs::remove_file(&index);
     let tree = tree?;
+    let parent = amendable_record_parent(top, st, &tip).unwrap_or_else(|| tip.clone());
     let commit = line(run_git(
         top,
         &[
@@ -1276,7 +1277,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             if sign { "-S" } else { "--no-gpg-sign" },
             &tree,
             "-p",
-            &tip,
+            &parent,
             "-m",
             COMMIT_MESSAGE,
         ],
@@ -1298,7 +1299,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         }
     })?);
     let gone: Vec<&str> = deleted.iter().map(|file| file.path.as_str()).collect();
-    verify_record_commit(top, &tip, &commit, &record, &gone)?;
+    verify_record_commit(top, &tip, &parent, &commit, &record, &gone, st.folder())?;
     if let Some(checkout) = &checkout {
         place(checkout, st.folder(), &bytes)?;
     }
@@ -1348,15 +1349,92 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     }))
 }
 
+/// When `tip` is an unpushed, unreferenced `chore(adlc): record the run` commit of this run,
+/// returns its sole parent so [`write`] amends `tip` instead of stacking another record commit.
+/// Never amends a commit that has been pushed, named by a statement, or is the run base.
+fn amendable_record_parent(top: &Path, st: &RunState, tip: &str) -> Option<String> {
+    if st.branch_pushed.as_deref() == Some(tip) {
+        return None;
+    }
+    let subject = read(top, &["log", "-1", "--format=%s", "--end-of-options", tip])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| line(out.stdout))?;
+    if subject != COMMIT_MESSAGE {
+        return None;
+    }
+    if !adlc_packs::changes::is_record_commit(top, st.folder(), tip) {
+        return None;
+    }
+    let parents = read(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            tip,
+        ],
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| line(out.stdout))?;
+    let [_, parent] = parents.split(' ').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let on_origin = read(
+        top,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--contains",
+            tip,
+            "refs/remotes/origin/",
+        ],
+    )
+    .ok()?;
+    if !on_origin.status.success() || !on_origin.stdout.is_empty() {
+        return None;
+    }
+    let chain = adlc_evidence::read_chain(top, &st.run).ok()?;
+    for (_, bytes) in chain {
+        let statement: adlc_evidence::Statement = serde_json::from_slice(&bytes).ok()?;
+        if statement
+            .subject
+            .iter()
+            .any(|subject| subject.digest.git_commit == tip)
+        {
+            return None;
+        }
+    }
+    if let Ok(repo) = crate::git::discover(top) {
+        let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+        if adlc_packs::changes::base(&dir).ok().as_deref() == Some(tip) {
+            return None;
+        }
+        if crate::pull_request_step::early_draft::stored(&dir)
+            .and_then(|record| record.commit)
+            .as_deref()
+            == Some(tip)
+        {
+            return None;
+        }
+    }
+    Some(parent.to_owned())
+}
+
 /// Refuses a record commit that is not the tip plus the record, less the folded run files
-/// `deleted`. The hardened reader checks the parent and the changed paths before the branch
-/// moves.
+/// `deleted`. When `parent != tip` (amending an earlier unpushed record commit), also checks
+/// that the resulting commit keeps the record-commit shape against `parent`. The hardened
+/// reader checks the parent and the changed paths before the branch moves.
 fn verify_record_commit(
     top: &Path,
     tip: &str,
+    parent: &str,
     commit: &str,
     record: &str,
     deleted: &[&str],
+    folder: &str,
 ) -> Result<(), Refusal> {
     let parents = read_text(top, &["rev-parse", &format!("{commit}^@")])?;
     let changed = read_text(
@@ -1384,7 +1462,8 @@ fn verify_record_commit(
     let record_ok = record_entry.map(|at| got.remove(at)).is_some();
     expected.sort_unstable();
     got.sort_unstable();
-    if parents.trim() != tip || !record_ok || got != expected {
+    let shape_ok = parent == tip || adlc_packs::changes::is_record_commit(top, folder, commit);
+    if parents.trim() != parent || !record_ok || got != expected || !shape_ok {
         return Err(write_failed(format!(
             "The record commit {commit} does not hold exactly the tip {tip} plus {record}."
         )));
@@ -2310,7 +2389,8 @@ mod tests {
         let tip = head(top);
         assert_eq!(tip, first.commit);
 
-        // A newer answer changes the bytes, so ADLC commits again; then takes it back.
+        // A newer answer changes the bytes, so ADLC amends the unpushed record commit,
+        // keeping one record commit on top of Base; undo still returns to the first commit.
         st.answers.push(answer(
             "D2",
             "Use the short form",
@@ -2318,8 +2398,27 @@ mod tests {
             AnswerBy::Owner,
             50,
         ));
+        let base_before = git(top, &["rev-parse", "HEAD^"]).unwrap().trim().to_owned();
         let second = write(top, &mut st).unwrap().unwrap();
         assert_ne!(head(top), tip);
+        assert_eq!(
+            git(top, &["rev-parse", "HEAD^"]).unwrap().trim(),
+            base_before,
+            "unpushed record commit is amended in place"
+        );
+        // Once pushed, a later write stacks a new record commit instead of amending.
+        let mut pushed_st = st.clone();
+        pushed_st.branch_pushed = Some(head(top));
+        pushed_st
+            .answers
+            .push(answer("D3", "Keep history", None, AnswerBy::Owner, 60));
+        let stacked = write(top, &mut pushed_st).unwrap().unwrap();
+        assert_eq!(
+            git(top, &["rev-parse", "HEAD^"]).unwrap().trim(),
+            second.commit,
+            "pushed record commit is never amended"
+        );
+        undo(top, &mut pushed_st, stacked).unwrap();
         undo(top, &mut st, second).unwrap();
         assert_eq!(head(top), tip);
         assert_eq!(status(top), "", "the tree stays clean");

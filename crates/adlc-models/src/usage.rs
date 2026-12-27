@@ -563,7 +563,7 @@ impl StepTotals<'_> {
         let model = union_ms(&mut self.intervals);
         let no_messages = self.aggregate.messages == 0;
         let complete = !self.timing_partial && !no_messages;
-        let other = complete.then(|| self.wall - model);
+        let other = complete.then(|| self.wall.saturating_sub(model));
         result["wallMs"] = json!(self.wall);
         result["modelMs"] = json!({
             "value":(complete || !self.intervals.is_empty()).then_some(model), "complete":complete
@@ -615,6 +615,25 @@ impl AssignedRole<'_> {
     }
 }
 
+fn same_model(issued: &str, reported: &str) -> bool {
+    if issued.is_empty() {
+        return false;
+    }
+    issued == reported
+        || reported
+            .split_once('#')
+            .is_some_and(|(base, _)| base == issued)
+}
+
+fn unique_role<'a>(mut roles: impl Iterator<Item = &'a str>) -> Option<Result<&'a str, ()>> {
+    let first = roles.next()?;
+    if roles.all(|other| other == first) {
+        Some(Ok(first))
+    } else {
+        Some(Err(()))
+    }
+}
+
 fn role<'a>(
     scope: &Session,
     step: Option<&str>,
@@ -635,31 +654,43 @@ fn role<'a>(
     let Some(d) = dispatch else {
         return AssignedRole::unknown("no-matching-dispatch");
     };
-    let briefs = attribution
-        .briefs
-        .iter()
-        .filter(|b| step == Some(b.step) || b.charged);
-    for (by, value) in [
-        ("brief", d.brief_sha256.as_deref()),
-        ("model", d.model.as_deref()),
-    ] {
-        let Some(value) = value else { continue };
-        let mut matches = briefs.clone().filter(|b| {
-            if by == "brief" {
-                b.sha256 == value
-            } else {
-                b.model == value
-            }
-        });
-        if let Some(b) = matches.next() {
-            if matches.next().is_none() {
-                return AssignedRole {
-                    name: b.role,
-                    by: Some(by),
-                    reason: None,
+    let in_step = |b: &&IssuedBrief<'a>| step == Some(b.step) || b.charged;
+    if let Some(sha) = d.brief_sha256.as_deref() {
+        // First match by exact brief digest in the step's issued briefs, then across the whole
+        // run so a message that crosses a step boundary or reopened round keeps its role.
+        for scoped in [true, false] {
+            let matched = attribution
+                .briefs
+                .iter()
+                .filter(|b| (!scoped || in_step(b)) && b.sha256 == sha)
+                .map(|b| b.role);
+            if let Some(found) = unique_role(matched) {
+                return match found {
+                    Ok(name) => AssignedRole {
+                        name,
+                        by: Some("brief"),
+                        reason: None,
+                    },
+                    Err(()) => AssignedRole::unknown("ambiguous-dispatch"),
                 };
             }
-            return AssignedRole::unknown("ambiguous-dispatch");
+        }
+    }
+    if let Some(model) = d.model.as_deref() {
+        let matched = attribution
+            .briefs
+            .iter()
+            .filter(|b| in_step(b) && same_model(b.model, model))
+            .map(|b| b.role);
+        if let Some(found) = unique_role(matched) {
+            return match found {
+                Ok(name) => AssignedRole {
+                    name,
+                    by: Some("model"),
+                    reason: None,
+                },
+                Err(()) => AssignedRole::unknown("ambiguous-dispatch"),
+            };
         }
     }
     AssignedRole::unknown("no-matching-dispatch")
@@ -719,13 +750,10 @@ pub fn summarize_with_parents(
             .iter()
             .position(|w| at >= w.since && (at < end(w) || at == run_end && at == end(w)))
     };
-    let mut steps: Vec<_> = windows
-        .iter()
-        .map(|w| StepTotals {
-            wall: end(w).saturating_sub(w.since),
-            ..Default::default()
-        })
-        .collect();
+    let mut steps: BTreeMap<&str, StepTotals> = BTreeMap::new();
+    for w in windows {
+        steps.entry(w.step).or_default().wall += end(w).saturating_sub(w.since);
+    }
     let mut parents = BTreeMap::new();
     for scope in log
         .records
@@ -809,7 +837,7 @@ pub fn summarize_with_parents(
         roles.entry(role.name).or_default().add(r, role);
         if let Some(i) = index {
             let w = &windows[i];
-            let s = &mut steps[i];
+            let s = steps.get_mut(w.step).expect("window step");
             s.aggregate.add(r);
             s.roles.entry(role.name).or_default().add(r, role);
             s.timing_partial |= !r.complete;
@@ -856,7 +884,7 @@ pub fn summarize_with_parents(
             roles.entry(role.name).or_default().aggregate.missing = true;
         }
         if let Some(i) = index {
-            let step = &mut steps[i];
+            let step = steps.get_mut(windows[i].step).expect("window step");
             if missing {
                 step.aggregate.missing = true;
                 step.timing_partial = true;
@@ -867,10 +895,9 @@ pub fn summarize_with_parents(
             unplaced_dispatches.push(entry);
         }
     }
-    let by_step: BTreeMap<_, _> = windows
-        .iter()
-        .zip(steps)
-        .map(|(w, s)| (w.step, s.json()))
+    let by_step: BTreeMap<_, _> = steps
+        .into_iter()
+        .map(|(step, s)| (step, s.json()))
         .collect();
     json!({"status":"recorded","run":run.json(),"byStep":by_step,"byRole":roles_json(&roles),
         "outsideRun":outside_run,"unattributedMessages":unattributed_messages,"dispatchesWithoutStep":unplaced_dispatches})

@@ -1335,6 +1335,68 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<RunBranc
     Ok(RunBranchPush::Current)
 }
 
+/// Whether every path that differs between the last pushed head and `head` is run data, so a
+/// push of `head` would start CI on code that did not change (contract §9.1, "The run branch at
+/// done").
+///
+/// The comparison starts at `pushed`, the head that ADLC pushed before. With none, it starts at
+/// origin's run branch, or at the merge base with the default branch when origin has no run
+/// branch. `false` whenever the start is unknown, is not in `head`'s history, or is `head`
+/// itself, so the caller then pushes as before.
+pub fn only_run_data_since_push(
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    run: &str,
+    pushed: Option<&str>,
+) -> Result<bool, Error> {
+    let since = match pushed {
+        Some(pushed) => pushed.to_owned(),
+        None => {
+            let publisher = crate::program::Publisher::new(repo)?;
+            let reference = format!("refs/heads/{branch}");
+            let (destinations, _) = push_destinations(&publisher, "origin")?;
+            let mut tips = std::collections::BTreeSet::new();
+            for destination in destinations.lines() {
+                let remote = ls_remote(&publisher, destination, "--refs", &[&reference])?;
+                tips.insert(
+                    remote
+                        .lines()
+                        .filter_map(|line| line.split_once('\t'))
+                        .find_map(|(oid, name)| (name == reference).then(|| oid.to_owned())),
+                );
+            }
+            // Push URLs that disagree on the run branch leave the decision to the push.
+            let (1, Some(tip)) = (tips.len(), tips.pop_first()) else {
+                return Ok(false);
+            };
+            match tip {
+                Some(tip) => tip,
+                None => {
+                    let git::DefaultBase::Found(default) = git::default_base(repo)? else {
+                        return Ok(false);
+                    };
+                    let Some(default) = git::resolve(repo, &format!("{default}^{{commit}}"))?
+                    else {
+                        return Ok(false);
+                    };
+                    git::text(repo, &["merge-base", &default, head], &[])?
+                        .trim()
+                        .to_owned()
+                }
+            }
+        }
+    };
+    if since == head
+        || !crate::object_id(&since)
+        || git::resolve(repo, &format!("{since}^{{commit}}"))?.is_none()
+        || !crate::update_merge::is_ancestor(repo, &since, head)?
+    {
+        return Ok(false);
+    }
+    Ok(!crate::run_data::trees_differ(repo, run, &since, head)?)
+}
+
 /// Pushes only the named run's existing refs, with no force or wildcard.
 pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
     let mut specs = Vec::new();

@@ -51,13 +51,28 @@ fn approval_packet_with_prompt(
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(serve, 2, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(serve, 3, "done", json!({}));
     }
@@ -262,7 +277,10 @@ fn stale_id_after_plan_revision_names_current_id_and_signs_nothing() {
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &spec]);
-    fixture::git(&repo.0, &["commit", "-qm", "Revise plan", "--", &spec]);
+    fixture::git(
+        &repo.0,
+        &["commit", "-qm", "chore(plan): revise plan", "--", &spec],
+    );
     let revised = ask(&mut serve, 7, "done", json!({}));
     assert_eq!(revised["step"], "plan-approval", "{revised}");
     let current_id = revised["questions"][0]["id"].as_str().unwrap();
@@ -315,7 +333,13 @@ fn changed_covered_plan_cannot_use_an_open_old_question() {
     fixture::git(&repo.0, &["add", "--", &spec]);
     fixture::git(
         &repo.0,
-        &["commit", "-qm", "Change covered plan", "--", &spec],
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): change covered plan",
+            "--",
+            &spec,
+        ],
     );
     let before = cert_ref(&repo, &run);
     let refused = ask(

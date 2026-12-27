@@ -1446,18 +1446,23 @@ ADLC writes the decision in `ticket.json` with `by: agent`.
 - Eval runs never take agent answers.
 
 **The owner's confirmation.** With `questions.agentAnswers` off, or without an earlier answer, only ADLC's
-`agent-question` confirmation records an answer. The earlier answer that the agent reported is the first option of
-the form and is selected on the page. The form and page label it `Earlier answer, as the agent reports it`. The owner
-may choose another option or type another answer. On the page, they can add conditions or notes before confirming. A
-bare `answer`, a relayed confirmation, away answers and policy answers cannot answer it. Eval does not answer it or
+`agent-question` confirmation records an answer. When `earlierAnswer` exists, it is the first option of the form and is
+selected on the page, labelled `Earlier answer, as the agent reports it`. Without `earlierAnswer`, ADLC shows no
+earlier-answer intro or tag; instead, `recommended` leads on the form and is selected on the page, labelled `Recommended`
+(or `Smallest scope` when `scopeOnly` is `true`). Without `earlierAnswer` or `recommended`, no option carries a tag. The
+owner may choose another option or type another answer. On the page, they can add conditions or notes before confirming.
+A bare `answer`, a relayed confirmation, away answers and policy answers cannot answer it. Eval does not answer it or
 confirm it.
 
 - Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Call the question tool
   with `confirmPrompt.args` unchanged. Show `confirmPage` unchanged only when no question tool is available. ADLC
   records the answer when the owner gives it; the agent does not relay it with `answer`.
-- The form lists the options with the earlier answer first, then `Keep waiting`. On a free-text question, the earlier
-  answer is an option when it fits on one line. The adapter forwards the completed form with the confirmation's nonce,
-  as for every confirmation prompt.
+- For the main agent, a `done` call refused with `waiting-for-owner` while a marked question waits names `confirm` with
+  kind `agent-question` when the question tool or confirmation page is available. A subagent holder keeps its hand-back
+  instruction, and a run with no available confirmation route keeps its wait refusal.
+- The form lists the options with the earlier answer first (or the recommendation first when `earlierAnswer` is absent),
+  then `Keep waiting`. On a free-text question, the earlier answer or recommendation is an option when it fits on one
+  line. The adapter forwards the completed form with the confirmation's nonce, as for every confirmation prompt.
 - All picks on the form must be options, or the one pick is the owner's typed answer. Any other result records nothing.
   `Keep waiting` records nothing.
 - The form and the page bind the open question, run state and `questions.json`. A stale form or page, or a result
@@ -1465,8 +1470,8 @@ confirm it.
   waits.
 - The page is built from the chat's own controls, like the `Planner questions` page: one card with the question, a
   choice field, an `Other answer` field, a `Conditions or notes` field, and the buttons `Confirm answer` and
-  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` and
-  `Recommended` where they apply.
+  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` (only when
+  `earlierAnswer` is present) and `Recommended` or `Smallest scope` where they apply.
 - The page sends the picked labels, not numbers. ADLC records the exact label of each pick. A typed
   `Other answer` wins over the picks. ADLC appends confirmed conditions, notes on the choice and the page note to
   the answer. A note without a click on `Confirm answer` records nothing.
@@ -9520,6 +9525,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `template-headings` | The run base has one template, and a visible heading of it is missing from the description, or the headings are out of order. |
 | `spec-link` | The certified commit holds `.adlc/changes/<run>/spec.md`, and no link is an `https:` blob URL of that path at a commit of 7 to 64 lowercase hexadecimal digits. |
 | `spec-line` | No `- See [spec](url).` list item with that link is in the first section. The first section ends at the second heading of the highest level. |
+| `closing-keyword` | The run names a GitHub issue, and no visible line closes it with a GitHub closing keyword such as `Closes #N`, `Fixes owner/repo#N` or `Resolves https://github.com/owner/repo/issues/N` outside code and comments. A cross-repository issue requires `owner/repo#N` or its URL. |
 | `lead` | The first visible line that is not a heading is not prose: a list item, a table, a quote, a fence or HTML. |
 | `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block never closes. |
@@ -9816,8 +9822,9 @@ Two more rules shape commit subjects:
 - The owner's personal `commit.subjectRule` (§12): a template that the agent fills best effort, such as
   `{type}({scope}): {title-50} {emoji}` or `{type}({scope}): {title-50} ({ticket-id})`. The placeholders are `{type}`,
   `{scope}`, `{emoji}`, `{title-N}` and `{ticket-id}`. `{type}` is the commit type such as `feat` or `fix`; `{scope}`
-  is the scope such as `dashboard`. ADLC does not refuse a commit whose subject differs from the template. The
-  repository's pattern wins over it.
+  is the scope such as `dashboard`; `{emoji}` is one emoji that fits the change, picked once per run and reused in the
+  title and every commit, never a negative or hostile emoji. ADLC does not refuse a commit whose subject differs from
+  the template. The repository's pattern wins over it.
 
 The builder's brief, and the instruction of each step other than `pull-request`, end with a `Commit subject pattern:`
 line when one is set, and a `Commit subject template:` line when the personal template differs from the default
@@ -9837,8 +9844,12 @@ itself, one commit at a time:
 It never leaves out the commits under such a commit. A commit with one of these subjects and any other change still
 counts.
 
-When the subject of a commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. ADLC then
-pushes nothing. The agent rewords the commits, for example with `git commit --amend`, and calls `done` again.
+When the subject of a commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit.
+At `plan`, `questions` and `plan-approval`, when the repository sets no `commit.subjectPattern`, or its pattern accepts
+`chore(plan): update plan files`, each remaining commit that changes only the run folder's plan files (`ticket.json`,
+`spec.md`, `questions.json` or `practices.json`) must start with `chore(plan): ` and a non-empty summary; otherwise
+`done` refuses `commit-subject` and names those commits. ADLC then pushes nothing. The agent rewords the commits, for
+example with `git commit --amend`, and calls `done` again.
 `done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
 [`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pins the rule.
 
@@ -10264,21 +10275,20 @@ approved spec, the changed files, the source files and the changed import lines,
 `{"answer": "yes" | "no", "confidence": <0 to 1>}`. The chance of yes is the confidence of a yes, or one minus the
 confidence of a no.
 
-The judge goes through the harness (§5, "The judge through the harness"), once for each change key: at the `done`
-before the first review step, and at the first `done` of `pull-request` when review changed the code. That `done`
-refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run folder keeps the answer as
-`artifacts/tour-judge.json`, by change key, and the log adds an `architecture-tour-judge` event. The run wants
-a tour only when the chance of yes is above the threshold of its level. The thresholds are provisional: 0.85 at
-`complex` and 0.6 at `most`. When unsure, the run skips the tour. So a reply that does not match the schema, an
-empty reply, a repeat without the reply, or an adapter without `judgeDispatch` gives no tour. When the answer asks
-for a tour at `pull-request` and the `done` has no `text`, ADLC does not run the check. It answers with the packet and a notice
-that asks for the tour.
+The judge goes through the harness (§5, "The judge through the harness"), once per run, and again only when the run's
+derived size level grows past the level it judged: at the `done` before a review step, and at `pull-request` when no
+current verdict exists. That `done` refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run
+folder keeps the answer as `artifacts/tour-judge.json`, with the change key and the judged size level, and the log adds
+an `architecture-tour-judge` event. The run wants a tour only when the chance of yes is above the threshold of its
+level. The thresholds are provisional: 0.85 at `complex` and 0.6 at `most`. When unsure, the run skips the tour. So a
+reply that does not match the schema, an empty reply, a repeat without the reply, or an adapter without `judgeDispatch`
+gives no tour. When the answer asks for a tour at `pull-request` and the `done` has no `text`, ADLC does not run the
+check. It answers with the packet and a notice that asks for the tour.
 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. ADLC keeps an
-accepted tour, the judge's answer and the count of refused answers by the **change key** of that commit: a digest of
-the files that the run base to the commit changes outside `.adlc/`, with their contents. Review commits its answers in
-the run folder, which keeps the key. So a tour written during review covers the certified commit when review changed
-no code.
+accepted tour and the count of refused answers by the **change key** of that commit: a digest of the files that the run
+base to the commit changes outside `.adlc/`, with their contents. Review commits its answers in the run folder, which
+keeps the key. So a tour written during review covers the certified commit when review changed no code.
 
 ADLC asks for a tour while it keeps none for the change key, at two points:
 
@@ -14455,13 +14465,14 @@ refuses `run-stopped` too. For an owner's stop, the next action names the two re
 
 The next action also names a new run with `start`. A stopped run's packet names the same two routes.
 
-The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. The consequences say that the owner can resume the run later, in a chat or in a terminal. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
-running for N min." A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
-does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
-owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
-a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
-"Stop in the chat under Claude Code").
+The owner can instead confirm a stop in the chat. The confirmation shows a few short plain lines: what will happen with
+the run's title or handle, the effect (commits stay and the run can resume later), and the reason only when short. When
+a `done` call holds the run, it also says "This ends the running check (running for N min)." A child session that cannot
+show prompts returns one stable `ask` block and does not open a pending confirmation record on each turn. A confirmed
+stop has the same state, `sessions` and `notice` as the terminal path. From a chat that does not hold the run, the
+owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the owner signs a remote stop ("Act
+on a run from another machine" below). Under Claude Code, where the run base allows a relayed chat approval, the agent
+relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8, "Stop in the chat under Claude Code").
 
 #### Resume a stopped run: `adlc-next resume`
 
@@ -14522,8 +14533,8 @@ rules of "Moves from chat" (§7.2).
 - The resumption runs in the worktree that has the run's branch checked out. Without one, it runs in the requesting
   checkout, and the checks refuse `resume-branch`.
 - The request runs the checks of `adlc-next resume` and gives their refusals, in the same order. Only
-  `person-resume-required` does not apply. The page shows the text of the terminal: the run, branch, request,
-  stopped step, stop reason and what the resumption does.
+  `person-resume-required` does not apply. The page and form show a few short plain lines (the run handle, what the
+  resumption keeps and runs again, and a short reason when present), while the confirmation binds the full terminal text.
 - The no choice, or a page without a choice, refuses `resume-cancelled`. The run stays stopped.
 - The click builds the text again and resumes the run only when the text is the one that the page showed. It then
   runs the checks again with the run lock, and the step-table and move checks, as the terminal does. Under the run
@@ -15670,9 +15681,20 @@ feedback round, signed remote decision (kind `remote-decision`), run grant (kind
 move onto a newer base (kind `move`), resumption of a stopped run (kind `resume`), removal of a stopped run's folder
 (kind `remove-stopped-run`), or an answer to a marked agent-asked question (kind `agent-question`). The request does not act.
 
-A confirmation page shows the facts that ADLC checked first. Text that an agent can write comes after them, each on
-one line, as for a remote run action: the branch, the request, the command, the note and the
-reason.
+An owner confirmation prompt shows a few short plain lines (at most about five short lines), and ADLC's confirmation
+page and question form show the same short text:
+
+1. One line that says what will happen, naming the run's title or handle (when the request is the only name, its first
+   line is stripped of Markdown syntax and cut to one short line; the full request is never shown).
+2. One line (or at most two short lines) on the effect.
+3. The agent's reason, only when short (about one line, at most 120 characters), after the bound facts.
+
+Owner-visible confirmation text contains no raw worktree or repository paths, no run ids, no step names, no literal `\n`
+escapes and no Markdown syntax. Line breaks and tabs collapse to spaces, while hidden and bidirectional control
+characters stay escaped so agent text cannot draw a fake field. The confirmation id and all binding fields stay in the
+`ask` block and pending confirmation record, so binding checks are unchanged. Confirmation kinds that must display
+signed or verified content (`remote-run` `approve`, `skip-team-review`, `update-core`, `remote-decision`, `move`,
+`grant` and `repin`) keep their bound verification lines after the short plain header.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -15772,7 +15794,7 @@ Who can confirm:
 Blocked resume:
 
 - A session whose different request was refused can ask for `confirm` with kind `resume-run` and the run id in
-  `params.run`. The page shows the run, branch, step and existing request.
+  `params.run`. The prompt shows short plain lines naming the run handle and that the chat will follow the existing run.
 - A confirmed current page removes that session's block and grants that session a resume. It does not adopt the run.
   A later `next` may adopt it. The grant does not clear another session's block.
 - A later refused different request from the granted session revokes its grant when it is outside the run's tree.
@@ -15795,8 +15817,8 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 - `params.answer` is `accept` or `restart`. Any other value refuses `bad-request`.
 - The open step must be `review` or `second-opinion`, with its handover question open and the review state waiting for
   the owner. Otherwise the request refuses `confirmation-step`.
-- The requesting session follows the same rule as for `stop`. The page shows the run, the step, why it waits, the
-  decision's effect and the reason.
+- The requesting session follows the same rule as for `stop`. The prompt shows short plain lines naming the run handle,
+  the decision's effect, why it waits and a short reason when present.
 - The buttons are `Yes, accept this outcome` or `Yes, restart at round 1`, and `Keep waiting`.
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - The click refuses `confirmation-stale` when the run state or the step's review state changed after the page was
@@ -15951,14 +15973,13 @@ worktree must belong to the same shared git folder and have the same branch.
 - A nested confirmation that reads or changes files uses the run's worktree, not the requesting chat's worktree.
 - `stop` does not need a worktree. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
-shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
-reason follows them. Then come the question with its options, the answer as it will be recorded and the consequences.
-A stop says that it does not end an agent that is already running.
+**The prompt and page** use the short plain confirmation shape: what will happen with the run's title or handle, the
+question and answer for `answer`, the effect (for `stop`, that commits stay, the run can resume later, and an agent
+already running is not ended), and the reason only when short. For `approve`, the covered plan and notices follow the
+short header.
 
-- Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
-  branch, the worktree, the question, its options and the answer. Line breaks, tabs, other control characters,
-  zero-width characters and bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+- Text that an agent can write stays on one plain line with no literal `\n` escapes and no Markdown syntax. Hidden,
+  control, zero-width and bidirectional characters show as escapes such as `\u{202E}`.
 - The page escapes HTML.
 
 | Action | Buttons |
@@ -15975,7 +15996,8 @@ choice on its current form or page confirms it. A synthetic message or a page no
 be off at the request and at the click.
 
 Under the run lock, ADLC checks again that the run, the question, the answer, the branch, the worktree and the
-holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and
+changes nothing. Then it acts once:
 
 - `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
   the clicking session.
@@ -16042,24 +16064,11 @@ worktree that does not match refuses `remote-worktree-changed`. The reopen reads
 **The request reads.** It runs every check of a terminal reopen and writes nothing. Each refusal of §6 applies, with
 the same code. It reads the pull request's feedback from GitHub as `feedback` does.
 
-**The page** shows first, under the fixed header "What the click does", what ADLC checked:
-
-- the run, the saved issue, the shared git folder, the branch, the worktree, the holder chat and the request;
-- the pull request number and address;
-- the pull request head, which is the full certified commit;
-- the round number and the `pullRequest.feedbackRounds` limit;
-- for each picked item, its id, author, group and the first 120 characters of its first line;
-- each commit after the certificate that the round adopts, with its subject (§6, "Commits made after the
-  certificate");
-- what the round does, and that ADLC signs it as the owner's decision with the source chat.
-
-The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`. It is cut at 300
-characters.
-
-Text that an agent or GitHub can write stays on one line, as for a remote run action. ADLC cuts an item's first
-line at 120 characters and other such text at 200 characters before it escapes it, and marks a cut with `…`. When item text holds reserved
-command text, the page cannot be shown safely, and the request refuses `confirmation-content`. The owner then asks in
-chat, and the agent relays their words ("Feedback rounds from the owner's words" below).
+**The prompt and page** use the short plain confirmation shape: one line naming the run handle, feedback round number,
+round limit and pull request number; one line with the picked item count, any adopted commit count and that ADLC signs
+the round as the owner's decision; one short line listing the picked item ids; and the agent's reason only when short.
+When the confirmation text holds reserved command text, the request refuses `confirmation-content`. The owner then asks
+in chat, and the agent relays their words ("Feedback rounds from the owner's words" below).
 
 The buttons are `Yes, reopen this run` and `Keep the run finished`.
 
@@ -16304,10 +16313,9 @@ otherwise write by hand.
   that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
   detached HEAD refuses `detached-head`. An uncommitted change in the folder, an untracked file included, refuses
   `uncommitted-changes`.
-- The form asks about removing the old run folder. It names the folder and its file count, and says that the run's
-  saved state and commits stay. It shows the confirmation id in a small heading. The page also shows the run, worktree,
-  branch, HEAD and commit subject `chore: remove stopped run <run>`. The choices are `Yes, remove this folder` and
-  `Keep the folder`.
+- The prompt and page use the same short plain shape: one line asking to remove the old run folder for the run handle,
+  one line naming the file count and stating that saved state and commits stay, and a short reason when present. The
+  choices are `Yes, remove this folder` and `Keep the folder`.
 - The confirmation binds the run, the folder, the worktree, the branch, HEAD, the folder's tree and its file count.
   The click takes the stopped run's lock and reads them again. Any difference refuses `confirmation-stale`, and
   nothing changes.
@@ -17430,8 +17438,15 @@ When ADLC writes the record:
 
 How ADLC commits the record:
 
-- The commit has the tip of the run branch as its only parent. It adds or changes the record, and deletes the folded
-  run files (see "Folded run files"). It changes nothing else. Its message is `chore(adlc): record the run`.
+- The commit has the tip of the run branch as its only parent, or amends that tip when the tip is an unpushed,
+  unreferenced `chore(adlc): record the run` commit of the same run with the shape of a record commit (not pushed to
+  `origin`, not the branch's recorded pushed or early-draft commit, not the run base, and not the subject of any
+  statement). It adds or changes the record, and deletes the folded run files (see "Folded run files"). It changes
+  nothing else. Its message is `chore(adlc): record the run`.
+- During `review` and `second-opinion`, before checking `done`, ADLC folds consecutive unpushed, unreferenced
+  `chore(adlc): record review answers` commits at the tip of the run branch that change only foldable run files under
+  `.adlc/changes/<run>/` into one commit with the same tree. Pushed commits, commits named by a statement, merge commits
+  and commits that touch any other file stay as they are.
 - ADLC writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
 - Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
@@ -17450,7 +17465,7 @@ How ADLC commits the record:
   there. So that tree stays clean.
 - When the branch tip already holds the same bytes, ADLC makes no commit. A retried `done` or a restarted core
   makes at most one commit for the same record.
-- Each write logs a `run-record` event with `moment` (`finish`, `stop`, or `done` with its `step`) and `outcome`:
+- Each write logs a `run-record` event with `moment` (`finish` or `stop`) and `outcome`:
   `written`, `unchanged`, `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped
   or failed write has `reason`.
 - Run state `runRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
@@ -18765,7 +18780,9 @@ The line starts with `Next step` and names how the owner answers the first open 
 | Has options | ``Next step: reply `retry` or `stop`.`` The options are in order. |
 | Has options, and the line would be longer than 120 characters | `Next step: reply with one of its 3 options.` |
 | Has no options | `Next step: reply with your answer.` |
-| Waits for the confirmation page (§4, "Questions the agent asked") | `Next step: confirm it on its confirmation page.` |
+| Marked `askedByAgent` (§4, "Questions the agent asked"), question tool available (`confirmPrompt: true`, not `nativeQuestion: true`) | `Next step: confirm it in the question tool.` |
+| Marked `askedByAgent`, only confirmation page available (`approvalPage: true`) | `Next step: confirm it on its confirmation page.` |
+| Marked `askedByAgent`, neither route available | `Next step: wait until a confirmation route is available.` |
 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
@@ -18822,10 +18839,12 @@ The run's own planner or builder does not relay. Its reply keeps the instruction
 omits prompt and page fields. The main agent takes the run back with `next` and gets the prompt (§7.2, "Running
 planners and builders").
 
-A refusal that carries text for the owner also carries an `ask` block with options and their calls. When a refusal
-occurs while an owner question or handover is open, it gives one line for the owner and repeats that open question's
-`ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but name different
-options, ADLC refuses it and names the options.
+A refusal that carries text for the owner also carries an `ask` block with options and their calls. `start` validates
+`run` the same way as `locate`: a non-ticket id refuses `bad-request`, and a valid-looking id with no run refuses
+`unknown-run`. A refusal builds a `Stop run` route only for an identified open run that exists and that the refusal
+concerns. When a refusal occurs while an owner question or handover is open, it gives one line for the owner and repeats
+that open question's `ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but
+name different options, ADLC refuses it and names the options.
 
 #### Packet field: `questions`
 
@@ -25135,6 +25154,10 @@ unchanged.
 
 #### Restores that a review refusal asks for
 
+In `review` and `second-opinion`, the guard narrows `mayWrite` to the current review phase: reviewer, verifier,
+dismissal and fix-review phases may write only their own answer files under `.adlc/changes/<run>/`, and the guard denies
+writes to other files before they happen. The fixer phase keeps its allowed write scope (and its fix reply file).
+
 In `review` and `second-opinion`, a pending answer refusal (§6, "Review: routes for reviewers") lets the agent run one
 exact command line. ADLC builds it from these parts:
 
@@ -25632,6 +25655,16 @@ commits survive when a cloud container is reclaimed.
   run took place.
 - **Which head.** ADLC pushes only when origin exists, HEAD is on the run branch, and HEAD differs from the last
   head that ADLC pushed. So it pushes at most once for each new head.
+- **Run data only.** ADLC pushes nothing when every path that differs between the last pushed head and HEAD is run
+  data (§9.2, "Subject and patch id"). So a `done` that adds only run data does not start the repository's CI again
+  on code that did not change. The reply adds no `branchPush` field. The next `done` that changes any other path
+  pushes HEAD, with the commits that ADLC skipped.
+  - With no pushed head, ADLC compares with origin's run branch. When origin has no run branch, it compares with
+    the merge base of HEAD and origin's default branch.
+  - ADLC pushes as usual when it cannot find that commit, when the commit is not in HEAD's history, or when the
+    tree holds a symlink or gitlink that turns the run-data exclusion off.
+  - A cloud container can lose the run-data commits that ADLC did not push. The agent then redoes that step.
+  - The early draft, the plan pushes and the close push (§9.3, "The run branch") do not follow this rule.
 - **What.** One spec, `<HEAD>:refs/heads/<run branch>`, to every push URL of origin, in either publication namespace.
   No other ref, no `+` spec and no force.
 - **Fast-forward only.** When origin's run branch is not in HEAD's history, ADLC pushes nothing. It never
@@ -25988,7 +26021,7 @@ this run's single verified [run folder](#run-folders) in the committed tree (a r
 holds this run's id and whose code matches, or the folder named by the run id), and it must be safe: ASCII letters,
 digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
+- `ticket.json`, `spec.md`, `practices.json`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
   `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json`,
   `premortem-cover.json` or `test-removals.json`.
 - `review-r<round>-<id>.json`, where:
@@ -26004,7 +26037,7 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
-The record commit deletes these files, other than `ticket.json`, `spec.md` and `run-record.json` (§7.2, "Folded
+The record commit deletes these files, other than `ticket.json`, `spec.md`, `practices.json` and `run-record.json` (§7.2, "Folded
 run files"). A deletion is run data too, so the patch id stays the same.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-base/src/run_data.rs). Names match byte for byte,
@@ -34090,9 +34123,9 @@ shell verb sends one.
 **The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
 hours}`. `hours` is optional: 1 to 24, and 8 by default.
 
-- Only the owner's click on the page turns it on, or under Claude Code their answer to ADLC's prompt ("The
-  opt-in in Claude Code" below). The page names the run, the holder, the leader chat, the duration, what a leader may
-  decide and what stays with the owner.
+- Only the owner's click on the prompt or page turns it on, or under Claude Code their answer to ADLC's prompt ("The
+  opt-in in Claude Code" below). The prompt uses the short plain confirmation shape: the run handle, duration, what a
+  leader may decide, what stays with the owner, and a short reason when present.
 - The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
 - The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
   allow leader answers. ADLC checks this at the request and again at the click.
@@ -34141,6 +34174,11 @@ acts under the run lock, where it checks the leader rules and the waits again. T
 | The run's re-pin offer (`repin`) | Accepts it, with the offered proxy addresses |
 | The run | Stops it |
 | An away answer or a recommended answer | Never replaces it |
+
+**Stale holder answers.** When a leader chat has already answered a question and the holder chat later sends `answer`
+for that same question (single or in a batch), ADLC does not refuse `unknown-question`. It returns the current packet
+with a plain `notice` stating that the leader chat already recorded the answer, so the holder continues without losing a
+turn. A duplicate `leader-answer` from the leader chat still refuses `unknown-question`.
 
 **A leader's plan approval.** ADLC signs it with `Adlc-Actor: leader`, never `person` (§9.3), with the run's
 signer. It runs every check of the owner's remote approval, such as team review and the plan checks. It also refuses

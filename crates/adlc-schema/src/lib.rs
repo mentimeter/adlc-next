@@ -1165,6 +1165,148 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/confirmations.jsonl",
+        id_prefix: "confirmations.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&[
+                    "next-step",
+                    "done-marked",
+                    "start-run",
+                    "short-prompt",
+                    "lead-stop",
+                    "stale-stop",
+                    "child-stop",
+                ]),
+            ),
+            opt("capabilities", Ty::Obj),
+            opt("holder", Ty::OneOf(&["main", "subagent"])),
+            opt(
+                "run",
+                Ty::OneOf(&[
+                    "session-id",
+                    "missing",
+                    "none",
+                    "existing",
+                    "existing-other-branch",
+                    "existing-refusal",
+                ]),
+            ),
+            opt(
+                "kind",
+                Ty::OneOf(&[
+                    "stop",
+                    "resume-run",
+                    "resume",
+                    "setting",
+                    "archive",
+                    "remote-run-stop",
+                    "remote-run-retry",
+                    "remote-run-answer",
+                    "leader-answers",
+                    "remove-stopped-run",
+                ]),
+            ),
+            opt("route", Ty::OneOf(&["nested", "direct"])),
+            opt(
+                "childState",
+                Ty::OneOf(&["active-turns", "finished", "stopped"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            match v["scenario"].as_str().unwrap_or_default() {
+                "next-step" => {
+                    if v.get("capabilities").is_none() {
+                        return Err("next-step needs capabilities".into());
+                    }
+                    check_fields(expect, &[req("nextStep", Ty::NonEmptyStr)], "expect")
+                }
+                "done-marked" => {
+                    if v.get("holder").is_none() || v.get("capabilities").is_none() {
+                        return Err("done-marked needs holder and capabilities".into());
+                    }
+                    check_fields(
+                        expect,
+                        &[
+                            req("code", Ty::NonEmptyStr),
+                            req("nextIncludes", Ty::StrList),
+                            req("nextExcludes", Ty::StrList),
+                        ],
+                        "expect",
+                    )
+                }
+                "start-run" => {
+                    if v.get("run").is_none() {
+                        return Err("start-run needs run".into());
+                    }
+                    check_fields(
+                        expect,
+                        &[req("code", Ty::NonEmptyStr), req("stopRoute", Ty::Bool)],
+                        "expect",
+                    )
+                }
+                "short-prompt" => {
+                    if v.get("kind").is_none() {
+                        return Err("short-prompt needs kind".into());
+                    }
+                    check_fields(
+                        expect,
+                        &[
+                            req("maxLines", Ty::Count),
+                            req("forbidPath", Ty::Bool),
+                            req("forbidRunId", Ty::Bool),
+                            req("forbidStep", Ty::Bool),
+                            req("forbidEscapedNewline", Ty::Bool),
+                            req("forbidMarkdown", Ty::Bool),
+                        ],
+                        "expect",
+                    )
+                }
+                "lead-stop" => {
+                    if v.get("route").is_none() || v.get("childState").is_none() {
+                        return Err("lead-stop needs route and childState".into());
+                    }
+                    check_fields(
+                        expect,
+                        &[
+                            req("ok", Ty::Bool),
+                            opt("status", Ty::NonEmptyStr),
+                            opt("code", Ty::NonEmptyStr),
+                        ],
+                        "expect",
+                    )
+                }
+                "stale-stop" => {
+                    if v.get("route").is_none() {
+                        return Err("stale-stop needs route".into());
+                    }
+                    check_fields(
+                        expect,
+                        &[
+                            req("code", Ty::NonEmptyStr),
+                            req("textIncludes", Ty::StrList),
+                            req("textExcludes", Ty::StrList),
+                        ],
+                        "expect",
+                    )
+                }
+                "child-stop" => check_fields(
+                    expect,
+                    &[
+                        req("turns", Ty::Count),
+                        req("pendingFiles", Ty::Count),
+                        req("sameAsk", Ty::Bool),
+                    ],
+                    "expect",
+                ),
+                other => Err(format!("unknown confirmations scenario: {other}")),
+            }
+        },
+    },
+    Spec {
         file: "run-state/spend-line.jsonl",
         id_prefix: "spend-line.",
         fields: &[

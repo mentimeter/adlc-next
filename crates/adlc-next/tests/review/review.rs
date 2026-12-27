@@ -700,19 +700,38 @@ fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
     let root = adlc_core::git::discover(&repo.top).unwrap().top;
-    for phase in ["verifier", "fixer"] {
-        for round in [1, 2] {
-            let path = format!(".adlc/changes/{run_folder}/review-r{round}-correctness.json");
-            // Reviewers and the fixer may write any file; `done` checks what the round wrote.
-            let decision = write_decision(&engine, &repo, &path);
-            assert_eq!(decision["decision"], "allow", "{phase}: {decision}");
-            let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {path}"),"workdir":root}}));
-            assert_eq!(decision["decision"], "allow", "{phase}: {decision}");
-        }
-        if phase == "verifier" {
-            verdict(&repo, &run, "confirmed");
-            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-        }
+    let verdicts = format!(".adlc/changes/{run_folder}/review-verdicts.json");
+    // The verifier may write and commit only its own answer file.
+    assert_eq!(
+        write_decision(&engine, &repo, &verdicts)["decision"],
+        "allow"
+    );
+    let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {verdicts}"),"workdir":root}}));
+    assert_eq!(
+        decision["decision"], "allow",
+        "verifier verdicts: {decision}"
+    );
+    for other in [
+        format!(".adlc/changes/{run_folder}/review-r1-correctness.json"),
+        "src/a.rs".into(),
+    ] {
+        let decision = write_decision(&engine, &repo, &other);
+        assert_eq!(decision["decision"], "deny", "verifier {other}: {decision}");
+        let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {other}"),"workdir":root}}));
+        assert_eq!(
+            decision["decision"], "deny",
+            "verifier commit {other}: {decision}"
+        );
+    }
+    // The fixer keeps its allowed write scope.
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    for round in [1, 2] {
+        let path = format!(".adlc/changes/{run_folder}/review-r{round}-correctness.json");
+        let decision = write_decision(&engine, &repo, &path);
+        assert_eq!(decision["decision"], "allow", "fixer: {decision}");
+        let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {path}"),"workdir":root}}));
+        assert_eq!(decision["decision"], "allow", "fixer: {decision}");
     }
 }
 
@@ -2149,11 +2168,16 @@ fn fixer_change_to_config_is_refused_at_done_without_a_test_first_freeze() {
 }
 
 #[test]
-fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_file() {
+fn review_guard_restricts_answer_only_phases_to_their_answer_files_and_lets_fixer_write() {
+    use adlc_review::{
+        state::{FixCheck, Phase, load, save},
+        step::Kind,
+    };
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let verifying = ask(&engine, "done");
@@ -2164,15 +2188,75 @@ fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_f
     assert_eq!(verifying["mayWrite"], json!([response]));
     assert_eq!(
         lookup.step_of("review-fixture").unwrap().may_write,
-        vec!["**".to_string()]
+        vec![response.clone()]
     );
-    for path in ["src/a.rs", response.as_str(), ".adlc/config.json"] {
+    // Every answer-only phase (reviewer, verifier, dismissal, fix-review) allows only its own
+    // answer file and denies writes to source, config, or other answer files.
+    let reviewer_answer = format!(".adlc/changes/{run_folder}/review-r1-correctness.json");
+    let dismissal_answer = format!(".adlc/changes/{run_folder}/review-r1-dismissal.json");
+    let fix_review_answer = format!(".adlc/changes/{run_folder}/review-r1-review-fix1.json");
+    let original = load(&dir).unwrap().unwrap();
+    for (name, phase, allowed, denied) in [
+        (
+            "verifier",
+            Phase::Verifying,
+            response.as_str(),
+            &[
+                "src/a.rs",
+                ".adlc/config.json",
+                reviewer_answer.as_str(),
+                dismissal_answer.as_str(),
+            ][..],
+        ),
+        (
+            "reviewer",
+            Phase::Answering,
+            reviewer_answer.as_str(),
+            &["src/a.rs", ".adlc/config.json", response.as_str()][..],
+        ),
+        (
+            "dismissal",
+            Phase::Dismissing,
+            dismissal_answer.as_str(),
+            &["src/a.rs", ".adlc/config.json", response.as_str()][..],
+        ),
+        (
+            "fix-review",
+            Phase::FixReviewing,
+            fix_review_answer.as_str(),
+            &["src/a.rs", ".adlc/config.json", response.as_str()][..],
+        ),
+    ] {
+        let mut st = load(&dir).unwrap().unwrap();
+        st.phase = phase;
+        if phase == Phase::Answering {
+            st.reviewers = vec!["correctness".into()];
+            st.results.clear();
+        } else if phase == Phase::FixReviewing {
+            st.fix_check = Some(FixCheck {
+                from: st.to.clone(),
+                fixed: vec![],
+                pass: 1,
+                model: None,
+                effort: None,
+            });
+        }
+        save(&dir, &st).unwrap();
         assert_eq!(
-            write_decision(&engine, &repo, path)["decision"],
+            write_decision(&engine, &repo, allowed)["decision"],
             "allow",
-            "{path}"
+            "{name}: allow {allowed}"
         );
+        for path in denied {
+            assert_eq!(
+                write_decision(&engine, &repo, path)["decision"],
+                "deny",
+                "{name}: deny {path}"
+            );
+        }
     }
+    let _ = Kind::Review;
+    save(&dir, &original).unwrap();
     verdict(&repo, &run, "confirmed");
     let fixing = ask(&engine, "done");
     assert_eq!(fixing["mayWrite"], json!(["**"]));
@@ -2181,7 +2265,7 @@ fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_f
         assert_eq!(
             write_decision(&engine, &repo, path)["decision"],
             "allow",
-            "{path}"
+            "fixer {path}"
         );
     }
     // The git folder stays closed.
@@ -2217,18 +2301,19 @@ fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed
         .to_json()
     };
     for root in [r"C:\Users\Fixture User\repo", "c:/Users/Fixture User/repo"] {
-        for path in [
-            response.clone(),
-            response.replace('/', "\\"),
-            "src\\a.rs".into(),
-            format!(".adlc\\changes\\{run}\\spec.md"),
-            ".adlc\\config.json".into(),
-        ] {
+        for path in [response.clone(), response.replace('/', "\\")] {
             let reply = decision(&format!("{root}/{path}"));
             assert_eq!(reply["decision"], "allow", "{reply}");
         }
-        // The git folder stays closed in every spelling of the separators.
-        for path in [".git\\adlc-next\\state.json", ".git/config", ".GIT\\config"] {
+        // Other worktree files and the git folder stay closed in answer-only review phases.
+        for path in [
+            "src\\a.rs".into(),
+            format!(".adlc\\changes\\{run}\\spec.md"),
+            ".adlc\\config.json".into(),
+            ".git\\adlc-next\\state.json".into(),
+            ".git/config".into(),
+            ".GIT\\config".into(),
+        ] {
             let reply = decision(&format!("{root}/{path}"));
             assert_eq!(reply["decision"], "deny", "{path}: {reply}");
         }
@@ -2440,7 +2525,12 @@ fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Va
     let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
         .as_str()
         .unwrap();
-    assert!(shown.contains("Step: review"), "{shown}");
+    assert!(
+        shown.contains("Accept the review outcome")
+            || shown.contains("Restart review from round 1"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Step: "), "{shown}");
     let git = adlc_core::git::discover(&repo.top).unwrap();
     adlc_core::approve::chat(
         &git,

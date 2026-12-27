@@ -275,6 +275,10 @@ fn commit(top: &Path, files: &[(String, String)]) {
 
 /// Commits every change as the agent.
 fn commit_all(top: &Path) {
+    commit_all_with(top, AGENT_SUBJECT);
+}
+
+fn commit_all_with(top: &Path, subject: &str) {
     support::git(top, &["add", "--all"]);
     support::git(
         top,
@@ -287,7 +291,7 @@ fn commit_all(top: &Path) {
             "--quiet",
             "--no-gpg-sign",
             "-m",
-            AGENT_SUBJECT,
+            subject,
         ],
     );
 }

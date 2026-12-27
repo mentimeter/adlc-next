@@ -99,7 +99,10 @@ impl Fixture {
             .unwrap();
         }
         git(&self.path, &["add", "-f", "--", &folder]);
-        git(&self.path, &["commit", "-m", "Record plan", "--", &folder]);
+        git(
+            &self.path,
+            &["commit", "-m", "chore(plan): record plan", "--", &folder],
+        );
         folder
     }
 
@@ -278,14 +281,18 @@ fn leader_removal_in_linked_worktree() {
             let question = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
                 .as_str()
                 .unwrap();
-            assert!(question.starts_with("###### Confirmation C-"), "{question}");
-            assert!(question.contains("## Ready to start fresh?"), "{question}");
-            assert!(question.contains(&folder), "{question}");
+            assert!(question.starts_with("Confirmation C-"), "{question}");
+            assert!(!question.contains("##"), "{question}");
             assert!(
-                question.contains("saved state or its commits"),
+                question.contains("Remove the old run folder for run"),
+                "{question}"
+            );
+            assert!(
+                question.contains("Your saved state and commits stay."),
                 "{question}"
             );
             assert!(!question.contains("Worktree:"), "{question}");
+            assert!(!question.contains(&run), "{question}");
             let next = leader_serve
                 .ask(&request.to_string(), Duration::from_secs(30))
                 .unwrap();
@@ -304,7 +311,12 @@ fn leader_removal_in_linked_worktree() {
             &child
         };
         assert!(
-            html.contains(shown_worktree.to_str().unwrap()),
+            !html.contains(shown_worktree.to_str().unwrap()),
+            "{case}: {html}"
+        );
+        assert!(
+            html.contains("Remove the old run folder for run")
+                && html.contains("Your saved state and commits stay."),
             "{case}: {html}"
         );
         match case {
@@ -480,7 +492,12 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     let html = prompt["confirmPage"]["parameters"]["html"]
         .as_str()
         .unwrap();
-    assert!(html.contains(&folder) && html.contains(&run), "{html}");
+    assert!(
+        html.contains("Remove the old run folder for run")
+            && html.contains("3 files in one commit")
+            && !html.contains(&run),
+        "{html}"
+    );
     // A page shown before HEAD moved removes nothing.
     let head = git(&f.path, &["rev-parse", "HEAD"]);
     git(&f.path, &["commit", "--allow-empty", "-q", "-m", "Later"]);

@@ -185,11 +185,17 @@ fn mutation_rebuild_contract(
     std::fs::write(repo.0.join(&folder).join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(repo.0.join(&folder).join("spec.md"), "# Answer\n\n## Intent\nReturn forty-two.\n\n## Done when\nThe answer is forty-two.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n").unwrap();
     scheduling_repo::git(&repo.0, &["add", "--", &folder]);
-    scheduling_repo::git(&repo.0, &["commit", "-qm", "Plan", "--", &folder]);
+    scheduling_repo::git(
+        &repo.0,
+        &["commit", "-qm", "chore(plan): plan", "--", &folder],
+    );
     let mut planned = ask("done", json!({}));
     if planned["refusal"]["code"] == "uncommitted-changes" {
         scheduling_repo::git(&repo.0, &["add", "--", &folder]);
-        scheduling_repo::git(&repo.0, &["commit", "-qm", "Run fields", "--", &folder]);
+        scheduling_repo::git(
+            &repo.0,
+            &["commit", "-qm", "chore(plan): run fields", "--", &folder],
+        );
         planned = ask("done", json!({}));
     }
     // A full run waits for a person's plan approval (contract §6).

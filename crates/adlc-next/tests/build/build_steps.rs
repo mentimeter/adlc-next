@@ -626,7 +626,12 @@ fn approve_at_head(s: &Scenario) {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
     git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
+    git(&[
+        "commit",
+        "--quiet",
+        "-m",
+        "chore(plan): synthetic approved plan",
+    ]);
     let plan_commit = git(&["rev-parse", "HEAD"]);
     log_approval(s, json!({"event":"plan-approved","planCommit":plan_commit}));
 }

@@ -226,14 +226,12 @@ fn admit<'a>(
             words,
         } => {
             crate::confirm::away_off()?;
-            if crate::confirm::state_digest(st) != *snapshot
-                || !crate::confirm::allowed_session(repo, pending, session)
-            {
-                return Err(Refusal::new(
-                    "confirmation-stale",
-                    "The run or session changed after the confirmation was shown.",
-                    "Call confirm again with kind stop.",
-                ));
+            // A nested remote stop in a leader chat stays valid across open-run changes
+            // (its holder, session ancestry and worktree stay bound in `bound_repo`).
+            let snapshot_ok =
+                pending["remote"] == true || crate::confirm::state_digest(st) == *snapshot;
+            if !snapshot_ok || !crate::confirm::allowed_session(repo, pending, session) {
+                return Err(crate::confirm::stale_stop_refusal(pending));
             }
             crate::confirm::check_generation(repo, pending)?;
             admitted(
