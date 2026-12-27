@@ -1,0 +1,297 @@
+{
+  "decisions": [
+    {
+      "answer": "yes",
+      "answeredAt": 1798399261874,
+      "id": "D1",
+      "kind": "core",
+      "source": "owner"
+    },
+    {
+      "answer": "In this repository's AGENTS.md",
+      "answeredAt": 1798399413577,
+      "askedAt": 1798399413433,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "In this repository's AGENTS.md",
+        "In the personal agent config"
+      ],
+      "question": "Where should the rule to use the pull request template live?",
+      "source": "agent"
+    },
+    {
+      "answer": "Leave it alone",
+      "answeredAt": 1798399413944,
+      "askedAt": 1798399413433,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Leave it alone",
+        "Add it there too"
+      ],
+      "question": "Should this change also add the rule to the personal agent config outside the repository?",
+      "source": "agent"
+    },
+    {
+      "answer": "Keep the template as it is",
+      "answeredAt": 1798399414262,
+      "askedAt": 1798399413433,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "Keep the template as it is",
+        "Edit the template too"
+      ],
+      "question": "Should this change edit the pull request template file itself?",
+      "source": "agent"
+    },
+    {
+      "answer": "Keep \"Fill every section\"",
+      "answeredAt": 1798399450732,
+      "askedAt": 1798399413433,
+      "id": "D5",
+      "kind": "planning",
+      "options": [
+        "Keep \"Fill every section\"",
+        "Allow N/A in the rule",
+        "Follow the template hints"
+      ],
+      "question": "The new AGENTS.md line says \"Fill every section\". The template's Unknowns hint says \"Omit or say N/A if nothing applies\". How should these fit together?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798399578161,
+      "id": "approval-4cba4f59d5d2",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "full",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 0,
+      "lightLines": 150,
+      "lines": 0,
+      "modules": 0
+    },
+    "final": "deep",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "full"
+  },
+  "run": "T-01MAWF3Q7ZQFHJ7VJZY2D1Q15H",
+  "runFiles": {
+    "questions.json": [
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "In this repository's AGENTS.md",
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Agents that work in this repository read the rule. Other repositories do not change.",
+            "label": "In this repository's AGENTS.md"
+          },
+          {
+            "effect": "Every agent session on your machine reads the rule, also in other repositories.",
+            "label": "In the personal agent config"
+          }
+        ],
+        "reason": "The template belongs to this repository, and the commit already puts the rule there.",
+        "recommended": "In this repository's AGENTS.md",
+        "text": "Where should the rule to use the pull request template live?"
+      },
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "Leave it alone",
+        "id": "D3",
+        "options": [
+          {
+            "effect": "Only this repository's AGENTS.md gets the rule.",
+            "label": "Leave it alone"
+          },
+          {
+            "effect": "Agents in other repositories would also look for a pull request template.",
+            "label": "Add it there too"
+          }
+        ],
+        "reason": "The rule is about this repository's template.",
+        "recommended": "Leave it alone",
+        "text": "Should this change also add the rule to the personal agent config outside the repository?"
+      },
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "Keep the template as it is",
+        "id": "D4",
+        "options": [
+          {
+            "effect": "Only AGENTS.md changes.",
+            "label": "Keep the template as it is"
+          },
+          {
+            "effect": "The sections or hints of every new pull request change.",
+            "label": "Edit the template too"
+          }
+        ],
+        "reason": "The request is only to point agents at the template.",
+        "recommended": "Keep the template as it is",
+        "text": "Should this change edit the pull request template file itself?"
+      },
+      {
+        "id": "D5",
+        "options": [
+          {
+            "effect": "Agents keep every heading and write N/A where nothing applies, as the draft pull request does. They never omit a section.",
+            "label": "Keep \"Fill every section\""
+          },
+          {
+            "effect": "The line says to fill every section or write N/A. Agents still keep every heading.",
+            "label": "Allow N/A in the rule"
+          },
+          {
+            "effect": "The line drops \"Fill every section\", so agents may omit Unknowns when the template allows it.",
+            "label": "Follow the template hints"
+          }
+        ],
+        "reason": "N/A counts as filling a section, and ADLC already checks that every template heading is in the description.",
+        "recommended": "Keep \"Fill every section\"",
+        "text": "The new AGENTS.md line says \"Fill every section\". The template's Unknowns hint says \"Omit or say N/A if nothing applies\". How should these fit together?"
+      }
+    ],
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [],
+      "preservedBehaviours": [
+        {
+          "behaviour": "ADLC reads the same template and checks a description against its headings, as before.",
+          "preserved": true
+        }
+      ],
+      "testWeakened": false
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+commit.c47bf3045cd1414c345ef97a8577ddda995dafd7",
+        "commitTime": 1798396673,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "after": {
+          "cause": "test-command-timed-out",
+          "refusal": "not-ready"
+        },
+        "build": "0.1.0-alpha.6+commit.e5f91846d19391beb77ae13faadd25f5f1ad7a9b",
+        "commitTime": 1798402568,
+        "step": "build",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "security"
+          },
+          {
+            "id": "spec-diff"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "second-opinion"
+          }
+        ],
+        "rounds": 1,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "fd20a65817a7",
+        "kind": "check",
+        "run": "T-01MAWF3Q7ZQFHJ7VJZY2D1Q15H",
+        "steps": [
+          "build"
+        ],
+        "tree": "4357ebf42b49"
+      },
+      {
+        "count": 2,
+        "key": "6653e9f18e83",
+        "kind": "test",
+        "run": "T-01MAWF3Q7ZQFHJ7VJZY2D1Q15H",
+        "steps": [
+          "build"
+        ],
+        "tree": "4357ebf42b49"
+      }
+    ],
+    "retroactive": {
+      "commits": 1,
+      "intent": "answer",
+      "owner": "runner"
+    },
+    "scope": {
+      "changed": 8
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":6890,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":0,"otherChecks":0}},"ownerWaitMs":15789,"phase":1,"refusals":{"plan-rules":1,"retro-repair-tests-missing":1},"startedAt":1798399194066,"step":"plan","testMs":0,"usage":[{"costUsd":0.8916612500000002,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":5237126,"cacheWrite":65713,"input":48045,"output":21134,"reasoning":4410}}],"wallMs":210008},
+      {"adlcMs":5608,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":36871,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798399404074,"step":"questions","testMs":0,"usage":[{"costUsd":0.53289399,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1605838,"cacheWrite":45713,"input":70239,"output":8140,"reasoning":1953}}],"wallMs":101996},
+      {"adlcMs":1213,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":74819,"phase":1,"startedAt":1798399506070,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.043987570000000004,"role":"main","tokens":{"cacheRead":626405,"cacheWrite":4249,"input":4539,"output":2068}}],"wallMs":74819},
+      {"adlcMs":4277,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798399580889,"step":"base-proof","testMs":0,"usage":[{"costUsd":0.00136725,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":6210,"tokens":231},"tokens":{"cacheRead":192000,"input":705,"output":231}}],"wallMs":6195},
+      {"adlcMs":2975211,"buildMs":44603,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"test-command-timed-out":1,"test-failed":1,"unclassified":2},"startedAt":1798399587084,"step":"build","testMs":2892761,"usage":[{"costUsd":0.061859340000000006,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":3450368,"input":97658,"output":20193}}],"wallMs":3212323},
+      {"adlcMs":6317,"buildMs":0,"conditions":{"start":{"loadPerCpu":3.9,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798402799407,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00116889,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":10397,"tokens":54},"tokens":{"cacheRead":195328,"input":553,"output":54}}],"wallMs":6409},
+      {"adlcMs":9075,"buildMs":0,"conditions":{"start":{"loadPerCpu":3.8,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798402805816,"step":"review","testMs":0,"usage":[{"costUsd":0.012596130000000002,"role":"main","tokens":{"cacheRead":1912576,"input":4433,"output":1925}},{"costUsd":0.0957455,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":2,"ms":2913,"tokens":325},"tokens":{"cacheRead":55445,"cacheWrite":34582,"input":8,"output":290,"reasoning":83}},{"costUsd":0.2213708,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":4,"ms":14650,"tokens":1480},"tokens":{"cacheRead":88329,"cacheWrite":34813,"input":10,"output":711,"reasoning":769}},{"costUsd":0.12319920000000001,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":19023,"tokens":475},"tokens":{"cacheRead":36336,"input":26443,"output":508}}],"wallMs":43522},
+      {"adlcMs":3506,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.4,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798402849338,"step":"second-opinion","testMs":0,"usage":[{"costUsd":0.0048750700000000004,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":2,"ms":6585,"tokens":375},"tokens":{"cacheRead":804864,"input":1751,"output":413}},{"costUsd":0.1928086,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":2,"ms":5134,"tokens":436},"tokens":{"cacheRead":55183,"cacheWrite":34424,"input":8,"output":271,"reasoning":210}}],"wallMs":125702}
+    ]
+  }
+}

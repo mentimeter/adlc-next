@@ -1,0 +1,138 @@
+{
+  "decisions": [
+    {
+      "answer": "yes",
+      "by": "owner",
+      "id": "D1",
+      "question": "This branch has 1 commits that no run has checked:\n- `point pull requests at the template`\n\nThe agent reports that the chat agreed this:\n> ``Make agents and contributors to adlc-next write pull request bodies with the repository's pull request template (`.github/pull_request_template.md`).``\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+      "specSection": "Intent"
+    },
+    {
+      "answer": "In this repository's AGENTS.md",
+      "by": "agent",
+      "id": "D2",
+      "question": "Where should the rule to use the pull request template live?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Leave it alone",
+      "by": "agent",
+      "confirms": true,
+      "id": "D3",
+      "question": "Should this change also add the rule to the personal agent config outside the repository?",
+      "specSection": "Out of scope"
+    },
+    {
+      "answer": "Keep the template as it is",
+      "by": "agent",
+      "id": "D4",
+      "question": "Should this change edit the pull request template file itself?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep \"Fill every section\"",
+      "by": "owner",
+      "id": "D5",
+      "question": "The new AGENTS.md line says \"Fill every section\". The template's Unknowns hint says \"Omit or say N/A if nothing applies\". How should these fit together?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MAWF3Q7ZQFHJ7VJZY2D1Q15H",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "docs(agents): point pull requests at the template",
+  "request": {
+    "source": {
+      "kind": "retroactive",
+      "ref": null
+    },
+    "text": "Check the 1 commits on this branch that no run has checked."
+  },
+  "retractions": [
+    {
+      "id": "behavior-change",
+      "reason": "The diff adds one line to AGENTS.md and changes no code. No program reads that line, so no tested behavior changes; the instruction-change signal covers the new agent instruction."
+    }
+  ],
+  "retroactive": {
+    "base": "67b02ffe2eb92048d49265446a9ac28d95a50ce2",
+    "baseRef": "refs/remotes/origin/HEAD",
+    "commitCount": 1,
+    "commits": [
+      {
+        "sha": "8ff54b83a1ebc4184506b69c3fba22b7b128fa66",
+        "subject": "docs(agents): point pull requests at the template"
+      }
+    ],
+    "head": "8ff54b83a1ebc4184506b69c3fba22b7b128fa66",
+    "intent": {
+      "decision": "D1",
+      "source": "answer"
+    },
+    "owner": {
+      "approverCount": 0,
+      "changesRequested": [],
+      "changesRequestedCount": 0,
+      "head": "8ff54b83a1ebc4184506b69c3fba22b7b128fa66",
+      "kind": "runner",
+      "pullRequest": {
+        "author": "rebelliard",
+        "draft": true,
+        "headSha": "8ff54b83a1ebc4184506b69c3fba22b7b128fa66",
+        "number": 2954,
+        "url": "https://github.com/mentimeter/adlc-next/pull/2954"
+      },
+      "readAt": "2026-12-27T19:20:46Z",
+      "reason": "no-approval-of-head",
+      "staleApproverCount": 0,
+      "staleApprovers": []
+    },
+    "patchId": "414d45d86dc9c8d8ead1e707af038ec026926c88"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "AGENTS.md"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "instruction-change",
+      "reason": "AGENTS.md adds instruction lines"
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "branch",
+      "id": "retroactive",
+      "reason": "This branch already has committed work that no run has checked."
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": "AGENTS.md is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "base-proof",
+    "build",
+    "static-checks",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "No behavior-change signal"
+  },
+  "title": "Point pull request bodies at the repository template"
+}
