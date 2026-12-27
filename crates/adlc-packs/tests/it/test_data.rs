@@ -1,6 +1,8 @@
 //! The test data vectors (contract §6, "Test data files").
 
-use adlc_packs::test_data::TestData;
+use adlc_packs::test_data::{TestData, counted_diff};
+use adlc_signals::{Diff, FileChange, RepoRules, Status, WideCounts, wide_counts};
+use std::collections::BTreeSet;
 
 const FILE: &str = "test-first/test-data.jsonl";
 
@@ -86,6 +88,83 @@ fn no_config_and_no_key_give_no_test_data() {
             .is_empty()
     );
     assert!(!TestData::none().covers("conformance/vectors/a.jsonl"));
+}
+
+#[test]
+fn counted_diff_leaves_out_test_data_of_the_base() {
+    let data_config = r#"{"test":{"dataFiles":["vectors/**/*.jsonl"]}}"#;
+    let production = FileChange {
+        path: "src/app.js".into(),
+        status: Status::Modified,
+        old: Some("old\n".into()),
+        new: Some("new\n".into()),
+        binary: false,
+        mode_changed: false,
+        symlink_changed: false,
+        old_link: false,
+        new_link: false,
+        generated: false,
+        same_bytes: false,
+    };
+    let data = FileChange {
+        path: "vectors/rows.jsonl".into(),
+        status: Status::Added,
+        old: None,
+        new: Some("row one\nrow two\nrow three\nrow four\n".into()),
+        binary: false,
+        mode_changed: false,
+        symlink_changed: false,
+        old_link: false,
+        new_link: false,
+        generated: false,
+        same_bytes: false,
+    };
+    let diff = Diff {
+        files: vec![production, data],
+        ..Diff::default()
+    };
+    let working = TestData::from_config(Some(data_config)).unwrap();
+    assert!(working.covers("vectors/rows.jsonl"));
+    assert!(!TestData::none().covers("vectors/rows.jsonl"));
+    for (name, base, expected) in [
+        (
+            "base data globs",
+            Some(data_config),
+            WideCounts {
+                lines: 2,
+                files: 1,
+                modules: Some(1),
+            },
+        ),
+        (
+            "working config only",
+            Some("{}"),
+            WideCounts {
+                lines: 4,
+                files: 2,
+                modules: Some(2),
+            },
+        ),
+        (
+            "no test data",
+            None,
+            WideCounts {
+                lines: 4,
+                files: 2,
+                modules: Some(2),
+            },
+        ),
+    ] {
+        let test_data = TestData::from_config(base).unwrap();
+        let counted = counted_diff(&diff, &test_data);
+        let counts = wide_counts(
+            &counted,
+            &RepoRules::default(),
+            &|_| false,
+            Some(&BTreeSet::new()),
+        );
+        assert_eq!(counts, expected, "{name}");
+    }
 }
 
 #[test]

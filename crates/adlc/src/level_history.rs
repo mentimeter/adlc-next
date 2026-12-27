@@ -8,7 +8,7 @@
 use crate::git::Repo;
 use crate::state::{AnswerBy, RunState};
 use adlc_signals::steps::{LevelEffect, LightFit};
-use adlc_signals::{PracticeSignal, Signal, SignalId, Source};
+use adlc_signals::{PracticeSignal, Signal, SignalId, Source, WideCounts};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -117,6 +117,7 @@ pub(crate) struct Facts<'a> {
     pub plan_practice: Option<String>,
     pub rules_unavailable: bool,
     pub scope_failed: bool,
+    pub scope_counts: Option<WideCounts>,
     pub fit: Option<&'a LightFit>,
 }
 
@@ -295,7 +296,12 @@ pub(crate) fn cause(facts: &Facts) -> LevelChange {
         return blank(from, to, at, "repo config");
     }
     if facts.scope_failed {
-        return blank(from, to, at, "plan scope");
+        let mut change = blank(from, to, at, "plan scope");
+        if let Some(counts) = &facts.scope_counts {
+            change.files = Some(counts.files);
+            change.modules = counts.modules;
+        }
+        return change;
     }
     if let Some(fit) = facts.fit {
         if !fit.wide.is_empty() {
@@ -396,7 +402,7 @@ pub(crate) fn take_final(repo: &Repo, st: &mut RunState, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adlc_signals::{SignalId, WideCounts};
+    use adlc_signals::SignalId;
 
     fn candidate(id: &str, origin: &str, effect: LevelEffect, breaks_minimal: bool) -> Candidate {
         Candidate {
@@ -419,6 +425,7 @@ mod tests {
             plan_practice: None,
             rules_unavailable: false,
             scope_failed: false,
+            scope_counts: None,
             fit: None,
         }
     }
@@ -493,7 +500,24 @@ mod tests {
 
         let mut scope = facts("light", "full", vec![]);
         scope.scope_failed = true;
-        assert_eq!(cause(&scope).origin, "plan scope");
+        scope.scope_counts = Some(WideCounts {
+            lines: 10,
+            files: 2,
+            modules: Some(2),
+        });
+        let got = cause(&scope);
+        assert_eq!(
+            (got.origin.as_str(), got.files, got.modules),
+            ("plan scope", Some(2), Some(2))
+        );
+
+        let mut scope_unknown = facts("light", "full", vec![]);
+        scope_unknown.scope_failed = true;
+        let got = cause(&scope_unknown);
+        assert_eq!(
+            (got.origin.as_str(), got.files, got.modules),
+            ("plan scope", None, None)
+        );
 
         let light = fit(63, Some(1), true);
         let mut line = facts("light", "full", vec![]);

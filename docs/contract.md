@@ -2371,7 +2371,8 @@ ADLC and the gate read the same table, [`level_effect`](../crates/adlc-signals/s
 
 A behavior change can be `light` when it has no signal with a level effect. At
 `plan`, each scope entry must name a concrete file, and the counted scope must cover one module, or none when every
-counted file is a move. The diff confirms the
+counted file is a move. A scope path may name a folder that does not exist yet, when each existing part of its path
+is a folder. The diff confirms the
 limit when it has at most 75 counted lines in one module, or in no module when the diff is a pure move, and no
 `wide-change`. A repository can set the line limit
 within a fixed bound ("Level limits" below). The gate checks the scope against the
@@ -2572,6 +2573,9 @@ ADLC counts this way:
 
 - Only production code counts. Tests and test support, fixtures, stories, snapshots, docs, translations, lockfiles,
   dependency-only files, generated files and exempt run data do not count.
+- The test data of the config at the run base and lines inside inline test modules do not count. A file whose only
+  change is inside its test modules still counts as a file and in its module. When either side of a file cannot be
+  parsed, every changed line of the file counts.
 - A **story** is a file whose name ends in `.stories.tsx`, `.stories.ts`, `.stories.jsx`, `.stories.js` or
   `.stories.mdx`. It never counts, whether or not a practice lists it. A file under `.storybook/` is Storybook config
   and counts.
@@ -17089,7 +17093,7 @@ Level in the record:
 | `origin` | The cause: `request rule`, `request judge`, `diff rule`, `diff judge`, `repo config`, `spec`, `scope rule`, `planner`, `plan questions`, `review`, `chain`, `ci`, `branch`, `level floor`, `plan gate`, `plan scope`, `light line limit`, `light module limit`, `light line and module limits`, `rebase` or `unknown` |
 | `signal` | The signal id or practice id that raised the level, when a signal did. A `light` limit and a floor have none |
 | `tag` | `sensitive`, `contract` or `hard-to-undo`, when a review finding raised the level |
-| `lines`, `files`, `modules`, `lightLines` | The counted diff and the `light` line limit that applied, only when a `light` limit raised the level |
+| `lines`, `files`, `modules`, `lightLines` | The counted diff and the `light` line limit that applied, only when a `light` limit raised the level. For `plan scope`, only `files` and `modules`, and only when each scope entry is a concrete file |
 
 - ADLC tests causes in this order. The first match wins:
   - a floor that raised the level, as `level floor`;

@@ -8539,6 +8539,52 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
 }
 
 #[test]
+fn a_new_file_in_a_new_folder_keeps_the_plan_light() {
+    if signing_fixture::isolated("signals::a_new_file_in_a_new_folder_keeps_the_plan_light") {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "signals-new-folder",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"changes rows"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ]}),
+    );
+    r.table = "builtin";
+    r.configure_test_command();
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(r.repo.join("src/export.js"), "").unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Improve the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    assert_eq!(r.saved(&id)["size"], "light", "{started}");
+    support::planning::write_plan(&r.repo, &id);
+    let folder = support::planning::folder(&r.repo, &id);
+    std::fs::write(
+        r.repo.join(format!(".adlc/changes/{folder}/spec.md")), // adlc-lint-ignore run-data-reference -- The test writes the synthetic plan of its run.
+        support::planning::SPEC
+            .replace("cargo test", "git --version")
+            .replace(
+                "EMPTY_INPUT=1 git --version",
+                "git rev-parse --show-toplevel",
+            ),
+    )
+    .unwrap();
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["scope"] = json!(["src/new/file.js"]);
+    std::fs::write(path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "build", "{done}");
+    let ticket = ticket_at(&r, &id).1;
+    assert_eq!(ticket["size"], "light", "{ticket}");
+    assert!(
+        r.saved(&id).get("levelChanges").is_none(),
+        "{}",
+        r.saved(&id)
+    );
+}
+
+#[test]
 fn the_planner_retracts_judgment_signals_with_a_reason() {
     if signing_fixture::isolated("signals::the_planner_retracts_judgment_signals_with_a_reason") {
         return;

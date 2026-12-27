@@ -74,7 +74,9 @@ pub(crate) fn size(
                 .is_some_and(|packs| packs.iter().any(|pack| pack.is_test(path)))
     };
     let manifests = adlc_signals::manifests(top, base, &diff);
-    let bounded = adlc_signals::steps::bounded_diff(&diff, &rules, &is_test, manifests.as_ref());
+    let data = adlc_packs::test_data::TestData::at_base(top, base).unwrap_or_default();
+    let counted = adlc_packs::test_data::counted_diff(&diff, &data);
+    let bounded = adlc_signals::steps::bounded_diff(&counted, &rules, &is_test, manifests.as_ref());
     let available = available();
     let derived = adlc_signals::steps::derive_bounded(&signals, &available, bounded);
 

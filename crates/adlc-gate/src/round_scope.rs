@@ -244,9 +244,10 @@ pub(crate) fn check(
                         }
                     }
                     if full.is_none() {
-                        let manifests = adlc_signals::manifests(top, base_commit, &diff);
+                        let counted = adlc_packs::test_data::counted_diff(&diff, &policy.test_data);
+                        let manifests = adlc_signals::manifests(top, base_commit, &counted);
                         let wide = adlc_signals::wide_signals(
-                            &diff,
+                            &counted,
                             &policy.rules,
                             is_test,
                             manifests.as_ref(),
@@ -257,9 +258,11 @@ pub(crate) fn check(
                                 adlc_signals::diff_between_renames(top, first, head)
                         {
                             adlc_signals::mark_generated(top, base_commit, &mut cumulative);
-                            let manifests = adlc_signals::manifests(top, first, &cumulative);
+                            let counted =
+                                adlc_packs::test_data::counted_diff(&cumulative, &policy.test_data);
+                            let manifests = adlc_signals::manifests(top, first, &counted);
                             let wide = adlc_signals::wide_signals(
-                                &cumulative,
+                                &counted,
                                 &policy.rules,
                                 is_test,
                                 manifests.as_ref(),

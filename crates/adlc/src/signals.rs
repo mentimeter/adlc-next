@@ -13,6 +13,7 @@ use adlc_packs::existing_test_change::ExistingTestChange;
 use adlc_packs::test_removal::{self, Facts as RemovalFacts, Records, RemovedTest};
 use adlc_signals::{
     Diff, PracticeJudgment, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source,
+    WideCounts,
     practice::{self, Judged},
     steps::RunSteps,
 };
@@ -211,12 +212,71 @@ fn diff_failure(error: impl std::fmt::Display) -> Refusal {
 }
 
 /// Check a provisional scope with the same module rules used for an actual diff.
-fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoRules) -> bool {
+fn bounded_scope(
+    top: &Path,
+    base: Option<&str>,
+    paths: &[String],
+    rules: &RepoRules,
+) -> (bool, Option<WideCounts>) {
     let Some(base) = base else {
-        return false;
+        return (false, None);
     };
-    let Ok(is_test) = test_path_matcher() else {
-        return false;
+    let Ok(packs) = test_packs() else {
+        return (false, None);
+    };
+    let Ok(data) = test_data_at(top, base) else {
+        return (false, None);
+    };
+    let is_test = |path: &str| {
+        packs.iter().any(|pack| pack.is_test(path)) || data.covers(path) || data.is_test(path)
+    };
+    let valid_path = |path: &str| {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut current = top.to_path_buf();
+        let mut prefix = String::new();
+        for (index, part) in parts.iter().enumerate() {
+            current.push(part);
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let last = index + 1 == parts.len();
+            match std::fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => return false,
+                Ok(meta) if last && meta.is_dir() => return false,
+                Ok(meta) if !last && !meta.is_dir() => return false,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+            }
+            let entry = crate::git::git_read(
+                top,
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    "--full-tree",
+                    base,
+                    "--",
+                    prefix.as_str(),
+                ],
+            );
+            match entry {
+                Err(_) => return false,
+                Ok(entry) if entry.is_empty() => {}
+                Ok(entry) => {
+                    let valid = if last {
+                        entry.starts_with("100644 ") || entry.starts_with("100755 ")
+                    } else {
+                        entry.starts_with("040000 ")
+                    };
+                    if !valid {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     };
     adlc_signals::steps::bounded_scope(
         paths,
@@ -226,23 +286,18 @@ fn bounded_scope(top: &Path, base: Option<&str>, paths: &[String], rules: &RepoR
             adlc_signals::mark_generated(top, base, diff);
             adlc_signals::manifests(top, base, diff)
         },
-        |path| {
-            !top.join(path).is_dir()
-                && !{
-                    let mut current = top.to_path_buf();
-                    path.split('/').any(|part| {
-                        current.push(part);
-                        std::fs::symlink_metadata(&current)
-                            .is_ok_and(|m| m.file_type().is_symlink())
-                    })
-                }
-                && top.join(path).parent().is_some_and(Path::is_dir)
-        },
+        valid_path,
         |path| {
             crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
                 .is_ok_and(|tree| tree.starts_with("100644 ") || tree.starts_with("100755 "))
         },
     )
+}
+
+/// The test data of the config at `base`, or a refusal that names the config.
+fn test_data_at(top: &Path, base: &str) -> Result<adlc_packs::test_data::TestData, Refusal> {
+    adlc_packs::test_data::TestData::at_base(top, base)
+        .map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
 
 /// The counted diff facts that decide the provisional light limit; unreadable manifests count
@@ -259,10 +314,12 @@ pub(crate) fn light_fit_at(
     let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
     crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
     adlc_signals::mark_generated(top, base, &mut diff);
-    let manifests = adlc_signals::manifests(top, base, &diff);
+    let data = test_data_at(top, base)?;
+    let counted = adlc_packs::test_data::counted_diff(&diff, &data);
+    let manifests = adlc_signals::manifests(top, base, &counted);
     let is_test = test_path_matcher()?;
     Ok(Some(adlc_signals::steps::light_fit(
-        &diff,
+        &counted,
         rules,
         &is_test,
         manifests.as_ref(),
@@ -288,9 +345,11 @@ fn loosened_limit(
     let mut diff = adlc_signals::read_diff(top, Some(base)).map_err(diff_failure)?;
     crate::ignore_baseline::drop_exempt(top, dir, &mut diff)?;
     adlc_signals::mark_generated(top, base, &mut diff);
-    let manifests = adlc_signals::manifests(top, base, &diff);
+    let data = test_data_at(top, base)?;
+    let counted = adlc_packs::test_data::counted_diff(&diff, &data);
+    let manifests = adlc_signals::manifests(top, base, &counted);
     let is_test = test_path_matcher()?;
-    let counts = adlc_signals::wide_counts(&diff, rules, &is_test, manifests.as_ref());
+    let counts = adlc_signals::wide_counts(&counted, rules, &is_test, manifests.as_ref());
     Ok(rules.loosened_limit(&counts, light))
 }
 
@@ -306,14 +365,19 @@ pub(crate) fn wide_signal(
     rules: &RepoRules,
 ) -> Result<Vec<Signal>, Refusal> {
     let is_test = test_path_matcher()?;
+    let data = match base {
+        Some(base) => test_data_at(top, base)?,
+        None => adlc_packs::test_data::TestData::none(),
+    };
+    let counted = adlc_packs::test_data::counted_diff(diff, &data);
     let manifests = match base {
-        Some(base) => adlc_signals::manifests(top, base, diff),
+        Some(base) => adlc_signals::manifests(top, base, &counted),
         None => Some(adlc_signals::manifest_dirs(
-            diff.files.iter().map(|f| f.path.as_str()),
+            counted.files.iter().map(|f| f.path.as_str()),
         )),
     };
     Ok(adlc_signals::wide_signals(
-        diff,
+        &counted,
         rules,
         &is_test,
         manifests.as_ref(),
@@ -803,6 +867,7 @@ pub(crate) fn check_existing_tests(
                 plan_practice: None,
                 rules_unavailable: false,
                 scope_failed: false,
+                scope_counts: None,
                 fit: None,
             };
             let change = level_history::cause(&facts);
@@ -4884,10 +4949,13 @@ pub(crate) fn after_with_eval(
             adlc_signals::steps::size_rank(&floor.level) <= adlc_signals::steps::size_rank("light")
         });
     let mut scope_failed = false;
+    let mut scope_counts = None;
     if bounded && step == "plan" && run.bounded_pending {
-        let fits_scope = rules
-            .as_ref()
-            .is_some_and(|rules| bounded_scope(&repo.top, base, &planned, rules));
+        let (fits_scope, counts) = match &rules {
+            Some(rules) => bounded_scope(&repo.top, base, &planned, rules),
+            None => (false, None),
+        };
+        scope_counts = counts;
         if !fits_scope {
             scope_failed = true;
         }
@@ -5116,6 +5184,7 @@ pub(crate) fn after_with_eval(
             plan_practice,
             rules_unavailable: rules.is_none(),
             scope_failed,
+            scope_counts,
             fit: light_fit.as_ref(),
         };
         let change = level_history::cause(&facts);

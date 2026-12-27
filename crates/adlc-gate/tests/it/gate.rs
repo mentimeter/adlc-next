@@ -2848,6 +2848,118 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
     }
 }
 
+fn light_report_for(
+    config: &str,
+    base_files: &[(&str, &str)],
+    changes: &[(&str, &str)],
+    scope: &[&str],
+) -> Report {
+    let mut f = Fixture::build_with(config, base_files);
+    for (path, text) in changes {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(f.repo.0.join(parent)).unwrap();
+        }
+        f.head = f.repo.commit(path, text);
+    }
+    let path = format!(".adlc/changes/{ID}/ticket.json"); // adlc-lint-ignore run-data-reference -- The test edits the synthetic run ticket of its fixture.
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["size"] = json!("light");
+    ticket["tests"] = json!({"required": false, "skipReason": "light change"});
+    ticket["scope"] = json!(scope);
+    ticket["steps"] = json!(["plan", "build", "static-checks", "mutation", "review"]);
+    f.repo.commit(&path, &ticket.to_string());
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC); // adlc-lint-ignore run-data-reference -- The test commits a synthetic spec to its fixture.
+    let mut size = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        json!({"schema": "adlc.run-size/1", "size": "light"})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    size.name = "run-size".into();
+    let steps = [
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "certificate",
+    ];
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "review" {
+            st.predicate.reviewers.push(Reviewer {
+                id: "security".into(),
+                model: "synthetic/model".into(),
+                confirmed: 1,
+                dismissed: 0,
+                needs_person: 0,
+                follow_ups: 0,
+            });
+        }
+        if st.predicate.step == "certificate" {
+            st.predicate.evidence.push(size.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+#[test]
+fn the_gate_counts_only_production_code_for_the_light_level() {
+    let data_config = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"dataFiles":["vectors/**/*.jsonl"]}}"#;
+    let manifest = "[package]\nname = \"synthetic\"\n";
+    let rows: String = (0..200).map(|i| format!("{{\"row\":{i}}}\n")).collect();
+    let old_tests: String = (0..80)
+        .map(|i| format!("    #[test]\n    fn t{i}() {{ assert_eq!(answer(), 1); }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let old_rust = format!(
+        "pub fn answer() -> u8 {{\n    1\n}}\n\n#[cfg(test)]\nmod tests {{\n{old_tests}\n}}\n"
+    );
+    let new_tests = old_tests.replace("answer(), 1", "answer(), 2");
+    let new_rust = format!(
+        "pub fn answer() -> u8 {{\n    1\n}}\n\n#[cfg(test)]\nmod tests {{\n{new_tests}\n}}\n"
+    );
+    for (name, config, base_files, changes, scope) in [
+        (
+            "data file from the run base",
+            data_config,
+            vec![("Cargo.toml", manifest)],
+            vec![("vectors/rows.jsonl", rows.as_str())],
+            vec!["src.rs", "vectors/rows.jsonl"],
+        ),
+        (
+            "inline test module change",
+            STANDARD,
+            vec![("Cargo.toml", manifest), ("src/lib.rs", old_rust.as_str())],
+            vec![("src/lib.rs", new_rust.as_str())],
+            vec!["src.rs", "src/lib.rs"],
+        ),
+        (
+            "new file in a new folder",
+            STANDARD,
+            vec![
+                ("Cargo.toml", manifest),
+                ("src/keep.js", "export const keep = 1;\n"),
+            ],
+            vec![("src/new/feature.js", "export const feature = 2;\n")],
+            vec!["src.rs", "src/new/feature.js"],
+        ),
+    ] {
+        let report = light_report_for(config, &base_files, &changes, &scope);
+        assert_eq!(report.verdict, Verdict::Pass, "{name}: {}", report.text);
+        assert!(
+            !report.text.contains("recorded run size is below"),
+            "{name}: {}",
+            report.text
+        );
+    }
+}
+
 #[test]
 fn an_older_approval_still_passes_without_a_gated_signal_contract() {
     let r = late_signal_report(STANDARD, "docs/guide.md", &[], BEFORE_CHECKS, |plan, _| {
