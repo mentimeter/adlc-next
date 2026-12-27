@@ -39,7 +39,6 @@ pub(crate) const BUILDERS: &[&str] = &[
     "human_output.status",
     "human_output.why",
     "doctor.summary",
-    "pull_request.adlc_block",
 ];
 
 /// What one action line asks the owner to do.
@@ -714,7 +713,6 @@ mod tests {
                         | "restart.stop_notice"
                         | "human_output.status"
                         | "doctor.summary"
-                        | "pull_request.adlc_block"
                 )
             {
                 assert!(

@@ -1297,8 +1297,7 @@ pub const SPECS: &[Spec] = &[
             // `premortem.json` and `premortem-cover.json` of the run folder, when present.
             opt("premortem", Ty::Obj),
             opt("cover", Ty::Obj),
-            // `rows`: each `[number, backedBy, record]`; `line`: the ADLC block line or null;
-            // optional `promises`: the promise of each row.
+            // `rows`: each `[number, backedBy, record]`; optional `promises`: the promise of each row.
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -1314,7 +1313,6 @@ pub const SPECS: &[Spec] = &[
                 &v["expect"],
                 &[
                     req("rows", Ty::List),
-                    req("line", Ty::NonEmptyStrOrNull),
                     // The promise of each row, in order, where the vector pins them.
                     opt("promises", Ty::StrList),
                 ],

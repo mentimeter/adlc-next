@@ -525,7 +525,6 @@ fn adlc_block(
     incomplete: &[String],
     heavy_load: bool,
     size: Option<&str>,
-    done_when: Option<&str>,
 ) -> String {
     let duration = stats.and_then(crate::run_stats::duration_line);
     let heavy_load = duration.is_some() && heavy_load;
@@ -536,7 +535,6 @@ fn adlc_block(
         .chain([
             Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
             size.map(|size| format!("- 🏁 **Run**: {size}")),
-            done_when.map(str::to_owned),
             duration.map(|line| format!("- {line}")),
             heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
             stats
@@ -549,14 +547,9 @@ fn adlc_block(
         return String::new();
     }
     let prefix = if first { "🧭 " } else { "" };
-    let note = crate::owner_message::OwnerNote::new("ADLC recorded this run.")
-        .line("The run's checks and follow-ups are below.")
-        .line("Nothing is needed from you.")
-        .finish("pull_request.adlc_block");
     format!(
-        "## {prefix}{}\n\n{}\n\n{}\n",
+        "## {prefix}{}\n\n{}\n",
         super::follow_ups::ADLC_TITLE,
-        note.chat(),
         lines.join("\n\n")
     )
 }
@@ -753,14 +746,6 @@ pub(crate) fn body_with_footer(
     }
     let heavy_load = crate::run_stats::heavy_load(dir);
     let size = super::run_report::current_level(dir);
-    // What backs each Done-when line, from the spec at the commit and the records (contract §6,
-    // "The Done-when table").
-    let done_when = super::evidence_table::block_line(&super::evidence_table::for_run(
-        top,
-        dir,
-        run,
-        certified.unwrap_or("HEAD"),
-    ));
     let pages: Vec<_> = super::measure_report::read(top, dir, run, certified.unwrap_or_default())
         .into_iter()
         .filter(|page| refused.contains(&page.artifact))
@@ -787,7 +772,6 @@ pub(crate) fn body_with_footer(
             &incomplete,
             heavy_load,
             size.as_deref(),
-            done_when.as_deref(),
         );
         let shown = if measured.is_empty() {
             sections
@@ -1048,7 +1032,6 @@ mod tests {
         });
         let none = serde_json::json!({"steps": []});
         let note = HEAVY_LOAD_LINE;
-        let header = "**ADLC recorded this run.**\n- The run's checks and follow-ups are below.\n- Nothing is needed from you.";
         for (name, stats, heavy, expected) in [
             (
                 "signals added after approval, not in the description",
@@ -1080,12 +1063,12 @@ mod tests {
             ),
             ("a busy machine and no stats", None, true, String::new()),
         ] {
-            let block = adlc_block(stats, "", true, &[], heavy, None, None);
+            let block = adlc_block(stats, "", true, &[], heavy, None);
             let body = block.split_once("\n\n").map_or("", |(_, rest)| rest);
             let expected = if expected.is_empty() {
                 String::new()
             } else {
-                format!("{header}\n\n{expected}")
+                expected
             };
             assert_eq!(body, expected, "{name}");
         }
@@ -1097,7 +1080,7 @@ mod tests {
             (Some("deep ●●●●"), Some("- 🏁 **Run**: deep ●●●●")),
             (None, None),
         ] {
-            let block = adlc_block(None, "- 🟡 follow-ups", true, &[], false, size, None);
+            let block = adlc_block(None, "- 🟡 follow-ups", true, &[], false, size);
             assert_eq!(
                 block.lines().find(|line| line.contains("**Run**")),
                 expected
@@ -1105,8 +1088,8 @@ mod tests {
             assert_eq!(
                 block,
                 match expected {
-                    Some(line) => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n\n{line}\n"),
-                    None => format!("## 🧭 ADLC\n\n{header}\n\n- 🟡 follow-ups\n"),
+                    Some(line) => format!("## 🧭 ADLC\n\n- 🟡 follow-ups\n\n{line}\n"),
+                    None => "## 🧭 ADLC\n\n- 🟡 follow-ups\n".to_owned(),
                 }
             );
         }
@@ -1118,13 +1101,10 @@ mod tests {
             &["- ⚠️ Check `build` failed and was flagged".to_owned()],
             false,
             None,
-            None,
         );
         assert_eq!(
             flagged,
-            format!(
-                "## 🧭 ADLC\n\n{header}\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n"
-            )
+            format!("## 🧭 ADLC\n\n- ⚠️ Check `build` failed and was flagged\n\n- 🟡 follow-ups\n")
         );
     }
 

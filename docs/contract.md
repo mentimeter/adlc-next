@@ -9688,8 +9688,6 @@ report for the rest (see "`pull-request`: artifacts"):
 
 - 🏁 **Run**: light ●●○○
 
-- 🧾 **Done when**: 4 of 5 lines have a passing check · 1 not checked
-
 - ⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
 - ⚠️ The machine was under heavy load during this run.
@@ -9762,12 +9760,6 @@ The block also shows the current size as one list item, such as `- 🏁 **Run**:
 four dots: `quick ●○○○`, `light ●●○○`, `full ●●●○` and `deep ●●●●`. A size that a repository floor set ends with
 ``(repo rule: `<glob>`)`` (§5, "Level floors"). The run report and the architecture tour show the same meter after
 `Run:`.
-
-The `Done when` line comes right after the size line. It counts the rows of the run report's Done-when table
-("`pull-request`: artifacts", "The Done-when table"): `- 🧾 **Done when**: P of N lines have a passing check`, where N
-is the number of Done-when lines and P the number of `Check` rows whose record passed. Then ` · K not checked` when
-some lines are `Not checked`, ` · K assumed` when some outside states are `Assumed`, and ` · premortem not run` when
-the premortem did not run. A run without a readable spec at the commit has no such line.
 
 When the run has a passing `base-proof` statement and a published run report, the block shows one Test proof line when
 at least one changed test file is not proof or proves only by a build or load failure:
@@ -10033,8 +10025,7 @@ The run time and review rules:
 ##### The Done-when table
 
 The Done-when table shows, for each promise of the spec, what backs it. It reads records only: it runs nothing and
-calls no model. A run without a readable `spec.md` at the commit has no table and no `Done when` line in the ADLC
-block. The table is a summary part, not an exception, so it does not switch on the detail.
+calls no model. A run without a readable `spec.md` at the commit has no table. The table is a summary part, not an exception, so it does not switch on the detail.
 
 One row for each Done-when line (§4, "Check lines"), then one for each line of `## Outside states`:
 
@@ -10061,7 +10052,7 @@ folder:
 
 A reason longer than 160 characters is cut, with `…`. A promise is never cut: it shows in full, on one line. A row never says more than its record: the table
 never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
-the rows and the ADLC block line.
+the rows.
 
 ##### The Test proof section
 
@@ -19506,8 +19497,8 @@ route.
   owner text. Each row checks the limits, the words, the single action, and the absence of logs and agent
   instructions from the chat part. The old long stop report and the old static-check handover are failing rows; their
   new forms pass.
-- The same renderer writes the owner note of `status`, `stop`, `why`, the doctor summary and the ADLC block of the
-  pull request description. A notice that needs nothing from the owner shows no action.
+- The same renderer writes the owner note of `status`, `stop`, `why` and the doctor summary. A notice that needs
+  nothing from the owner shows no action.
 
 For a handover question, the chat part names the cause in plain words. The details hold the failure:
 
