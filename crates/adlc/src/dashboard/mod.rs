@@ -272,6 +272,10 @@ pub struct Question {
 pub struct Session {
     pub holder: String,
     pub open: String,
+    /// The recorded leader chat of `open` (or of `holder`), when a leader chat owns the run.
+    /// While the run waits for the owner, the owner's prompt appears in this chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leader: Option<String>,
     pub gone: Option<bool>,
     pub busy: Option<bool>,
     /// The session name. Claude Code sessions only: the live view gets OpenCode names from
@@ -774,9 +778,23 @@ pub(crate) fn row(
         Some(_) => false,
         None => crate::claude_code::started_by_claude_code(&repo.common_dir, &st.session),
     };
+    let leader = if follow_sessions {
+        state::leader_checked(&repo.common_dir, &open_session)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                state::leader_checked(&repo.common_dir, &st.session)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|id| !id.is_empty() && id != &open_session)
+    } else {
+        None
+    };
     let mut session = Session {
         holder: st.session.clone(),
         open: open_session.clone(),
+        leader,
         ..Session::default()
     };
     if !claude {

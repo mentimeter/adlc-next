@@ -597,15 +597,23 @@ fn run_json(
     value["messageSkip"] = json!(skip);
     value["openWith"] = json!(open_with);
     // A session that OpenChamber has used opens there. Another one opens in OpenCode Desktop,
-    // or in OpenChamber when only OpenChamber is installed.
-    let linkable = opencode_run && opencode::plain_id(&row.session.open);
+    // or in OpenChamber when only OpenChamber is installed. While a led run waits for the owner,
+    // the owner's prompt sits in the leader chat rather than the child run's chat.
+    let open_target = if row.state == State::Waiting {
+        row.session
+            .leader
+            .as_deref()
+            .filter(|id| opencode::plain_id(id))
+            .unwrap_or(&row.session.open)
+    } else {
+        &row.session.open
+    };
+    let linkable = opencode_run && opencode::plain_id(open_target);
     let in_openchamber = linkable && apps.openchamber && (used_in_openchamber || !apps.opencode);
     let in_opencode = linkable && apps.opencode && !in_openchamber;
-    value["openchamber"] = json!(
-        in_openchamber.then(|| format!("openchamber://session/{}?host=local", row.session.open))
-    );
-    value["opencodeApp"] =
-        json!(in_opencode.then(|| format!("opencode://session/{}", row.session.open)));
+    value["openchamber"] =
+        json!(in_openchamber.then(|| format!("openchamber://session/{open_target}?host=local")));
+    value["opencodeApp"] = json!(in_opencode.then(|| format!("opencode://session/{open_target}")));
     value["branchUrl"] = json!(row.branch_url);
     // Every chat that works for the run: the open session and the watched holder, ancestors and
     // children. Another view matches any of them to the run.
@@ -1790,5 +1798,57 @@ mod tests {
         assert!(!same("abc", "abcd"));
         assert_eq!(percent_decode("a%2Fb+c"), "a/b c");
         assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn a_led_run_carries_its_leader_and_points_waiting_links_there() {
+        let top = crate::testutil::temp_repo("dashboard-session-leader");
+        let common = crate::git::discover(&top).unwrap().common_dir;
+        let run = "T-00000000000000000000000009";
+        let dir = crate::state::run_dir(&common, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::state::record_leader(&common, "ses_child", "ses_leader").unwrap();
+        let apps = Apps {
+            openchamber: true,
+            opencode: false,
+        };
+        for (waiting_for, expected_link) in [
+            ("owner", "openchamber://session/ses_leader?host=local"),
+            ("agent", "openchamber://session/ses_child?host=local"),
+        ] {
+            let st: crate::state::RunState = serde_json::from_value(json!({
+                "run": run,
+                "request": "Synthetic led run",
+                "branch": "feat/led",
+                "session": "ses_child",
+                "open": 0,
+                "status": "open",
+                "flail": {},
+                "waiting_for": waiting_for,
+                "questions": [],
+                "answers": []
+            }))
+            .unwrap();
+            crate::state::save_atomic(&dir, &st).unwrap();
+            std::fs::write(dir.join("step-table.json"), r#"{"steps":["plan","build"]}"#).unwrap();
+            std::fs::write(
+                dir.join("log.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({"ts": 1000, "request": {"op": "start"}, "reply": {"ok": true, "step": "plan"}})
+                ),
+            )
+            .unwrap();
+
+            let view = super::super::collect(&top, None, true, 2000).unwrap();
+            let row = view.runs.iter().find(|r| r.run == run).unwrap();
+            assert_eq!(row.session.open, "ses_child");
+            assert_eq!(row.session.leader.as_deref(), Some("ses_leader"));
+            assert!(!row.session.watch.contains(&"ses_leader".to_owned()));
+
+            let out = run_json(row, &BTreeMap::new(), true, 2000, apps);
+            assert_eq!(out["session"]["leader"], "ses_leader", "{out}");
+            assert_eq!(out["openchamber"], expected_link, "{waiting_for}: {out}");
+        }
     }
 }
