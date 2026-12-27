@@ -600,6 +600,13 @@ test("with a coverage map, a library change tests only the tests whose code ran 
     assert.deepEqual([result.packages, result.filter], [packages, filter], name);
   }
   assert.equal(plan("push", ["crates/core/src/engine.rs"], mapped, new Map(), new Map(), coverage).packages, null);
+  // A map older than a crate rename names a package that the workspace lacks; the row's crate runs whole tests.
+  const renamed: Coverage = {
+    commit: "c".repeat(40),
+    files: new Map([["crates/core/src/engine.rs", ["old-name::it cli::runs"]]]),
+  };
+  const result = plan("pull_request", ["crates/core/src/engine.rs"], mapped, new Map(), new Map(), renamed);
+  assert.deepEqual([result.packages, result.filter], [["adlc"], "package(=adlc)"]);
 });
 
 test("a coverage map row for a split test target maps each test to the target that now declares its module", () => {
