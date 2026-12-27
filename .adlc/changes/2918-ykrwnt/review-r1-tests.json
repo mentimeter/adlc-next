@@ -1,0 +1,15 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-packs/tests/it/test_modules.rs",
+      "line": 126,
+      "text": "In `crates/adlc-packs/src/test_data.rs:430-432`, `counted_diff` sets `file.mode_changed = true` when `before_changed && file.old == file.new && file.status.renamed_from().is_some()` so `wide_counts` still counts a renamed file whose only edit is inside its inline test module as 1 file instead of a pure move. `counted_diff_leaves_out_inline_test_module_lines` in `crates/adlc-packs/tests/it/test_modules.rs:125-134` only tests `Status::Modified` rows, leaving the rename branch untested. Add a table row with `Status::Renamed` and a module-only edit asserting `lines: 0, files: 1, modules: Some(1)`.",
+      "problem": "No test checks a moved file whose only edit is inside its inline test block.",
+      "impact": "A regression could treat a moved file with test edits as a pure move and undercount changed files.",
+      "fix": "Add a test case for a moved file whose only edit is inside its inline test block.",
+      "risk": "missing-test"
+    }
+  ]
+}
