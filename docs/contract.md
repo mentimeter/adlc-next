@@ -1244,6 +1244,9 @@ the packs in use and says that new tests go only there.
   ("Test data files"). The refusal's next action names the allowed globs, the `test.files` and `test.dataFiles` globs
   too. It also says that an existing file with unit tests, such as a
   `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
+- A refused value that holds whitespace is a command, such as `pnpm run test`, and not a path. Its refusal says so.
+  Its next action moves the command to a `Check` line under `### Checks`. It also says that a change that needs no
+  new test file names no `Test:` line.
 - ADLC does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.

@@ -1005,22 +1005,36 @@ fn shell_operators_in_a_check_are_refused_at_plan() {
 
 #[test]
 fn test_plan_paths_are_refused_outside_the_test_globs() {
-    let text = "# Sum\n\n## Intent\nAdd.\n\n## Done when\nSums.\n\n## Out of scope\n\n---\n\n## Appendix\n### Changes\nTest: `src/ignored.rs` is not in the test plan.\n### Test plan\n- Inline. Test: `src/lib.rs`\n- Module. Test: `src/tests.rs` and Test: `tests/sum.rs`\n<Test: `<path>` each>\n### Checks\nCheck 1: `git --version`\n";
+    let text = "# Sum\n\n## Intent\nAdd.\n\n## Done when\nSums.\n\n## Out of scope\n\n---\n\n## Appendix\n### Changes\nTest: `src/ignored.rs` is not in the test plan.\n### Test plan\n- Inline. Test: `src/lib.rs`\n- Module. Test: `src/tests.rs` and Test: `tests/sum.rs`\n- Command. Test: `pnpm run test:github`\n<Test: `<path>` each>\n### Checks\nCheck 1: `git --version`\n";
     let spec = spec::parse(text).unwrap();
     assert_eq!(
         spec.test_plan_paths(),
         [
             (17, "src/lib.rs"),
             (18, "src/tests.rs"),
-            (18, "tests/sum.rs")
+            (18, "tests/sum.rs"),
+            (19, "pnpm run test:github")
         ]
     );
     let is_test = |path: &str| path.ends_with("tests.rs") || path.starts_with("tests/");
     let problems = spec.check_test_plan_paths(is_test, "`**/tests.rs`");
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].line, Some(17));
-    assert!(problems[0].message.contains("`src/lib.rs`"), "{problems:?}");
-    assert!(problems[0].next.contains("`**/tests.rs`"), "{problems:?}");
+    // Each refused value: its line, words of the message, and words of the next action.
+    let cases = [
+        (17, "`src/lib.rs`", "`**/tests.rs`"),
+        (
+            19,
+            "names the command `pnpm run test:github`",
+            "put it on a Check line under ### Checks",
+        ),
+    ];
+    assert_eq!(problems.len(), cases.len(), "{problems:?}");
+    for (problem, (line, message, next)) in problems.iter().zip(cases) {
+        assert_eq!(problem.line, Some(line), "{problem:?}");
+        assert!(problem.message.contains(message), "{problem:?}");
+        assert!(problem.next.contains(next), "{problem:?}");
+    }
+    // A command is not a misplaced file: its next action names no test glob.
+    assert!(!problems[1].next.contains("`**/tests.rs`"), "{problems:?}");
 }
 
 #[test]

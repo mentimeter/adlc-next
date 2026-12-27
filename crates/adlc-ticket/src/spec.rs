@@ -1118,11 +1118,18 @@ impl Spec {
         self.test_plan_paths()
             .into_iter()
             .filter(|(_, path)| !is_test(path))
-            .map(|(line, path)| problem(
+            .map(|(line, path)| if path.contains(char::is_whitespace) {
+                // A value with whitespace is a command, such as `pnpm run test`, not a file.
+                problem(
+                    Some(line),
+                    format!("### Test plan names the command `{path}` on a Test: line. A Test: line names the path of a new test file, not a command."),
+                    format!("Remove Test: `{path}`. To run the command as proof, put it on a Check line under ### Checks. A change that needs no new test file names no Test: line. Then call done."),
+                )
+            } else { problem(
                 Some(line),
                 format!("### Test plan puts a new test in `{path}`. That path matches no pack's testFiles glob and no test.dataFiles glob, so test-first may not write it."),
                 format!("Put each new test in a file that matches one of these globs: {globs}. Name it as Test: `<path>` under ### Test plan. If `{path}` is an existing file that holds unit tests, such as a `#[cfg(test)]` module, do not name it on a Test: line: list it under ## Changed tests with a reason. Then call done."),
-            ))
+            )})
             .collect()
     }
     /// The caller supplies ADLC-owned run kind, never a claim in the spec.
