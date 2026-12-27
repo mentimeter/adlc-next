@@ -19,10 +19,10 @@ macro_rules! format_tests {
 /// their word limit and take the short form; ADLC's refusal of a report names its parts.
 macro_rules! blocker_note {
     (short) => {
-        "Before a blocker, try each local fix inside mayWrite. Still blocked? Call done with `reason`; do not ask."
+        "Try each local fix inside mayWrite. Never change the machine outside the repository; report a missing tool in `reason`. Still blocked? Call done with `reason`; do not ask."
     };
     (full) => {
-        "Try local fixes first (untracked setup, nothing tracked outside mayWrite). Still blocked? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
+        "Try local fixes first (untracked setup in the repository, nothing tracked outside mayWrite). Never install, upgrade or remove a tool, package or setting outside the repository; report a missing tool in `reason` with an owner ```bash install command. Still blocked? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
     };
 }
 
@@ -2320,6 +2320,25 @@ mod tests {
             );
         }
         assert!(!EXISTING_BUILD_BRIEF.contains(note));
+        // Every brief with a blocker note says that the builder leaves the machine alone and
+        // reports a missing tool, and still fits the word limit.
+        for text in [
+            test_first_brief(false, false),
+            test_first_brief(true, true),
+            BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
+            STATIC_FIX_BRIEF,
+            MUTATION_BRIEF,
+            EXISTING_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
+        ] {
+            let rule = "outside the repository; report a missing tool in `reason`";
+            assert!(text.contains(rule), "missing {rule}: {text}");
+            assert!(
+                crate::steps::word_count(text) <= crate::steps::MAX_BRIEF_WORDS,
+                "{text}"
+            );
+        }
         for text in [
             BUILD_BRIEF,
             PLANNED_CONFIG_BUILD_BRIEF,

@@ -153,6 +153,77 @@ fn build_records_the_test_and_each_check() {
     }
 }
 
+/// A done-when check that fails with a log line about a missing program or module (contract
+/// §6, "`build`: a check that fails for a missing tool"). Each row: name, the log line of
+/// the check, and the tool that the refusal names. A line that shows no missing tool, and a
+/// module that the repository holds, add no line and no report.
+#[cfg(unix)]
+#[test]
+fn a_failed_check_that_shows_a_missing_tool_names_it_and_asks_for_a_report() {
+    let rows: [(&str, &str, Option<&str>); 5] = [
+        (
+            "a program that is not found",
+            "check: line 1: synthetic-runner: command not found",
+            Some("synthetic-runner"),
+        ),
+        (
+            "a Python module that is not installed",
+            "python3: No module named synthetic_module",
+            Some("synthetic_module"),
+        ),
+        (
+            "a dotted Python module",
+            "ModuleNotFoundError: No module named 'synthetic_module.sub'",
+            Some("synthetic_module"),
+        ),
+        (
+            "a module that the repository holds",
+            "ModuleNotFoundError: No module named 'localmod'",
+            None,
+        ),
+        ("a plain failure", "synthetic failure", None),
+    ];
+    let s = Scenario::new(
+        "build-missing-tool",
+        false,
+        &support::file_check("Cargo.toml"),
+    );
+    std::fs::write(s.top.join("src/localmod.py"), "").unwrap();
+    s.spec("./check", &support::file_check("Cargo.lock"));
+    s.script("exit 0");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    for (name, line, tool) in rows {
+        s.script(&format!("echo \"{line}\" >&2\nexit 1"));
+        let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+            panic!("{name}: expected a refusal");
+        };
+        assert!(
+            message.contains("Check 1 (`./check`) failed"),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            message.contains("is missing on this machine"),
+            tool.is_some(),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            next.contains("Call done with `reason` that names the missing tool"),
+            tool.is_some(),
+            "{name}: {next}"
+        );
+        if let Some(tool) = tool {
+            assert!(
+                message.contains(&format!("`{tool}` is missing")),
+                "{name}: {message}"
+            );
+            assert!(
+                next.contains("Do not install, upgrade or remove a tool"),
+                "{name}: {next}"
+            );
+        }
+    }
+}
+
 struct Scenario {
     top: PathBuf,
     state: PathBuf,

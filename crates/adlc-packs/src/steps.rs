@@ -4311,6 +4311,8 @@ fn run_checks_with(
     let mut failed_tests: Vec<crate::failed_tests::Failed> = Vec::new();
     // Whether a done-when check failed because its program is in a package folder only.
     let mut tool_in_package = false;
+    // The programs and modules that the machine lacks, from the failed checks.
+    let mut missing_tools = false;
     // Batched Appendix checks that already ran, and each member's result.
     let mut batch_done: BTreeSet<usize> = BTreeSet::new();
     let mut batch_results: BTreeMap<usize, Result<command::Ran, PackError>> = BTreeMap::new();
@@ -4696,18 +4698,24 @@ fn run_checks_with(
                     "{label} (`{command}`) failed with {exit}.\n{}",
                     shown_output(ctx, step, &check, &ran)
                 );
-                if appendix
-                    && let Some(hint) = crate::check_tool::missing_tool(&ran.tail)
-                        .or_else(|| {
-                            ran.stderr
-                                .as_deref()
-                                .and_then(crate::check_tool::missing_tool)
+                if let Some(tool) = crate::check_tool::missing_on_machine(ctx.top, &ran.tail)
+                    .or_else(|| {
+                        ran.stderr.as_deref().and_then(|stderr| {
+                            crate::check_tool::missing_on_machine(ctx.top, stderr)
                         })
-                        .and_then(|tool| crate::check_tool::hint(ctx.top, command, &tool))
+                    })
                 {
+                    let hint = appendix
+                        .then(|| crate::check_tool::hint(ctx.top, command, &tool))
+                        .flatten();
                     failure.push('\n');
-                    failure.push_str(&hint);
-                    tool_in_package = true;
+                    if let Some(hint) = hint {
+                        failure.push_str(&hint);
+                        tool_in_package = true;
+                    } else {
+                        failure.push_str(&crate::check_tool::missing_line(&tool));
+                        missing_tools = true;
+                    }
                 }
                 if let Some(rerun) = rerun {
                     failure.push('\n');
@@ -4823,16 +4831,23 @@ fn run_checks_with(
                     }
                 }
                 let mut failure = format!("{label} (`{command}`): {e}");
-                if appendix
-                    && e.cause == Some("program-unavailable")
-                    && let Some(hint) = command
+                if e.cause == Some("program-unavailable")
+                    && let Some(tool) = command
                         .split_whitespace()
                         .find(|word| !word.contains('='))
-                        .and_then(|tool| crate::check_tool::hint(ctx.top, command, tool))
+                        .filter(|word| !word.contains(['/', '\\']))
                 {
+                    let hint = appendix
+                        .then(|| crate::check_tool::hint(ctx.top, command, tool))
+                        .flatten();
                     failure.push('\n');
-                    failure.push_str(&hint);
-                    tool_in_package = true;
+                    if let Some(hint) = hint {
+                        failure.push_str(&hint);
+                        tool_in_package = true;
+                    } else {
+                        failure.push_str(&crate::check_tool::missing_line(tool));
+                        missing_tools = true;
+                    }
                 }
                 failures.push(failure);
             }
@@ -5007,6 +5022,9 @@ fn run_checks_with(
         }
         if tool_in_package {
             next.push_str(crate::check_tool::NEXT);
+        }
+        if missing_tools {
+            next.push_str(crate::check_tool::MISSING_NEXT);
         }
         if let Some(setup) = setup_error {
             failures.push(setup.message);

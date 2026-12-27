@@ -133,7 +133,7 @@ impl Ran {
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
-        "Fix the command or install its program, then call done. Put shell pipelines in a repository script and call the script.",
+        "Fix the command, then call done. Put shell pipelines in a repository script and call the script.",
     )
 }
 fn unavailable(message: impl Into<String>) -> PackError {

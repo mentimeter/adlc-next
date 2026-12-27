@@ -56,6 +56,40 @@ pub fn missing_tool(output: &str) -> Option<String> {
     None
 }
 
+/// The next action that a refusal with a missing tool adds. The builder never changes the
+/// machine outside the repository (contract §6, "`build`: a check that fails for a missing
+/// tool").
+pub const MISSING_NEXT: &str = " Do not install, upgrade or remove a tool, a package or a setting outside the repository. Call done with `reason` that names the missing tool and gives the owner a ```bash command to install it.";
+
+/// The line that a failed check adds when its output shows that the machine lacks `tool`.
+pub fn missing_line(tool: &str) -> String {
+    format!("The output shows that `{tool}` is missing on this machine.")
+}
+
+/// The program or Python module that `output` says the machine lacks. It reads the lines of
+/// [`missing_tool`] and `No module named <module>`. A module that the repository holds is
+/// code of the change, not a tool, so it does not count.
+pub fn missing_on_machine(top: &Path, output: &str) -> Option<String> {
+    missing_tool(output).or_else(|| missing_module(top, output))
+}
+
+fn missing_module(top: &Path, output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let (_, rest) = line.split_once("No module named ")?;
+        let name = rest.split_whitespace().next()?.trim_matches(['\'', '"']);
+        let root = name.split('.').next().unwrap_or(name);
+        let plain = !root.is_empty()
+            && root
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        let local = ["", "src"].iter().any(|dir| {
+            let base = top.join(dir);
+            base.join(root).exists() || base.join(format!("{root}.py")).exists()
+        });
+        (plain && !local).then(|| root.to_owned())
+    })
+}
+
 /// The line that a failed check adds when `tool` is missing at the repository root but a
 /// workspace package holds it. `None` when ADLC cannot say so for certain: the root holds
 /// the program too, no package holds it, or ADLC cannot read the workspace.

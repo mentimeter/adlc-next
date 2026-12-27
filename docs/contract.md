@@ -5609,6 +5609,26 @@ folder only, so the check fails at the root. The agent can fix this, so the owne
 `blocker-report.check-tool-*` vectors in [`blocker-report.jsonl`](../conformance/vectors/run-state/blocker-report.jsonl)
 hold the cases.
 
+#### `build`: a check that fails for a missing tool
+
+The builder never installs, upgrades or removes a tool, a package or a setting outside the repository. Such a change
+alters the machine of the person who runs ADLC, and that person did not ask for it.
+
+- Every builder brief says this and says what to do instead: when a check fails because the machine lacks a tool,
+  call `done` with `reason`. The full form of the brief says that the report names the tool and gives the owner a
+  `bash` command that installs it ("Refusals", §7.2). The joined brief has less room, so it keeps the short form.
+- The rule applies to a failed check of any source when its output shows a missing program or module. ADLC reads the
+  lines of "`build`: a check whose program is in a package folder". It also reads `No module named <module>`, unless
+  the repository holds that module as `<module>`, `<module>.py`, `src/<module>` or `src/<module>.py`. A check whose
+  program is missing from the `PATH` counts too, when the program name has no path separator.
+- The rule does not apply when a package of the workspace holds the program. Then the package refusal applies.
+- The refusal adds the line `The output shows that `<tool>` is missing on this machine.` Its next action says not to
+  install, upgrade or remove a tool, a package or a setting outside the repository. It tells the agent to call `done`
+  with `reason` that names the tool and gives the owner a `bash` command to install it.
+
+The table test `a_failed_check_that_shows_a_missing_tool_names_it_and_asks_for_a_report` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) holds the cases.
+
 #### `test-first` without a test command
 
 An older run can reach `test-first` without a test command. Then the refusal and the handover show the JSON to add,
@@ -19522,9 +19542,10 @@ A **refusal** always names the next action and its audience:
   answers directly, so ADLC refuses a blocker report there. At `plan`, the judge packet adds that a question
   about what to build belongs in the planner's questions (`agent-fix`), and that a refusal that no plan-file change
   fixes needs the owner (`owner-needed`).
-- Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked tool setup,
-  such as installed packages, links or caches, is allowed. A change to a tracked file outside the step's write list is
-  not. The builder briefs and the setup refusals say this.
+- Before the agent reports a blocker, it tries each fix that the step allows. A fix to local, untracked setup inside
+  the repository, such as links or caches, is allowed. A change to a tracked file outside the step's write list is
+  not. Nor is a change to the machine outside the repository (§6, "`build`: a check that fails for a missing tool").
+  The builder briefs and the setup refusals say this.
 - The report holds, in this order:
   - What stopped the run, in one sentence.
   - What the agent tried.
