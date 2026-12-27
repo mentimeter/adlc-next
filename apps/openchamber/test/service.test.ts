@@ -340,6 +340,24 @@ describe('ADLC extension service', () => {
     expect(refused.status).toBe(400);
   });
 
+  test('Export replay writes the replay JSON to a file, and refuses a missing run id', async () => {
+    const res = await api('POST', '/export-replay', { run: 'run1' });
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.path.startsWith(join(dir, 'adlc-replay-run1-'))).toBe(true);
+    expect(JSON.parse(readFileSync(res.body.path, 'utf8'))).toEqual({
+      ok: true,
+      run: 'run1',
+      title: 'Rate-limit the public API',
+      entries: [
+        { at: 1, kind: 'start', text: 'Run started' },
+        { at: 2, kind: 'step', step: 'plan', text: 'P1 Plan', durationMs: 60000 },
+      ],
+    });
+    expect((await api('POST', '/export-replay', {})).status).toBe(400);
+    expect((await api('POST', '/export-replay', { run: '  ' })).status).toBe(400);
+  });
+
   test('project folders map to their repository and say whether ADLC is set up', async () => {
     const projects = join(dir, 'projects');
     const withAdlc = join(projects, 'with-adlc');

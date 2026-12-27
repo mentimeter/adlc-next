@@ -591,6 +591,24 @@ function exportSession(sessionId) {
     });
   });
 }
+async function exportReplay(run) {
+  const res = await adlcFetch("GET", `/api/replay?run=${encodeURIComponent(run)}`);
+  if (!res)
+    return { ok: false, status: 503, error: "The ADLC dashboard did not answer." };
+  if (res.status !== 200 || res.body?.ok !== true) {
+    return { ok: false, status: 502, error: String(res.body?.error ?? `The ADLC dashboard answered ${res.status}.`) };
+  }
+  const safe = run.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 80) || "run";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const path = join(exportFolder(), `adlc-replay-${safe}-${stamp}.json`);
+  try {
+    writeFileSync(path, `${JSON.stringify(res.body, null, 2)}
+`);
+    return { ok: true, path };
+  } catch {
+    return { ok: false, status: 502, error: `Could not write ${path}.` };
+  }
+}
 async function adlcFetch(method, path, body, timeoutMs = 20000) {
   const backend = state.backend;
   if (!backend)
@@ -1319,6 +1337,17 @@ var server = createServer(async (req, res) => {
       }
       const result = await exportSession(sessionId);
       send(res, result.ok ? 200 : 502, result);
+      return;
+    }
+    if (method === "POST" && path === "/export-replay") {
+      const doc = json(await readBody(req));
+      const run = typeof doc?.run === "string" ? doc.run.trim() : "";
+      if (!run || run.length > 200) {
+        send(res, 400, { ok: false, error: "Not a run id." });
+        return;
+      }
+      const result = await exportReplay(run);
+      send(res, result.ok ? 200 : result.status, result);
       return;
     }
     if (method === "POST" && path === "/project-repos") {
