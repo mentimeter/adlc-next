@@ -25,6 +25,9 @@ pub struct Refusal {
     /// The agent cannot fix the cause, so it shows the owner the code and the next action word
     /// for word. A refusal for the owner is always relayed.
     pub relayed: bool,
+    /// A stale confirmation whose cause and next action the chat text states itself, in place
+    /// of the generic text that tells the agent to call `next`.
+    pub explained_in_chat: bool,
 }
 
 /// The instruction to relay a refusal that the agent cannot fix, for its code.
@@ -44,7 +47,14 @@ impl Refusal {
             dispatch: None,
             owner_fix: None,
             relayed: false,
+            explained_in_chat: false,
         }
+    }
+
+    /// Mark a stale confirmation whose message and next action the chat shows as its text.
+    pub fn explained_in_chat(mut self) -> Self {
+        self.explained_in_chat = true;
+        self
     }
 
     /// Mark a refusal whose cause the agent cannot fix, such as a run that this binary cannot

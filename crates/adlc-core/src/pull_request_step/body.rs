@@ -73,6 +73,30 @@ impl Report {
     }
 }
 
+/// A named GitHub issue that the pull request description must close on merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClosingIssue {
+    /// The issue number (always > 0).
+    pub number: u64,
+    /// The `owner/repo` slug of the issue, when known.
+    pub repository: Option<String>,
+    /// Whether the issue belongs to this repository, so a bare `#N` closes it.
+    pub same_repo: bool,
+}
+
+impl ClosingIssue {
+    /// The short reference to show in the guide and refusal fix text.
+    pub(crate) fn target(&self) -> String {
+        if self.same_repo {
+            format!("#{}", self.number)
+        } else if let Some(repository) = &self.repository {
+            format!("{repository}#{}", self.number)
+        } else {
+            format!("#{}", self.number)
+        }
+    }
+}
+
 /// What the rules compare the description with.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Rules {
@@ -82,6 +106,8 @@ pub(crate) struct Rules {
     pub spec: Option<String>,
     /// The spec's blob URL at the certified commit, for the fix text.
     pub spec_url: Option<String>,
+    /// The named GitHub issue that the description must close on merge.
+    pub closing_issue: Option<ClosingIssue>,
     /// The stable id of each review finding that the run does not fix, such as `R2`.
     pub finding_ids: Vec<String>,
     /// What the description records for each evidence check of the spec (contract §4,
@@ -235,6 +261,58 @@ static HISTORICAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HISTORICAL_INTRO: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)^\s*(?:earlier|previously|formerly|before)\s*$"));
+static CLOSING_KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:#(\d+)|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)|https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)/?)",
+    )
+});
+
+/// Whether any visible line closes `issue` with a GitHub closing keyword (`Closes #N`,
+/// `Fixes owner/repo#N`, `Resolves https://github.com/owner/repo/issues/N`, etc.) outside
+/// code spans, code fences, HTML comments and ADLC's footer.
+fn has_closing_keyword(visible: &[&str], issue: &ClosingIssue) -> bool {
+    let mut in_html_code = false;
+    for line in visible {
+        if line.is_empty() {
+            continue;
+        }
+        let text = without_inline_code(line);
+        let text = without_html_code(&text, &mut in_html_code);
+        let text = TAG.replace_all(&text, " ");
+        let text = EMPHASIS.replace_all(&text, "");
+        for found in CLOSING_KEYWORD.captures_iter(&text) {
+            let end = found.get(0).map_or(text.len(), |m| m.end());
+            if text[end..]
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '/'))
+            {
+                continue;
+            }
+            let matches = if let Some(digits) = found.get(1) {
+                issue.same_repo && digits.as_str().parse::<u64>().ok() == Some(issue.number)
+            } else if let (Some(repo), Some(digits)) = (found.get(2), found.get(3)) {
+                digits.as_str().parse::<u64>().ok() == Some(issue.number)
+                    && issue
+                        .repository
+                        .as_deref()
+                        .is_some_and(|expected| expected.eq_ignore_ascii_case(repo.as_str()))
+            } else if let (Some(repo), Some(digits)) = (found.get(4), found.get(5)) {
+                digits.as_str().parse::<u64>().ok() == Some(issue.number)
+                    && issue
+                        .repository
+                        .as_deref()
+                        .is_some_and(|expected| expected.eq_ignore_ascii_case(repo.as_str()))
+            } else {
+                false
+            };
+            if matches {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// What the reader knows about one line.
 #[derive(Debug, Default)]
@@ -919,6 +997,19 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         );
     }
 
+    if let Some(issue) = &rules.closing_issue
+        && !has_closing_keyword(&visible, issue)
+    {
+        report.refuse(
+            "closing-keyword",
+            None,
+            format!(
+                "Add a GitHub closing keyword for the named issue, such as `Closes {}`.",
+                issue.target()
+            ),
+        );
+    }
+
     if let Some(spec) = &rules.spec {
         let example = rules.spec_url.as_deref().map_or_else(
             || format!("<blob URL of `{spec}` at the certified commit>"),
@@ -1243,6 +1334,7 @@ mod tests {
             }),
             spec: Some(SPEC.into()),
             spec_url: Some(SPEC_URL.into()),
+            closing_issue: None,
             finding_ids: vec![],
             evidence: vec![],
             mutation_incomplete: false,
@@ -1496,6 +1588,118 @@ mod tests {
                     "Run `[a](b)` once.\n\n<details>\n<summary>More</summary>\n\n[hook](src/a.rs)\n\n</details>",
                 ),
                 rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "named issue without closing keyword is refused",
+                with_section("See issue #42 for background."),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &["closing-keyword"],
+                &[],
+            ),
+            (
+                "named issue closed with Closes #N passes",
+                with_section("Closes #42."),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &[],
+                &[],
+            ),
+            (
+                "named issue closed with Resolves: owner/repo#N passes",
+                with_section("Resolves: Example/Project#42"),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &[],
+                &[],
+            ),
+            (
+                "named issue closed with full GitHub URL passes",
+                with_section("Fixes https://github.com/example/project/issues/42/"),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &[],
+                &[],
+            ),
+            (
+                "closing keyword for another issue number (#420) does not match #42",
+                with_section("Closes #420."),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &["closing-keyword"],
+                &[],
+            ),
+            (
+                "closing keyword inside inline code, comment or fence does not count",
+                with_section("`Closes #42` <!-- Fixes #42 -->\n\n```\nResolves #42\n```"),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("example/project".into()),
+                        same_repo: true,
+                    }),
+                    ..rules(&[])
+                },
+                &["closing-keyword"],
+                &[],
+            ),
+            (
+                "cross-repo named issue rejects bare #N and accepts owner/repo#N",
+                with_section("Closes #42."),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("other/repo".into()),
+                        same_repo: false,
+                    }),
+                    ..rules(&[])
+                },
+                &["closing-keyword"],
+                &[],
+            ),
+            (
+                "cross-repo named issue closed with owner/repo#N passes",
+                with_section("Fixes other/repo#42."),
+                Rules {
+                    closing_issue: Some(ClosingIssue {
+                        number: 42,
+                        repository: Some("other/repo".into()),
+                        same_repo: false,
+                    }),
+                    ..rules(&[])
+                },
                 &[],
                 &[],
             ),

@@ -99,7 +99,7 @@ pub fn commit(repo: &Path, folder: &str) {
 fn commit_paths(repo: &Path, paths: &[&str]) {
     let mut add = vec!["add", "--"];
     add.extend(paths);
-    let mut commit = vec!["commit", "-m", "Plan files", "--"];
+    let mut commit = vec!["commit", "-m", "chore(plan): update plan files", "--"];
     commit.extend(paths);
     for args in [add, commit] {
         let output = adlc_conformance::test_env::git()

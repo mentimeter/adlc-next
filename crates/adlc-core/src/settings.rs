@@ -231,7 +231,10 @@ fn placeholders_for(key: &str) -> &'static [(&'static str, &'static str)] {
     const COMMIT: &[(&str, &str)] = &[
         ("{type}", "The commit type, such as feat or fix"),
         ("{scope}", "The commit scope, such as dashboard"),
-        ("{emoji}", "A random emoji for the change"),
+        (
+            "{emoji}",
+            "One fitting emoji for the change, picked once per run, never negative or hostile",
+        ),
         ("{title-30}", "A short title that fits 30 characters"),
         ("{title-50}", "A short title that fits 50 characters"),
         ("{ticket-id}", "The ticket id, such as REB-1234"),
@@ -449,6 +452,9 @@ pub(crate) fn branch_name_suggestion(
     .then_some(name)
 }
 
+/// The legend of template placeholders shared by pull request title and commit subject rules.
+const PLACEHOLDER_LEGEND: &str = "Fill the placeholders best effort: {type} is the commit type, such as feat or fix; {scope} is the commit scope, such as dashboard; {emoji} is one emoji that fits the change, picked once per run and reused in the title and every commit, never a negative or hostile emoji; {ticket-id} is the ticket id, such as REB-1234; {title-N} is a short title of at most N characters.";
+
 /// The pull request title template line in the `pull-request` instruction: best effort,
 /// never a refusal. The default template adds no line.
 pub(crate) fn title_rule_sentence(rule: &str) -> Option<String> {
@@ -457,9 +463,7 @@ pub(crate) fn title_rule_sentence(rule: &str) -> Option<String> {
         return None;
     }
     if rule.contains('{') {
-        return Some(format!(
-            "Title rule: {rule}. Fill the placeholders best effort: {{type}} is the commit type, such as feat or fix; {{scope}} is the commit scope, such as dashboard; {{emoji}} is a random emoji for the change; {{ticket-id}} is the ticket id, such as REB-1234; {{title-N}} is a short title of at most N characters."
-        ));
+        return Some(format!("Title rule: {rule}. {PLACEHOLDER_LEGEND}"));
     }
     Some(format!("Title rule: {rule}"))
 }
@@ -471,9 +475,9 @@ pub(crate) fn commit_rule_sentence(rule: &str) -> Option<String> {
         return None;
     }
     let legend = if rule.contains('{') {
-        " Fill the placeholders best effort: {type} is the commit type, such as feat or fix; {scope} is the commit scope, such as dashboard; {emoji} is a random emoji for the change; {ticket-id} is the ticket id, such as REB-1234; {title-N} is a short title of at most N characters."
+        format!(" {PLACEHOLDER_LEGEND}")
     } else {
-        ""
+        String::new()
     };
     Some(format!("Commit subject template: {rule}.{legend}"))
 }

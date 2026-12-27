@@ -31,6 +31,8 @@ pub(crate) struct Facts {
     /// The spec path, when the certified commit holds it.
     pub spec: Option<String>,
     pub spec_url: Option<String>,
+    /// The named GitHub issue that the description must close on merge.
+    pub closing_issue: Option<body::ClosingIssue>,
     pub title_pattern: Option<String>,
     /// The repository's `pullRequest.titleRule`. It wins over the owner's title rule.
     pub title_rule: Option<String>,
@@ -86,6 +88,7 @@ impl Facts {
             Ok(screenshot) => facts.screenshot = Some(screenshot),
             Err(error) => facts.notices.push(error.message),
         }
+        facts.closing_issue = closing_issue_from_state(top, &saved_state(dir));
         facts.certified = super::certified_commit(top, run);
         facts.mutation_incomplete = crate::statements::current_mutation_tool_error(top, run)
             .is_some()
@@ -137,6 +140,7 @@ impl Facts {
                 .map(|(path, text)| (path.clone(), body::template_headings(text))),
             spec: self.spec.clone(),
             spec_url: self.spec_url.clone(),
+            closing_issue: self.closing_issue.clone(),
             finding_ids: self.finding_ids.clone(),
             evidence: self.evidence.clone(),
             mutation_incomplete: self.mutation_incomplete,
@@ -174,6 +178,27 @@ fn saved_state(dir: &Path) -> Value {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null)
+}
+
+/// The named GitHub issue from `state.json`, when the run names a non-Linear GitHub issue.
+fn closing_issue_from_state(top: &Path, state: &Value) -> Option<body::ClosingIssue> {
+    let issue: crate::state::NamedIssue =
+        serde_json::from_value(state.get("named_issue")?.clone()).ok()?;
+    if issue.linear {
+        return None;
+    }
+    let (repo, digits) = issue.reference.split_once('#')?;
+    let number = digits.parse::<u64>().ok().filter(|n| *n > 0)?;
+    let repository = (!repo.is_empty()).then(|| repo.to_owned());
+    let same_repo = match (repository.as_deref(), crate::named_issue::origin(top)) {
+        (None, _) | (_, None) => true,
+        (Some(named), Some(current)) => named.eq_ignore_ascii_case(&current),
+    };
+    Some(body::ClosingIssue {
+        number,
+        repository,
+        same_repo,
+    })
 }
 
 /// The config of the run base, or `None` without a recorded base.
@@ -436,6 +461,12 @@ pub(crate) fn write(
         (None, _, _) => out.push_str(
             "- The run is not certified yet, so the guide names no spec link.\n",
         ),
+    }
+    if let Some(issue) = &facts.closing_issue {
+        out.push_str(&format!(
+            "- Named issue: include a GitHub closing keyword such as `Closes {}` so merging closes the issue.\n",
+            issue.target()
+        ));
     }
     if let Some(pattern) = &facts.title_pattern {
         out.push_str(&format!(

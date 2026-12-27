@@ -1917,7 +1917,7 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
         Ok(None) => json!({"ok":true,"text":null}),
         Err(error) => {
             let mut reply = error.to_json();
-            reply["text"] = if error.code == "confirmation-stale" {
+            reply["text"] = if error.code == "confirmation-stale" && !error.explained_in_chat {
                 json!(crate::forward::REFUSAL)
             } else {
                 json!(format!("{} {}", error.message, error.next))

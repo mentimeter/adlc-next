@@ -629,7 +629,7 @@ impl Run {
                 "--quiet",
                 "--no-gpg-sign",
                 "-m",
-                "Synthetic plan and checks",
+                "chore(plan): synthetic plan and checks",
             ],
         );
     }

@@ -1040,9 +1040,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         if eval.is_some() {
                             adlc_core::approve::EVAL_STOP_NEXT
                         } else if in_claude_code() {
-                            "While a question is open in the run and the run base allows a relayed chat approval, call adlc_next with action chat-stop when the owner says in chat to stop the run, with that question's id as question and their words verbatim as reply. Otherwise the owner stops the run from an OpenCode chat: in this repository with confirm kind remote-run, action stop, or in their own clone with confirm kind remote-decision, action stop. adlc-next stop in a terminal is the last route."
+                            "While a question is open in the run and the run base allows a relayed chat approval, call adlc_next with action chat-stop when the owner says in chat to stop the run, with that question's id as question and their words verbatim as reply. Otherwise the owner stops the run from an OpenCode chat: in this repository with confirm kind remote-run, action stop, or in their own clone with confirm kind remote-decision, action stop. The last route is that the owner types adlc-next stop in their own terminal app. A command button in a chat app does not count."
                         } else {
-                            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner runs adlc-next stop in a terminal."
+                            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner types adlc-next stop in their own terminal app. A command button in a chat app does not count."
                         },
                     ));
                 }

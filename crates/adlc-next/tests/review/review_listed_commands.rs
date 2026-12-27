@@ -451,9 +451,33 @@ fn narrow_build_still_denies_configured_test_command() {
 }
 
 #[test]
-fn review_steps_run_any_command_but_keep_the_boundary_checks() {
+fn review_steps_enforce_answer_only_writes_and_keep_the_boundary_checks() {
     let fixture = with_test("review", TEST);
     fixture.repo.write("sub/file", "");
+    for command in [
+        "node check.js",
+        "node --test test/a.test.js --eval x",
+        "node --test ../outside.js",
+        "bun run typecheck:affected",
+    ] {
+        fixture.assert_shell(command, "allow");
+    }
+    // Writing outside the verifier's answer file or running unknown forms is denied before it happens.
+    for command in [
+        "node --test test/a.test.js && touch x",
+        "cd sub && node --test",
+        "echo x > src/a.rs",
+        "cargo fmt",
+    ] {
+        fixture.assert_shell(command, "deny");
+    }
+    // The fixer phase keeps its broad write scope while preserving boundary checks.
+    let mut state = adlc_review::state::load(&fixture.run_dir())
+        .unwrap()
+        .unwrap();
+    state.phase = Phase::Fixing;
+    state.may_write = vec!["**".into()];
+    save_kind(&fixture.run_dir(), &state, Kind::Review).unwrap();
     for command in [
         "node check.js",
         "node --test test/a.test.js --eval x",

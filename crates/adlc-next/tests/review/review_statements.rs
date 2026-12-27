@@ -286,7 +286,14 @@ impl Run {
             )
             .unwrap();
         }
-        self.commit();
+        self.commit_with("chore(plan): update plan files");
+    }
+    fn commit_with(&self, message: &str) {
+        git(&self.repo.top, &["add", "."]);
+        git(
+            &self.repo.top,
+            &["-c", "commit.gpgsign=false", "commit", "-qm", message],
+        );
     }
     fn use_builtin(&mut self) {
         let dir = self.dir();
@@ -565,14 +572,14 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             "write",
             json!({"filePath":root.join("guide.md"),"content":"outside"})
         )["decision"],
-        "allow"
+        "deny"
     );
     assert_eq!(
         decide(
             "bash",
             json!({"command":"git commit -m Review -- guide.md","workdir":root})
         )["decision"],
-        "allow"
+        "deny"
     );
     // Answers arrive in any order. A partial set names only the missing reviewer.
     for path in [&paths[3], &paths[2], &paths[0]] {

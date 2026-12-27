@@ -94,13 +94,28 @@ fn check(bin: &Path, judge_reply: Option<&str>, signs: bool) {
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, 2, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, 3, "done", json!({}));
     }
@@ -233,13 +248,28 @@ fn forwarded_change_keeps_current_approval_nonce() {
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let mut reply = ask(&mut serve, 2, "done", json!({}));
     if reply["refusal"]["code"] == "uncommitted-changes" {
         fixture::git(&repo.0, &["add", "--", &folder]);
         fixture::git(
             &repo.0,
-            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+            &[
+                "commit",
+                "-qm",
+                "chore(plan): synthetic run fields",
+                "--",
+                &folder,
+            ],
         );
         reply = ask(&mut serve, 3, "done", json!({}));
     }

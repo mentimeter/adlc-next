@@ -70,7 +70,16 @@ fn refusals_and_briefs_name_paths_with_slashes() {
     std::fs::write(change.join("spec.md"), "# Export rows\n").unwrap();
     std::fs::write(change.join("notes").join("deep").join("a.md"), "scratch\n").unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    fixture::git(
+        &repo.0,
+        &[
+            "commit",
+            "-qm",
+            "chore(plan): synthetic plan",
+            "--",
+            &folder,
+        ],
+    );
     let refused = ask(&mut serve, "done", json!({}));
     assert_eq!(refused["refusal"]["code"], "plan-extra-files", "{refused}");
     let message = refused["refusal"]["message"].as_str().unwrap();
