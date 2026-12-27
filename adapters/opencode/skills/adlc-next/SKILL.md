@@ -18,8 +18,14 @@ message. Never add to or change the request. If there are no such words, the req
   - If the reply says to call start with a request, ask the owner what to change. Then use their words as the request.
 - If the request is `--handoff <id>`, use action `start` with `handoff` set to that id and no request. In the
   shell, run `adlc-next start --handoff <id>`.
-- Otherwise use action `start` with the request, word for word. In the shell, pass it to `adlc-next start` as
-  one single-quoted argument.
+- If the tool has the `command` action (Claude Code), use action `command` with `arguments` set to the request,
+  word for word, and follow its reply.
+  - If the reply is a hand-off (it has a `worktree` field with a `command`), give the owner that `command` word for
+    word, and stop. Do not call `start`.
+  - If the reply says to call `start`, use action `start` with the request, word for word. Follow any other reply as
+    it says.
+- Otherwise (OpenCode, or no tool), use action `start` with the request, word for word. In the shell, pass it to
+  `adlc-next start` as one single-quoted argument.
 - If the chat before this invocation agreed a plan or decisions, always pass `context`, even when the request is only
   `go`: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and
   open questions. Under a `Decisions:` line, write each agreed choice as `- D1 <question> Owner: <answer>`. Do the

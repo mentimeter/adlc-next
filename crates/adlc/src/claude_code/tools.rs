@@ -87,6 +87,7 @@ pub const MCP_FIELDS: &[&str] = &[
     "action",
     "run",
     "request",
+    "arguments",
     "step",
     "question",
     "text",
@@ -298,6 +299,27 @@ pub fn mcp_judge_replies_denial(
     None
 }
 
+/// The action of the `adlc_next` MCP tool that asks ADLC where a new request runs, as the
+/// adapter's `command` operation does (contract §8, "The `adlc_next` MCP tool"). It takes the
+/// owner's request in `arguments`.
+pub const MCP_COMMAND: &str = "command";
+
+/// The denial of `arguments` on an action other than [`MCP_COMMAND`]: only `command` takes
+/// the owner's request in `arguments`. `None` when the call may carry it.
+pub fn mcp_arguments_denial(
+    verb: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    (verb != MCP_COMMAND && object.contains_key("arguments")).then(|| {
+        (
+            format!(
+                "The adlc_next action `{verb}` has no field `arguments`. Only `{MCP_COMMAND}` takes the owner's request in `arguments`."
+            ),
+            format!("Call adlc_next with action `{verb}` without `arguments`."),
+        )
+    })
+}
+
 /// The action of the `adlc_next` MCP tool that takes `reply` for a planner question: the
 /// owner's own words, as `answer --reply` takes them on the command line.
 pub const MCP_REPLY_ACTION: &str = "answer";
@@ -385,13 +407,14 @@ fn mcp_approve_field_denial(verb: &str, key: &str) -> (String, String) {
     )
 }
 
-/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_APPROVE`],
+/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_COMMAND`], [`MCP_APPROVE`],
 /// [`MCP_CHAT_STOP`], [`MCP_LEADER_ANSWER`] and [`MCP_LEADER_OPT_IN`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
         .iter()
         .copied()
         .chain([
+            MCP_COMMAND,
             MCP_APPROVE,
             MCP_CHAT_STOP,
             MCP_LEADER_ANSWER,
@@ -463,6 +486,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         return Err(denial);
     }
     if let Some(denial) = mcp_artifacts_denial(verb, object) {
+        return Err(denial);
+    }
+    if let Some(denial) = mcp_arguments_denial(verb, object) {
         return Err(denial);
     }
     if owner_relay(verb)

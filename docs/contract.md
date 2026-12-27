@@ -12948,6 +12948,11 @@ rules, so it can be invoked from any point in a message in harnesses that load s
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
 | `/adlc-next-update [<target>]` | Opens ADLC's update page for the target (§7.2, "Core installs"). Starts no run. |
 
+With Claude Code, the `adlc-next` skill sends a new request to the `adlc_next` tool's `command` action before
+`start` (§8, "The `adlc_next` MCP tool"). A hand-off reply gives the owner `worktree.command` word for word, and
+the agent stops without calling `start`. Any other reply is followed as it says. Empty requests, `--handoff <id>`,
+settings and bug reports keep their forms.
+
 `/adlc-next-update` takes one target. Without one, it names the newest release.
 
 | Target | `params` of the page |
@@ -21391,7 +21396,7 @@ start" below. The adapter has these duties:
 
 | Duty | Request to ADLC | ADLC answers |
 |---|---|---|
-| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `approve`, `confirm` | A step packet, confirmation prompt or refusal |
+| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `command`, `approve`, `confirm` | A step packet, command reply, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report the end of a subagent's tool call that `tool-before` carried with `callId` | `tool-after` with the same `callId` | `{"ok":true}` |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
@@ -22921,8 +22926,9 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `approve`, `chat-stop` or `leader-answer`. |
+| `action` | Required. An agent verb, `command`, `approve`, `chat-stop`, `leader-answer` or `leader-opt-in`. |
 | `run`, `request`, `step`, `question`, `text`, `reason` | As in the OpenCode tool. A `done` uses `reason` for a blocker report (§7.2, "Refusals"). |
+| `arguments` | Only for `command`: the owner's request, as `/adlc-next <request>` takes it, word for word. |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to ADLC as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
@@ -22935,6 +22941,14 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies` 
 | `handoff`, `longChat` | Only for `start`: the hand-off to a fresh session (§7.2, "A long chat at `start`"). |
 
 - The action is ADLC's op of the same name, as in the OpenCode tool. The other fields go to ADLC unchanged.
+- `command` runs ADLC's `command` operation for the owner's request in `arguments` (§7.1, "New work in a
+  worktree"). It returns the reply, with `text` and `worktree` when the request hands off. It saves no request: the
+  adlc-next skill keeps the owner's words for `start`. The action creates no run and leaves every open run unchanged.
+  The skill calls it first for a new request. On a hand-off reply that names `worktree.command`, the agent gives the
+  owner that command word for word and stops without calling `start`. On any other reply the agent follows the reply,
+  and calls `start` when the reply says so. Empty requests, `--handoff <id>`, `settings` and `bug-report` keep their
+  forms.
+- Only `command` takes `arguments`. The hook and the server deny `arguments` on any other action.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
   see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
   (see "The session model under Claude Code").
