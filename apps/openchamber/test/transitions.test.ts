@@ -204,6 +204,9 @@ describe('directional ghost and shelf rendering', () => {
     expect(html).toContain('Just arrived');
     expect(html).toContain('data-act="mark-seen"');
     expect(html).toContain('Mark seen');
+    expect(html).toContain('M3.5 10.5 4.8 6l2 .6.7 3.2 3.8 1L10.4 4.8l2.2.6 3.1 6.5');
+    expect(html).toContain('<path d="M3 19.5h18"/>');
+    expect(html).not.toContain('m12 3 1.8 4.7L18.5 9.5');
     expect(html).toContain('data-shelf="done"');
     expect(html).toContain('from Working →');
     expect(html).toContain('>3m</span>');

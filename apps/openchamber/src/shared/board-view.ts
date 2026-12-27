@@ -89,9 +89,10 @@ function renderBoardSection(section: Section, options: BoardRenderOptions): stri
   const rest = section.models.filter((model) => !arrivedIds.has(model.id));
   const ghosts = ghostsInColumn(options.transitions, column);
 
+  const landingPlane = '<svg class="ct-i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10.5 4.8 6l2 .6.7 3.2 3.8 1L10.4 4.8l2.2.6 3.1 6.5 3.6 1a1.55 1.55 0 0 1 1.05 1.9c-.22.8-1.05 1.25-1.85 1.03L4.3 12a1.15 1.15 0 0 1-.8-1.5Z"/><path d="M3 19.5h18"/></svg>';
   const shelf = arrived.length
     ? `<div class="adlc-shelf" data-shelf="${esc(column)}">
-  <div class="adlc-shelf-head"><span class="adlc-shelf-title">${icon('sparkles')}<span>Just arrived</span></span><button type="button" class="adlc-shelf-seen" data-act="mark-seen" data-id="${esc(column)}" aria-label="Mark Just arrived in ${esc(section.title)} as seen">Mark seen</button></div>
+  <div class="adlc-shelf-head"><span class="adlc-shelf-title">${landingPlane}<span>Just arrived</span></span><button type="button" class="adlc-shelf-seen" data-act="mark-seen" data-id="${esc(column)}" aria-label="Mark Just arrived in ${esc(section.title)} as seen">Mark seen</button></div>
   <div class="adlc-shelf-cards">${arrived.map(({ arrival, model }) => renderArrivalCard(model, arrival, section, options)).join('')}</div>
 </div>`
     : '';
