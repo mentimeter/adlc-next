@@ -200,8 +200,8 @@ pub struct Row {
     /// The branch's page on the repository's GitHub origin. Only the expanded live row uses it.
     #[serde(skip)]
     pub branch_url: Option<String>,
-    /// The pull request that the run's `pull-request` step recorded, from run state (also in the
-    /// run record). Absent before the pull request exists.
+    /// The pull request that the run opened: its draft before review, or the one that run state
+    /// or `pull-request.json` records. Absent before the pull request exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<crate::state::PullRequestRef>,
     /// The run's base commit from `signals.json`, for the host's change view. Absent when unknown.
@@ -898,7 +898,16 @@ pub(crate) fn row(
         folder,
         open,
         branch_url: None,
-        pull_request: st.pull_request.clone(),
+        pull_request: st
+            .pull_request
+            .clone()
+            .or_else(|| state::PullRequestRef::read(dir))
+            .or_else(|| {
+                crate::pull_request_step::opened_draft(dir).map(|pull| state::PullRequestRef {
+                    url: pull.url,
+                    number: pull.number,
+                })
+            }),
         base: crate::signals::load(dir)
             .ok()
             .flatten()
