@@ -783,7 +783,8 @@ fn add_upfront_no_fail_fast(
     at: config::At<'_>,
     selected: &mut config::SelectedTest,
 ) -> Result<(), PackError> {
-    if selected.paths.is_none()
+    if !selected.skipped
+        && selected.paths.is_none()
         && config::test_command(ctx.top, at)?.as_deref() == Some(selected.command.as_str())
         && let Some(command) = crate::base_failures::upfront_no_fail_fast(&selected.command)
     {
@@ -4888,6 +4889,9 @@ fn run_checks_with(
                 if let Some(progress) = progress {
                     facts.push(progress.text());
                 }
+                if let Some(note) = crate::load_wait::timeout_note(ctx.run_dir, &command) {
+                    facts.push(note);
+                }
             }
             facts.extend(check_results);
             facts.push(TIMED_OUT_CAUSE_TEXT.into());
@@ -5605,6 +5609,12 @@ enum FailedFirst {
     /// The failures are verified on the run base, so the step passes with the record and
     /// the run goes on (contract §6, "Tests that fail the same way on the run base").
     OnBase(PackError),
+    /// The named failed tests pass alone on the tree where the whole command failed with a
+    /// complete report, and none of them is a test of the run. The whole command needs no
+    /// second run: each entry is the selected command that counts as passed, with its flaky
+    /// pass (contract §6, "`build` and `static-checks`: the named failed tests first on a
+    /// retry").
+    FlakyPass(Vec<(String, adlc_evidence::FlakyRerun)>),
 }
 
 /// After a `build` refusal that named failed tests, run only those named failed tests first
@@ -5623,6 +5633,7 @@ fn failed_tests_first(
     step: &str,
     reruns: &mut Reruns,
     selected_keys: &[String],
+    may_settle: bool,
 ) -> Result<Option<FailedFirst>, PackError> {
     let Some(record) = crate::failed_tests::last(ctx.run_dir) else {
         return Ok(None);
@@ -5634,10 +5645,11 @@ fn failed_tests_first(
     let before: Vec<String> = crate::test_failure::before_change(ctx.run_dir)
         .map(|before| before.names())
         .unwrap_or_default();
-    for (index, named) in crate::failed_tests::named_reruns(&record, step, &before)
-        .into_iter()
-        .enumerate()
-    {
+    let named_reruns = crate::failed_tests::named_reruns(&record, step, &before);
+    let recorded_commands = record["commands"].as_array().map_or(0, Vec::len);
+    let mut passed: Vec<(String, adlc_evidence::FlakyRerun)> = Vec::new();
+    let mut recorded_tests: Vec<crate::test_targets::FailedTest> = Vec::new();
+    for (index, named) in named_reruns.iter().cloned().enumerate() {
         let check = CheckCommand {
             id: format!("test-failed-first-{index}"),
             label: "Failed test command (only the tests that failed before)".into(),
@@ -5663,6 +5675,38 @@ fn failed_tests_first(
             Err(_) => return Ok(None),
         };
         if ran.passed() {
+            // The failed tests pass alone. The earlier report must have been complete, so
+            // that no other test failed or stayed unrun.
+            if let Some(earlier) = crate::failed_tests::recorded_failure(&record, &named.command)
+                && crate::failed_tests::complete_report(&earlier)
+            {
+                let mut failed = named.tests.clone();
+                failed.sort();
+                failed.dedup();
+                // A name alone has no target, so a test is the run's own by the functions
+                // that the run's files define.
+                if earlier.targets.is_empty() {
+                    recorded_tests.extend(named.tests.iter().map(|name| {
+                        crate::test_targets::FailedTest {
+                            target: String::new(),
+                            name: name.clone(),
+                        }
+                    }));
+                } else {
+                    recorded_tests.extend(earlier.targets.iter().cloned());
+                }
+                passed.push((
+                    named.command.clone(),
+                    adlc_evidence::FlakyRerun {
+                        command: named.command.clone(),
+                        exit: crate::failed_tests::exit_code(&earlier.exit),
+                        failed,
+                        rerun: check.command.clone(),
+                        first_log: adlc_evidence::flaky_log(earlier.tail.as_bytes()),
+                        rerun_log: flaky_log(ctx, step, &check.id, &ran),
+                    },
+                ));
+            }
             continue;
         }
         if ran.exit == Exit::TimedOut {
@@ -5686,6 +5730,9 @@ fn failed_tests_first(
                     ran.took.as_secs()
                 )];
                 facts.push(progress.text());
+                if let Some(note) = crate::load_wait::timeout_note(ctx.run_dir, &check.command) {
+                    facts.push(note);
+                }
                 facts.push(TIMED_OUT_CAUSE_TEXT.into());
                 crate::trace::cause(TIMED_OUT_CAUSE);
                 return Ok(Some(FailedFirst::Refuse(
@@ -5859,6 +5906,26 @@ fn failed_tests_first(
             crate::failed_tests::refusal_text(ctx.run_dir, std::slice::from_ref(&failed)),
         );
         return Ok(Some(FailedFirst::Refuse(PackError::new(message, next))));
+    }
+    // Every failed command of the record has a rerun that passed, and the earlier report of
+    // each was complete: the whole command ran to its end and only these tests failed. A
+    // second whole run on the same tree proves nothing more, so the command counts as passed
+    // with a flaky pass, as it does when the rerun follows at once.
+    if may_settle
+        && step == "build"
+        && same_tree
+        && recorded_commands > 0
+        && passed.len() == recorded_commands
+        && passed.len() == named_reruns.len()
+        && passed
+            .iter()
+            .all(|(command, _)| selected_keys.contains(&crate::command::running::key(command)))
+        && reruns.protected.is_empty()
+        && reruns.unsure.is_empty()
+        && !reruns.has_modules()
+        && recorded_tests.iter().all(|test| reruns.outside(ctx, test))
+    {
+        return Ok(Some(FailedFirst::FlakyPass(passed)));
     }
     Ok(None)
 }
@@ -6147,7 +6214,8 @@ pub fn statement_unproven(
 
 /// With `test.broadTests` set to `ci`, `build` runs only the test targets of the changed
 /// tests and of the tests of test-first. CI runs the broad tests (contract §11, "Broad
-/// tests in CI"). A command that the pack cannot limit runs as configured.
+/// tests in CI"). A command that the pack cannot limit runs as configured. In both modes,
+/// inert files add no test command ([`without_inert_files`]).
 fn narrow_for_ci(
     ctx: &Ctx,
     selected: config::SelectedTest,
@@ -6170,28 +6238,13 @@ fn narrow_for_ci_with(
     ),
     PackError,
 > {
-    if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
+    // Rule 8 ran test.command only for files that change no test result by themselves. In
+    // both modes `build` runs the entries of the other files, or no test command when
+    // there are none (contract §11, "Scoped test commands", rule 8).
+    let selected = without_inert_files(selected);
+    if selected.skipped || config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
         return Ok((selected, Vec::new()));
     }
-    // Rule 8 ran test.command only for files that change no test result by themselves.
-    // CI runs the broad tests, so `build` runs the entries of the other files.
-    let selected = if selected.paths.is_none()
-        && !selected.partial.is_empty()
-        && crate::scope_derive::all_inert(&selected.uncovered)
-    {
-        let mut partial = selected.partial.into_iter();
-        let first = partial.next().expect("one kept entry");
-        config::SelectedTest {
-            command: first.command,
-            paths: Some(first.paths),
-            more: partial.collect(),
-            uncovered: Vec::new(),
-            partial: Vec::new(),
-            derived: first.derived,
-        }
-    } else {
-        selected
-    };
     let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
     let mut tests: Vec<String> = changed
@@ -6237,6 +6290,46 @@ fn narrow_for_ci_with(
     }
 }
 
+/// The uncovered files that can be the reason for a whole-suite run: all but the inert ones.
+fn uncovered_code_files(uncovered: &[String]) -> Vec<String> {
+    uncovered
+        .iter()
+        .filter(|file| !crate::scope_derive::is_inert(file))
+        .cloned()
+        .collect()
+}
+
+/// `selected` without the inert files that made rule 8 select `test.command`. `build` runs the
+/// entries that cover the other files, in `local` and in `ci` mode. With no such entry it runs
+/// no test command: a document or an image changes no test result by itself, and every
+/// done-when check still runs (contract §11, "Scoped test commands", rule 8).
+fn without_inert_files(selected: config::SelectedTest) -> config::SelectedTest {
+    if selected.paths.is_some()
+        || selected.uncovered.is_empty()
+        || !crate::scope_derive::all_inert(&selected.uncovered)
+    {
+        return selected;
+    }
+    let mut partial = selected.partial.into_iter();
+    let Some(first) = partial.next() else {
+        return config::SelectedTest {
+            uncovered: Vec::new(),
+            partial: Vec::new(),
+            skipped: true,
+            ..selected
+        };
+    };
+    config::SelectedTest {
+        command: first.command,
+        paths: Some(first.paths),
+        more: partial.collect(),
+        uncovered: Vec::new(),
+        partial: Vec::new(),
+        derived: first.derived,
+        skipped: false,
+    }
+}
+
 /// The first-time notice of the `build` packet when the selected test command is the whole
 /// suite (contract §6, "A test outside the change fails" and §11.1, "Broad tests in CI").
 /// Names the reason and the config change that narrows the build tests.
@@ -6271,9 +6364,13 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
         return None;
     }
     let command = selected.command.clone();
-    let uncovered = selected.uncovered.clone();
+    // An inert file never is the reason for a whole-suite run.
+    let uncovered = uncovered_code_files(&selected.uncovered);
     let (narrowed, reasons) =
         narrow_for_ci_with(ctx, selected, &scope_paths, &frozen, false).ok()?;
+    if narrowed.skipped {
+        return None;
+    }
     if !uncovered.is_empty() {
         let paths = backticked(&uncovered);
         return Some(format!(
@@ -6836,6 +6933,7 @@ fn selected_from_plan(
         uncovered: Vec::new(),
         partial: Vec::new(),
         derived: deterministic,
+        skipped: false,
     })
 }
 
@@ -8316,6 +8414,8 @@ fn build_checked<'a>(
     if plan.is_some() {
         reruns.before = None;
     }
+    // The test commands that count as passed because only their failed tests ran again.
+    let mut settled_by_rerun: BTreeSet<String> = BTreeSet::new();
     let failed_first_here =
         crate::failed_tests::last(ctx.run_dir).is_some_and(|record| record["step"] == step);
     if step == "build" || failed_first_here {
@@ -8324,7 +8424,24 @@ fn build_checked<'a>(
             .into_iter()
             .map(crate::command::running::key)
             .collect();
-        match failed_tests_first(ctx, step, &mut reruns, &selected_keys)? {
+        // A whole command may count as passed from the rerun of its failed tests only when
+        // no frozen test needs the proof of a new run of it.
+        let may_settle = plan.is_none()
+            && frozen.files().is_empty()
+            && needed.is_empty()
+            && runner.required.is_empty();
+        match failed_tests_first(ctx, step, &mut reruns, &selected_keys, may_settle)? {
+            Some(FailedFirst::FlakyPass(passes)) => {
+                for (command, flaky) in passes {
+                    let key = crate::command::running::key(&command);
+                    checks.retain(|check| {
+                        !(matches!(check.source, CheckSource::Test { .. })
+                            && crate::command::running::key(&check.command) == key)
+                    });
+                    reruns.flaky.push(flaky);
+                    settled_by_rerun.insert(command);
+                }
+            }
             Some(FailedFirst::Refuse(refusal)) => {
                 crate::test_failure::save(
                     ctx.top,
@@ -8413,25 +8530,28 @@ fn build_checked<'a>(
     let tests_reused = plan.is_none()
         && !selected.commands().is_empty()
         && selected.commands().iter().all(|command| {
-            reused_test_results
-                .iter()
-                .any(|result| result.command == *command)
+            settled_by_rerun.contains(*command)
+                || reused_test_results
+                    .iter()
+                    .any(|result| result.command == *command)
         });
     let reused_commands: BTreeSet<String> = reused_test_results
         .iter()
         .map(|result| result.command.clone())
+        .chain(settled_by_rerun.iter().cloned())
         .collect();
     let result = result.map_err(|mut error| {
-        if error.cause == Some(TIMED_OUT_CAUSE) && !selected.uncovered.is_empty() {
+        let code = uncovered_code_files(&selected.uncovered);
+        if error.cause == Some(TIMED_OUT_CAUSE) && !code.is_empty() {
             error.message.push_str(&format!(
                 "\nThe whole test command `{}` ran because no test.scopes entry covers {} {}.",
                 selected.command,
-                if selected.uncovered.len() == 1 {
+                if code.len() == 1 {
                     "the changed file"
                 } else {
                     "the changed files"
                 },
-                backticked(&selected.uncovered)
+                backticked(&code)
             ));
         }
         error

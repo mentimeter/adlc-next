@@ -5526,6 +5526,29 @@ A new commit, a changed command or a larger step budget clears the timeout entry
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and the rows
 `review_rerun_timeout_rows` in [`review.rs`](../crates/adlc-next/tests/review/review.rs) pin the rule.
 
+#### A test command that failed on this tree
+
+A test command that failed at `build` never runs as a whole again on the same tree, when its failure was complete and
+the failed tests can run alone. ADLC keeps the tree, the command and the failed tests in `failed-tests.json` ("The
+failed tests of a step"). At the next `done`, it runs only the named failed tests first ("`build` and
+`static-checks`: the named failed tests first on a retry"). The result decides:
+
+- **They fail again.** The whole command does not run. The step refuses with the earlier failure, or settles through
+  `test.onFailure` when every failed test is outside the change: `flag` records the step as `fail` and goes on, and
+  `ask` asks the owner at once.
+- **They pass, and the earlier report was complete.** The whole command does not run. The selected command counts as
+  passed with a flaky pass ("`build`: a failed test command"), and the other checks of the step run as usual. The
+  earlier report was complete when all of these hold:
+  - the record names the same tree as `HEAD`, and its command is a selected command;
+  - the command ran with `--no-fail-fast`, so it ran every test, and the record names every failed test, at most 199;
+  - no frozen test needs the proof of a new run: the run has no test of `test-first`, no per-test result proof and
+    no runner proof;
+  - none of the failed tests is a test of the run, by the kinds of "A test outside the change fails".
+- **They pass, and the earlier report was not complete.** The whole command runs again, as for any new commit.
+
+A new commit or a changed command clears the entry, as it clears the timeout entry above. The rows
+`failed_retry_rows` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) pin the rule.
+
 #### `build`: the failure text
 
 A failed test command at `build` can print many passing tests before its failure. The refusal and the `build` handover
@@ -15395,6 +15418,18 @@ The runs of one repository take turns for heavy commands. A slot is the right to
 - **A busy machine.** When `done` starts a check, ADLC reads the load of the machine for each CPU, as for its
   host samples (§7.2, "Run conditions"). When that load is 1.0 or more, the automatic number is halved, to at least
   1. An unknown load and a number that `ADLC_NEXT_HEAVY_SLOTS` sets do not change.
+- **A long command on a loaded machine.** Before a test command starts, ADLC reads the load of the machine for each CPU
+  when the recorded time of the command in `check-command-times.json` is 120 s or more
+  ([load_wait.rs](../crates/adlc-packs/src/load_wait.rs)). The first run of a command has no record and starts at
+  once. So does a command with a shorter recorded time, and a command with an unknown load.
+  - When the load is 2.0 or more, ADLC waits 15 s and reads it again. It waits at most 120 s in all.
+  - The wait counts as machine wait, as the wait for a slot does. It is no part of the time of the command, and it
+    leaves less of the step budget.
+  - When the load is still high after 120 s, ADLC starts the command and keeps the load. When the command then
+    stops at its time limit, the refusal of §6, "`build`: a test command stopped at its time limit" says that the
+    machine was under heavy load, and gives the load.
+  - A test with a manual clock reads no real load. The rows of `a_long_command_waits_for_a_loaded_machine_and_a_timeout_names_the_load`
+    in [load_wait.rs](../crates/adlc-packs/src/load_wait.rs) pin the rule with a fake load reader and a fake wait.
 - **Off for eval and CI.** The limit is off in eval mode and when `CI` is set to a value other than empty, `false` or
   `0`.
 - **Waiting.** When every slot is held, the command waits and tries again every 200 ms. There is no queue, so a run
@@ -29690,7 +29725,8 @@ commands from its checked tree:
      that script and `test.command` is a plain non-affected root package-manager test command.
    When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
 8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
-   cover. The selection keeps these uncovered files, also when the config has no `test.scopes`.
+   cover. The selection keeps these uncovered files, also when the config has no `test.scopes`. `build` does not run
+   `test.command` for an inert file (see below).
    - An **inert file** is a changed document or image, by its extension, that no built-in pack owns or calls a test
      ([`is_inert`](../crates/adlc-packs/src/scope_derive.rs)). It changes no test result by itself.
    - An **uncovered code file** is an uncovered file that exists, that a pack owns, that its owning pack does not call
@@ -29698,7 +29734,12 @@ commands from its checked tree:
      ([`uncovered_code`](../crates/adlc-packs/src/mutation/scope_fallback.rs)).
    - The selection also keeps the configured and derived entries that cover the other files. Mutation ("Mutation:
      scope commands") uses these entries when every uncovered file is inert or when `test.broadTests` is `"ci"`.
-     `build` with `broadTests: "ci"` ("Broad tests in CI") uses them only when every uncovered file is inert.
+     `build` uses them when every uncovered file is inert, with `test.broadTests` set to `ci` or to `local`
+     ("Broad tests in CI").
+   - When every uncovered file is inert and no entry covers another file, `build` runs no test command, with `ci` and
+     with `local`. A document or an image changes no test result, so a test command would prove nothing about it.
+     `build` still runs every done-when check. The `build` packet has no whole-suite notice, because no test command
+     runs. A `test.scopes` entry that covers an inert file runs as rules 4 to 6 say, because the owner chose it.
 
 Several selected commands count as one command. The selection passes when every command passes. It fails with the
 first command that fails. A proof run stops at that command. `build` runs every command.
@@ -30661,7 +30702,9 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - A command that runs as configured because it covers a changed test data file records the entry `data-file:<path>` in
   `testNarrowFallback` ([`for_changed_tests_with_data_at`](../crates/adlc-packs/src/test_targets.rs)).
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
-  entries that cover the other files instead, and limits them as above. CI runs the tests for the inert files.
+  entries that cover the other files instead, and limits them as above. With no such entry, `build` runs no test
+  command. CI runs the tests for the inert files. `local` follows the same rule, because an inert file changes no
+  test result.
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
   in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
@@ -30681,7 +30724,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   back with `<reason>` in `ci` mode. It names the config change that fixes it: add a `test.scopes` entry in
   `.adlc/config.json` on the base branch that covers the path with a narrower command. The main agent relays the line
   to the owner. It is not a question. This notice also applies in `local` mode when no `test.scopes` entry covers
-  `<path>` ([`whole_suite_build_notice`](../crates/adlc-packs/src/steps.rs)).
+  `<path>` ([`whole_suite_build_notice`](../crates/adlc-packs/src/steps.rs)). `<path>` is never an inert file, and
+  a `build` that runs no test command has no notice.
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
 nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a

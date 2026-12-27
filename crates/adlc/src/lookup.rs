@@ -760,6 +760,7 @@ fn broad_test_commands(top: &Path, dir: &Path) -> Option<BroadTestCommands> {
                 uncovered: Vec::new(),
                 partial: Vec::new(),
                 derived: false,
+                skipped: false,
             };
             let narrowed = adlc_packs::test_targets::for_changed_tests(top, &selected, &tests);
             (narrowed.command != command).then_some(BroadTestEntry {

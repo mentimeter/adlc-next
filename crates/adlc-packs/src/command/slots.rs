@@ -158,6 +158,13 @@ pub(crate) fn waited_total() -> Duration {
     WAITED_TOTAL.with(Cell::get)
 }
 
+/// Counts `step` of waiting for a loaded machine as machine wait of this thread: it is no part of
+/// the time of the command that follows.
+pub(crate) fn note_wait(step: Duration) {
+    WAITED.with(|waited| waited.set(waited.get().saturating_add(step)));
+    WAITED_TOTAL.with(|total| total.set(total.get().saturating_add(step)));
+}
+
 /// The time since `start` without the slot waits of this thread since then. `waited` is
 /// [`waited_total`] at `start`.
 pub(crate) fn ran_since(start: std::time::Instant, waited: Duration) -> Duration {
@@ -200,7 +207,13 @@ pub(crate) fn take_from(slots: &Slots, waiting: impl FnOnce(usize)) -> Held {
     let mut waiting = Some(waiting);
     let held = |file| {
         HOLDING.with(|holding| holding.set(true));
-        WAITED.with(|waited| waited.set(adlc_base::clock::since(started)));
+        WAITED.with(|waited| {
+            waited.set(
+                waited
+                    .get()
+                    .saturating_add(adlc_base::clock::since(started)),
+            );
+        });
         WAITED_TOTAL
             .with(|total| total.set(total.get().saturating_add(adlc_base::clock::since(started))));
         Held { _file: file }

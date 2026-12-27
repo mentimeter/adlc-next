@@ -1007,6 +1007,7 @@ pub fn select_shared(
         uncovered: Vec::new(),
         partial: Vec::new(),
         derived: false,
+        skipped: false,
     };
     if files
         .iter()
@@ -1137,6 +1138,7 @@ pub fn select_shared(
         uncovered: Vec::new(),
         partial: Vec::new(),
         derived: first.derived,
+        skipped: false,
     }))
 }
 
