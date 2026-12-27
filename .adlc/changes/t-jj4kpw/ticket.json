@@ -1,0 +1,115 @@
+{
+  "decisions": [
+    {
+      "answer": "one ADLC run for all of the issues listed; the planner may split commits but keeps it one run.",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "How many runs and pull requests?",
+      "specSection": null
+    },
+    {
+      "answer": "keep it; a person at a real terminal must still be able to take over (rejected option C).",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Engine takeover by cli while a dispatch runs?",
+      "specSection": null
+    },
+    {
+      "answer": "not now; hardening only if the session-id fix proves weak (rejected option B for now).",
+      "by": "context",
+      "id": "D3",
+      "noChange": true,
+      "question": "Shell guard that denies agent shell calls to adlc-next under OpenCode?",
+      "specSection": null
+    },
+    {
+      "answer": "Act as that chat",
+      "by": "context",
+      "id": "D4",
+      "question": "A shell that OpenCode or OpenChamber opens for a person may also carry the chat's session id. When a person types adlc-next there, who should the call act as?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Use the start chat",
+      "by": "context",
+      "id": "D5",
+      "question": "A run's holder is cli, and its root chat is cli too, after a terminal next. Which chat should the board open for the run?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "The run's request text",
+      "by": "context",
+      "id": "D6",
+      "question": "A finished run shares its chat with a newer open run. Which title should the finished run's card show?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "yes; keep fix/run-keeps-its-chat as it is, for reference.",
+      "by": "context",
+      "id": "D7",
+      "noChange": true,
+      "question": "Stop the earlier run and redo the work on a new branch from current origin/main?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MAWYAZ5EGJKEPWTKK7JJ4KPW",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(dashboard): keep a run attached to its chat 🔗",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Keep an ADLC run attached to its chat when a shell call or a terminal takes it over, and let an open run win a chat that it shares with a finished run, so the OpenChamber board never shows a working chat as Done."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-next/src/cli.rs",
+    "crates/adlc-next/src/verbs.rs",
+    "crates/adlc-conformance/src/core.rs",
+    "crates/adlc/src/dashboard/mod.rs",
+    "crates/adlc/src/dashboard/web.rs",
+    "docs/contract.md",
+    "apps/openchamber/service/main.ts",
+    "apps/openchamber/src/shared/app.ts",
+    "apps/openchamber/src/shared/model.ts",
+    "apps/openchamber/build/service/main.js",
+    "apps/openchamber/ui/page/main.js",
+    "apps/openchamber/ui/panel/main.js",
+    "crates/adlc-next/tests/cli/cli.rs",
+    "crates/adlc-next/tests/dashboard/dashboard.rs",
+    "crates/adlc-next/tests/dashboard/dashboard_web.rs",
+    "apps/openchamber/test/service.test.ts",
+    "apps/openchamber/test/model.test.ts"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes CLI session selection, dashboard session resolution, and which run's status and title appear in the extension."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep a run attached to its chat"
+}
