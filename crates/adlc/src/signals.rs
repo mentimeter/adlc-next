@@ -5043,6 +5043,24 @@ pub(crate) fn after_with_eval(
             &run.derived.size,
         );
     }
+    // A level that rises after `build` skips `premortem` and `test-first` (contract §5,
+    // "Run levels"). The sealed planning ticket keeps the level from before the build.
+    let build_passed = run
+        .derived
+        .steps
+        .iter()
+        .take(st.open + 1)
+        .any(|step| step == "build");
+    let planned_rank = ticket["size"]
+        .as_str()
+        .and_then(adlc_signals::steps::size_rank);
+    if build_passed
+        && planned_rank.is_some_and(|planned| {
+            adlc_signals::steps::size_rank(&derived.size).is_some_and(|current| current > planned)
+        })
+    {
+        adlc_signals::steps::skip_after_build_raise(&mut derived);
+    }
     // A run that planned keeps `plan` and `build` when retractions leave it no signal. It never
     // falls back to `minimal` (contract §5, "Retracting a judgment signal").
     if let Some(at) = derived.steps.iter().position(|id| id == "minimal")
@@ -6492,8 +6510,8 @@ mod planted_tests {
             }
         }
 
-        // A review tag adds late requirements without making a current build stale. A newly
-        // required test-first still needs its proof and therefore a later build.
+        // A review tag that raises the level adds late requirements without making a current
+        // build stale. It skips premortem and test-first after build.
         let ids = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         for (name, recorded, derived, force, expected) in [
             (
@@ -6502,7 +6520,6 @@ mod planted_tests {
                 vec![
                     "plan",
                     "plan-approval",
-                    "premortem",
                     "build",
                     "static-checks",
                     "review",
@@ -6510,21 +6527,14 @@ mod planted_tests {
                     "pull-request",
                 ],
                 false,
-                vec![
-                    "plan-approval",
-                    "premortem",
-                    "second-opinion",
-                    "pull-request",
-                ],
+                vec!["plan-approval", "second-opinion", "pull-request"],
             ),
             (
-                "light behavior needs proof",
+                "light raise skips premortem and test-first",
                 vec!["plan", "build", "static-checks", "review", "pull-request"],
                 vec![
                     "plan",
                     "plan-approval",
-                    "premortem",
-                    "test-first",
                     "build",
                     "static-checks",
                     "review",
@@ -6532,16 +6542,7 @@ mod planted_tests {
                     "pull-request",
                 ],
                 false,
-                vec![
-                    "plan-approval",
-                    "premortem",
-                    "test-first",
-                    "build",
-                    "static-checks",
-                    "review",
-                    "second-opinion",
-                    "pull-request",
-                ],
+                vec!["plan-approval", "second-opinion", "pull-request"],
             ),
             (
                 "review fix needs checks",
@@ -6549,7 +6550,6 @@ mod planted_tests {
                 vec![
                     "plan",
                     "plan-approval",
-                    "premortem",
                     "build",
                     "static-checks",
                     "review",
@@ -6559,7 +6559,6 @@ mod planted_tests {
                 true,
                 vec![
                     "plan-approval",
-                    "premortem",
                     "build",
                     "static-checks",
                     "review",

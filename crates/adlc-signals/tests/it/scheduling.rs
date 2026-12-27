@@ -5,7 +5,7 @@ fn ids(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn sensitive_code_after_build_does_not_repeat_test_first() {
+fn sensitive_code_after_build_does_not_repeat_premortem_or_test_first() {
     let recorded = ids(&[
         "plan",
         "test-first",
@@ -17,8 +17,6 @@ fn sensitive_code_after_build_does_not_repeat_test_first() {
     let derived = ids(&[
         "plan",
         "plan-approval",
-        "premortem",
-        "test-first",
         "build",
         "static-checks",
         "mutation",
@@ -32,7 +30,6 @@ fn sensitive_code_after_build_does_not_repeat_test_first() {
             "test-first",
             "build",
             "plan-approval",
-            "premortem",
             "build",
             "static-checks",
             "mutation",

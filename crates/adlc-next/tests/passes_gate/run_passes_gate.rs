@@ -5275,7 +5275,8 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     }
 
     // A bounded behavior change starts without approval or test-first. A confirmed tag
-    // raises it to deep, asks for its first approval and proves the test against the base.
+    // raises it to deep, asks for its first approval and adds a second opinion. A raise
+    // after build adds no premortem, test-first or base proof.
     let mut light = Run::open_with_mode(
         true,
         Run::test_config(true, None),
@@ -5372,20 +5373,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     support::signing::approve_signal_plan(&light.repo.0, &light.id);
-    let mut packet = light.call(&["done"]);
-    if packet["step"] == "premortem" {
-        packet = light.call(&["done"]);
-    }
-    assert_eq!(packet["step"], "test-first", "{packet}");
-    light.repo.commit("tests/expected.rs", MINIMAL_TEST);
-    for step in ["build", "static-checks", "mutation"] {
-        let packet = light.call(&["done"]);
-        assert_eq!(packet["step"], step, "light: {packet}");
-    }
-    let mut packet = light.call(&["done"]);
-    if packet["step"] == "review" {
-        packet = light.call(&["done"]);
-    }
+    let packet = light.call(&["done"]);
     assert_eq!(packet["step"], "second-opinion", "{packet}");
     let packet = light.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
@@ -5422,9 +5410,13 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
             .iter()
             .any(|id| id == "sensitive-code")
     );
-    let proof = light.evidence("test-first", "base-proof");
-    assert_eq!(proof["base"], light.base);
-    assert!(proof["runB"].as_i64().is_some_and(|exit| exit != 0));
+    assert!(
+        chain.iter().all(|(_, s)| !matches!(
+            s.predicate.step.as_str(),
+            "premortem" | "test-first" | "base-proof"
+        )),
+        "a raise after build skips premortem and test-first"
+    );
     assert_eq!(std::fs::read(&ticket).unwrap(), sealed);
     let output = light.verify();
     assert!(

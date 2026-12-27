@@ -2471,10 +2471,14 @@ a light run. A rules approval never stands for a person's approval. Otherwise th
 - The ticket records `tests.required: false` and `tests.skipReason: "light change"`. ADLC derives these fields;
   the light path does not require an owner-gated plan approval. The skip does not change mutation mode.
 - With no required test, the existing mutation step skips mutation after its preliminary checks, also when mutation is on.
-- A level only grows. If the diff or a later signal raises the level, the run adds the requirements of the higher level
-  that have not run yet. A signal from review can add `premortem` and `second-opinion` after review. After a passed
-  build, a newly required `test-first` uses the existing [`test-first` after `build`](#test-first-after-build) rule. It
-  does not manufacture a failing test.
+- A level only grows. If the diff or a later signal raises the level after `build` has passed, the run adds the
+  requirements of the higher level that have not run yet, except `premortem` and `test-first`. Other requirements still
+  apply, such as `second-opinion`, review lenses, `mutation` and `plan-approval`. A signal from review can add
+  `second-opinion` after review, and `premortem` when the level does not rise. Before `build`, a raise adds `premortem`
+  and `test-first` as usual.
+- After a passed `build`, a newly required `test-first` that is not part of a raise of the level uses the existing
+  [`test-first` after `build`](#test-first-after-build) rule. It does not manufacture a failing test. The gate does not
+  require a `test-first` that a raise after `build` skipped.
 - The sealed planning ticket does not change after the build. Later requirements live in the run signals and
   statements (§3, "The ticket seal").
 
@@ -4044,8 +4048,9 @@ proof evidence.
 #### `test-first` after `build`
 
 A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` or when the
-planned change was light (§5). When the diff raises a test-first requirement, including when a light change grows,
-the run reschedules `test-first`, and `build` again, after the passed `build`.
+planned change was light (§5). When the diff raises a test-first requirement without raising the level, the run
+reschedules `test-first`, and `build` again, after the passed `build`. A raise of the level after `build` skips
+`test-first` (§5, "Run levels").
 
 **Production code** is a changed path that the diff rules raise `behavior-change` for, or cannot decide. These paths do
 not count:

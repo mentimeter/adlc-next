@@ -593,6 +593,15 @@ pub fn steps_reply(v: &Value) -> Value {
         (None, None) => steps::derive_bounded(&set, &refs, bounded),
     };
     let mut rule = steps::raise_to_floor(&mut derived, &set, &refs, floor.as_ref());
+    if v["afterBuild"] == true
+        && v["previousSize"].as_str().is_some_and(|previous| {
+            steps::size_rank(&derived.size)
+                .zip(steps::size_rank(previous))
+                .is_some_and(|(current, planned)| current > planned)
+        })
+    {
+        steps::skip_after_build_raise(&mut derived);
+    }
     if rule.is_none() && derived.size == "light" {
         rule = ceiling;
     }

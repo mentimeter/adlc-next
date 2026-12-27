@@ -8581,10 +8581,7 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
         )
         .unwrap();
         r.commit_all();
-        let mut packet = r.call(&["done"]);
-        if packet["step"] == "premortem" {
-            packet = r.call(&["done"]);
-        }
+        let packet = r.call(&["done"]);
         assert_eq!(r.saved(&id)["size"], expected, "{label}: {packet}");
         let saved = r.saved(&id);
         let level = &saved["levelChanges"];
@@ -8607,24 +8604,25 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
             );
             assert_eq!(packet["step"], "plan-approval", "{label}: {packet}");
             support::signing::approve_signal_plan(&r.repo, &id);
-            packet = r.call(&["done"]);
-            if packet["step"] == "premortem" {
-                packet = r.call(&["done"]);
-            }
-            assert_eq!(packet["step"], "test-first", "{label}: {packet}");
-            std::fs::create_dir_all(r.repo.join("tests")).unwrap();
-            std::fs::write(r.repo.join("tests/export.rs"), "#[test]\nfn rows() {}\n").unwrap();
-            r.commit_all();
-            let refused = r.call(&["done"]);
-            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            let packet = r.call(&["done"]);
+            assert_eq!(packet["step"], "build", "{label}: {packet}");
+            let saved = r.saved(&id);
+            let steps: Vec<&str> = saved["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step.as_str().unwrap())
+                .collect();
             assert!(
-                state_dir.join("output/test-first/run-b.log").is_file(),
-                "{label}: {refused}"
+                !steps.contains(&"premortem") && !steps.contains(&"test-first"),
+                "{label}: {steps:?}"
             );
             assert!(
                 r.chain(&id)
                     .iter()
-                    .all(|s| s["predicate"]["step"] != "test-first")
+                    .all(|s| s["predicate"]["step"] != "premortem"
+                        && s["predicate"]["step"] != "test-first"),
+                "{label}"
             );
         } else {
             assert!(level.is_null(), "{label}: {level}");

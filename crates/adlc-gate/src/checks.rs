@@ -64,12 +64,31 @@ fn required_steps_for_size(
             ticket["tests"]["skipReason"].as_str(),
             Some("light change" | "bounded change")
         );
-    let derived = match size {
+    let mut derived = match size {
         Some(size) => {
             adlc_signals::steps::derive_at_least(signals, adlc_signals::steps::ORDER, bounded, size)
         }
         None => adlc_signals::steps::derive_legacy(signals, adlc_signals::steps::ORDER),
     };
+    // A level that rises after build skips `test-first` (contract §5, "Run levels"). The sealed
+    // ticket records the level from before the build and whether tests were required there.
+    let planned = ticket["size"]
+        .as_str()
+        .and_then(adlc_signals::steps::size_rank);
+    let tests_not_required = ticket["tests"]["required"] == false
+        && (planned != adlc_signals::steps::size_rank("light")
+            || matches!(
+                ticket["tests"]["skipReason"].as_str(),
+                Some("light change" | "bounded change")
+            ));
+    if size.is_some()
+        && tests_not_required
+        && planned.is_some_and(|planned| {
+            adlc_signals::steps::size_rank(&derived.size).is_some_and(|closing| closing > planned)
+        })
+    {
+        adlc_signals::steps::skip_after_build_raise(&mut derived);
+    }
     let mut required: Vec<_> = derived
         .steps
         .into_iter()
@@ -4920,10 +4939,10 @@ mod tests {
                 false,
             ),
             (
-                "oversize diff with forged bounded ticket",
+                "oversize diff with bounded ticket skips test first",
                 false,
                 bounded_ticket.clone(),
-                true,
+                false,
             ),
             (
                 "standard ticket",
@@ -5023,8 +5042,8 @@ mod tests {
             (None, true, false),
             (Some("light"), false, false),
             (Some("bounded"), false, false),
-            (Some("full"), true, true),
-            (Some("standard"), true, true),
+            (Some("full"), false, true),
+            (Some("standard"), false, true),
         ] {
             let required =
                 required_steps_for_size(&behavior, &bounded_ticket, false, true, size).unwrap();
@@ -5039,6 +5058,35 @@ mod tests {
                 "{size:?}"
             );
         }
+        let full_ticket = serde_json::json!({
+            "size":"full",
+            "tests":{"required":true,"skipReason":null},
+            "steps":["plan","build","static-checks","mutation","review"]
+        });
+        let required =
+            required_steps_for_size(&behavior, &full_ticket, false, false, Some("full")).unwrap();
+        assert!(
+            required.iter().any(|step| step == "test-first"),
+            "{required:?}"
+        );
+        let required =
+            required_steps_for_size(&behavior, &full_ticket, false, false, Some("deep")).unwrap();
+        assert!(
+            required.iter().any(|step| step == "test-first"),
+            "{required:?}"
+        );
+        let no_test_ticket = serde_json::json!({
+            "size":"full",
+            "tests":{"required":false,"skipReason":"Documentation only"},
+            "steps":["plan","build","static-checks","mutation","review"]
+        });
+        let required =
+            required_steps_for_size(&behavior, &no_test_ticket, false, false, Some("deep"))
+                .unwrap();
+        assert!(
+            !required.iter().any(|step| step == "test-first"),
+            "{required:?}"
+        );
         let repo = repo::Repo::new();
         for module in ["a", "b"] {
             std::fs::create_dir_all(repo.0.join(format!("{module}/src"))).unwrap();
