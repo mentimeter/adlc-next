@@ -142,11 +142,12 @@ need a person's plan approval.
 A run's level only grows. A confirmed review finding on production code, tagged sensitive or hard to undo, raises the
 `sensitive-code` signal and makes the level `deep` when the verifier also confirms the tag. A tag that the verifier does
 not confirm, a tag from the `tests` reviewer and a contract tag do not raise the level. ADLC adds the steps that
-have not run yet, such as a second opinion. An untagged, dismissed or unverified finding does not raise the level this
-way.
+have not run yet, such as a second opinion. When a raise comes after `build`, ADLC skips `premortem` and `test-first`;
+the other steps of the higher level still apply. An untagged, dismissed or unverified finding does not raise the level
+this way.
 
 The main chat reports the old and new levels, the added checks, whether the approval carries over and why the level
-changed. If the higher level adds `test-first` after build, ADLC uses the existing
+changed. When a late `test-first` is required without a raise of the level, ADLC uses the
 [rule for `test-first` after `build`](contract.md#test-first-after-build), which checks tests against the starting tree
 when the build changed production code. The signed review statement records the confirmed tags as evidence; the gate
 reads them without a model call. See [review findings that raise the level](contract.md#review-findings-that-raise-the-level).

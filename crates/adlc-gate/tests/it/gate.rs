@@ -2412,14 +2412,14 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             STANDARD,
         ),
         (
-            "missing test first",
+            "light raise after build skips test first",
             "light",
             Some("sensitive"),
             "deep",
             "after",
             "test-first",
             "",
-            Some("Missing passing `test-first`"),
+            None,
             STANDARD,
         ),
         (
@@ -2759,9 +2759,6 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
         }
         if approval == "after" {
             steps.push("plan-approval");
-        }
-        if ticket_size == "light" && tag.is_some() && omit != "test-first" {
-            steps.push("test-first");
         }
         if omit != "second-opinion" {
             steps.push("second-opinion");

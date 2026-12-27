@@ -720,6 +720,17 @@ pub fn derive_at_least(
     derive_inner(signals, available, bounded, previous, true)
 }
 
+/// Remove the steps that a raise of the level after `build` does not add (contract §5,
+/// "Run levels"). Other requirements of the higher level stay.
+pub fn skip_after_build_raise(derived: &mut RunSteps) {
+    derived
+        .steps
+        .retain(|step| !matches!(step.as_str(), "premortem" | "test-first"));
+    derived
+        .not_run
+        .retain(|entry| !matches!(entry.step.as_str(), "premortem" | "test-first"));
+}
+
 /// Raise `derived` to the level of a repository floor (contract §5, "Level floors"). A floor
 /// only raises: a level at or above it stays as it is. Returns the floor when it raised the level.
 pub fn raise_to_floor(
