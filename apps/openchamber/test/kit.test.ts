@@ -78,12 +78,11 @@ describe('kit card repository colour', () => {
     title: 'Done run', meta: 'billing-api · 2h', metaIcon: 'folder-line', metaIconColor: '#30a46c',
     reason: '', reasonTone: 'default',
   } as any;
-  test('the folder icon and the inset left accent bar use the same repo colour', () => {
+  test('the folder icon uses the repository colour and cards carry no left accent bar', () => {
     const html = renderCard(model);
     expect(html).toContain('style="color:#30a46c"');
-    expect(html).toContain('class="ct-card-accent"');
-    expect(html).toContain('style="background:#30a46c"');
-    expect(html).toContain('ct-card-accented');
+    expect(html).not.toContain('ct-card-accent');
+    expect(html).not.toContain('ct-card-accented');
   });
 });
 
