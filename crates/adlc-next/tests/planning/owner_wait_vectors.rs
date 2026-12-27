@@ -1,11 +1,12 @@
 //! Runs `conformance/vectors/planning/owner-wait.jsonl`: a packet that waits
 //! for the owner has no planner dispatch and ends with ADLC's one-line next
 //! step, an eval answer names the policy, and a wake while the planner runs
-//! gets a quiet packet. Following the packet's text records every answer of one reply.
+//! gets a quiet packet. Following the packet's text records every answer of one reply. A question
+//! that the agent asked names the route that confirms it.
 use crate::planning_hygiene_vectors;
 use crate::support;
 
-use adlc_conformance::{fixture::Scratch, vectors::Case};
+use adlc_conformance::{fixture::Scratch, schema, vectors, vectors::Case};
 use adlc_core::{engine::Engine, eval::EvalMode};
 use serde_json::{Value, json};
 
@@ -197,6 +198,74 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
         follow_the_packet(scenario);
     }
     ask_vectors();
+    marked_question_vectors();
+}
+
+/// A question that the agent asked: the packet's next step and the refusal of `done` name the
+/// route that confirms it, by what the adapter reported (contract §7.2, "Packet field:
+/// `nextStep`" and "Refusals").
+fn marked_question_vectors() {
+    let file = "planning/marked-question-wait.jsonl";
+    let (initial, _, engine, repo) = plan_with_a_question("owner-wait-marked-question", false);
+    let run = initial["run"].as_str().unwrap();
+    let git = adlc_core::git::discover(&repo.path).unwrap();
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let saved = std::fs::read(&path).unwrap();
+    let mut seen = 0;
+    for case in vectors::load(file).unwrap() {
+        schema::check_vector(file, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        seen += 1;
+        let mut state = adlc_core::state::load(&git.common_dir, run).unwrap();
+        state.questions = vec![
+            serde_json::from_value(json!({
+                "id":"D1","text":"Which format?","options":["CSV","TSV"],
+                "askedByAgent":case.get("marked")
+            }))
+            .unwrap(),
+        ];
+        state.capabilities = serde_json::from_value(case.get("capabilities").clone()).unwrap();
+        if case.str("holder") == "planner" {
+            state.planner = Some(state.session.clone());
+            state.root_session = Some("root-session".into());
+        }
+        let packet = engine.packet(&state, &git).unwrap();
+        let expect = case.get("expect");
+        assert_eq!(
+            packet.get("nextStep").cloned().unwrap_or(Value::Null),
+            expect["nextStep"],
+            "{}: {packet}",
+            case.at()
+        );
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let refused = ask(&engine, "done");
+        assert_eq!(
+            refused["refusal"]["code"],
+            "waiting-for-owner",
+            "{}: {refused}",
+            case.at()
+        );
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        let kind = if next.starts_with("Return to the main agent now") {
+            "hand-back"
+        } else if next.contains("kind agent-question")
+            && next.contains("params.question")
+            && next.contains("D1")
+        {
+            "confirm"
+        } else if next.contains("No confirmation tool or page")
+            || next.contains("native-question harness")
+        {
+            "no-route"
+        } else if next.contains("submit the reply with answer") {
+            "answer"
+        } else {
+            "other"
+        };
+        assert_eq!(kind, expect["doneNext"], "{}: {refused}", case.at());
+        std::fs::write(&path, &saved).unwrap();
+    }
+    assert_eq!(seen, 6);
 }
 
 fn ask_vectors() {
