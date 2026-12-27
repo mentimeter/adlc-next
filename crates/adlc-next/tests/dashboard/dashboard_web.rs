@@ -2218,12 +2218,51 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
     )
     .unwrap();
 
+    // A second run has an early draft before its review step, and no pull request in state.
+    let mut early = write_run(&common, RUN_2, Some("early"), "child-early");
+    let early_dir = state::run_dir(&common, RUN_2);
+    early.pull_request = None;
+    state::save_atomic(&early_dir, &early).unwrap();
+    let t1 = now() - 9_000;
+    std::fs::write(
+        early_dir.join("early-draft.json"),
+        json!({
+            "schema": "adlc.early-draft/1",
+            "commit": "abc",
+            "pull": {
+                "number": 58,
+                "url": "https://github.com/acme/billing-api/pull/58",
+                "author": "owner",
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let early_lines = [
+        json!({"ts": t1, "request": {"op": "start"}, "reply": {"ok": true, "step": "build"}, "ms": 5}),
+        json!({"ts": t1 + 990, "event": "early-draft", "number": 58, "result": "opened", "reused": false}),
+        json!({"ts": t1 + 1000, "request": {"op": "done"}, "reply": {"ok": true, "step": "review", "waitingFor": "agent"}, "ms": 5}),
+    ];
+    std::fs::write(
+        early_dir.join("log.jsonl"),
+        early_lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
     let web = Dashboard::web(&path);
     let token = web.token();
     let view = web.snapshot_when(&token, |view| {
-        view["runs"].as_array().is_some_and(|runs| runs.len() == 1)
+        view["runs"].as_array().is_some_and(|runs| runs.len() == 2)
     });
-    let run = &view["runs"][0];
+    let run = view["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == RUN_1)
+        .unwrap();
     // The run's chats: the open session and the watched ones, without repeats.
     let sessions: Vec<&str> = run["sessions"]
         .as_array()
@@ -2267,6 +2306,42 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
     let mut sorted = times.clone();
     sorted.sort();
     assert_eq!(times, sorted);
+
+    // The early draft is the row's pull request before the pull-request step records one, and
+    // the replay places its opening before the review step that follows it.
+    let early_row = view["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == RUN_2)
+        .unwrap();
+    assert_eq!(
+        early_row["pullRequest"],
+        json!({"url": "https://github.com/acme/billing-api/pull/58", "number": 58})
+    );
+    let early_replay = web.api(&token, "GET", &format!("/api/replay?run={RUN_2}"), None);
+    assert_eq!(early_replay.status, 200, "{}", early_replay.text());
+    let early_body = early_replay.json();
+    let early_entries = early_body["entries"].as_array().expect("entries");
+    let early_pr = early_entries
+        .iter()
+        .find(|e| e["kind"] == "pr")
+        .expect("draft pull request event");
+    assert_eq!(early_pr["at"], json!(t1 + 990));
+    assert_eq!(
+        early_pr["url"],
+        "https://github.com/acme/billing-api/pull/58"
+    );
+    assert_eq!(early_pr["text"], "Draft pull request #58 opened");
+    let early_pr_at = early_entries
+        .iter()
+        .position(|e| e["kind"] == "pr")
+        .unwrap();
+    let review_at = early_entries
+        .iter()
+        .position(|e| e["kind"] == "step" && e["step"] == "review")
+        .unwrap();
+    assert!(early_pr_at < review_at, "{early_entries:?}");
 
     // A run the snapshot does not hold answers 404.
     let missing = web.api(

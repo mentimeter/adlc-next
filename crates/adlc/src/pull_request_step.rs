@@ -1532,7 +1532,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         if !recorded {
             state::append_log(
                 ctx.state_dir,
-                &json!({"event":"pull-request","number":pr.number,"url":pr.url}),
+                &json!({"ts":crate::engine::now_millis(),"event":"pull-request","number":pr.number,"url":pr.url}),
             )
             .map_err(|_| host_error("Make log.jsonl writable, then call done."))?;
         }

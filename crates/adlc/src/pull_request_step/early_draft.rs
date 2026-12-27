@@ -452,7 +452,7 @@ fn save(dir: &Path, record: &Record) {
         dir.join(FILE),
         serde_json::to_vec(record).expect("serialize record"),
     );
-    let mut event = json!({"event": "early-draft"});
+    let mut event = json!({"ts": crate::engine::now_millis(), "event": "early-draft"});
     if let Some(pull) = &record.pull {
         event["number"] = json!(pull.number);
         event["reused"] = json!(record.reused);
@@ -468,7 +468,13 @@ fn save(dir: &Path, record: &Record) {
 
 /// After a `done` that left `step` open: open the early draft once per run, when the run wants
 /// one. The reply's `earlyDraft` says what happened. It never changes the step's result.
-pub(crate) fn after_done(repo: &Repo, st: &RunState, step: &str, hold: bool, reply: &mut Value) {
+pub(crate) fn after_done(
+    repo: &Repo,
+    st: &mut RunState,
+    step: &str,
+    hold: bool,
+    reply: &mut Value,
+) {
     after_done_with(
         repo,
         st,
@@ -476,9 +482,9 @@ pub(crate) fn after_done(repo: &Repo, st: &RunState, step: &str, hold: bool, rep
         hold,
         reply,
         |dir| turned_off(&repo.top, dir),
-        |dir| {
+        |dir, state| {
             (
-                title(&repo.top, dir, st),
+                title(&repo.top, dir, state),
                 GitHubPullRequests::for_early_draft(&repo.top),
             )
         },
@@ -489,12 +495,12 @@ type Inputs = (Result<String, Skipped>, Result<GitHubPullRequests, Refusal>);
 
 fn after_done_with(
     repo: &Repo,
-    st: &RunState,
+    st: &mut RunState,
     step: &str,
     hold: bool,
     reply: &mut Value,
     off: impl FnOnce(&Path) -> bool,
-    inputs: impl FnOnce(&Path) -> Inputs,
+    inputs: impl FnOnce(&Path, &RunState) -> Inputs,
 ) {
     if !wanted_at(step, st.eval, hold, false) || st.branch.is_none() {
         return;
@@ -514,7 +520,7 @@ fn after_done_with(
     let Ok(head) = crate::git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) else {
         return;
     };
-    let record = match inputs(&dir) {
+    let record = match inputs(&dir, st) {
         (title, Ok(host)) => open_with(repo, st, &dir, head.trim(), title, &host),
         (_, Err(refusal)) => Record {
             schema: SCHEMA.into(),
@@ -523,6 +529,12 @@ fn after_done_with(
         },
     };
     save(&dir, &record);
+    if let Some(pull) = &record.pull {
+        st.pull_request = Some(crate::state::PullRequestRef {
+            url: pull.url.clone(),
+            number: pull.number,
+        });
+    }
     reply["earlyDraft"] = match (
         &record.pull,
         record.error.as_ref().or(record.skipped.as_ref()),
@@ -634,46 +646,60 @@ mod tests {
 
     #[test]
     fn the_core_opens_one_draft_before_review_and_pull_request_reuses_it() {
-        let (_scratch, repo, st) = run_repo("early-draft-open");
+        let (_scratch, repo, mut st) = run_repo("early-draft-open");
         let server = super::super::host_fixture::Server::new();
         let pulls = "/repos/example/project/pulls";
         server.respond_path(&format!("POST {pulls}"), 201, pull(9));
-        let call = |step: &str, hold: bool| {
+        let call = |st: &mut RunState, step: &str, hold: bool| {
             let mut reply = json!({"ok": true});
             after_done_with(
                 &repo,
-                &st,
+                st,
                 step,
                 hold,
                 &mut reply,
                 |_| false,
-                |_| (Ok("feat(core): early".into()), Ok(host(&server))),
+                |_, _| (Ok("feat(core): early".into()), Ok(host(&server))),
             );
             reply
         };
         // No draft while mutation is open, or while the owner holds the pull request.
-        assert!(call("mutation", false).get("earlyDraft").is_none());
-        assert!(call("review", true).get("earlyDraft").is_none());
+        assert!(call(&mut st, "mutation", false).get("earlyDraft").is_none());
+        assert!(call(&mut st, "review", true).get("earlyDraft").is_none());
+        assert!(st.pull_request.is_none());
         // A repository that turned the draft off gets none, and the run keeps no record of it.
         let mut off = json!({"ok": true});
         after_done_with(
             &repo,
-            &st,
+            &mut st,
             "review",
             false,
             &mut off,
             |_| true,
-            |_| (Ok("feat(core): early".into()), Ok(host(&server))),
+            |_, _| (Ok("feat(core): early".into()), Ok(host(&server))),
         );
         assert!(off.get("earlyDraft").is_none(), "{off}");
         assert!(server.requests.lock().unwrap().is_empty());
         let folder = crate::state::run_dir(&repo.common_dir, &st.run);
         assert!(stored(&folder).is_none());
-        let reply = call("review", false);
+        let reply = call(&mut st, "review", false);
         assert_eq!(reply["earlyDraft"]["ok"], true, "{reply}");
         assert_eq!(reply["earlyDraft"]["number"], 9, "{reply}");
         let dir = crate::state::run_dir(&repo.common_dir, &st.run);
         assert_eq!(super::super::opened_draft(&dir).map(|p| p.number), Some(9));
+        assert_eq!(
+            st.pull_request
+                .as_ref()
+                .map(|pr| (pr.number, pr.url.as_str())),
+            Some((9, "https://github.com/example/project/pull/9"))
+        );
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let opened = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["event"] == "early-draft")
+            .expect("early-draft log event");
+        assert!(opened["ts"].as_u64().is_some(), "{opened}");
         assert_eq!(
             super::super::artifacts::open_pull(&dir).map(|p| p.0),
             Some(9)
@@ -707,7 +733,11 @@ mod tests {
         );
         // One try per run: a later review step opens nothing new.
         let before = server.requests.lock().unwrap().len();
-        assert!(call("second-opinion", false).get("earlyDraft").is_none());
+        assert!(
+            call(&mut st, "second-opinion", false)
+                .get("earlyDraft")
+                .is_none()
+        );
         assert_eq!(server.requests.lock().unwrap().len(), before);
     }
 
@@ -720,17 +750,17 @@ mod tests {
             ("no token", None, false, true),
         ];
         for (name, skip, host_ok, want_caveat) in rows {
-            let (_scratch, repo, st) = run_repo("early-draft-skip");
+            let (_scratch, repo, mut st) = run_repo("early-draft-skip");
             let server = super::super::host_fixture::Server::new();
             let mut reply = json!({"ok": true});
             after_done_with(
                 &repo,
-                &st,
+                &mut st,
                 "review",
                 false,
                 &mut reply,
                 |_| false,
-                |_| {
+                |_, _| {
                     (
                         match skip {
                             None => Ok("feat: x".into()),
@@ -752,6 +782,7 @@ mod tests {
             assert!(server.requests.lock().unwrap().is_empty(), "{name}");
             let dir = crate::state::run_dir(&repo.common_dir, &st.run);
             assert!(super::super::opened_draft(&dir).is_none(), "{name}");
+            assert!(st.pull_request.is_none(), "{name}");
             assert_eq!(caveat(&dir).is_some(), *want_caveat, "{name}");
         }
     }

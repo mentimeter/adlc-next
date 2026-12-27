@@ -651,11 +651,18 @@ fn run_json(
     value
 }
 
-/// The pull request number and page URL from the run state (`pullRequest`), as the run record keeps them.
+/// The pull request number and page URL from the run state, its `pull-request.json` or its
+/// opened draft, as the row keeps them.
 fn recorded_pull_request(row: &Row) -> Option<Value> {
     row.pull_request
         .as_ref()
         .map(|pr| json!({"url": pr.url, "number": pr.number}))
+}
+
+fn file_modified_ms(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let elapsed = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
 }
 
 /// The timeline of one run for the replay view: when it started, each step visit, the plan
@@ -702,27 +709,65 @@ fn replay_json(row: &Row, now: u64) -> Value {
             ));
         }
     }
-    if let Some(pr) = recorded_pull_request(row) {
-        let logged = entries
+    let pull_request_step_at = || {
+        crate::timing::step_stats(&entries, now)
+            .into_iter()
+            .find(|stats| stats.step == "pull-request")
+            .and_then(|stats| stats.rounds.first().and_then(|round| round.started_at))
+    };
+    let final_at = || {
+        entries
             .iter()
             .find(|line| line["event"] == "pull-request")
-            .and_then(|line| line["ts"].as_u64());
-        let printer_at = logged
-            .or_else(|| {
-                crate::timing::step_stats(&entries, now)
-                    .into_iter()
-                    .find(|stats| stats.step == "pull-request")
-                    .and_then(|stats| stats.rounds.first().and_then(|round| round.started_at))
-            })
-            .unwrap_or(row.times.last_event);
+            .and_then(|line| line["ts"].as_u64())
+            .or_else(pull_request_step_at)
+            .unwrap_or(row.times.last_event)
+    };
+    // The pull request exists from the draft that the run opens before review, or from the
+    // pull-request step when the run has no draft.
+    let team_draft = crate::team_review::stored(&dir).and_then(|review| review.draft);
+    let early_draft = if team_draft.is_none() {
+        crate::pull_request_step::early_draft::pull(&dir)
+    } else {
+        None
+    };
+    let draft = team_draft
+        .map(|pull| (pull, "plan-review-opened", "plan-review.json"))
+        .or_else(|| early_draft.map(|pull| (pull, "early-draft", "early-draft.json")));
+    let final_pr = crate::state::PullRequestRef::read(&dir).or_else(|| row.pull_request.clone());
+    if let Some((pull, event, file)) = &draft {
+        let at = entries
+            .iter()
+            .find(|line| line["event"] == *event)
+            .and_then(|line| line["ts"].as_u64())
+            .or_else(|| file_modified_ms(&dir.join(file)))
+            .unwrap_or_else(&final_at);
         events.push((
-            printer_at,
+            at,
             3,
             json!({
-                "at": printer_at,
+                "at": at,
                 "kind": "pr",
-                "text": format!("Pull request #{} opened", pr["number"].as_u64().unwrap_or(0)),
-                "url": pr["url"],
+                "text": format!("Draft pull request #{} opened", pull.number),
+                "url": pull.url,
+            }),
+        ));
+    }
+    let same_as_draft = draft.as_ref().is_some_and(|(pull, ..)| {
+        final_pr
+            .as_ref()
+            .is_some_and(|pr| pr.number == pull.number && pr.url == pull.url)
+    });
+    if !same_as_draft && let Some(pr) = &final_pr {
+        let at = final_at();
+        events.push((
+            at,
+            3,
+            json!({
+                "at": at,
+                "kind": "pr",
+                "text": format!("Pull request #{} opened", pr.number),
+                "url": pr.url,
             }),
         ));
     }

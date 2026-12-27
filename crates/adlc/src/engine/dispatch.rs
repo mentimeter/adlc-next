@@ -2028,7 +2028,7 @@ impl Engine {
                 && let Some(step) = self.open_step(&st, &repo)
             {
                 crate::pull_request_step::early_draft::after_done(
-                    &repo, &st, step.id, hold, &mut reply,
+                    &repo, &mut st, step.id, hold, &mut reply,
                 );
             }
         }

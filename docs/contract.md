@@ -9411,9 +9411,9 @@ ADLC tries once per run, and never when any of these hold:
 - the run has a `plan` step, and the plan title is missing or not valid;
 - the run has no `plan` step, and no title of the list above is valid. This skip adds no caveat.
 
-The run folder keeps the result as `early-draft.json`, and the log adds an `early-draft` event. The reply of that
-`done` holds `earlyDraft`: `ok`, and the number and URL, or the reason. A failed push or host call never changes the
-step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat,
+The run folder keeps the result as `early-draft.json`, the log adds an `early-draft` event with its time, and run
+state keeps the pull request as its `pullRequest`. The reply of that `done` holds `earlyDraft`: `ok`, and the number
+and URL, or the reason. A failed push or host call never changes the step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat,
 except for the skip that adds none.
 A repository that turned the early draft off leaves no `early-draft.json` and no caveat: the `pull-request` step opens
 the pull request ready, with `gh pr create --draft` only when personal `pullRequest.draft` is true or a rule that keeps
@@ -13753,7 +13753,7 @@ server it reads answered on the last pass, else `false`. `POST
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
-folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that run state keeps for the run (the same `pullRequest` that its run record holds) or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` of the pull request that the run opened: its draft before review when it has one, else the value that run state keeps for the run (the same `pullRequest` that its run record holds), or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A `pr` entry is at the opening of the draft before review, with the text `Draft pull request #<number> opened`, or at the `pull-request` step when the run has no draft, with the text `Pull request #<number> opened`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
 pull request as `adlc-next feedback --json` does (§6, "`pull-request`: feedback"), including `pullRequest.conflict`,
 `pullRequest.pending` and each check's `excerpt`; a run without a recorded pull request or without GitHub read access
 returns the refusal JSON. `GET /api/why?run=<id>` returns `{ok, run, step, signals, addedAfterApproval, reapprovals,
@@ -16954,7 +16954,7 @@ know about a run. Only ADLC writes it, from run state and the run folder. It hol
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 | `level` | The level that `start` chose, each later change with its cause, and the final diff facts, for `stats --records` |
 | `planWarnings` | The best-effort plan warnings: inferred or missing Check links and answers without a spec link |
-| `pullRequest` | The pull request that the run's `pull-request` step recorded: `url` and `number` |
+| `pullRequest` | The pull request that the run opened, from run state: `url` and `number` |
 
 - `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
   record commit folds it (see "Folded run files").
@@ -16967,7 +16967,7 @@ tests that failed outside the change (see "Tests outside the change"), `headFail
 failures of a retroactive run, `runFiles` once a record commit folds run
 files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"), `level` once the run recorded its level
-(see "Level in the record"), `planWarnings` when the plan has warnings, and `pullRequest` once the `pull-request` step recorded a pull request: `{"url": ..., "number": ...}`, the same `pullRequest` that run state keeps. It has one entry for each recorded answer,
+(see "Level in the record"), `planWarnings` when the plan has warnings, and `pullRequest` once run state holds one: `{"url": ..., "number": ...}`, the same `pullRequest` that run state keeps. It has one entry for each recorded answer,
 in the order ADLC recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. A
 resumption adds the stop that it ended and a `resume` entry, before the first answer recorded after it. Each entry
