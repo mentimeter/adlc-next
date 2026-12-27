@@ -3,8 +3,8 @@
 
 use crate::support;
 
-use adlc_core::host_load::{self, Sample};
-use adlc_core::{engine::Engine, git, state, steps};
+use adlc::host_load::{self, Sample};
+use adlc::{engine::Engine, git, state, steps};
 use serde_json::{Value, json};
 use std::fs;
 

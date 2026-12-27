@@ -58,15 +58,15 @@ pub fn candidates(words: &[String], sources: &dyn Sources) -> Vec<String> {
         Want::Values(values, previous) => match values {
             Values::Free => vec![],
             Values::Fixed(list) => list.iter().map(|word| word.to_string()).collect(),
-            Values::Areas => adlc_core::conformance::AREAS
+            Values::Areas => adlc::conformance::AREAS
                 .iter()
                 .map(|area| area.to_string())
                 .collect(),
-            Values::SettingKeys => adlc_core::settings::keys(),
+            Values::SettingKeys => adlc::settings::keys(),
             // `settings unset <key>` takes no value.
             Values::SettingValues if before.iter().any(|word| word == "unset") => vec![],
             Values::SettingValues => previous
-                .map(|key| adlc_core::settings::values_of(&key))
+                .map(|key| adlc::settings::values_of(&key))
                 .unwrap_or_default(),
             other => sources.values(other, previous.as_deref()),
         },
@@ -154,9 +154,9 @@ struct Disk<'a> {
 
 /// Read Git's checkout metadata directly so a Tab press does not have to wait for
 /// two Git processes. Use Git for an unfamiliar layout or a non-branch symref.
-fn checkout_by_files(cwd: &Path) -> Option<adlc_core::git::Repo> {
-    let top = adlc_core::git::checkout_top(cwd).ok()?;
-    let (git_dir, common_dir) = adlc_core::launch_env::git_folders_by_files(&top).ok()?;
+fn checkout_by_files(cwd: &Path) -> Option<adlc::git::Repo> {
+    let top = adlc::git::checkout_top(cwd).ok()?;
+    let (git_dir, common_dir) = adlc::launch_env::git_folders_by_files(&top).ok()?;
     if !common_dir.join("objects").is_dir() || !common_dir.join("refs").is_dir() {
         return None;
     }
@@ -171,7 +171,7 @@ fn checkout_by_files(cwd: &Path) -> Option<adlc_core::git::Repo> {
         }
         Some(branch.to_owned())
     };
-    Some(adlc_core::git::Repo {
+    Some(adlc::git::Repo {
         top,
         common_dir,
         branch,
@@ -181,47 +181,43 @@ fn checkout_by_files(cwd: &Path) -> Option<adlc_core::git::Repo> {
 impl Sources for Disk<'_> {
     fn values(&self, values: Values, previous: Option<&str>) -> Vec<String> {
         if values == Values::DashboardRows {
-            let list = adlc_core::dashboard::repos::configured_path();
-            return adlc_core::dashboard::collect(self.cwd, list.as_deref(), false, now_millis())
+            let list = adlc::dashboard::repos::configured_path();
+            return adlc::dashboard::collect(self.cwd, list.as_deref(), false, now_millis())
                 .map(|view| view.runs.iter().map(|row| row.n.to_string()).collect())
                 .unwrap_or_default();
         }
-        let Some(repo) =
-            checkout_by_files(self.cwd).or_else(|| adlc_core::git::discover(self.cwd).ok())
+        let Some(repo) = checkout_by_files(self.cwd).or_else(|| adlc::git::discover(self.cwd).ok())
         else {
             return vec![];
         };
         let run = || {
             repo.branch
                 .as_deref()
-                .and_then(|branch| adlc_core::state::find_run(&repo.common_dir, branch))
+                .and_then(|branch| adlc::state::find_run(&repo.common_dir, branch))
         };
         let steps = || {
             run()
                 .and_then(|run| {
-                    adlc_core::state::step_ids(&adlc_core::state::run_dir(
-                        &repo.common_dir,
-                        &run.run,
-                    ))
+                    adlc::state::step_ids(&adlc::state::run_dir(&repo.common_dir, &run.run))
                 })
                 .unwrap_or_default()
         };
         match values {
             Values::Runs => {
                 let mut runs: Vec<String> =
-                    std::fs::read_dir(adlc_core::state::runs_dir(&repo.common_dir))
+                    std::fs::read_dir(adlc::state::runs_dir(&repo.common_dir))
                         .into_iter()
                         .flatten()
                         .flatten()
                         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                        .filter(|name| adlc_core::ids::is_ticket_id(name))
+                        .filter(|name| adlc::ids::is_ticket_id(name))
                         .collect();
                 // Ids sort by creation time; show the newest first. A run with a readable
                 // folder also offers that name.
                 runs.sort_by(|a, b| b.cmp(a));
                 runs.into_iter()
                     .flat_map(|id| {
-                        let folder = adlc_core::state::folder_of(&repo.common_dir, &id);
+                        let folder = adlc::state::folder_of(&repo.common_dir, &id);
                         (folder != id).then_some(folder).into_iter().chain([id])
                     })
                     .collect()
@@ -331,11 +327,11 @@ mod tests {
         assert!(!keys.is_empty());
         let with_values = keys
             .iter()
-            .find(|key| !adlc_core::settings::values_of(key).is_empty())
+            .find(|key| !adlc::settings::values_of(key).is_empty())
             .expect("a setting with fixed values");
         // (verb, values offered after the key)
         for (verb, values) in [
-            ("set", adlc_core::settings::values_of(with_values)),
+            ("set", adlc::settings::values_of(with_values)),
             ("unset", vec![]),
         ] {
             assert_eq!(

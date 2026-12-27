@@ -768,8 +768,8 @@ fn names_core_package(args: &[Word]) -> bool {
     args.iter().any(|word| {
         let text = word.text.to_ascii_lowercase();
         let text = text.trim_end_matches('/');
-        text == "adlc-core"
-            || text.ends_with("/adlc-core")
+        text == "adlc"
+            || text.ends_with("/adlc")
             || text.contains("adlc-next")
             || text.contains("@mentimeter/adlc")
     })

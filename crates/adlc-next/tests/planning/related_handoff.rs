@@ -1,4 +1,4 @@
-use adlc_core::related_handoff::{Binding, select};
+use adlc::related_handoff::{Binding, select};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -25,7 +25,7 @@ fn check(
     binding: &Binding,
     replies: &BTreeMap<String, String>,
     subagent: bool,
-) -> Result<String, adlc_core::refusal::Refusal> {
+) -> Result<String, adlc::refusal::Refusal> {
     let dispatch = |brief: &str| json!({"role":"selector", "brief":brief});
     select(
         dir,
@@ -137,7 +137,7 @@ fn related_handoff_binds_replies_and_keeps_other_dispatches() {
 /// A frozen path remains required even when its file is missing. This checks selection,
 /// before the build's separate frozen-drift check.
 fn frozen_path_rows() {
-    use adlc_core::related_handoff::required_frozen_paths;
+    use adlc::related_handoff::required_frozen_paths;
 
     let scratch = crate::support::scratch_repo("related-frozen-paths");
     let dir = &scratch.path;
@@ -301,9 +301,9 @@ fn engine_selection_rows() {
     );
     assert!(!scenario.top.join(".git/selected-ran").exists());
     assert!(!scenario.top.join(".git/appendix-ran").exists());
-    let repo = adlc_core::git::discover(&scenario.top).unwrap();
+    let repo = adlc::git::discover(&scenario.top).unwrap();
     let run = scenario.run.clone();
-    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    let state = || adlc::state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(state().flail.get("build"), None);
     assert!(state().questions.is_empty());
     let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
@@ -516,8 +516,8 @@ fn failed_selection_rows() {
         );
         assert!(said.contains(text), "{name}: {said}");
     }
-    let repo = adlc_core::git::discover(&scenario.top).unwrap();
-    let st = adlc_core::state::load(&repo.common_dir, &scenario.run).unwrap();
+    let repo = adlc::git::discover(&scenario.top).unwrap();
+    let st = adlc::state::load(&repo.common_dir, &scenario.run).unwrap();
     // Both failures counted a try, and no repeat asked the owner.
     assert_eq!(st.flail.get("build").copied(), Some(2), "{:?}", st.flail);
     assert!(
@@ -567,17 +567,17 @@ fn subagent_hand_back_rows() {
             "change source",
         ],
     );
-    let repo = adlc_core::git::discover(&scenario.top).unwrap();
+    let repo = adlc::git::discover(&scenario.top).unwrap();
     let run = scenario.run.clone();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run);
-    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
-    adlc_core::state::record_parent(&repo.common_dir, "builder-scenario", "main-agent").unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, &run);
+    let state = || adlc::state::load(&repo.common_dir, &run).unwrap();
+    adlc::state::record_parent(&repo.common_dir, "builder-scenario", "main-agent").unwrap();
     let mut st = state();
     st.capabilities.insert("subagents".into(), true);
     st.root_session = Some("main-agent".into());
     st.session = "main-agent".into();
     st.builder = None;
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
 
     // A judge offered in the main agent's refusal is tracked while it works.
     let refusal = scenario.ask_as("main-agent", "done", json!({}));
@@ -604,7 +604,7 @@ fn subagent_hand_back_rows() {
     let mut st = state();
     st.builder = Some("builder-scenario".into());
     st.builder_step = Some("build".into());
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
     scenario.ask_as(
         "builder-scenario",
         "turn-ended",
@@ -615,7 +615,7 @@ fn subagent_hand_back_rows() {
     assert_eq!(waiting["returned"], false, "{waiting}");
     let mut st = state();
     st.builder = None;
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
 
     // An invalid answer returns the judge even without a child turn-end event. The next
     // selection starts a new bounded wait instead of inheriting the returned record.
@@ -659,7 +659,7 @@ fn subagent_hand_back_rows() {
         after_spent.questions
     );
     assert!(!after_spent.rounds.is_empty(), "{:?}", after_spent.rounds);
-    assert_eq!(after_spent.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert_eq!(after_spent.waiting_for, adlc::state::WaitingFor::Agent);
 
     // The first done adopts the builder. Its refusal must hand the judge back even though
     // rollback restores the main agent as holder.
@@ -683,7 +683,7 @@ fn subagent_hand_back_rows() {
     st.session = "builder-scenario".into();
     st.builder = Some("builder-scenario".into());
     st.builder_step = Some("build".into());
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
     let packet = scenario.ask("next", json!({}));
     assert!(packet["dispatch"].is_null(), "{packet}");
     for _ in 0..5 {
@@ -720,7 +720,7 @@ fn subagent_hand_back_rows() {
     );
 
     // Restore the real post-rollback state: the builder was never recorded in run state.
-    adlc_core::state::save_atomic(&dir, &after_rollback).unwrap();
+    adlc::state::save_atomic(&dir, &after_rollback).unwrap();
     let returned = scenario.done();
     assert_eq!(returned["refusal"]["code"], "judge-dispatch", "{returned}");
     assert!(returned["refusal"]["dispatch"].is_null(), "{returned}");

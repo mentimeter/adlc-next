@@ -33,7 +33,7 @@ const BUILT_PROGRAM = /^(?:std::env::current_exe\(\)[\s\S]*|env!\(\s*"CARGO_BIN_
 // argument as written (spaces removed), and why the program is never git.
 export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: string }[] = [
   {
-    path: "crates/adlc-core/src/github_token.rs",
+    path: "crates/adlc/src/github_token.rs",
     program: "&gh",
     reason: "a fake gh program that the test writes",
   },
@@ -379,7 +379,7 @@ export function findProductGitCalls(
     const code = (at: number) => !skipped.some(([from, to]) => at >= from && at < to);
     const spellings = [PRODUCT_GIT];
     // A module imported under another name: `use crate::git as g;` and then `g::git(...)`.
-    for (const alias of source.matchAll(/\buse\s+(?:crate|adlc_core|super(?:\s*::\s*super)*)\s*::\s*git\s+as\s+([A-Za-z_]\w*)/g)) {
+    for (const alias of source.matchAll(/\buse\s+(?:crate|adlc|super(?:\s*::\s*super)*)\s*::\s*git\s+as\s+([A-Za-z_]\w*)/g)) {
       if (!code(alias.index)) continue;
       spellings.push(new RegExp(`\\b${alias[1]}\\s*::\\s*(?:${PRODUCT_NAMES}\\b|\\{[^{}]*\\b${PRODUCT_NAMES}\\b(?!\\s*::))`, "g"));
     }
@@ -414,7 +414,7 @@ function productImports(source: string): string[] {
   const { ranges } = testItems(source);
   const outside = (at: number) =>
     !skipped.some(([from, to]) => at >= from && at < to) && !ranges.some(([from, to]) => at >= from && at < to);
-  for (const use of source.matchAll(/\buse\s+(?:crate|adlc_core|super(?:\s*::\s*super)*)\s*::\s*git\s*::\s*(\{[^{}]*\}|[A-Za-z_]\w*)\s*;/g)) {
+  for (const use of source.matchAll(/\buse\s+(?:crate|adlc|super(?:\s*::\s*super)*)\s*::\s*git\s*::\s*(\{[^{}]*\}|[A-Za-z_]\w*)\s*;/g)) {
     if (!outside(use.index)) continue;
     for (const item of use[1].replace(/[{}]/g, "").split(",")) {
       const name = item.trim();

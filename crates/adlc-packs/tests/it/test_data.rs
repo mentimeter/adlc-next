@@ -111,7 +111,7 @@ fn this_repository_writes_its_conformance_vectors_as_test_data() {
     let data = TestData::from_config(Some(config)).unwrap();
     assert!(data.covers("conformance/vectors/run-state/stats.jsonl"));
     assert!(!data.covers("conformance/vectors/run-state/stats.rs"));
-    assert!(!data.covers("crates/adlc-core/src/lib.rs"));
+    assert!(!data.covers("crates/adlc/src/lib.rs"));
 }
 
 #[test]

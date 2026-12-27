@@ -174,12 +174,12 @@ pub fn signal_repo(repo: &Path) {
 /// Exercise the person's approval entry point, never the agent answer verb.
 pub fn approve_signal_plan(repo: &Path, run: &str) {
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    let repo = adlc_core::git::discover(repo).unwrap();
-    let result = adlc_core::approve::approve(&repo, run, &mut Yes);
+    let repo = adlc::git::discover(repo).unwrap();
+    let result = adlc::approve::approve(&repo, run, &mut Yes);
     assert!(result.is_ok(), "{result:?}");
 }

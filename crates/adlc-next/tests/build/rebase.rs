@@ -3,7 +3,7 @@
 
 use crate::fixture;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{Outcome, Step, StepTable},
 };
@@ -63,7 +63,7 @@ const CONFIG: &str =
 
 /// A run at `plan` on branch `try`, started on the tip of origin's `main`.
 fn planning_run() -> Run {
-    planning_run_with(adlc_core::steps::signals_fixture())
+    planning_run_with(adlc::steps::signals_fixture())
 }
 
 fn planning_run_with(table: StepTable) -> Run {
@@ -240,7 +240,7 @@ fn a_run_at_plan_moves_onto_the_newest_default_branch() {
         }),
         "{log}"
     );
-    let record = adlc_core::run_record::build(&serde_json::from_value(state).unwrap());
+    let record = adlc::run_record::build(&serde_json::from_value(state).unwrap());
     assert_eq!(
         record["decisions"],
         json!([{"id": "rebase", "kind": "rebase", "source": "agent", "step": "plan",
@@ -403,7 +403,7 @@ fn a_root_config_change_derives_the_signals_again() {
 
 #[test]
 fn a_changed_step_list_is_applied_and_reported() {
-    let r = planning_run_with(adlc_core::steps::builtin());
+    let r = planning_run_with(adlc::steps::builtin());
     let before: Value =
         serde_json::from_slice(&std::fs::read(r.dir().join("signals.json")).unwrap()).unwrap();
     advance_origin(&r.remote, &[(".adlc/config.json", CONFIG)]);
@@ -639,7 +639,7 @@ fn retroactive_run() -> Run {
     let base = git(&repo.0, &["rev-parse", "HEAD"]);
     git(&repo.0, &["switch", "--quiet", "-c", "work"]);
     repo.commit("work.md", "Synthetic finished work\n");
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let engine = Engine::new(repo.0.clone(), adlc::steps::signals_fixture());
     let started = { engine.handle(&json!({"session": SESSION, "op": "start"})) };
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["step"], "plan", "{started}");

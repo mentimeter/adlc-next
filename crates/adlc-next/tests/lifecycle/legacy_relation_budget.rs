@@ -446,7 +446,7 @@ fn concurrent_start_frames(phased: bool) {
             json!({"id":"second", "replyTimeoutMs":20_000, "stage":"git"})
         );
         // The hand-off then announces its fetch of origin's default branch.
-        let fetch = adlc_core::worktree::FETCH_LIMIT + Duration::from_secs(10);
+        let fetch = adlc::worktree::FETCH_LIMIT + Duration::from_secs(10);
         assert_eq!(
             second.frame(),
             json!({"id":"second", "replyTimeoutMs":fetch.as_millis(), "stage":"git"})

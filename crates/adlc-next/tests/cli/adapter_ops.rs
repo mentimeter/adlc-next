@@ -1,6 +1,6 @@
 use crate::support;
+use adlc::{engine::Engine, steps};
 use adlc_conformance::core;
-use adlc_core::{engine::Engine, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 use support::{BIN, scratch_repo};
@@ -62,7 +62,7 @@ fn undo_state(repo: &Path, run: &Value) -> Value {
 }
 
 fn synthetic_cert_dir(value: &str) -> Value {
-    let mut snapshot = adlc_core::routes::snapshot(|name| {
+    let mut snapshot = adlc::routes::snapshot(|name| {
         (name == "SSL_CERT_DIR").then(|| std::ffi::OsString::from(value))
     });
     snapshot.remove("SSL_CERT_DIR").unwrap()
@@ -71,7 +71,7 @@ fn synthetic_cert_dir(value: &str) -> Value {
 fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
     let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let current = adlc_core::routes::for_run();
+    let current = adlc::routes::for_run();
     let mut pinned = current.clone();
     if !restored {
         pinned.insert(
@@ -79,13 +79,13 @@ fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
             synthetic_cert_dir("adlc-test-pinned-bypass"),
         );
     }
-    let mut snapshot_digest = adlc_core::routes::snapshot_digest(&current);
+    let mut snapshot_digest = adlc::routes::snapshot_digest(&current);
     if stale {
         snapshot_digest.push_str("stale");
     }
-    let change = adlc_core::state::RouteChange {
+    let change = adlc::state::RouteChange {
         snapshot_digest,
-        changed: adlc_core::routes::differences(&pinned, &current),
+        changed: adlc::routes::differences(&pinned, &current),
         notified: false,
         at: 1,
     };
@@ -614,7 +614,7 @@ fn undo_reload_does_not_overwrite_a_concurrent_stop() {
         ".git/adlc-next/runs/{}",
         start["run"].as_str().unwrap()
     ));
-    let guard = adlc_core::state::lock(&dir).unwrap();
+    let guard = adlc::state::lock(&dir).unwrap();
     let (send, recv) = mpsc::channel();
     let worker = Arc::clone(&e);
     let handle = std::thread::spawn(move || {
@@ -740,7 +740,7 @@ fn status_usage_handles_old_and_unreadable_files() {
     let path = repo.join(format!(".git/adlc-next/runs/{run}/usage.jsonl"));
     let old = ask(&e, "s-1", "status", json!({}));
     assert_eq!(old["usage"]["harness"]["status"], "not-recorded");
-    assert_eq!(old["usage"]["core"]["run"]["calls"], 0);
+    assert_eq!(old["usage"]["adlc"]["run"]["calls"], 0);
     std::fs::write(path, "invalid\n").unwrap();
     assert!(ask(&e, "s-1", "status", json!({}))["usage"].is_null());
 }
@@ -918,7 +918,7 @@ fn spent_away_failure_opens_one_owner_handover() {
     let path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
-    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
+    for count in 1..=adlc::engine::adapter::NUDGE_LIMIT {
         let reply = model.one(Call::send("turn-ended"));
         assert!(
             reply["nudge"]
@@ -967,7 +967,7 @@ fn spent_away_failure_opens_one_owner_handover() {
     assert_eq!(state["waiting_for"], "owner", "{state}");
     assert_eq!(
         state["nudges"]["questions"],
-        adlc_core::engine::adapter::NUDGE_LIMIT,
+        adlc::engine::adapter::NUDGE_LIMIT,
         "{state}"
     );
     // The open handover stops a repeat.
@@ -1024,7 +1024,7 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
         r#"{"steps":["plan","questions","plan-approval"]}"#,
     )
     .unwrap();
-    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
+    for count in 1..=adlc::engine::adapter::NUDGE_LIMIT {
         let reply = model.one(Call::send("turn-ended"));
         assert!(
             reply["nudge"]
@@ -1827,7 +1827,7 @@ fn command_text_with_arguments_starts_a_run() {
         format!("{text}\n\nCall adlc_next with action start and the request above."),
         "{r}"
     );
-    assert_eq!(adlc_core::engine::adapter::command_text(text), text_out);
+    assert_eq!(adlc::engine::adapter::command_text(text), text_out);
     for command in ["settings", "bug-report"] {
         let reply = ask(&e, "s-1", "command", json!({"arguments":command}));
         let text = reply["text"].as_str().unwrap();
@@ -1862,11 +1862,11 @@ fn counted_plan_refusal(e: &Engine) -> Value {
     assert_eq!(refused["refusal"], free["refusal"]);
     refused
 }
-fn nudge_state(repo: &Path, run: &Value) -> (std::path::PathBuf, adlc_core::state::RunState) {
-    let repo = adlc_core::git::discover(repo).unwrap();
+fn nudge_state(repo: &Path, run: &Value) -> (std::path::PathBuf, adlc::state::RunState) {
+    let repo = adlc::git::discover(repo).unwrap();
     let run = run["run"].as_str().unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
-    let state = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, run);
+    let state = adlc::state::load(&repo.common_dir, run).unwrap();
     (dir, state)
 }
 
@@ -2089,7 +2089,7 @@ fn nudge_handover_opens_once_after_three_reminders() {
         "{reply}"
     );
     let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
+    assert_eq!(state.waiting_for, adlc::state::WaitingFor::Owner);
     assert_eq!(state.questions.len(), 1);
     assert_eq!(state.questions[0].id, "handover-plan");
     assert_eq!(
@@ -2107,7 +2107,7 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
     let run_id = run["run"].as_str().unwrap();
     let path = repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"));
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let current = adlc_core::routes::for_run();
+    let current = adlc::routes::for_run();
     let mut pinned = current.clone();
     pinned.insert(
         "SSL_CERT_DIR".into(),
@@ -2134,7 +2134,7 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
         "{state}"
     );
     assert!(!state.to_string().contains("adlc-test-pinned-bypass"));
-    state["nudges"]["plan"] = json!(adlc_core::engine::adapter::NUDGE_LIMIT);
+    state["nudges"]["plan"] = json!(adlc::engine::adapter::NUDGE_LIMIT);
     std::fs::write(&path, state.to_string()).unwrap();
 
     let first = ask(
@@ -2169,10 +2169,7 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
     );
     assert!(later["nudge"].is_null(), "{later}");
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        state["nudges"]["plan"],
-        adlc_core::engine::adapter::NUDGE_LIMIT
-    );
+    assert_eq!(state["nudges"]["plan"], adlc::engine::adapter::NUDGE_LIMIT);
     assert_eq!(state["questions"], json!([]));
     assert_eq!(state["waiting_for"], "agent");
     assert_eq!(state["routeChange"]["notified"], true);
@@ -2277,7 +2274,7 @@ fn nudge_handover_retry_clears_spent_nudges_independently() {
     let (dir, mut state) = nudge_state(&repo, &run);
     assert_eq!(state.questions[0].id, "handover-plan");
     state.nudges.insert("plan".into(), 3);
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     let answer = ask(
         &e,
         "s-1",
@@ -2365,19 +2362,11 @@ fn nudge_handover_and_a_pending_confirmation() {
                 "Call adlc_next with action next to see the owner question `handover-plan`.",
                 "{row}: {reply}"
             );
-            assert_eq!(
-                state.waiting_for,
-                adlc_core::state::WaitingFor::Owner,
-                "{row}"
-            );
+            assert_eq!(state.waiting_for, adlc::state::WaitingFor::Owner, "{row}");
             assert_eq!(state.questions[0].id, "handover-plan", "{row}");
         } else {
             assert!(reply["nudge"].is_null(), "{row}: {reply}");
-            assert_eq!(
-                state.waiting_for,
-                adlc_core::state::WaitingFor::Agent,
-                "{row}"
-            );
+            assert_eq!(state.waiting_for, adlc::state::WaitingFor::Agent, "{row}");
             assert!(state.questions.is_empty(), "{row}");
         }
         assert_eq!(std::fs::read(&path).unwrap(), record, "{row}");
@@ -2460,7 +2449,7 @@ fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
             .contains("ADLC gave the agent 3 more reminders")
     );
     let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert_eq!(state.waiting_for, adlc::state::WaitingFor::Agent);
     assert!(state.questions.is_empty(), "{:?}", state.questions);
     assert!(state.flail.is_empty(), "no try");
 }
@@ -2470,7 +2459,7 @@ fn nudge_handover_excludes_eval_run() {
     let folder = adlc_conformance::target_scratch!("nudge-eval-config");
     let path = folder.join("config.json");
     std::fs::write(&path, json!({"schema":"adlc.eval/1"}).to_string()).unwrap();
-    let mode = adlc_core::eval::EvalMode::load(&repo, &path).unwrap();
+    let mode = adlc::eval::EvalMode::load(&repo, &path).unwrap();
     let e = Engine::new(repo.path.clone(), steps::builtin()).with_eval(Some(mode));
     let run = started(&e);
     spend_nudges(&e);
@@ -2481,7 +2470,7 @@ fn nudge_handover_excludes_eval_run() {
 }
 
 fn review_like_handover_opens_after_bounded_silent_turns() {
-    use adlc_core::engine::adapter::{NUDGE_LIMIT, REVIEW_TURN_LIMIT};
+    use adlc::engine::adapter::{NUDGE_LIMIT, REVIEW_TURN_LIMIT};
     for id in ["review", "second-opinion"] {
         let repo = scratch_repo("nudge-review");
         let table = steps::StepTable::new(vec![steps::Step {
@@ -2515,11 +2504,7 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
             "{id}: {reply}"
         );
         let (_, state) = nudge_state(&repo, &run);
-        assert_eq!(
-            state.waiting_for,
-            adlc_core::state::WaitingFor::Owner,
-            "{id}"
-        );
+        assert_eq!(state.waiting_for, adlc::state::WaitingFor::Owner, "{id}");
         assert_eq!(state.questions.len(), 1, "{id}");
         let text = state.questions[0].text.as_str();
         assert!(
@@ -3078,14 +3063,14 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
     let refused = ask(&e, "s-1", "done", json!({}));
     support::model::assert_refusal(&refused, "waiting-for-owner");
 
-    let repo = adlc_core::git::discover(&top).unwrap();
+    let repo = adlc::git::discover(&top).unwrap();
     let run = started["run"].as_str().unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
-    let mut state = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, run);
+    let mut state = adlc::state::load(&repo.common_dir, run).unwrap();
     // A stored refusal must not survive an answer, even if it was left on disk.
     let fingerprint = adlc_packs::changes::checkout_fingerprint(&top);
     assert!(fingerprint.is_some());
-    state.counted_refusal = Some(adlc_core::state::CountedRefusal {
+    state.counted_refusal = Some(adlc::state::CountedRefusal {
         step: "plan-approval".into(),
         message: "The plan cannot be read.".into(),
         next: "Restore the plan.".into(),
@@ -3093,7 +3078,7 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
         fingerprint,
         facts: None,
     });
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     let answered = ask(
         &e,
         "s-1",
@@ -3179,7 +3164,7 @@ fn turn_ended_after_resume_nudges_the_new_session() {
 }
 #[cfg(unix)]
 fn turn_ended_does_not_undo_concurrent_adoption() {
-    use adlc_core::{git, state};
+    use adlc::{git, state};
     use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
 
     let (repo, e) = engine();
@@ -3311,7 +3296,7 @@ fn turn_ended_is_silent_when_a_discovered_run_disappears() {
 
 #[cfg(unix)]
 fn assert_silent_when_discovered_run_disappears(remove_folder: bool) {
-    use adlc_core::{git, state};
+    use adlc::{git, state};
     use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
 
     let (repo, e) = engine();
@@ -3523,7 +3508,7 @@ fn start_refuses_unknown_capabilities_and_non_objects() {
 fn turn_ended_outside_a_repository_is_silent() {
     // Cargo's target folder is inside the checkout, so it is not outside git.
     let scratch = adlc_conformance::fixture::outside_git_scratch("turn-outside-repository");
-    assert!(adlc_core::git::discover(&scratch.path).is_err());
+    assert!(adlc::git::discover(&scratch.path).is_err());
     let e = Engine::new(scratch.path.clone(), steps::builtin());
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));
 }
@@ -3674,7 +3659,7 @@ fn now_ms() -> u64 {
 /// agent's calls or one of them missed the adapter's reply limit. A refused `done` keeps its own
 /// try count, so it spends reminders as before.
 fn a_blocked_turn_spends_no_reminder() {
-    let limit = adlc_core::engine::adapter::NUDGE_LIMIT;
+    let limit = adlc::engine::adapter::NUDGE_LIMIT;
     // (row, the call that the agent made before each turn end, reminders spent)
     let rows = [
         (
@@ -3727,7 +3712,7 @@ fn a_blocked_turn_spends_no_reminder() {
 /// The reminders also come back when the owner or the agent acts. A `next` only reads an
 /// owner refusal, so it does not close it.
 fn turn_end_spends_no_reminder_while_the_owner_decides() {
-    use adlc_core::engine::adapter::DECISION_HOLD_MS;
+    use adlc::engine::adapter::DECISION_HOLD_MS;
     let hold = DECISION_HOLD_MS + 1_000;
     for row in [
         "confirmation",
@@ -3798,7 +3783,7 @@ fn turn_end_spends_no_reminder_while_the_owner_decides() {
             assert!(turn(&e, "s-1")["nudge"].is_string(), "{row}");
             continue;
         }
-        for n in 0..=adlc_core::engine::adapter::NUDGE_LIMIT {
+        for n in 0..=adlc::engine::adapter::NUDGE_LIMIT {
             let reply = ask(&e, "s-1", "turn-ended", json!({"turnId":format!("t-{n}")}));
             assert!(reply["nudge"].is_null(), "{row}: {reply}");
             let wait = reply["wakeAfterMs"].as_u64().unwrap_or_default();
@@ -3852,7 +3837,7 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     );
     let text = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
     assert!(
-        !text.contains(adlc_core::engine::adapter::OWN_QUESTION),
+        !text.contains(adlc::engine::adapter::OWN_QUESTION),
         "{first}"
     );
     // Each quick repeat gets the tracked spacing wake. The wake is the turn end: it reminds, and
@@ -3877,13 +3862,10 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
             json!({"turnId":turn,"wake":true,"wakeGeneration":quick["wakeGeneration"],"harness":"opencode"}),
         )
     };
-    for count in 2..=adlc_core::engine::adapter::NUDGE_LIMIT {
+    for count in 2..=adlc::engine::adapter::NUDGE_LIMIT {
         let wake = quick_then_wake(&format!("t-{count}"));
         let text = wake["nudge"].as_str().unwrap_or_else(|| panic!("{wake}"));
-        assert!(
-            text.contains(adlc_core::engine::adapter::OWN_QUESTION),
-            "{wake}"
-        );
+        assert!(text.contains(adlc::engine::adapter::OWN_QUESTION), "{wake}");
         let (_, state) = nudge_state(&repo, &run);
         assert_eq!(state.nudges.get("plan"), Some(&count));
     }

@@ -71,7 +71,7 @@ fn each_save_records_the_core_version_and_build_contract() {
     let changes: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|entry| entry["event"] == "core-changed")
+        .filter(|entry| entry["event"] == "adlc-changed")
         .map(|entry| json!([entry["from"], entry["to"]]))
         .collect();
     assert_eq!(changes, [json!([old, current])], "{log}");
@@ -105,11 +105,9 @@ fn a_core_older_than_the_run_writer_refuses_contract() {
     let folder = Scratch::under(repo.parent().unwrap(), "writer-eval");
     let config = folder.canonicalize().unwrap().join("config.json");
     std::fs::write(&config, json!({"schema": "adlc.eval/1"}).to_string()).unwrap();
-    let engine = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::stubs());
-    let eval = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::stubs())
-        .with_eval(Some(
-            adlc_core::eval::EvalMode::load(&repo, &config).unwrap(),
-        ));
+    let engine = adlc::engine::Engine::new(repo.path.clone(), adlc::steps::stubs());
+    let eval = adlc::engine::Engine::new(repo.path.clone(), adlc::steps::stubs())
+        .with_eval(Some(adlc::eval::EvalMode::load(&repo, &config).unwrap()));
     let write = json!({"session": state(&dir)["session"], "op": "tool-before", "tool": "write",
         "args": {"filePath": "src/lib.rs", "content": "x"}});
     for (name, status, engine, decision) in [

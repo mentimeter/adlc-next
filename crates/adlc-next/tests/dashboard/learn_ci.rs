@@ -1,8 +1,8 @@
 //! The client CI learn job (contract §7.1, "The learn job in CI"): the workflow that
 //! `init --learn-ci` writes, its safety check, the doctor line and the learn statement.
 
+use adlc::learn::ci;
 use adlc_conformance::vectors;
-use adlc_core::learn::ci;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -39,7 +39,7 @@ fn the_shipped_workflow_holds_the_rules_of_the_contract() {
         "adlc-next learn propose --open-pr --statement",
         "adlc-next learn propose --retire --open-pr --statement",
         "persist-credentials: false",
-        &format!("ADLC_NEXT_VERSION: '{}'", adlc_core::version()),
+        &format!("ADLC_NEXT_VERSION: '{}'", adlc::version()),
     ] {
         assert!(text.contains(needed), "{needed}");
     }

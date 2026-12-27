@@ -6,7 +6,7 @@ import test from "node:test";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
-const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 const WAKE = "Run T-1 waits for the owner. Call adlc_next with action status and run T-1 to show the owner's prompt.";
 

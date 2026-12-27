@@ -17,7 +17,7 @@ const spawn = childProcess.spawn;
 childProcess.spawn = (bin, args, opts) => {
   opts = { ...opts, env: { ...process.env, ...opts?.env, ...options.coreEnv, ADLC_NEXT_REPOS: "" } };
   if (options.core) {
-    const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+    const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
     // `approve --chat` is a one-shot process; it does not take over the serve child's readiness.
     if (args[0] === "approve") {
       waiting(1);
@@ -42,7 +42,7 @@ childProcess.spawn = (bin, args, opts) => {
       try {
         const reply = JSON.parse(line), request = core.find(request => request.id === reply.id);
         if (request && !("replyTimeoutMs" in reply)) request.answered = Date.now();
-      } catch { /* Some fake-core modes deliberately send invalid JSON. */ }
+      } catch { /* Some fake-adlc modes deliberately send invalid JSON. */ }
     });
     return child;
   }

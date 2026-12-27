@@ -6,8 +6,8 @@
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
 
-use adlc_core::engine::Engine;
-use adlc_core::serve::{ExeIdentity, ParentWatch, serve_watched};
+use adlc::engine::Engine;
+use adlc::serve::{ExeIdentity, ParentWatch, serve_watched};
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -71,25 +71,25 @@ fn add_judge_reply(request: &mut Value, value: &str) -> Result<(), Usage> {
 /// Resolves a local `--run` id outside its own repository, through the configured list. A handle
 /// or folder name is not looked up in another repository.
 fn lookup_run_folder(
-    current: Option<&adlc_core::git::Repo>,
+    current: Option<&adlc::git::Repo>,
     text: &str,
     folder: &mut Option<std::path::PathBuf>,
-) -> Result<(), adlc_core::refusal::Refusal> {
-    if !adlc_core::ids::is_ticket_id(text) {
+) -> Result<(), adlc::refusal::Refusal> {
+    if !adlc::ids::is_ticket_id(text) {
         return Ok(());
     }
     if let Some(repo) = current {
-        match adlc_core::state::load(&repo.common_dir, text) {
+        match adlc::state::load(&repo.common_dir, text) {
             Ok(_) => return Ok(()),
             Err(refusal) if refusal.code == "unknown-run" => {}
             Err(refusal) => return Err(refusal),
         }
     }
-    *folder = Some(adlc_core::state::lookup_run(current, text)?);
+    *folder = Some(adlc::state::lookup_run(current, text)?);
     Ok(())
 }
 
-fn lookup_failure(verb: &str, refusal: &adlc_core::refusal::Refusal, force_json: bool) -> i32 {
+fn lookup_failure(verb: &str, refusal: &adlc::refusal::Refusal, force_json: bool) -> i32 {
     let reply = refusal.to_json();
     match verb {
         "report" => {
@@ -133,7 +133,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             Some("-V" | "--version") => {
                 println!(
                     "{}",
-                    adlc_core::build_info::current_version_line(io::stdout().is_terminal())
+                    adlc::build_info::current_version_line(io::stdout().is_terminal())
                 );
                 return Ok(0);
             }
@@ -149,10 +149,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // An older core's `adlc-next update` asks the new build what it does with each open run.
     // It reads and writes nothing else.
     if verb == "__open-runs" {
-        let table =
-            adlc_core::cli_support::step_table().map_err(|refusal| Usage(refusal.message))?;
+        let table = adlc::cli_support::step_table().map_err(|refusal| Usage(refusal.message))?;
         let cwd = std::env::current_dir().map_err(|e| Usage(e.to_string()))?;
-        println!("{}", adlc_core::update_preview::open_runs(&cwd, &table));
+        println!("{}", adlc::update_preview::open_runs(&cwd, &table));
         return Ok(0);
     }
     // A build that passes a request of the MCP server to a kept copy of an older build runs this
@@ -186,7 +185,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
     let remote = rest.iter().any(|arg| arg == "--remote");
     let current_repo = if !remote && (run_id.is_some() || has_rest_run) {
-        adlc_core::git::discover(&cwd).ok()
+        adlc::git::discover(&cwd).ok()
     } else {
         None
     };
@@ -194,8 +193,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         && (run_id.is_some() || has_rest_run)
         && let Some(repo) = &current_repo
     {
-        let select =
-            |text: &str| adlc_core::state::select_run(&repo.common_dir, text).map_err(Usage);
+        let select = |text: &str| adlc::state::select_run(&repo.common_dir, text).map_err(Usage);
         if let Some(text) = &run_id {
             run_id = Some(select(text)?);
         }
@@ -273,7 +271,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         // Loading eval mode can write temporary signing files. Report only reads.
         let folder = run_folder.as_deref().unwrap_or(&cwd);
-        return Ok(match adlc_core::report::bundle(folder, run) {
+        return Ok(match adlc::report::bundle(folder, run) {
             Ok(text) => {
                 print!("{text}");
                 0
@@ -305,7 +303,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         if yes && !publish {
             return Err(usage(FORM));
         }
-        use adlc_core::pull_request_step::artifacts::{Consent, rebuild};
+        use adlc::pull_request_step::artifacts::{Consent, rebuild};
         // The question goes to stderr: stdout holds the JSON reply.
         let mut ask = |question: &str| {
             eprint!("{question}");
@@ -341,8 +339,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             _ => return Err(usage(FORM)),
         };
         // Feedback only reads: no eval setup, no engine and no run lock.
-        let reply =
-            adlc_core::feedback::read(&cwd, run).unwrap_or_else(|refusal| refusal.to_json());
+        let reply = adlc::feedback::read(&cwd, run).unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
@@ -371,25 +368,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         let result = (|| {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                return Err(adlc_core::refusal::Refusal::new(
+                return Err(adlc::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
                     "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for ADLC's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
-            let table = adlc_core::cli_support::select_table(
+            let table = adlc::cli_support::select_table(
                 std::env::var_os("ADLC_NEXT_STEP_TABLE").as_deref(),
-                adlc_core::cli_support::fixture_tables_enabled(),
+                adlc::cli_support::fixture_tables_enabled(),
             )
             .map_err(|message| {
-                adlc_core::refusal::Refusal::new(
+                adlc::refusal::Refusal::new(
                     "config",
                     format!("Cannot load the step table: {message}"),
                     "Unset ADLC_NEXT_STEP_TABLE, then run adlc-next reopen again.",
                 )
             })?;
             let folder = run_folder.as_deref().unwrap_or(&cwd);
-            adlc_core::reopen::reopen(folder, run.as_deref(), &items, &table, &mut TerminalReopen)
+            adlc::reopen::reopen(folder, run.as_deref(), &items, &table, &mut TerminalReopen)
         })();
         let reply = result.unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
@@ -405,9 +402,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         // The run list only reads: no eval setup, no engine and no run lock.
         let now = adlc_base::clock::now_ms();
-        let reply = match adlc_core::runs::list(&cwd, now) {
+        let reply = match adlc::runs::list(&cwd, now) {
             Ok(runs) => serde_json::to_value(&runs).unwrap_or_else(|error| {
-                adlc_core::refusal::Refusal::new(
+                adlc::refusal::Refusal::new(
                     "runs-unreadable",
                     format!("Cannot encode the run list: {error}."),
                     "Retry adlc-next runs, then report this error.",
@@ -420,7 +417,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         println!(
             "{}",
-            adlc_core::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
+            adlc::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
         );
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
@@ -449,38 +446,38 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let reply = if (propose || retire)
             && (open_pr || statement.is_some())
             && let Some(refusal) =
-                adlc_core::learn::propose::agent_refusal(&cwd, |name| std::env::var(name).ok())
+                adlc::learn::propose::agent_refusal(&cwd, |name| std::env::var(name).ok())
         {
             refusal.to_json()
         } else if let Some((statement, head)) = verify {
-            adlc_core::learn::verify::verify(&cwd, &statement, &head)
+            adlc::learn::verify::verify(&cwd, &statement, &head)
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else if export {
-            adlc_core::learn::export::export(&cwd).unwrap_or_else(|refusal| refusal.to_json())
+            adlc::learn::export::export(&cwd).unwrap_or_else(|refusal| refusal.to_json())
         } else if retire {
-            adlc_core::learn::propose::GitHubHost::from_env(&cwd)
+            adlc::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
-                    let options = adlc_core::learn::retire::Options {
+                    let options = adlc::learn::retire::Options {
                         open_pr,
                         statement,
                         now: window.now,
                     };
-                    adlc_core::learn::retire::retire(&cwd, options, &host)
+                    adlc::learn::retire::retire(&cwd, options, &host)
                 })
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else if propose {
-            adlc_core::learn::propose::GitHubHost::from_env(&cwd)
+            adlc::learn::propose::GitHubHost::from_env(&cwd)
                 .and_then(|host| {
-                    let options = adlc_core::learn::propose::Options {
+                    let options = adlc::learn::propose::Options {
                         window,
                         open_pr,
                         statement,
                     };
-                    adlc_core::learn::propose::propose(&cwd, options, &host)
+                    adlc::learn::propose::propose(&cwd, options, &host)
                 })
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else {
-            adlc_core::learn::report(&cwd, window).unwrap_or_else(|refusal| refusal.to_json())
+            adlc::learn::report(&cwd, window).unwrap_or_else(|refusal| refusal.to_json())
         };
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
@@ -497,7 +494,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 "--by" if by.is_none() => {
                     by = args
                         .next()
-                        .and_then(|value| adlc_core::record_stats::By::parse(value));
+                        .and_then(|value| adlc::record_stats::By::parse(value));
                     if by.is_none() {
                         return Err(usage(STATS_FORM));
                     }
@@ -513,9 +510,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         // No eval setup, no engine, no run lock and no model. Stats only reads.
         let reply = if records {
-            adlc_core::record_stats::records(&cwd, by.unwrap_or(adlc_core::record_stats::By::Step))
+            adlc::record_stats::records(&cwd, by.unwrap_or(adlc::record_stats::By::Step))
         } else {
-            adlc_core::stats::stats(&cwd)
+            adlc::stats::stats(&cwd)
         }
         .unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
@@ -525,9 +522,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         } else if ok {
             let text = if records {
-                adlc_core::record_stats::render(&reply)
+                adlc::record_stats::render(&reply)
             } else {
-                adlc_core::stats::render(&reply)
+                adlc::stats::render(&reply)
             };
             print!("{}", adlc_evidence::scrub(&text, &known));
         } else {
@@ -554,7 +551,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Err(usage("update takes --yes once."));
         }
         let rest: Vec<String> = rest.into_iter().filter(|arg| arg != "--yes").collect();
-        return adlc_core::update::main(&rest, yes == 1).map_err(usage);
+        return adlc::update::main(&rest, yes == 1).map_err(usage);
     }
     if matches!(verb.as_str(), "setup" | "disable" | "uninstall") {
         let usage_text = "Use adlc-next setup [claude-code] [opencode] [--project] [--detect], adlc-next disable [claude-code] [opencode] or adlc-next uninstall, without --session or --run. --project needs Claude Code, and --detect takes nothing else.";
@@ -565,13 +562,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return match verb.as_str() {
             "setup" => {
                 let options = setup_options(&rest).ok_or_else(|| usage(usage_text))?;
-                Ok(adlc_core::harness_setup::setup(&options, out))
+                Ok(adlc::harness_setup::setup(&options, out))
             }
             "disable" => {
                 let harnesses = harness_names(&rest).ok_or_else(|| usage(usage_text))?;
-                Ok(adlc_core::harness_setup::disable(&harnesses, out))
+                Ok(adlc::harness_setup::disable(&harnesses, out))
             }
-            _ if rest.is_empty() => Ok(adlc_core::harness_setup::uninstall(out)),
+            _ if rest.is_empty() => Ok(adlc::harness_setup::uninstall(out)),
             _ => Err(usage(usage_text)),
         };
     }
@@ -581,7 +578,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 "Use adlc-next completion zsh|bash|fish, without --session or --run.",
             ));
         }
-        return adlc_core::completion::print_script(&rest).map_err(Usage);
+        return adlc::completion::print_script(&rest).map_err(Usage);
     }
     if verb == "doctor" {
         let (mut run_static_checks, mut run_base_tests) = (false, false);
@@ -618,19 +615,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             ));
         }
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
-        let runs = adlc_core::doctor::Runs {
+        let runs = adlc::doctor::Runs {
             static_checks: run_static_checks,
             base_tests: run_base_tests,
             base_test_scope: scope,
         };
         // Agents and scripts read the plain lines; a person at a terminal gets the sectioned view.
         if io::stdout().is_terminal() {
-            let style = adlc_core::dashboard::render::Style::from_env(true, false);
-            let cols = adlc_core::dashboard::render::terminal_columns(true);
-            let mut view = adlc_core::doctor_view::View::new(io::stdout().lock(), style, cols);
-            return Ok(adlc_core::doctor::run(&mut view, runs));
+            let style = adlc::dashboard::render::Style::from_env(true, false);
+            let cols = adlc::dashboard::render::terminal_columns(true);
+            let mut view = adlc::doctor_view::View::new(io::stdout().lock(), style, cols);
+            return Ok(adlc::doctor::run(&mut view, runs));
         }
-        return Ok(adlc_core::doctor::run(&mut io::stdout().lock(), runs));
+        return Ok(adlc::doctor::run(&mut io::stdout().lock(), runs));
     }
     if verb == "hook" {
         let [event] = rest.as_slice() else {
@@ -643,7 +640,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 "hook takes no --session or --run; the hook JSON names the session.",
             ));
         }
-        let eval = adlc_core::eval::EvalMode::from_env(&cwd);
+        let eval = adlc::eval::EvalMode::from_env(&cwd);
         return Ok(hook_stdio(event, eval));
     }
     if verb == "mcp" {
@@ -655,8 +652,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return Ok(mcp_stdio());
     }
     // Under Claude Code, the session-start hook names the harness and the session.
-    let claude =
-        adlc_core::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
+    let claude = adlc::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
     // A call that names a session that the session-start hook recorded comes from Claude Code,
     // even when its harness marker was removed. It must keep the marker (contract §8).
     if claude.is_none() {
@@ -664,21 +660,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let named = if explicit_session {
             Some(session.clone())
         } else {
-            env(adlc_core::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+            env(adlc::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
         };
         // Reading files only: a plain call keeps its single repository discovery.
         // The record may be under any `.git` entry above the folder, so each one is read.
         let common_dirs = match &named {
-            Some(_) => adlc_core::launch_env::common_dirs_by_files(&cwd),
+            Some(_) => adlc::launch_env::common_dirs_by_files(&cwd),
             None => Ok(Vec::new()),
         };
         let common_dirs = match &common_dirs {
             Ok(dirs) => Ok(dirs.as_slice()),
             Err(why) => Err(why.as_str()),
         };
-        if let Some(refusal) =
-            adlc_core::launch_env::unmarked_session(common_dirs, named.as_deref())
-        {
+        if let Some(refusal) = adlc::launch_env::unmarked_session(common_dirs, named.as_deref()) {
             println!("{}", refusal.to_json());
             return Ok(2);
         }
@@ -693,7 +687,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // session was started for, wherever the shell line ran it from (contract §8).
     if let Some(claude) = &claude
         && let Some(refusal) =
-            adlc_core::claude_code::project_repo_refusal(&verb, &cwd, claude.project.as_deref())
+            adlc::claude_code::project_repo_refusal(&verb, &cwd, claude.project.as_deref())
     {
         println!("{}", refusal.to_json());
         return Ok(2);
@@ -702,45 +696,43 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
     // The route variables must match the launch environment too.
     if claude.is_some() {
-        let common_dir = adlc_core::git::discover(&cwd)
-            .ok()
-            .map(|repo| repo.common_dir);
-        if let Err(refusal) = adlc_core::launch_env::check_markers(
+        let common_dir = adlc::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+        if let Err(refusal) = adlc::launch_env::check_markers(
             common_dir.as_deref(),
             &session,
-            adlc_core::claude_code::HARNESS,
+            adlc::claude_code::HARNESS,
             claude.as_ref().and_then(|claude| claude.project.as_deref()),
         )
         .and_then(|()| {
-            adlc_core::launch_env::check(
+            adlc::launch_env::check(
                 common_dir.as_deref(),
                 &session,
-                std::env::var_os(adlc_core::grant::VARIABLE).as_deref(),
-                adlc_core::eval::process_env().as_deref(),
+                std::env::var_os(adlc::grant::VARIABLE).as_deref(),
+                adlc::eval::process_env().as_deref(),
             )
         })
         .and_then(|()| {
-            adlc_core::launch_env::check_routes(
+            adlc::launch_env::check_routes(
                 common_dir.as_deref(),
                 &session,
-                &adlc_core::routes::from_env(),
+                &adlc::routes::from_env(),
             )
         }) {
             println!("{}", refusal.to_json());
             return Ok(2);
         }
     }
-    let eval = match adlc_core::eval::EvalMode::from_env(&cwd) {
+    let eval = match adlc::eval::EvalMode::from_env(&cwd) {
         Ok(eval) => eval,
         // A missing program is not a usage error: say what to do and skip the help text.
-        Err(e) if e.code == adlc_core::eval::MISSING_TOOL => {
+        Err(e) if e.code == adlc::eval::MISSING_TOOL => {
             eprintln!("adlc-next: {} {}", e.message, e.next);
             return Ok(1);
         }
         Err(e) => return Err(usage(&format!("{} {}", e.message, e.next))),
     };
     // Like eval mode, a launch grant is read once, before the verb (contract §12).
-    let grant = adlc_core::grant::LaunchGrant::from_env()
+    let grant = adlc::grant::LaunchGrant::from_env()
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
@@ -805,8 +797,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
             let now = adlc_base::clock::now_ms();
-            let list = adlc_core::dashboard::repos::configured_path();
-            match adlc_core::dashboard::collect(
+            let list = adlc::dashboard::repos::configured_path();
+            match adlc::dashboard::collect(
                 &cwd,
                 list.as_deref(),
                 rest.iter().any(|arg| arg == "--all"),
@@ -822,7 +814,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             return Ok(1);
                         };
                         if !terminal {
-                            if let Some(command) = adlc_core::dashboard::live::open_command(row) {
+                            if let Some(command) = adlc::dashboard::live::open_command(row) {
                                 println!("{command}");
                                 return Ok(0);
                             }
@@ -831,7 +823,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             );
                             return Ok(1);
                         }
-                        return Ok(match adlc_core::dashboard::live::open_session(row) {
+                        return Ok(match adlc::dashboard::live::open_session(row) {
                             Ok(status) if status.success() => 0,
                             Ok(status) => {
                                 eprintln!(
@@ -855,16 +847,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             && std::env::var("TERM").ok().as_deref() != Some("dumb"));
                     if !snapshot_only && web_view {
                         return Ok(
-                            match adlc_core::dashboard::web::run(
-                                adlc_core::dashboard::web::Options {
-                                    cwd: cwd.clone(),
-                                    list: list.clone(),
-                                    all: rest.iter().any(|arg| arg == "--all"),
-                                    port,
-                                    open_browser: !rest.iter().any(|arg| arg == "--no-open"),
-                                    eval: eval.clone(),
-                                },
-                            ) {
+                            match adlc::dashboard::web::run(adlc::dashboard::web::Options {
+                                cwd: cwd.clone(),
+                                list: list.clone(),
+                                all: rest.iter().any(|arg| arg == "--all"),
+                                port,
+                                open_browser: !rest.iter().any(|arg| arg == "--no-open"),
+                                eval: eval.clone(),
+                            }) {
                                 Ok(()) => 0,
                                 Err(error) => {
                                     eprintln!(
@@ -876,14 +866,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         );
                     }
                     if !snapshot_only
-                        && adlc_core::dashboard::live::available(
+                        && adlc::dashboard::live::available(
                             io::stdin().is_terminal(),
                             io::stdout().is_terminal(),
                             std::env::var("TERM").ok().as_deref(),
                         )
                     {
                         return Ok(
-                            match adlc_core::dashboard::live::run(
+                            match adlc::dashboard::live::run(
                                 &cwd,
                                 list.as_deref(),
                                 view,
@@ -901,7 +891,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             },
                         );
                     }
-                    adlc_core::dashboard::enrich_from_opencode(&mut view);
+                    adlc::dashboard::enrich_from_opencode(&mut view);
                     if cfg!(windows) && !rest.iter().any(|arg| arg == "--once" || arg == "--json") {
                         eprintln!(
                             "The live dashboard needs a Unix terminal; showing --once instead."
@@ -919,17 +909,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         }
                     } else {
                         let output_terminal = io::stdout().is_terminal();
-                        let cols = adlc_core::dashboard::render::terminal_columns(output_terminal);
-                        let style = adlc_core::dashboard::render::Style::from_env(
+                        let cols = adlc::dashboard::render::terminal_columns(output_terminal);
+                        let style = adlc::dashboard::render::Style::from_env(
                             output_terminal,
                             rest.iter().any(|arg| arg == "--ascii"),
                         );
                         let text = if terminal {
-                            adlc_core::dashboard::render::table(&view, cols, style)
+                            adlc::dashboard::render::table(&view, cols, style)
                         } else {
-                            adlc_core::dashboard::render::table_with_open_commands(
-                                &view, cols, style,
-                            )
+                            adlc::dashboard::render::table_with_open_commands(&view, cols, style)
                         };
                         print!("{text}");
                     }
@@ -960,9 +948,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             let cwd =
                 std::env::current_dir().map_err(|_| usage("Run from a folder that exists."))?;
             let result = match rest.as_slice() {
-                [] => adlc_core::settings::list(&cwd),
-                [_, key] => adlc_core::settings::unset(&cwd, key),
-                _ => adlc_core::settings::set(&cwd, &rest[1], &rest[2]),
+                [] => adlc::settings::list(&cwd),
+                [_, key] => adlc::settings::unset(&cwd, key),
+                _ => adlc::settings::set(&cwd, &rest[1], &rest[2]),
             };
             let reply = result.unwrap_or_else(|error| error.for_owner().to_json());
             println!("{reply}");
@@ -991,30 +979,30 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let result = (|| {
                 if eval.is_some() {
-                    return Err(adlc_core::approve::eval_refusal());
+                    return Err(adlc::approve::eval_refusal());
                 }
                 // Only the owner re-pins: the agent's shell has no terminal.
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "person-repin-required",
                         "adlc-next repin needs the owner at a terminal. The agent never re-pins.",
                         String::from("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on ADLC's page in an OpenCode chat (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run."),
                     )
                     .for_owner());
                 }
-                let repo = adlc_core::git::discover(&cwd)?;
-                adlc_core::repin::terminal(&repo, run_id.as_deref(), &addresses, &mut |text| {
+                let repo = adlc::git::discover(&cwd)?;
+                adlc::repin::terminal(&repo, run_id.as_deref(), &addresses, &mut |text| {
                     // Keep stdout for the JSON reply.
                     eprintln!(
                         "{text}\n\nType {} to accept this re-pin:",
-                        adlc_core::repin::CONFIRM_WORD
+                        adlc::repin::CONFIRM_WORD
                     );
                     if io::stderr().flush().is_err() {
                         return false;
                     }
                     let mut line = String::new();
                     io::stdin().read_line(&mut line).is_ok()
-                        && line.trim() == adlc_core::repin::CONFIRM_WORD
+                        && line.trim() == adlc::repin::CONFIRM_WORD
                 })
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
@@ -1034,11 +1022,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let result = (|| {
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "person-stop-required",
                         "Only a person can stop a run.",
                         if eval.is_some() {
-                            adlc_core::approve::EVAL_STOP_NEXT
+                            adlc::approve::EVAL_STOP_NEXT
                         } else if in_claude_code() {
                             "While a question is open in the run and the run base allows a relayed chat approval, call adlc_next with action chat-stop when the owner says in chat to stop the run, with that question's id as question and their words verbatim as reply. Otherwise the owner stops the run from an OpenCode chat: in this repository with confirm kind remote-run, action stop, or in their own clone with confirm kind remote-decision, action stop. The last route is that the owner types adlc-next stop in their own terminal app. A command button in a chat app does not count."
                         } else {
@@ -1049,15 +1037,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 let cwd = match &run_folder {
                     Some(folder) => folder.clone(),
                     None => std::env::current_dir().map_err(|_| {
-                        adlc_core::refusal::Refusal::new(
+                        adlc::refusal::Refusal::new(
                             "no-repo",
                             "Cannot read the current folder.",
                             "Run adlc-next stop from a git repository.",
                         )
                     })?,
                 };
-                let repo = adlc_core::git::discover(&cwd)?;
-                adlc_core::stop::stop_with_eval(
+                let repo = adlc::git::discover(&cwd)?;
+                adlc::stop::stop_with_eval(
                     &repo,
                     run_id.as_deref(),
                     &mut TerminalConfirm,
@@ -1081,7 +1069,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let result = (|| {
                 if eval.is_some() {
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "resume-eval",
                         "An eval run cannot resume.",
                         "Start a new eval run.",
@@ -1089,17 +1077,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                     // Only the owner decides that a stopped run continues.
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "person-resume-required",
                         "Only a person can resume a stopped run.",
                         "Ask the owner to confirm kind resume on ADLC's page in an OpenCode chat, or to run adlc-next resume in a terminal, in the checkout of the run's branch.",
                     ));
                 }
                 let folder = run_folder.as_deref().unwrap_or(&cwd);
-                let repo = adlc_core::git::discover(folder)?;
-                adlc_core::resume::resume(
+                let repo = adlc::git::discover(folder)?;
+                adlc::resume::resume(
                     &repo,
-                    &adlc_core::cli_support::step_table()?,
+                    &adlc::cli_support::step_table()?,
                     run_id.as_deref(),
                     &mut TerminalResume,
                 )
@@ -1116,13 +1104,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let result = (|| {
                 if eval.is_some() {
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "restack-eval",
                         "An eval run cannot restack.",
                         "Stop the eval run and start a new one on the current default branch.",
                     ));
                 }
-                adlc_core::restack::run(&cwd)
+                adlc::restack::run(&cwd)
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             println!("{reply}");
@@ -1141,7 +1129,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let result = (|| {
                 if eval.is_some() {
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "move-eval",
                         "An eval run cannot move onto a newer base.",
                         "Stop the eval run and start a new one on the current default branch.",
@@ -1149,20 +1137,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                     // Only a person confirms the handoff and the signing of replayed commits.
-                    return Err(adlc_core::refusal::Refusal::new(
+                    return Err(adlc::refusal::Refusal::new(
                         "person-move-required",
                         "Only a person can move an approved run onto a newer base.",
                         "Ask the owner to confirm kind move on ADLC's page in an OpenCode chat, or to run adlc-next move in a terminal.",
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
-                    adlc_core::refusal::Refusal::new(
+                    adlc::refusal::Refusal::new(
                         "no-repo",
                         "Cannot read the current folder.",
                         "Run adlc-next move from a git repository.",
                     )
                 })?;
-                adlc_core::base_move::run(&cwd, run_id.as_deref(), &mut TerminalMove)
+                adlc::base_move::run(&cwd, run_id.as_deref(), &mut TerminalMove)
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             println!("{reply}");
@@ -1217,7 +1205,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             };
             // Only a person grants: the agent's shell has no terminal (contract §12).
             let reply = if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                adlc_core::refusal::Refusal::new(
+                adlc::refusal::Refusal::new(
                     "person-grant-required",
                     "adlc-next grant needs a person at a terminal.",
                     "Ask the owner to grant the run on ADLC's page in an OpenCode chat (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
@@ -1226,7 +1214,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             } else {
                 let cwd =
                     std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
-                adlc_core::grant::create(&cwd, &scope, &expires, standing)
+                adlc::grant::create(&cwd, &scope, &expires, standing)
                     .unwrap_or_else(|refusal| refusal.to_json())
             };
             println!(
@@ -1237,7 +1225,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "approve" if rest.as_slice() == ["--chat"] => {
             if eval.is_some() {
-                println!("{}", adlc_core::approve::eval_refusal().to_json());
+                println!("{}", adlc::approve::eval_refusal().to_json());
                 return Ok(1);
             }
             if run_id.is_some() {
@@ -1249,7 +1237,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "approve" => {
             if eval.is_some() {
-                println!("{}", adlc_core::approve::eval_refusal().to_json());
+                println!("{}", adlc::approve::eval_refusal().to_json());
                 return Ok(1);
             }
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -1289,16 +1277,16 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
             let result = (|| {
-                let repo = adlc_core::git::discover(&cwd)?;
+                let repo = adlc::git::discover(&cwd)?;
                 let run = match run_id {
                     Some(id) => id,
                     None => {
-                        adlc_core::state::find_run(
+                        adlc::state::find_run(
                             &repo.common_dir,
                             repo.branch.as_deref().unwrap_or_default(),
                         )
                         .ok_or_else(|| {
-                            adlc_core::refusal::Refusal::new(
+                            adlc::refusal::Refusal::new(
                                 "no-run",
                                 "No run on this branch.",
                                 "Call start first.",
@@ -1308,15 +1296,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     }
                 };
                 if let Some(step) = &waive {
-                    adlc_core::waive::waive(&repo, &run, step, &mut confirm_waiver)
+                    adlc::waive::waive(&repo, &run, step, &mut confirm_waiver)
                 } else if skip {
-                    adlc_core::approve::approve_without_team_review(
-                        &repo,
-                        &run,
-                        &mut TerminalConfirm,
-                    )
+                    adlc::approve::approve_without_team_review(&repo, &run, &mut TerminalConfirm)
                 } else {
-                    adlc_core::approve::approve(&repo, &run, &mut TerminalConfirm)
+                    adlc::approve::approve(&repo, &run, &mut TerminalConfirm)
                 }
             })();
             return Ok(match result {
@@ -1349,14 +1333,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             let [area] = rest.as_slice() else {
                 return Err(usage(&format!(
                     "conformance needs one area. {}",
-                    adlc_core::conformance::area_hint()
+                    adlc::conformance::area_hint()
                 )));
             };
-            if !adlc_core::conformance::AREAS.contains(&area.as_str()) {
-                return Err(usage(&adlc_core::conformance::unknown_area(area)));
+            if !adlc::conformance::AREAS.contains(&area.as_str()) {
+                return Err(usage(&adlc::conformance::unknown_area(area)));
             }
             return Ok(
-                match adlc_core::conformance::run(area, io::stdin().lock(), io::stdout().lock()) {
+                match adlc::conformance::run(area, io::stdin().lock(), io::stdout().lock()) {
                     Ok(()) => 0,
                     Err(error) => {
                         eprintln!(
@@ -1367,12 +1351,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 },
             );
         }
-        "review-eval" => return adlc_core::review_eval::run(&rest).map_err(Usage),
+        "review-eval" => return adlc::review_eval::run(&rest).map_err(Usage),
         "measure" => {
             if explicit_session || run_id.is_some() {
-                return Err(usage(adlc_core::measure_verb::USAGE));
+                return Err(usage(adlc::measure_verb::USAGE));
             }
-            return adlc_core::measure_verb::run(&rest).map_err(Usage);
+            return adlc::measure_verb::run(&rest).map_err(Usage);
         }
         "start" => {
             let mut text = rest.as_slice();
@@ -1430,12 +1414,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             Some(
                                 value
                                     .split_once('=')
-                                    .unwrap_or((adlc_core::run_models::ANY_ROLE, value.as_str())),
+                                    .unwrap_or((adlc::run_models::ANY_ROLE, value.as_str())),
                             )
                         };
                         match named {
                             Some((role, words)) => {
-                                request[adlc_core::run_models::FIELD][role] = json!(words);
+                                request[adlc::run_models::FIELD][role] = json!(words);
                             }
                             None => eprintln!(
                                 "adlc-next: ignoring --set {value}: it takes KEY=VALUE, such as models.builder=acme/large."
@@ -1556,7 +1540,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             return Ok(serve_stdio(eval, grant));
         }
         "init" => {
-            use adlc_core::learn::ci::Signing;
+            use adlc::learn::ci::Signing;
             let init_usage = || {
                 usage(
                     "Use adlc-next init, with --apply-proposals to apply setup proposals, --agent-checks <file> to check the agent's repository check proposals, --agent-models <file> to check the agent's model families, --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
@@ -1597,11 +1581,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 (true, true) => Some(Signing::Unsigned),
                 (false, true) => return Err(init_usage()),
             };
-            return Ok(adlc_core::init::run(
+            return Ok(adlc::init::run(
                 &mut io::stdout().lock(),
                 learn_ci,
                 verify_ci,
-                adlc_core::init::Proposing {
+                adlc::init::Proposing {
                     apply: apply_proposals,
                     agent_checks,
                     agent_models,
@@ -1614,26 +1598,21 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         request["run"] = json!(run_id);
     }
     if let Some(claude) = &claude {
-        let common_dir = || {
-            adlc_core::git::discover(&cwd)
-                .ok()
-                .map(|repo| repo.common_dir)
-        };
+        let common_dir = || adlc::git::discover(&cwd).ok().map(|repo| repo.common_dir);
         if verb == "start" {
-            request["capabilities"] = adlc_core::claude_code::capabilities();
+            request["capabilities"] = adlc::claude_code::capabilities();
             if let Some(tokens) =
-                adlc_core::claude_code::recorded_context_tokens(common_dir().as_deref(), &session)
+                adlc::claude_code::recorded_context_tokens(common_dir().as_deref(), &session)
             {
-                request[adlc_core::long_chat::FIELD] = json!(tokens);
+                request[adlc::long_chat::FIELD] = json!(tokens);
             }
         }
         if matches!(verb.as_str(), "start" | "next") {
             // The hook's model comes first. Without it, the session's transcript names it.
             let model = claude.model.clone().or_else(|| {
-                adlc_core::claude_code::recorded_session_model(common_dir().as_deref(), &session)
-                    .ok()
+                adlc::claude_code::recorded_session_model(common_dir().as_deref(), &session).ok()
             });
-            request["harness"] = adlc_core::claude_code::harness_report(model.as_deref());
+            request["harness"] = adlc::claude_code::harness_report(model.as_deref());
         }
     }
     let engine = engine_at(run_folder.clone().unwrap_or_else(|| cwd.clone()))?
@@ -1655,8 +1634,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let mut reply: Value = engine.handle(&request);
     if claude.is_none()
         && matches!(verb.as_str(), "start" | "next")
-        && let Some(unknown) =
-            adlc_core::claude_code::unknown_harness(&|name| std::env::var(name).ok())
+        && let Some(unknown) = adlc::claude_code::unknown_harness(&|name| std::env::var(name).ok())
     {
         explain_unknown_harness(&mut reply, unknown);
     }
@@ -1685,10 +1663,10 @@ fn explain_unknown_harness(reply: &mut Value, unknown: Value) {
 }
 
 /// Harness names, each once. `None` is a usage error.
-fn harness_names(rest: &[String]) -> Option<Vec<adlc_core::harness_setup::Harness>> {
+fn harness_names(rest: &[String]) -> Option<Vec<adlc::harness_setup::Harness>> {
     let mut harnesses = Vec::new();
     for arg in rest {
-        let harness = adlc_core::harness_setup::Harness::parse(arg)?;
+        let harness = adlc::harness_setup::Harness::parse(arg)?;
         if harnesses.contains(&harness) {
             return None;
         }
@@ -1699,8 +1677,8 @@ fn harness_names(rest: &[String]) -> Option<Vec<adlc_core::harness_setup::Harnes
 
 /// The options of `setup`: harness names, `--project` and `--detect`. `None` is a usage error.
 /// `--project` adds Claude Code hooks, so named harnesses must include Claude Code.
-fn setup_options(rest: &[String]) -> Option<adlc_core::harness_setup::SetupOptions> {
-    let mut options = adlc_core::harness_setup::SetupOptions::default();
+fn setup_options(rest: &[String]) -> Option<adlc::harness_setup::SetupOptions> {
+    let mut options = adlc::harness_setup::SetupOptions::default();
     let mut names = Vec::new();
     for arg in rest {
         match arg.as_str() {
@@ -1717,7 +1695,7 @@ fn setup_options(rest: &[String]) -> Option<adlc_core::harness_setup::SetupOptio
         && !options.harnesses.is_empty()
         && !options
             .harnesses
-            .contains(&adlc_core::harness_setup::Harness::ClaudeCode)
+            .contains(&adlc::harness_setup::Harness::ClaudeCode)
     {
         return None;
     }
@@ -1729,10 +1707,10 @@ fn print_reply(verb: &str, reply: &Value, force_json: bool) {
     if !force_json
         && matches!(verb, "status" | "stop" | "why")
         && io::stdout().is_terminal()
-        && let Some(text) = adlc_core::human_output::format(
+        && let Some(text) = adlc::human_output::format(
             verb,
             reply,
-            adlc_core::human_output::Style::from_env(true, false),
+            adlc::human_output::Style::from_env(true, false),
         )
     {
         print!("{text}");
@@ -1748,7 +1726,7 @@ fn approve_chat() -> i32 {
         .ok()
         .and_then(|_| serde_json::from_str::<Value>(&input).ok())
     {
-        None => adlc_core::refusal::Refusal::new(
+        None => adlc::refusal::Refusal::new(
             "bad-json",
             "approve --chat needs one JSON object on stdin.",
             "Send {\"session\": S, \"input\": <question args>, \"answers\": [[label]]} on stdin.",
@@ -1756,9 +1734,9 @@ fn approve_chat() -> i32 {
         .to_json(),
         Some(request) => match std::env::current_dir()
             .map_err(|_| ())
-            .and_then(|cwd| adlc_core::git::discover(&cwd).map_err(|_| ()))
+            .and_then(|cwd| adlc::git::discover(&cwd).map_err(|_| ()))
         {
-            Ok(repo) => adlc_core::approve::chat(&repo, &request),
+            Ok(repo) => adlc::approve::chat(&repo, &request),
             // Outside a repository there is no run, so no prompt to answer.
             Err(()) => json!({"ok": true, "text": null}),
         },
@@ -1889,10 +1867,10 @@ fn remote_decision(
         _ => Action::Archive,
     };
     let reply = if eval {
-        adlc_core::approve::eval_refusal().to_json()
+        adlc::approve::eval_refusal().to_json()
     } else if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         // Only a person signs a remote decision; the agent's shell has no terminal.
-        adlc_core::refusal::Refusal::new(
+        adlc::refusal::Refusal::new(
             "person-remote-required",
             "A --remote command needs a person at a terminal: only a person signs a remote decision.",
             "Ask the owner to sign on ADLC's page in an OpenCode chat on their own clone (confirm kind remote-decision with the same values), or to run this command in their own terminal.",
@@ -1900,7 +1878,7 @@ fn remote_decision(
         .to_json()
     } else {
         let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
-        let request = adlc_core::remote_decision::Request {
+        let request = adlc::remote_decision::Request {
             action,
             run: &run,
             branch: branch.as_deref(),
@@ -1921,7 +1899,7 @@ fn remote_decision(
             routes: routes.as_deref(),
             addresses: &addresses,
         };
-        adlc_core::remote_decision::create(&cwd, &request, &mut TerminalAsk)
+        adlc::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())
     };
     println!(
@@ -1932,7 +1910,7 @@ fn remote_decision(
 }
 
 struct TerminalAsk;
-impl adlc_core::remote_decision::Ask for TerminalAsk {
+impl adlc::remote_decision::Ask for TerminalAsk {
     fn ask(&mut self, text: &str, word: &str) -> bool {
         // Keep stdout for the JSON reply.
         eprintln!("{text}\n\n{APPROVE_KEY_NOTE}\nType {word} to sign this decision:");
@@ -1945,56 +1923,55 @@ impl adlc_core::remote_decision::Ask for TerminalAsk {
 }
 
 struct TerminalMove;
-impl adlc_core::base_move::Confirm for TerminalMove {
+impl adlc::base_move::Confirm for TerminalMove {
     fn confirm(&mut self, text: &str) -> bool {
         // Keep stdout for the JSON reply.
         eprintln!(
             "{text}\n\nType {} to move this run:",
-            adlc_core::base_move::CONFIRM_WORD
+            adlc::base_move::CONFIRM_WORD
         );
         if io::stderr().flush().is_err() {
             return false;
         }
         let mut line = String::new();
-        io::stdin().read_line(&mut line).is_ok()
-            && line.trim() == adlc_core::base_move::CONFIRM_WORD
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc::base_move::CONFIRM_WORD
     }
 }
 
 struct TerminalResume;
-impl adlc_core::resume::Confirm for TerminalResume {
+impl adlc::resume::Confirm for TerminalResume {
     fn confirm(&mut self, text: &str) -> bool {
         // Keep stdout for the JSON reply.
         eprintln!(
             "{text}\n\nType {} to resume this run:",
-            adlc_core::resume::CONFIRM_WORD
+            adlc::resume::CONFIRM_WORD
         );
         if io::stderr().flush().is_err() {
             return false;
         }
         let mut line = String::new();
-        io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc_core::resume::CONFIRM_WORD
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc::resume::CONFIRM_WORD
     }
 }
 
 struct TerminalReopen;
-impl adlc_core::reopen::Confirm for TerminalReopen {
+impl adlc::reopen::Confirm for TerminalReopen {
     fn confirm(&mut self, text: &str) -> bool {
         // Keep stdout for the JSON reply.
         eprintln!(
             "{text}\n\nType {} to reopen this run:",
-            adlc_core::reopen::CONFIRM_WORD
+            adlc::reopen::CONFIRM_WORD
         );
         if io::stderr().flush().is_err() {
             return false;
         }
         let mut line = String::new();
-        io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc_core::reopen::CONFIRM_WORD
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc::reopen::CONFIRM_WORD
     }
 }
 
 struct TerminalConfirm;
-impl adlc_core::stop::Confirm for TerminalConfirm {
+impl adlc::stop::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str) -> bool {
         // Keep stdout for the result, including JSON when requested.
         eprintln!("{text}\n\nType stop to stop this run:");
@@ -2005,14 +1982,14 @@ impl adlc_core::stop::Confirm for TerminalConfirm {
         io::stdin().read_line(&mut line).is_ok() && line.trim() == "stop"
     }
 
-    fn confirm_run(&mut self, summary: &adlc_core::stop::StopSummary<'_>) -> bool {
-        let text = adlc_core::human_output::stop_summary(
+    fn confirm_run(&mut self, summary: &adlc::stop::StopSummary<'_>) -> bool {
+        let text = adlc::human_output::stop_summary(
             summary.run,
             summary.branch,
             summary.request,
             summary.step,
             summary.waiting,
-            adlc_core::human_output::Style::from_env(io::stderr().is_terminal(), false),
+            adlc::human_output::Style::from_env(io::stderr().is_terminal(), false),
         );
         self.confirm(text.trim_end())
     }
@@ -2021,14 +1998,14 @@ impl adlc_core::stop::Confirm for TerminalConfirm {
 fn confirm_waiver(text: &str) -> bool {
     println!(
         "{}\n\nType {} to sign this waiver:",
-        adlc_core::remote_decision::escaped(text),
-        adlc_core::waive::CONFIRM_WORD
+        adlc::remote_decision::escaped(text),
+        adlc::waive::CONFIRM_WORD
     );
     if io::stdout().flush().is_err() {
         return false;
     }
     let mut line = String::new();
-    io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc_core::waive::CONFIRM_WORD
+    io::stdin().read_line(&mut line).is_ok() && line.trim() == adlc::waive::CONFIRM_WORD
 }
 
 /// The terminal approval prompt says that the terminal check alone does not prove a person.
@@ -2038,9 +2015,9 @@ const APPROVE_KEY_NOTE: &str = concat!(
     "docs/signing-keys.md."
 );
 
-impl adlc_core::approve::Confirm for TerminalConfirm {
+impl adlc::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
-        let text = adlc_core::approve::terminal_text(text);
+        let text = adlc::approve::terminal_text(text);
         println!("{text}\n\nDigest: {digest}\n{APPROVE_KEY_NOTE}\nType approve to sign this plan:");
         if io::stdout().flush().is_err() {
             return false;
@@ -2077,10 +2054,10 @@ fn learn_verify_args(args: &[String]) -> Result<(std::path::PathBuf, String), Us
 }
 
 /// The default window of `learn`, ending now.
-fn learn_window() -> adlc_core::learn::Window {
-    adlc_core::learn::Window {
-        days: adlc_core::learn::DEFAULT_DAYS,
-        runs: adlc_core::learn::DEFAULT_RUNS,
+fn learn_window() -> adlc::learn::Window {
+    adlc::learn::Window {
+        days: adlc::learn::DEFAULT_DAYS,
+        runs: adlc::learn::DEFAULT_RUNS,
         now: adlc_base::clock::now_ms() / 1000,
     }
 }
@@ -2098,7 +2075,7 @@ fn learn_args(
         bool,
         bool,
         Option<std::path::PathBuf>,
-        adlc_core::learn::Window,
+        adlc::learn::Window,
     ),
     Usage,
 > {
@@ -2164,10 +2141,7 @@ fn learn_args(
     Ok((propose, retire, open_pr, statement, window))
 }
 
-fn verify_chain(
-    args: &[String],
-    eval_mode: Option<&adlc_core::eval::EvalMode>,
-) -> Result<i32, Usage> {
+fn verify_chain(args: &[String], eval_mode: Option<&adlc::eval::EvalMode>) -> Result<i32, Usage> {
     use adlc_evidence::{GitHub, HostVerification, HostVerifier, Verify};
     let mut chain = None;
     let mut mode = "warn";
@@ -2213,10 +2187,9 @@ fn verify_chain(
                 .clone()
                 .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
                 .ok_or_else(|| error("No GitHub repository configured."))?;
-            let (api, host) =
-                adlc_core::pull_request_step::verification_destination(&self.top, &repo)
-                    .map_err(error)?;
-            let token = adlc_core::github_token::lookup(&host, &self.top).map_err(|reason| {
+            let (api, host) = adlc::pull_request_step::verification_destination(&self.top, &repo)
+                .map_err(error)?;
+            let token = adlc::github_token::lookup(&host, &self.top).map_err(|reason| {
                 error(&format!("No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname {host}` failed: {reason}."))
             })?;
             GitHub::new(api, repo, token)?.verify(sha)
@@ -2224,9 +2197,9 @@ fn verify_chain(
     }
     let result = (|| {
         let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
-        let repo = adlc_core::git::discover(&cwd)
-            .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
-        let settings = adlc_core::signing::load(&repo.top)
+        let repo =
+            adlc::git::discover(&cwd).map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
+        let settings = adlc::signing::load(&repo.top)
             .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         let entries =
             adlc_evidence::read_chain(&repo.top, chain).map_err(|e| usage(&e.to_string()))?;
@@ -2256,11 +2229,11 @@ fn verify_chain(
         } else {
             Verify::Unsigned
         };
-        let report = adlc_core::signing::chain_report_entries(&repo, chain, &verify, &entries)
+        let report = adlc::signing::chain_report_entries(&repo, chain, &verify, &entries)
             .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         if report.eval {
-            use adlc_core::planning::ApprovalCoverage;
-            match adlc_core::planning::approval_coverage(&repo.top, chain, eval_mode, None)
+            use adlc::planning::ApprovalCoverage;
+            match adlc::planning::approval_coverage(&repo.top, chain, eval_mode, None)
                 .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?
             {
                 ApprovalCoverage::Covered => {}
@@ -2317,7 +2290,7 @@ fn verify_chain(
                     "usage: unreferenced blob {digest}. No statement names it, so the chain may have lost statements. Restore the original certificate ref from the remote with git fetch, or start a new run."
                 );
             }
-            let incomplete = report.signatures.summary == adlc_core::signing::INCOMPLETE;
+            let incomplete = report.signatures.summary == adlc::signing::INCOMPLETE;
             if incomplete {
                 eprintln!(
                     "chain: incomplete. The last statement is not `certificate` or `minimal`. Finish the run with `done`, or restore the original certificate ref from the remote with git fetch."
@@ -2353,7 +2326,7 @@ fn set_flag(request: &mut Value, value: &str) {
         );
         return;
     };
-    request[adlc_core::run_settings::SET_FIELD][key] = json!(value);
+    request[adlc::run_settings::SET_FIELD][key] = json!(value);
 }
 
 fn no_more(rest: &[String], verb: &str) -> Result<(), Usage> {
@@ -2374,20 +2347,20 @@ fn engine() -> Result<Engine, Usage> {
 }
 
 fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
-    adlc_core::cli_support::engine_at(cwd).map_err(Usage)
+    adlc::cli_support::engine_at(cwd).map_err(Usage)
 }
 
 /// Runs one Claude Code hook. A failure to start ADLC denies a guarded call.
 fn hook_stdio(
     event: &str,
-    eval: Result<Option<adlc_core::eval::EvalMode>, adlc_core::refusal::Refusal>,
+    eval: Result<Option<adlc::eval::EvalMode>, adlc::refusal::Refusal>,
 ) -> i32 {
     let mut input = String::new();
     stop_with_parent();
     // An unreadable stdin leaves the input empty, which the hook refuses.
     // The read stops one byte past the cap; the hook denies the input. The rest is drained
     // unparsed, so the sender does not fail on a closed pipe.
-    let cap = adlc_core::claude_code::MAX_HOOK_INPUT as u64;
+    let cap = adlc::claude_code::MAX_HOOK_INPUT as u64;
     let _ = io::Read::read_to_string(&mut io::Read::take(io::stdin(), cap + 1), &mut input);
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
     // Claude Code runs hooks in the session's current folder; the project folder is stable.
@@ -2397,7 +2370,7 @@ fn hook_stdio(
         .or_else(|| std::env::current_dir().ok());
     let folder = cwd.clone();
     let engine = match (cwd, eval) {
-        (None, _) => Err(adlc_core::refusal::Refusal::new(
+        (None, _) => Err(adlc::refusal::Refusal::new(
             "no-folder",
             "The hook runs in a folder that does not exist.",
             "Run Claude Code from the project folder.",
@@ -2407,19 +2380,19 @@ fn hook_stdio(
             engine_at(cwd)
                 .map(|engine| engine.with_eval(eval))
                 .map_err(|Usage(message)| {
-                    adlc_core::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
+                    adlc::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
                 })
         }
     };
     // The leader chat that started this Claude Code session, if any.
-    let leader = std::env::var(adlc_core::claude_code::LEADER_ENV).ok();
+    let leader = std::env::var(adlc::claude_code::LEADER_ENV).ok();
     // The output of a kept copy that answered this hook, instead of this build.
-    let forwarded: std::cell::RefCell<Option<adlc_core::kept_forward::HookOutput>> =
+    let forwarded: std::cell::RefCell<Option<adlc::kept_forward::HookOutput>> =
         std::cell::RefCell::new(None);
     let mut handle = |request: &Value| match &engine {
         Ok(engine) => {
             let mut request = request.clone();
-            adlc_core::claude_code::leader_link(&mut request, leader.as_deref());
+            adlc::claude_code::leader_link(&mut request, leader.as_deref());
             if forwarded.borrow().is_some() {
                 return json!({"ok": false});
             }
@@ -2440,14 +2413,12 @@ fn hook_stdio(
     }
     stamp_activity(event, &input, folder.as_deref());
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
-    let mut env_file = env_path
-        .as_deref()
-        .map(adlc_core::claude_code::ClaudeEnvFile);
+    let mut env_file = env_path.as_deref().map(adlc::claude_code::ClaudeEnvFile);
     // The merged learnings of the default branch, for the session-start context only.
     let mut learnings = || {
         folder
             .as_deref()
-            .and_then(adlc_core::session_learnings::at_session_start)
+            .and_then(adlc::session_learnings::at_session_start)
     };
     // Only this hook path reaches the prompt answers; no op of `handle` does.
     let mut prompt_answers = |session: &str, completed: &Value| match &engine {
@@ -2458,11 +2429,11 @@ fn hook_stdio(
                 completed["id"].as_str().unwrap_or_default(),
                 &completed["questions"],
             )
-            .map(adlc_core::native_question::HookText::person),
+            .map(adlc::native_question::HookText::person),
         // A failed core shows the person nothing before the call; the guard decided it.
         Err(_) if completed["phase"] == "allowed" => None,
         Ok(engine) => engine.native_answers(session, completed),
-        Err(error) => Some(adlc_core::native_question::HookText::agent(format!(
+        Err(error) => Some(adlc::native_question::HookText::agent(format!(
             "ADLC cannot read this prompt: {} {}",
             error.message, error.next
         ))),
@@ -2472,16 +2443,16 @@ fn hook_stdio(
     // The real top-level folder of the project's repository, for the project verbs.
     let project = folder
         .as_deref()
-        .and_then(|folder| adlc_core::git::discover(folder).ok())
+        .and_then(|folder| adlc::git::discover(folder).ok())
         .map(|repo| repo.top);
-    let output = adlc_core::claude_code::hook_at_start(
+    let output = adlc::claude_code::hook_at_start(
         event,
         &input,
         &mut handle,
         &mut prompt_answers,
         env_file
             .as_mut()
-            .map(|file| file as &mut dyn adlc_core::claude_code::EnvFile),
+            .map(|file| file as &mut dyn adlc::claude_code::EnvFile),
         &mut learnings,
         &mut mcp,
         project.as_deref(),
@@ -2502,21 +2473,21 @@ fn hook_stdio(
 
 /// Whether Claude Code loaded the `adlc-next` MCP server when the session in `folder` started.
 /// It reads the files that doctor's `claude-code-mcp` line reads.
-fn mcp_at_start(folder: Option<&std::path::Path>) -> adlc_core::claude_code::McpAtStart {
+fn mcp_at_start(folder: Option<&std::path::Path>) -> adlc::claude_code::McpAtStart {
     let env = |name: &str| std::env::var(name).ok();
     let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
     let project = folder.map(|folder| {
-        adlc_core::git::discover(folder).map_or_else(|_| folder.to_path_buf(), |repo| repo.top)
+        adlc::git::discover(folder).map_or_else(|_| folder.to_path_buf(), |repo| repo.top)
     });
     let project_text = project
         .as_deref()
-        .map(adlc_core::claude_install::project_mcp_file)
+        .map(adlc::claude_install::project_mcp_file)
         .as_deref()
         .and_then(read);
-    let target = adlc_core::claude_install::target(env).ok();
+    let target = adlc::claude_install::target(env).ok();
     let user_text = target.as_ref().and_then(|target| read(&target.config_file));
-    adlc_core::claude_code::mcp_at_start(
-        adlc_core::claude_code::remote(&env),
+    adlc::claude_code::mcp_at_start(
+        adlc::claude_code::remote(&env),
         target
             .as_ref()
             .map(|target| (target.config_file.as_path(), user_text.as_deref())),
@@ -2548,9 +2519,9 @@ fn stop_with_parent() {
 fn stop_with_parent() {}
 
 /// Stamps the session's last tool call or turn end for the dashboard
-/// ([`adlc_core::claude_code::activity`]). A failure changes nothing.
+/// ([`adlc::claude_code::activity`]). A failure changes nothing.
 fn stamp_activity(event: &str, input: &str, folder: Option<&std::path::Path>) {
-    let Some(stamp) = adlc_core::claude_code::activity::Stamp::of_event(event) else {
+    let Some(stamp) = adlc::claude_code::activity::Stamp::of_event(event) else {
         return;
     };
     let Some(session) = serde_json::from_str::<Value>(input)
@@ -2560,14 +2531,14 @@ fn stamp_activity(event: &str, input: &str, folder: Option<&std::path::Path>) {
     else {
         return;
     };
-    let Some(repo) = folder.and_then(|folder| adlc_core::git::discover(folder).ok()) else {
+    let Some(repo) = folder.and_then(|folder| adlc::git::discover(folder).ok()) else {
         return;
     };
-    adlc_core::claude_code::activity::stamp(
+    adlc::claude_code::activity::stamp(
         &repo.common_dir,
         &session,
         stamp,
-        adlc_core::engine::now_millis(),
+        adlc::engine::now_millis(),
     );
 }
 
@@ -2585,7 +2556,7 @@ fn record_launch(input: &str) {
         .map(std::path::PathBuf::from)
         .filter(|dir| dir.is_dir())
         .or_else(|| std::env::current_dir().ok());
-    let Some(repo) = cwd.and_then(|cwd| adlc_core::git::discover(&cwd).ok()) else {
+    let Some(repo) = cwd.and_then(|cwd| adlc::git::discover(&cwd).ok()) else {
         return;
     };
     // Claude Code names the session's transcript in the hook input. The record keeps it, so
@@ -2595,7 +2566,7 @@ fn record_launch(input: &str) {
             .as_str()
             .map(std::path::PathBuf::from)
     });
-    if let Err(error) = adlc_core::launch_env::record_from_env(
+    if let Err(error) = adlc::launch_env::record_from_env(
         &repo.common_dir,
         &session,
         &repo.top,
@@ -2603,7 +2574,7 @@ fn record_launch(input: &str) {
     ) {
         eprintln!(
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
-            adlc_core::launch_env::records_dir(&repo.common_dir).display()
+            adlc::launch_env::records_dir(&repo.common_dir).display()
         );
     }
 }
@@ -2624,8 +2595,8 @@ fn mcp_stdio() -> i32 {
         return 2;
     };
     // The server serves only Claude Code, whose server entry sets the harness.
-    let harness = std::env::var(adlc_core::claude_code::HARNESS_ENV).ok();
-    if let Err(refusal) = adlc_core::claude_mcp::check_harness(harness.as_deref()) {
+    let harness = std::env::var(adlc::claude_code::HARNESS_ENV).ok();
+    if let Err(refusal) = adlc::claude_mcp::check_harness(harness.as_deref()) {
         eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
         return 2;
     }
@@ -2633,13 +2604,8 @@ fn mcp_stdio() -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
     // Each tool call runs in its own thread, so the server shares the call.
-    let call: std::sync::Arc<adlc_core::claude_mcp::Call> = std::sync::Arc::new(call);
-    match adlc_core::claude_mcp::serve(
-        stdin.lock(),
-        stdout,
-        call,
-        adlc_core::claude_mcp::REPLY_WINDOW,
-    ) {
+    let call: std::sync::Arc<adlc::claude_mcp::Call> = std::sync::Arc::new(call);
+    match adlc::claude_mcp::serve(stdin.lock(), stdout, call, adlc::claude_mcp::REPLY_WINDOW) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("adlc-next: the MCP server stopped: {e}. Restart Claude Code.");
@@ -2653,7 +2619,7 @@ fn mcp_stdio() -> i32 {
 /// build"): the copy answers through `adlc-next __forward mcp`, and the reply says so.
 fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
     let session = request["session"].as_str().unwrap_or_default();
-    let common_dir = adlc_core::git::discover(started)
+    let common_dir = adlc::git::discover(started)
         .ok()
         .map(|repo| repo.common_dir);
     // The server starts once, in the folder of the project. The session may have moved to
@@ -2664,27 +2630,26 @@ fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
         .and_then(|common| session_folder_in(common, session));
     let cwd = moved.as_deref().unwrap_or(started);
     // Each call needs the session-start record of its session, then the launch check.
-    let checked = adlc_core::launch_env::require_record(common_dir.as_deref(), session).and_then(
-        |recorded| {
-            adlc_core::launch_env::check(
+    let checked =
+        adlc::launch_env::require_record(common_dir.as_deref(), session).and_then(|recorded| {
+            adlc::launch_env::check(
                 common_dir.as_deref(),
                 &recorded,
-                std::env::var_os(adlc_core::grant::VARIABLE).as_deref(),
-                adlc_core::eval::process_env().as_deref(),
+                std::env::var_os(adlc::grant::VARIABLE).as_deref(),
+                adlc::eval::process_env().as_deref(),
             )
             .and_then(|()| {
-                adlc_core::launch_env::check_routes(
+                adlc::launch_env::check_routes(
                     common_dir.as_deref(),
                     &recorded,
-                    &adlc_core::routes::from_env(),
+                    &adlc::routes::from_env(),
                 )
             })
-        },
-    );
+        });
     let engine = checked
-        .and_then(|()| adlc_core::eval::EvalMode::from_env(cwd))
+        .and_then(|()| adlc::eval::EvalMode::from_env(cwd))
         .and_then(|eval| {
-            let grant = adlc_core::grant::LaunchGrant::from_env()?;
+            let grant = adlc::grant::LaunchGrant::from_env()?;
             engine_at(cwd.to_path_buf())
                 .map(|engine| {
                     engine
@@ -2694,7 +2659,7 @@ fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
                         .with_claude_mcp()
                 })
                 .map_err(|Usage(message)| {
-                    adlc_core::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
+                    adlc::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
                 })
         });
     match engine {
@@ -2702,19 +2667,19 @@ fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
             // The server does not see the hook's model. The session's transcript names it,
             // and the chat size at start.
             let mut request = request.clone();
-            adlc_core::claude_code::add_transcript_facts(&mut request, common_dir.as_deref());
+            adlc::claude_code::add_transcript_facts(&mut request, common_dir.as_deref());
             if let Some(forward) = engine.kept_build_for(&request) {
                 match forward.mcp(&request) {
                     Ok(mut reply) => {
                         reply["keptBuild"] = forward.reply_field();
                         return reply;
                     }
-                    Err(adlc_core::kept_forward::Failed::NoReply(why)) => {
+                    Err(adlc::kept_forward::Failed::NoReply(why)) => {
                         return forward.no_reply_refusal(&why);
                     }
                     // The copy did not start, or does not take forwarded calls: nothing was
                     // done, so this build answers as without a copy.
-                    Err(adlc_core::kept_forward::Failed::NotStarted(_)) => {}
+                    Err(adlc::kept_forward::Failed::NotStarted(_)) => {}
                 }
             }
             engine.handle(&request)
@@ -2727,8 +2692,8 @@ fn mcp_call(started: &std::path::Path, request: &Value) -> Value {
 /// repository with `common_dir`. A folder of another repository, or one that is gone, is
 /// not used.
 fn session_folder_in(common_dir: &std::path::Path, session: &str) -> Option<std::path::PathBuf> {
-    let folder = adlc_core::state::session_folder(common_dir, session)?;
-    let repo = adlc_core::git::discover(&folder).ok()?;
+    let folder = adlc::state::session_folder(common_dir, session)?;
+    let repo = adlc::git::discover(&folder).ok()?;
     (repo.common_dir == common_dir).then_some(folder)
 }
 
@@ -2737,7 +2702,7 @@ fn session_folder_in(common_dir: &std::path::Path, session: &str) -> Option<std:
 /// "request":{…}}` from stdin, runs the call as the MCP server does, and prints the reply. It
 /// runs only for a process that a forward started.
 fn forward_stdio(rest: &[String]) -> i32 {
-    if rest != ["mcp"] || std::env::var_os(adlc_core::kept_forward::FORWARDED_ENV).is_none() {
+    if rest != ["mcp"] || std::env::var_os(adlc::kept_forward::FORWARDED_ENV).is_none() {
         eprintln!(
             "adlc-next: __forward is for a newer adlc-next that passes a request to this build. It is not a command."
         );
@@ -2751,12 +2716,12 @@ fn forward_stdio(rest: &[String]) -> i32 {
         eprintln!("adlc-next: the forwarded call runs in a folder that does not exist.");
         return 2;
     };
-    let harness = std::env::var(adlc_core::claude_code::HARNESS_ENV).ok();
-    if let Err(refusal) = adlc_core::claude_mcp::check_harness(harness.as_deref()) {
+    let harness = std::env::var(adlc::claude_code::HARNESS_ENV).ok();
+    if let Err(refusal) = adlc::claude_mcp::check_harness(harness.as_deref()) {
         eprintln!("adlc-next: {} {}", refusal.message, refusal.next);
         return 2;
     }
-    let Some(request) = adlc_core::kept_forward::read_mcp_input(io::stdin().lock()) else {
+    let Some(request) = adlc::kept_forward::read_mcp_input(io::stdin().lock()) else {
         eprintln!(
             "adlc-next: __forward mcp reads one JSON object with the schema adlc.forward/1 and a request."
         );
@@ -2769,13 +2734,10 @@ fn forward_stdio(rest: &[String]) -> i32 {
 /// Whether this process runs in a Claude Code cloud session. Only the Claude Code paths, the
 /// command line and the MCP server, read it.
 fn cloud_session() -> bool {
-    adlc_core::claude_code::cloud_session(&|name| std::env::var(name).ok())
+    adlc::claude_code::cloud_session(&|name| std::env::var(name).ok())
 }
 
-fn serve_stdio(
-    eval: Option<adlc_core::eval::EvalMode>,
-    grant: Option<adlc_core::grant::LaunchGrant>,
-) -> i32 {
+fn serve_stdio(eval: Option<adlc::eval::EvalMode>, grant: Option<adlc::grant::LaunchGrant>) -> i32 {
     // Record the executable first, so an install during the start still counts as a replacement.
     let exe = ExeIdentity::record();
     let engine = match engine() {
@@ -2841,7 +2803,7 @@ fn answer_args(rest: &[String]) -> Result<(&str, Option<String>, Option<&str>), 
 
 /// Whether the command runs under Claude Code, whose `adlc_next` tool has no `confirm` action.
 fn in_claude_code() -> bool {
-    adlc_core::claude_code::inside_claude_code(&|name| std::env::var(name).ok())
+    adlc::claude_code::inside_claude_code(&|name| std::env::var(name).ok())
 }
 
 #[cfg(test)]
@@ -2889,7 +2851,7 @@ mod tests {
     #[test]
     fn select_table_without_fixtures_refuses_every_fixture() {
         for name in ["planning", "stubs", "signals-fixture", "build-steps"] {
-            let Err(message) = adlc_core::cli_support::select_table(Some(OsStr::new(name)), false)
+            let Err(message) = adlc::cli_support::select_table(Some(OsStr::new(name)), false)
             else {
                 panic!("the test-only table {name} must be refused without fixtures");
             };
@@ -2904,10 +2866,10 @@ mod tests {
     #[test]
     fn select_table_without_fixtures_accepts_unset_and_builtin() {
         for name in [None, Some(OsStr::new("builtin"))] {
-            let Ok(table) = adlc_core::cli_support::select_table(name, false) else {
+            let Ok(table) = adlc::cli_support::select_table(name, false) else {
                 panic!("unset and builtin must select the builtin table without fixtures");
             };
-            assert_eq!(table.ids(), adlc_core::steps::builtin().ids());
+            assert_eq!(table.ids(), adlc::steps::builtin().ids());
             assert!(table.signal_driven());
         }
     }

@@ -6,8 +6,8 @@
 use crate::planning_hygiene_vectors;
 use crate::support;
 
+use adlc::{engine::Engine, eval::EvalMode};
 use adlc_conformance::{fixture::Scratch, schema, vectors, vectors::Case};
-use adlc_core::{engine::Engine, eval::EvalMode};
 use serde_json::{Value, json};
 
 const FILE: &str = "planning/owner-wait.jsonl";
@@ -26,7 +26,7 @@ fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value, Engine, Scrat
     let asking = repo.join(".git/asking-first.json");
     std::fs::write(&asking, support::planning::asking_first(json!({}))).unwrap();
     let mut engine =
-        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_settings(Some(asking));
+        Engine::new(repo.path.clone(), adlc::planning::table()).with_settings(Some(asking));
     if eval {
         // The eval config lives in a sibling folder, never inside the clone.
         let folder = Scratch::under(repo.parent().unwrap(), "eval");
@@ -208,7 +208,7 @@ fn marked_question_vectors() {
     let file = "planning/marked-question-wait.jsonl";
     let (initial, _, engine, repo) = plan_with_a_question("owner-wait-marked-question", false);
     let run = initial["run"].as_str().unwrap();
-    let git = adlc_core::git::discover(&repo.path).unwrap();
+    let git = adlc::git::discover(&repo.path).unwrap();
     let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
     let saved = std::fs::read(&path).unwrap();
     let mut seen = 0;
@@ -216,7 +216,7 @@ fn marked_question_vectors() {
         schema::check_vector(file, &case.value)
             .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
         seen += 1;
-        let mut state = adlc_core::state::load(&git.common_dir, run).unwrap();
+        let mut state = adlc::state::load(&git.common_dir, run).unwrap();
         state.questions = vec![
             serde_json::from_value(json!({
                 "id":"D1","text":"Which format?","options":["CSV","TSV"],
@@ -271,8 +271,8 @@ fn marked_question_vectors() {
 fn ask_vectors() {
     let (initial, _, engine, repo) = plan_with_a_question("owner-wait-ask-vectors", false);
     let run = initial["run"].as_str().unwrap();
-    let git = adlc_core::git::discover(&repo.path).unwrap();
-    let mut state = adlc_core::state::load(&git.common_dir, run).unwrap();
+    let git = adlc::git::discover(&repo.path).unwrap();
+    let mut state = adlc::state::load(&git.common_dir, run).unwrap();
     for scenario in ["handover", "not-run", "approval"] {
         let case = planning_hygiene_vectors::case("planning/owner-ask.jsonl", scenario);
         state.questions = vec![serde_json::from_value(case.get("question").clone()).unwrap()];
@@ -413,7 +413,7 @@ fn eval_answers_name_the_policy_and_dispatch_the_planner() {
 fn a_wake_while_the_planner_runs_gets_a_quiet_packet() {
     let case = planning_hygiene_vectors::case(FILE, "planner-running");
     let repo = support::scratch_repo("owner-wait-running");
-    let engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
+    let engine = Engine::new(repo.path.clone(), adlc::planning::table());
     let session = |op: &str, extra: Value| {
         let mut request = extra;
         request["op"] = json!(op);

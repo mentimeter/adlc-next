@@ -1,7 +1,6 @@
 //! Deterministic interaction tests; no terminal or clock is needed.
 use crate::support;
-use adlc_conformance::test_paths::fixture_path;
-use adlc_core::{
+use adlc::{
     dashboard::{
         self, Dashboard, Group, Hidden, Open, Progress, Question, Row, Session, State, Step, Times,
         chat::{self, Chat, Message, Speaker},
@@ -12,6 +11,7 @@ use adlc_core::{
     },
     state::{RunStatus, WaitingFor},
 };
+use adlc_conformance::test_paths::fixture_path;
 use std::path::PathBuf;
 
 fn row(n: usize, state: State) -> Row {
@@ -65,7 +65,7 @@ fn row(n: usize, state: State) -> Row {
         branch_url: None,
         run_part: None,
         placeholder: None,
-        health: adlc_core::dashboard::Health::Ok,
+        health: adlc::dashboard::Health::Ok,
     }
 }
 fn snapshot(rows: Vec<Row>) -> Dashboard {
@@ -141,7 +141,7 @@ fn visible(line: &str) -> (String, Vec<usize>) {
                 if c == 'G' {
                     let col: usize = arg.parse().unwrap();
                     moves.push(col);
-                    let current = adlc_core::dashboard::width::display_width(&out);
+                    let current = adlc::dashboard::width::display_width(&out);
                     assert!(col > current, "backward move: {line:?}");
                     out.push_str(&" ".repeat(col - 1 - current));
                 } else {
@@ -426,15 +426,15 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
                 .replace("\x1b[7m", "")
                 .replace("\x1b[27m", "")
                 .replace("\x1b[0m", "");
-            adlc_core::dashboard::width::display_width(&plain)
+            adlc::dashboard::width::display_width(&plain)
                 .max(1)
                 .div_ceil(cols)
         })
         .sum();
     assert!(occupied <= height, "{occupied} rows: {screen:?}");
-    assert!(adlc_core::dashboard::width::display_width(waiting) > cols);
+    assert!(adlc::dashboard::width::display_width(waiting) > cols);
     assert!(
-        adlc_core::dashboard::width::display_width(
+        adlc::dashboard::width::display_width(
             &selected
                 .replace("\x1b[7m", "")
                 .replace("\x1b[27m", "")
@@ -506,12 +506,12 @@ fn percentage_padding_ignores_rows_clipped_off_screen() {
     fn phase_text(lines: &[String]) -> &str {
         let header = lines.iter().find(|line| line.contains("Phase")).unwrap();
         let phase_col =
-            adlc_core::dashboard::width::display_width(&header[..header.find("Phase").unwrap()]);
+            adlc::dashboard::width::display_width(&header[..header.find("Phase").unwrap()]);
         let selected = lines.iter().find(|line| names_request(line, 1)).unwrap();
         let start = selected
             .char_indices()
             .find(|(byte, _)| {
-                adlc_core::dashboard::width::display_width(&selected[..*byte]) == phase_col
+                adlc::dashboard::width::display_width(&selected[..*byte]) == phase_col
             })
             .unwrap()
             .0;
@@ -617,7 +617,7 @@ fn heading_does_not_displace_the_run_or_controls_on_tiny_screens() {
         let occupied: usize = screen
             .split("\r\n")
             .map(|line| {
-                adlc_core::dashboard::width::display_width(&visible(line).0)
+                adlc::dashboard::width::display_width(&visible(line).0)
                     .max(1)
                     .div_ceil(cols)
             })
@@ -1491,17 +1491,17 @@ fn open_command_rejects_invalid_session_commands() {
 #[test]
 fn cli_open_on_a_pipe_prints_the_command_without_executing_it() {
     let path = support::scratch_repo("dashboard-live-open");
-    let repo = adlc_core::git::discover(&path).unwrap();
+    let repo = adlc::git::discover(&path).unwrap();
     let run = "T-00000000000000000000000001";
-    let st: adlc_core::state::RunState = serde_json::from_value(serde_json::json!({
+    let st: adlc::state::RunState = serde_json::from_value(serde_json::json!({
         "run": run, "request": "Synthetic request", "branch": repo.branch,
         "session": "example-session", "open": 0, "status": "open", "flail": {},
         "waiting_for": "agent", "questions": [], "answers": []
     }))
     .unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+    let dir = adlc::state::run_dir(&repo.common_dir, run);
     std::fs::create_dir_all(&dir).unwrap();
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
     std::fs::write(
         dir.join("log.jsonl"),
         format!(
@@ -1889,7 +1889,7 @@ fn expanded_content_shows_labelled_sections_and_linked_places() {
             branch_url: None,
             run_part: None,
             placeholder: None,
-            health: adlc_core::dashboard::Health::Ok,
+            health: adlc::dashboard::Health::Ok,
             ..first.clone()
         }]),
         false,
@@ -2191,7 +2191,7 @@ fn m_sends_one_message_to_the_runs_it_can_reach_and_names_the_rest() {
     waiting.status = RunStatus::Open;
     let working = row(2, State::Working);
     let claude = Row {
-        harness: Some(adlc_core::claude_code::HARNESS),
+        harness: Some(adlc::claude_code::HARNESS),
         ..row(3, State::Working)
     };
     let finished = Row {
@@ -2281,7 +2281,7 @@ fn s_exports_to_a_prefilled_path_or_a_folder_and_asks_before_it_overwrites() {
         );
         view
     };
-    let name = adlc_core::dashboard::export::file_name(Some(title), &first.run, stamp);
+    let name = adlc::dashboard::export::file_name(Some(title), &first.run, stamp);
     assert!(name.starts_with("adlc-pr-42-add-a-dark-mode"), "{name}");
     assert!(name.ends_with("-1224-0930.json"), "{name}");
 
@@ -2519,7 +2519,7 @@ fn working_rows_spin_in_the_live_view_and_other_rows_stay_still() {
     let mut view = View::new(snapshot(vec![row(1, State::Waiting)]), false);
     assert!(!view.set_spinner(1));
     // Table output keeps the fixed working symbol.
-    let text = adlc_core::dashboard::plain(&snapshot(rows));
+    let text = adlc::dashboard::plain(&snapshot(rows));
     assert!(text.contains("⚙️"), "{text}");
 }
 
@@ -2527,11 +2527,11 @@ fn working_rows_spin_in_the_live_view_and_other_rows_stay_still() {
 fn key_lines_put_each_key_in_the_column_of_the_key_above() {
     let starts = |line: &str| {
         let plain = visible(line).0;
-        let mut starts = vec![adlc_core::dashboard::width::display_width(&plain[..6])];
+        let mut starts = vec![adlc::dashboard::width::display_width(&plain[..6])];
         let mut from = 6;
         while let Some(at) = plain[from..].find(" | ") {
             let next = from + at + " | ".len();
-            starts.push(adlc_core::dashboard::width::display_width(&plain[..next]));
+            starts.push(adlc::dashboard::width::display_width(&plain[..next]));
             from = next;
         }
         starts
@@ -3105,11 +3105,7 @@ fn the_session_id_row_names_the_harness_and_colours_only_its_name() {
     };
     let plain = plain_style();
     let cases: [(Option<&'static str>, Option<&str>, Option<&str>); 3] = [
-        (
-            Some(adlc_core::claude_code::HARNESS),
-            Some("Claude"),
-            Some("35"),
-        ),
+        (Some(adlc::claude_code::HARNESS), Some("Claude"), Some("35")),
         (Some("opencode"), Some("OpenCode"), Some("36")),
         (None, None, None),
     ];
@@ -3175,7 +3171,7 @@ fn chat_ages_keep_a_steady_width() {
             .find(|line| line.contains(text))
             .unwrap_or_else(|| panic!("missing {text:?}: {screen:?}"));
         let at = line.find(text).unwrap();
-        adlc_core::dashboard::width::display_width(&line[..at])
+        adlc::dashboard::width::display_width(&line[..at])
     };
     let set_chat = |view: &mut View, messages: Vec<Message>| {
         view.set_chat(&run, Chat { messages });
@@ -3305,7 +3301,7 @@ fn chat_ages_keep_a_steady_width() {
         let line = lines.iter().find(|line| line.contains("hello")).unwrap();
         assert!(!line.contains(" ago"), "{screen:?}");
         let at = line.find("hello").unwrap();
-        let column = adlc_core::dashboard::width::display_width(&line[..at]);
+        let column = adlc::dashboard::width::display_width(&line[..at]);
         assert_eq!(column + 7, short_one, "{screen:?}");
     }
 }

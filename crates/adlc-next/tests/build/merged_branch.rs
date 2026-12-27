@@ -157,7 +157,7 @@ impl Fixture {
         assert!(reply["worktree"]["branch"].is_null(), "{reply}");
         assert_eq!(reply["worktree"]["base"], tip, "{reply}");
         assert!(
-            adlc_core::worktree::list(&self.main.join(".git"))
+            adlc::worktree::list(&self.main.join(".git"))
                 .iter()
                 .any(|tree| {
                     reply["worktree"]["path"] == json!(tree.path)

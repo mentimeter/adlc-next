@@ -3,8 +3,8 @@
 //! (contract §7.2, "Packet field: `manualChecks`").
 use crate::support;
 
+use adlc::engine::Engine;
 use adlc_conformance::vectors::Case;
-use adlc_core::engine::Engine;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -65,9 +65,9 @@ fn selected(case: &Case) -> Value {
     let packs = adlc_review::external::base_packs(&repo, &base).unwrap();
     let (planned, changed) = (strings(&v["planned"]), strings(&v["changed"]));
     let checks = if v["phase"] == "plan-approval" {
-        adlc_core::manual_checks::select(&packs, &planned, &changed)
+        adlc::manual_checks::select(&packs, &planned, &changed)
     } else {
-        adlc_core::manual_checks::added_after_plan(&packs, &planned, &changed)
+        adlc::manual_checks::added_after_plan(&packs, &planned, &changed)
     };
     json!(
         checks
@@ -80,7 +80,7 @@ fn selected(case: &Case) -> Value {
 /// The `plan-approval` packet of a run whose ticket plans the vector's paths.
 fn approval_packet(case: &Case) -> Value {
     let repo = base_repo(case, "manual-checks-packet");
-    let engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
+    let engine = Engine::new(repo.path.clone(), adlc::planning::table());
     let ask = |op: &str| support::handle(&engine, &json!({"op": op, "session": "manual"}));
     let started = support::handle(
         &engine,

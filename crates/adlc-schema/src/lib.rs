@@ -1445,7 +1445,7 @@ pub const SPECS: &[Spec] = &[
             // the case checks a later finish: only `feedbackRounds` follows the log.
             opt("record", Ty::Obj),
             // The adlc-next build that takes the section, as run state's `writer` names it. With
-            // it, the section has `cores`.
+            // it, the section has `adlcBuilds`.
             opt("core", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
             req("expect", Ty::Obj),
@@ -1777,8 +1777,8 @@ pub const SPECS: &[Spec] = &[
                         req("wallP90Ms", Ty::CountOrNull),
                         // Runs of the step with an open visit or an anchor without `ts`.
                         req("wallUnknown", Ty::Count),
-                        req("coreMs", Ty::Count),
-                        req("coreComplete", Ty::Bool),
+                        req("adlcMs", Ty::Count),
+                        req("adlcComplete", Ty::Bool),
                         req("buildMs", Ty::Count),
                         req("testMs", Ty::Count),
                         req("refused", Ty::Count),
@@ -1812,8 +1812,8 @@ pub const SPECS: &[Spec] = &[
                         // Finished runs without a known time.
                         req("unknown", Ty::Count),
                         // Core time of the `start` lines that opened a first step.
-                        req("startCoreMs", Ty::Count),
-                        req("startCoreComplete", Ty::Bool),
+                        req("startAdlcMs", Ty::Count),
+                        req("startAdlcComplete", Ty::Bool),
                     ],
                     "expect.runTime",
                 )?;

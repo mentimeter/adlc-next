@@ -126,30 +126,28 @@ fn chat_with_env<'a>(
 }
 
 fn pull_request_packet(model: &Model, run: &str) -> Value {
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let mut st = adlc::state::load(&repo.common_dir, run).unwrap();
     st.open = 0;
-    st.waiting_for = adlc_core::state::WaitingFor::Agent;
+    st.waiting_for = adlc::state::WaitingFor::Agent;
     st.questions.clear();
-    let table =
-        adlc_core::steps::StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap();
-    adlc_core::engine::Engine::new(model.repo.clone(), table)
+    let table = adlc::steps::StepTable::new(vec![adlc::pull_request_step::step()]).unwrap();
+    adlc::engine::Engine::new(model.repo.clone(), table)
         .packet(&st, &repo)
         .unwrap()
 }
 
-fn pull_request_engine(model: &Model, run: &str) -> adlc_core::engine::Engine {
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
-    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
+fn pull_request_engine(model: &Model, run: &str) -> adlc::engine::Engine {
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, run);
+    let mut st = adlc::state::load(&repo.common_dir, run).unwrap();
     st.open = 0;
-    st.waiting_for = adlc_core::state::WaitingFor::Agent;
+    st.waiting_for = adlc::state::WaitingFor::Agent;
     st.questions.clear();
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
-    let table =
-        adlc_core::steps::StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap();
+    adlc::state::save_atomic(&dir, &st).unwrap();
+    let table = adlc::steps::StepTable::new(vec![adlc::pull_request_step::step()]).unwrap();
     table.bind(&dir).unwrap();
-    adlc_core::engine::Engine::new(model.repo.clone(), table)
+    adlc::engine::Engine::new(model.repo.clone(), table)
 }
 
 #[test]
@@ -253,7 +251,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     let commit = git(&model.repo, &["rev-parse", "HEAD"]);
     assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), commit);
     assert_eq!(packet["planReview"]["url"], PR);
-    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let covered = adlc::planning::covered_plan(&model.repo, run).unwrap();
     let bodies = host.bodies.lock().unwrap().clone();
     assert_eq!(bodies[0]["base"], "master");
     assert_eq!(bodies[0]["head"], "change");
@@ -261,7 +259,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     assert_eq!(bodies[0]["title"], PULL_REQUEST_TITLE, "{}", bodies[0]);
     let body = bodies[0]["body"].as_str().unwrap();
     for text in [
-        adlc_core::approve::prompt_body(&covered),
+        adlc::approve::prompt_body(&covered),
         covered.hash(),
         commit.clone(),
         "@reader".into(),
@@ -628,7 +626,7 @@ fn leader_skips_team_review() {
     let packet = open_approval(&mut model, true);
     waiting(&packet, "waiting");
     let run = packet["run"].as_str().unwrap();
-    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let covered = adlc::planning::covered_plan(&model.repo, run).unwrap();
     let vector = adlc_conformance::vectors::load("planning/owner-ask.jsonl")
         .unwrap()
         .into_iter()
@@ -657,8 +655,8 @@ fn leader_skips_team_review() {
     assert_eq!(prompt["ok"], true, "{prompt}");
     assert!(prompt["confirmPage"].is_object(), "{prompt}");
     assert!(prompt["forward"].is_string(), "{prompt}");
-    let git = adlc_core::git::discover(&model.repo).unwrap();
-    let before = adlc_core::state::load(&git.common_dir, run).unwrap();
+    let git = adlc::git::discover(&model.repo).unwrap();
+    let before = adlc::state::load(&git.common_dir, run).unwrap();
     assert_eq!(before.session, "s-1");
     assert!(before.team_review_skip.is_none());
     let send = |request: Value| {
@@ -685,20 +683,20 @@ fn leader_skips_team_review() {
             .is_some_and(|text| text.contains("Nothing was signed or confirmed")),
         "{forged}"
     );
-    let pending = adlc_core::state::load(&git.common_dir, run).unwrap();
+    let pending = adlc::state::load(&git.common_dir, run).unwrap();
     assert_eq!(pending.session, before.session);
     assert!(pending.team_review_skip.is_none());
     let reply = send(
         json!({"session":"leader","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"},"nonces":[prompt["forward"]]}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
-    let saved = adlc_core::state::load(&git.common_dir, run).unwrap();
+    let saved = adlc::state::load(&git.common_dir, run).unwrap();
     assert_eq!(saved.session, before.session);
     assert_eq!(
         saved.team_review_skip.as_deref(),
         Some(covered.hash().as_str())
     );
-    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, run).unwrap());
     let next = model.one(Call::send("next"));
     assert_eq!(next["planReview"]["state"], "skipped", "{next}");
     assert!(next["approvalPrompt"].is_object(), "{next}");
@@ -713,7 +711,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
     let (mut model, _) = setup(true, &host);
     let packet = open_approval(&mut model, true);
     let run = packet["run"].as_str().unwrap();
-    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let covered = adlc::planning::covered_plan(&model.repo, run).unwrap();
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed without waiting"}),
@@ -723,7 +721,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
         .as_str()
         .unwrap();
     assert!(
-        shown.contains(&adlc_core::approve::prompt_body(&covered)),
+        shown.contains(&adlc::approve::prompt_body(&covered)),
         "{shown}"
     );
     let send = |request: Value| {
@@ -774,7 +772,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
     )
     .unwrap();
     assert_eq!(state["team_review_skip"], covered.hash());
-    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, run).unwrap());
     let next = model.one(Call::send("next"));
     assert_eq!(next["planReview"]["state"], "skipped", "{next}");
     assert!(next["approvalPrompt"].is_object(), "{next}");
@@ -845,7 +843,7 @@ fn relayed_team_review_skip_refuses_a_changed_plan() {
         json!({"kind":"skip-team-review","reply":"continue without review"}),
     ));
     assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
-    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, run).unwrap());
 }
 
 #[cfg(unix)]
@@ -1223,7 +1221,7 @@ fn no_build_step_runs_before_the_signed_approval() {
             );
         }
         assert!(
-            !adlc_core::planning::has_approval(&model.repo, &run).unwrap(),
+            !adlc::planning::has_approval(&model.repo, &run).unwrap(),
             "{row}"
         );
         let open = model.one(Call::send("status"));
@@ -1253,7 +1251,7 @@ fn diagram_off_keeps_the_approval_packet() {
     let packet = approval_packet(&mut model);
     let run = packet["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
     let spec = repo.top.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let path = spec.to_string_lossy().replace('\\', "/");
     let escaped_path = spec.to_string_lossy().replace('\\', "\\\\");
@@ -1417,14 +1415,13 @@ fn express_settles_approval_and_returns_the_next_step() {
     );
     let message = signing_fixture::git(&model.repo, &["show", "-s", "--format=%B", commit]);
     assert!(!message.contains("Adlc-Approval-Source:"), "{message}");
-    assert!(adlc_core::planning::has_approval(&model.repo, run).unwrap());
-    let digest = adlc_core::planning::covered_plan(&model.repo, run)
+    assert!(adlc::planning::has_approval(&model.repo, run).unwrap());
+    let digest = adlc::planning::covered_plan(&model.repo, run)
         .unwrap()
         .hash();
     assert_eq!(statement.predicate.evidence[0].digest, digest);
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let state =
-        serde_json::to_value(adlc_core::state::load(&repo.common_dir, run).unwrap()).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let state = serde_json::to_value(adlc::state::load(&repo.common_dir, run).unwrap()).unwrap();
     assert_eq!(state["answers"][0]["by"], "express");
     assert_eq!(state["answers"][0]["text"], "approve");
     assert!(

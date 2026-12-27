@@ -12,12 +12,12 @@ name = "adlc-next"
 path = "src/main.rs"
 
 [features]
-fixture-tables = ["adlc-core/fixture-tables"]
-quiet-host = ["adlc-core/quiet-host"]
+fixture-tables = ["adlc/fixture-tables"]
+quiet-host = ["adlc/quiet-host"]
 
 [dependencies]
 adlc-base = { path = "../adlc-base" }
-adlc-core = { path = "../adlc-core" }
+adlc = { path = "../adlc" }
 adlc-evidence = { path = "../adlc-evidence" }
 adlc-gate = { path = "../adlc-gate" }
 adlc-packs = { path = "../adlc-packs" }
@@ -30,7 +30,7 @@ serde_json = "1"
 adlc-conformance = { path = "../adlc-conformance" }
 adlc-review-fixtures = { path = "../adlc-review-fixtures" }
 # Enable fixture step tables and quiet host tests only in this package's test builds.
-adlc-core = { path = "../adlc-core", features = ["fixture-tables", "quiet-host"] }
+adlc = { path = "../adlc", features = ["fixture-tables", "quiet-host"] }
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 adlc-models = { path = "../adlc-models" }
 adlc-paths = { path = "../adlc-paths", features = ["model-disk"] }

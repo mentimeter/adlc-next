@@ -67,9 +67,9 @@ fn listed_run(label: &str, request: &str, commit: bool) -> ListedRun {
         &["start", request],
     );
     assert_eq!(code, 0, "{started}");
-    let common_dir = adlc_core::git::discover(&repo).unwrap().common_dir;
+    let common_dir = adlc::git::discover(&repo).unwrap().common_dir;
     assert_eq!(
-        adlc_core::dashboard::repos::read(&path).unwrap(),
+        adlc::dashboard::repos::read(&path).unwrap(),
         vec![common_dir.clone()]
     );
     ListedRun {
@@ -351,7 +351,7 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    let recorded = adlc_core::kept_build::sha256_reader(std::fs::File::open(BIN).unwrap()).unwrap();
+    let recorded = adlc::kept_build::sha256_reader(std::fs::File::open(BIN).unwrap()).unwrap();
     // The run records the build that started it: the hash is the one of the binary under test.
     let record: Value =
         serde_json::from_slice(&std::fs::read(dir.join("binary.json")).unwrap()).unwrap();
@@ -381,11 +381,11 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
         json!([{"run": id, "result": "back", "step": "stub-one", "sha256": recorded, "build": build}])
     );
     assert_eq!(std::fs::read(&table).unwrap(), before);
-    let none = adlc_core::update_preview::OldBuilds {
+    let none = adlc::update_preview::OldBuilds {
         running: &|| None,
         kept: &|_| false,
     };
-    let lines = adlc_core::update_preview::warning_lines(&answer, &none);
+    let lines = adlc::update_preview::warning_lines(&answer, &none);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].contains(id) && lines[0].contains("`stub-one`"),
@@ -400,7 +400,7 @@ fn the_new_build_names_what_it_does_with_each_open_run() {
 #[cfg(unix)]
 #[test]
 fn a_run_goes_on_with_the_kept_build_after_an_update() {
-    use adlc_core::kept_build;
+    use adlc::kept_build;
     use std::os::unix::fs::PermissionsExt;
     let repo = scratch_repo("cli-kept-forward");
     let tools = support::tool_dir("cli-kept-forward");
@@ -437,7 +437,7 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
     let copy = kept_folder.join(&old_hash);
 
     // Before the update, the old build asks the new build what it does with the run.
-    let lines = adlc_core::update_preview::warning_for(
+    let lines = adlc::update_preview::warning_for(
         &new_build,
         Some(&repo),
         &|| Some(old_hash.clone()),
@@ -449,7 +449,7 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
         "{lines:?}"
     );
     // A run that another build started, and that no copy keeps, is refused.
-    let lines = adlc_core::update_preview::warning_for(
+    let lines = adlc::update_preview::warning_for(
         &new_build,
         Some(&repo),
         &|| Some("0".repeat(64)),
@@ -461,7 +461,7 @@ fn a_run_goes_on_with_the_kept_build_after_an_update() {
     );
 
     // The update keeps the old build, then puts the new build on the installed path.
-    let notes = kept_build::keep_replaced(&installed, Some(&repo), adlc_core::worktree::now_secs());
+    let notes = kept_build::keep_replaced(&installed, Some(&repo), adlc::worktree::now_secs());
     assert!(notes.is_empty(), "{notes:?}");
     std::fs::rename(&new_build, &installed).unwrap();
     assert!(
@@ -857,7 +857,7 @@ fn status_why_and_stop_keep_json_for_pipes_and_explicit_flag() {
 }
 
 struct StopYes;
-impl adlc_core::stop::Confirm for StopYes {
+impl adlc::stop::Confirm for StopYes {
     fn confirm(&mut self, _: &str) -> bool {
         true
     }
@@ -892,10 +892,10 @@ fn finished_certified_run(label: &str) -> (ListedRun, String) {
         namespace: adlc_evidence::Namespace::Adlc,
     });
     assert_eq!(report.event, "certificate", "{report:?}");
-    let dir = adlc_core::state::run_dir(&listed.common_dir, &listed.run);
-    let mut st = adlc_core::state::load(&listed.common_dir, &listed.run).unwrap();
-    st.status = adlc_core::state::RunStatus::Finished;
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    let dir = adlc::state::run_dir(&listed.common_dir, &listed.run);
+    let mut st = adlc::state::load(&listed.common_dir, &listed.run).unwrap();
+    st.status = adlc::state::RunStatus::Finished;
+    adlc::state::save_atomic(&dir, &st).unwrap();
     std::fs::write(
         dir.join("signals.json"),
         json!({
@@ -1102,8 +1102,8 @@ fn resume_and_reopen_find_a_run_from_another_repository() {
         return;
     }
     let listed = listed_run("cli-lookup-resume-other", "Add a note", true);
-    let repo = adlc_core::git::discover(&listed.repo).unwrap();
-    let stopped = adlc_core::stop::stop(&repo, Some(&listed.run), &mut StopYes).unwrap();
+    let repo = adlc::git::discover(&listed.repo).unwrap();
+    let stopped = adlc::stop::stop(&repo, Some(&listed.run), &mut StopYes).unwrap();
     assert_eq!(stopped["status"], "stopped", "{stopped}");
     let other = scratch_repo("cli-lookup-resume-other-target");
     let resume_envs = [("ADLC_NEXT_REPOS", listed.list_text.as_str())];
@@ -1159,7 +1159,7 @@ fn resume_and_reopen_find_a_run_from_another_repository() {
     assert!(text.contains("Type resume to resume this run:"), "{text}");
 
     // The lookup enters the linked worktree that has the run's branch checked out.
-    let run_branch = adlc_core::state::load(&listed.common_dir, &listed.run)
+    let run_branch = adlc::state::load(&listed.common_dir, &listed.run)
         .unwrap()
         .branch
         .unwrap();
@@ -1234,7 +1234,7 @@ fn unknown_run_names_the_places_searched() {
     assert_eq!(code, 1, "{reply}");
     assert_eq!(reply["refusal"]["code"], "unknown-run", "{reply}");
     let message = reply["refusal"]["message"].as_str().unwrap();
-    let repo = adlc_core::git::discover(&other).unwrap();
+    let repo = adlc::git::discover(&other).unwrap();
     let top = repo.top.display().to_string();
     let common = repo.common_dir.display().to_string();
     assert!(
@@ -1268,7 +1268,7 @@ fn temporary_run_is_found_only_from_its_repository() {
     assert!(start.status.success(), "{start:?}");
     let started: Value = serde_json::from_slice(&start.stdout).unwrap();
     let run = started["run"].as_str().unwrap().to_owned();
-    let common = adlc_core::git::discover(&repo).unwrap().common_dir;
+    let common = adlc::git::discover(&repo).unwrap().common_dir;
     let personal = state.path().join("adlc/repos.json");
     let list_text = personal.to_str().unwrap().to_owned();
     if let Ok(text) = std::fs::read_to_string(&personal) {
@@ -1305,7 +1305,7 @@ fn temporary_run_is_found_only_from_its_repository() {
 fn lookup_leaves_the_other_run_folder_unchanged() {
     let listed = listed_run("cli-lookup-unchanged", "Add a note", true);
     let other = scratch_repo("cli-lookup-unchanged-target");
-    let run_dir = adlc_core::state::run_dir(&listed.common_dir, &listed.run);
+    let run_dir = adlc::state::run_dir(&listed.common_dir, &listed.run);
     // adlc-lint-ignore run-data-reference -- The test snapshots its synthetic run folder.
     let changes = listed.repo.path().join(".adlc/changes");
     let before_run = snapshot_tree(&run_dir);
@@ -1838,7 +1838,7 @@ fn local_signature_conformance_vectors_run_through_binary() {
 #[test]
 fn every_conformance_area_has_a_handler() {
     assert_eq!(
-        adlc_core::conformance::AREAS,
+        adlc::conformance::AREAS,
         &[
             "glob",
             "tool-before",
@@ -1852,12 +1852,12 @@ fn every_conformance_area_has_a_handler() {
             "mutate"
         ]
     );
-    for area in adlc_core::conformance::AREAS {
+    for area in adlc::conformance::AREAS {
         let replies = conformance(area, "{\"id\":\"probe\"}\n");
         assert_eq!(replies.len(), 1, "{area}");
         assert_eq!(replies[0]["id"], "probe", "{area}");
     }
-    let error = adlc_core::conformance::run("x", &b""[..], Vec::new()).unwrap_err();
+    let error = adlc::conformance::run("x", &b""[..], Vec::new()).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),

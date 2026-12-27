@@ -262,7 +262,7 @@ esac
         assert!(!text.contains(&fx.secret) && !text.contains('\u{7}'));
         assert!(brief.contains(issue.canonicalize().unwrap().to_str().unwrap()));
         assert!(
-            adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            adlc::steps::word_count(&brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
         fx.check_call("example/widgets");
@@ -577,10 +577,7 @@ esac
                     instruction.contains(path.to_str().unwrap()),
                     "{instruction}"
                 );
-                assert!(
-                    adlc_core::steps::word_count(instruction)
-                        <= adlc_core::steps::MAX_INSTRUCTION_WORDS
-                );
+                assert!(adlc::steps::word_count(instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS);
                 // Start relays the size notice once, first; next repeats the rest (contract §5).
                 let relay = "Post each notice in sizeNotices to the owner first, word for word, with its line breaks. Do not ask the owner to choose a size. ";
                 assert!(instruction.starts_with(relay), "{instruction}");
@@ -862,7 +859,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         assert!(!brief.contains(contradiction), "{contradiction}: {brief}");
     }
     assert!(
-        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
 }
@@ -937,13 +934,13 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
 
     // The adapter gives every completed form to approve --chat. This one is not
     // the approval prompt, so ADLC leaves its result alone and signs nothing.
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
     let answers = json!([["TSV"], ["Add a header row"]]);
     for input in [
         prompt["args"].clone(),
         json!({"questions":[asked[0].clone()]}),
     ] {
-        let chat = adlc_core::approve::chat(
+        let chat = adlc::approve::chat(
             &repo,
             &json!({"session":"s-1","input":input,"answers":answers}),
         );
@@ -1452,7 +1449,7 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
 
     // The adapter gives every completed page to approve --chat. A question page
     // neither signs the plan nor confirms an action.
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
     let data = json!({"button":"Send answers","values":{"D1":["TSV"],"D2":["Add a header row"]},"note":"TSV, because the sheet tool wants tabs"});
     for request in [
         json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data}),
@@ -1460,7 +1457,7 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
             "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,
                 "answer":{"answered":true,"data":data}}}}),
     ] {
-        let chat = adlc_core::approve::chat(&repo, &request);
+        let chat = adlc::approve::chat(&repo, &request);
         assert_eq!(chat, json!({"ok":true,"text":null}), "{request}");
     }
     // The agent submits each page value with answer; the note is the owner's words.
@@ -1514,7 +1511,7 @@ fn a_planner_subagent_hands_back_an_owner_wait_with_no_question_tool() {
         ));
         let run = started["run"].as_str().unwrap().to_owned();
         attend(&model, "default");
-        adlc_core::state::record_parent(&model.repo.join(".git"), "planner", "s-1").unwrap();
+        adlc::state::record_parent(&model.repo.join(".git"), "planner", "s-1").unwrap();
         valid_files(&mut model, &run);
         write(&mut model, &run, "questions.json", &questions.to_string());
         let planner_done = |model: &mut Model| {
@@ -2044,9 +2041,8 @@ fn refused_replies_stay_in_run_state_and_fold_into_the_answer() {
     assert_eq!(kept[1]["code"], "not-an-answer");
 
     assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
-    let state: adlc_core::state::RunState =
-        serde_json::from_value(run_state(&model, &run)).unwrap();
-    let record = adlc_core::run_record::build(&state);
+    let state: adlc::state::RunState = serde_json::from_value(run_state(&model, &run)).unwrap();
+    let record = adlc::run_record::build(&state);
     let entry = &record["decisions"][0];
     assert_eq!(entry["answer"], "TSV", "{record}");
     assert_eq!(entry["source"], "owner");
@@ -2087,7 +2083,7 @@ fn a_loose_answer_is_recorded_with_the_owner_words() {
 fn a_number_never_answers_a_handover_or_an_approval() {
     let (mut model, _) = start("planning-numbered-handover");
     // The first refusal has only new problems, so it adds no try.
-    for _ in 0..=adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..=adlc::engine::FLAIL_LIMIT {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
     assert_eq!(
@@ -2241,7 +2237,7 @@ fn failed_replacement_keeps_state_ticket_seal_and_approval_files() {
             if fault == "packet" {
                 let mut st = run_state(&model, &run);
                 st["capabilities"]["modelPerDispatch"] = json!(true);
-                adlc_core::state::save_atomic(&dir, &serde_json::from_value(st).unwrap()).unwrap();
+                adlc::state::save_atomic(&dir, &serde_json::from_value(st).unwrap()).unwrap();
                 model.replay(vec![Call::write(".adlc/config.json", "{")]);
             } else {
                 let path = if fault == "ticket-write" {
@@ -2593,18 +2589,18 @@ fn approval_request_lists_away_answers() {
         );
     }
     struct Read;
-    impl adlc_core::approve::Confirm for Read {
+    impl adlc::approve::Confirm for Read {
         fn confirm(&mut self, _text: &str, _: &str) -> bool {
             false
         }
     }
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let cancelled = adlc_core::approve::approve(&repo, &run, &mut Read).unwrap_err();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let cancelled = adlc::approve::approve(&repo, &run, &mut Read).unwrap_err();
     assert_eq!(cancelled.code, "approval-cancelled");
     assert_eq!(cancelled.to_json()["refusal"]["audience"], "owner");
     // The prompt signs and then a late answer is refused.
     let forwarded = model.one(Call::send("next"));
-    let result = adlc_core::approve::chat(
+    let result = adlc::approve::chat(
         &repo,
         &json!({"session":"s-1","input":reply["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
     );
@@ -3059,11 +3055,11 @@ fn the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most
             assert_eq!(asked["waitingFor"], "owner", "{label}: {asked}");
             asked
         };
-        let repo = adlc_core::git::discover(&model.repo).unwrap();
+        let repo = adlc::git::discover(&model.repo).unwrap();
         let prompt = |model: &mut Model, answers: Value| {
             let forwarded = model.one(Call::send("next"));
             let args = forwarded["approvalPrompt"]["args"].clone();
-            let result = adlc_core::approve::chat(
+            let result = adlc::approve::chat(
                 &repo,
                 &json!({"session":"s-1","input":args,"answers":answers,"nonces":[forwarded["forward"]]}),
             );
@@ -3280,13 +3276,13 @@ fn away_never_answers_approval_handover_or_stop() {
     let (mut model, run) = away_model("away-person-stop", "5m");
     age_question(&model, &run);
     struct Stop;
-    impl adlc_core::stop::Confirm for Stop {
+    impl adlc::stop::Confirm for Stop {
         fn confirm(&mut self, _: &str) -> bool {
             true
         }
     }
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let reply = adlc_core::stop::stop(&repo, Some(&run), &mut Stop).unwrap();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let reply = adlc::stop::stop(&repo, Some(&run), &mut Stop).unwrap();
     assert_eq!(reply["status"], "stopped");
     assert!(
         run_state(&model, &run)["answers"]
@@ -3638,20 +3634,16 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
     }]);
     save_ticket(&mut model, &run, &value);
     support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}"));
-    let discovered = adlc_core::git::discover(&model.repo).unwrap();
-    let mut state = adlc_core::state::load(&discovered.common_dir, &run).unwrap();
-    state.answers.push(adlc_core::state::Answer {
+    let discovered = adlc::git::discover(&model.repo).unwrap();
+    let mut state = adlc::state::load(&discovered.common_dir, &run).unwrap();
+    state.answers.push(adlc::state::Answer {
         question: "D1".into(),
         text: "CSV".into(),
         reply: None,
-        by: adlc_core::state::AnswerBy::Owner,
+        by: adlc::state::AnswerBy::Owner,
         at: 1,
     });
-    adlc_core::state::save_atomic(
-        &adlc_core::state::run_dir(&discovered.common_dir, &run),
-        &state,
-    )
-    .unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&discovered.common_dir, &run), &state).unwrap();
     let state_path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
@@ -3695,7 +3687,7 @@ fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
     let run = reply["run"].as_str().unwrap().to_owned();
     // Missing plan files trip the normal flail counter; no state is planted.
     // The first refusal has only new problems, so it adds no try.
-    for _ in 0..=adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..=adlc::engine::FLAIL_LIMIT {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
     let reply = model.one(Call::send("next"));
@@ -4110,17 +4102,13 @@ fn plan_approval_allows_every_doctor_form_but_keeps_writes_and_signing_out() {
 
 fn approve(model: &mut Model, reply: &Value) {
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
     let run = reply["run"].as_str().unwrap();
-    let result = adlc_core::approve::approve(
-        &adlc_core::git::discover(&model.repo).unwrap(),
-        run,
-        &mut Yes,
-    );
+    let result = adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), run, &mut Yes);
     assert!(result.is_ok(), "{result:?}");
     // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
     // approval is signed").
@@ -4144,8 +4132,8 @@ fn approved_long_plan_passes_planning_but_changed_text_is_refused() {
         "{refused}"
     );
 
-    let covered = adlc_core::planning::covered_plan(&model.repo, &run).unwrap();
-    let statement = adlc_core::planning::approval_statement(&model.repo, &run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&model.repo, &run).unwrap();
+    let statement = adlc::planning::approval_statement(&model.repo, &run, &covered).unwrap();
     adlc_evidence::append_person(
         &model.repo,
         &run,
@@ -4153,7 +4141,7 @@ fn approved_long_plan_passes_planning_but_changed_text_is_refused() {
         &adlc_evidence::Signer::Unsigned,
     )
     .unwrap();
-    assert!(adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    assert!(adlc::planning::has_approval(&model.repo, &run).unwrap());
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "questions", "{reply}");
     write(
@@ -4184,7 +4172,7 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     let json_start = brief.find("{\"schema\"").expect("inline ticket shape");
@@ -4246,7 +4234,7 @@ fn start_dispatches_the_planner() {
         std::fs::read_to_string(named_file(brief)).unwrap(),
         "Export rows as text"
     );
-    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+    assert!(brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS);
 }
 
 #[test]
@@ -4293,7 +4281,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             assert!(brief.contains(expected), "{brief}");
             assert!(!brief.contains("Use imperative verbs"), "{brief}");
             assert!(
-                adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
                 "{brief}"
             );
             packet["dispatch"]["brief"] = baseline["dispatch"]["brief"].clone();
@@ -4306,7 +4294,7 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         let packet = next(&mut model);
         let brief = packet["dispatch"]["brief"].as_str().unwrap();
         assert!(
-            adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
     }
@@ -4324,7 +4312,7 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let run = reply["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     assert!(
-        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     let path = named_file(brief);
@@ -4363,7 +4351,7 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     let reply = approval(&mut model, &run);
     assert!(reply["dispatch"].is_null(), "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
-    assert!(instruction.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+    assert!(instruction.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS);
     let reply = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
@@ -4381,7 +4369,7 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert_eq!(std::fs::read(named_file(brief)).unwrap(), change.as_bytes());
-    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+    assert!(brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS);
     write(
         &mut model,
         &run,
@@ -4418,7 +4406,7 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         !instruction.to_lowercase().contains("terminal"),
         "{instruction}"
     );
-    assert!(adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+    assert!(adlc::steps::word_count(instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS);
     let mut value = ticket(&model, &run);
     value["decisions"][0]["answer"] = json!("TSV");
     save_ticket(&mut model, &run, &value);
@@ -4441,16 +4429,12 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     }
     assert!(!next.to_lowercase().contains("terminal"), "{next}");
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    let result = adlc_core::approve::approve(
-        &adlc_core::git::discover(&model.repo).unwrap(),
-        &run,
-        &mut Yes,
-    );
+    let result = adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), &run, &mut Yes);
     assert_eq!(
         result.unwrap_err().code,
         "no-open-approval",
@@ -4609,7 +4593,7 @@ fn change_answer_keeps_approval_open() {
 #[test]
 fn an_approval_of_the_same_plan_withdraws_a_pending_change() {
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _text: &str, _: &str) -> bool {
             true
         }
@@ -4627,7 +4611,7 @@ fn an_approval_of_the_same_plan_withdraws_a_pending_change() {
         let follow = answer(&mut model, &id, "change");
         let change = follow["questions"][0]["id"].as_str().unwrap().to_owned();
         answer(&mut model, &change, "Save the rows.");
-        let repo = adlc_core::git::discover(&model.repo).unwrap();
+        let repo = adlc::git::discover(&model.repo).unwrap();
         if relay {
             let reply = model.one(Call::send_with(
                 "approve",
@@ -4635,7 +4619,7 @@ fn an_approval_of_the_same_plan_withdraws_a_pending_change() {
             ));
             assert_eq!(reply["ok"], true, "{name}: {reply}");
         } else {
-            adlc_core::approve::approve(&repo, &run, &mut Yes)
+            adlc::approve::approve(&repo, &run, &mut Yes)
                 .unwrap_or_else(|refusal| panic!("{name}: {}", refusal.to_json()));
         }
         let log = std::fs::read_to_string(
@@ -4725,7 +4709,7 @@ fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
     let first = spec_without(&mut model, &run, "---");
     assert_eq!(flail_count(&mut model), 1, "{first}");
     let mut reply = Value::Null;
-    for count in 2..=adlc_core::engine::FLAIL_LIMIT {
+    for count in 2..=adlc::engine::FLAIL_LIMIT {
         reply = spec_without(&mut model, &run, "---");
         assert_eq!(flail_count(&mut model), count, "{reply}");
     }
@@ -5463,7 +5447,7 @@ fn a_proxy_answer_keeps_its_own_note_apart_from_the_owners_reply() {
         proxy(json!({"reply":"go with CSV"})),
         proxy(json!({"proxyNote":""})),
         proxy(json!({"proxyNote":"one\ntwo"})),
-        proxy(json!({"proxyNote":"x".repeat(adlc_core::proxy_answer::NOTE_CHARS + 1)})),
+        proxy(json!({"proxyNote":"x".repeat(adlc::proxy_answer::NOTE_CHARS + 1)})),
         // Only a proxy answer takes a note.
         json!({"question":"D1","text":"CSV","proxyNote":NOTE}),
     ] {
@@ -5816,20 +5800,17 @@ fn a_question_edited_at_plan_approval_is_refused_and_cannot_be_approved() {
             save_ticket(&mut model, &run, &value);
         }
         struct Yes;
-        impl adlc_core::approve::Confirm for Yes {
+        impl adlc::approve::Confirm for Yes {
             fn confirm(&mut self, _: &str, _: &str) -> bool {
                 true
             }
         }
-        let result = adlc_core::approve::approve(
-            &adlc_core::git::discover(&model.repo).unwrap(),
-            &run,
-            &mut Yes,
-        );
+        let result =
+            adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), &run, &mut Yes);
         let refusal = result.expect_err(file);
         assert!(refusal.message.contains("Decision D1:"), "{refusal:?}");
         assert!(refusal.message.contains(file), "{refusal:?}");
-        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+        assert!(!adlc::planning::has_approval(&model.repo, &run).unwrap());
         let reply = model.one(Call::send("done"));
         if file == "questions.json" {
             assert_changed_question(&reply, "D1", file);
@@ -5837,7 +5818,7 @@ fn a_question_edited_at_plan_approval_is_refused_and_cannot_be_approved() {
             // Outside a planner dispatch, the ticket seal refuses the edit first.
             assert_refusal(&reply, "not-ready");
         }
-        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+        assert!(!adlc::planning::has_approval(&model.repo, &run).unwrap());
     }
 }
 
@@ -5897,7 +5878,7 @@ fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
         .collect();
     assert_eq!(asked, vec![json!("D2")], "{reply}");
     assert_eq!(reply["questions"][0]["text"], "Add a header row?");
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, &run).unwrap());
     // The answer is recorded in the ticket as at the questions step.
     let reply = answer(&mut model, "D2", "Yes");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -5918,7 +5899,7 @@ fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
         reply["refusal"]["message"].as_str().unwrap().contains("D2"),
         "{reply}"
     );
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, &run).unwrap());
     let mut value = ticket(&model, &run);
     for decision in value["decisions"].as_array_mut().unwrap() {
         if decision["id"] == "D2" {
@@ -5942,7 +5923,7 @@ fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
 #[test]
 fn an_unanswered_question_added_after_the_approval_request_blocks_the_approval() {
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
@@ -5957,19 +5938,19 @@ fn an_unanswered_question_added_after_the_approval_request_blocks_the_approval()
         .unwrap()
         .push(serde_json::from_str(ADDED_QUESTION).unwrap());
     write(&mut model, &run, "questions.json", &added.to_string());
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let refusal = adlc_core::approve::approve(&repo, &run, &mut Yes).unwrap_err();
+    let repo = adlc::git::discover(&model.repo).unwrap();
+    let refusal = adlc::approve::approve(&repo, &run, &mut Yes).unwrap_err();
     assert_eq!(refusal.code, "not-ready", "{refusal:?}");
     assert!(
         refusal.message.contains("Question D2 has no answer"),
         "{refusal:?}"
     );
     assert!(refusal.next.contains("Call done"), "{refusal:?}");
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    assert!(!adlc::planning::has_approval(&model.repo, &run).unwrap());
     // Without the question, the same request is approved.
     write(&mut model, &run, "questions.json", shown);
     approve(&mut model, &reply);
-    assert!(adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    assert!(adlc::planning::has_approval(&model.repo, &run).unwrap());
 }
 
 #[test]
@@ -6051,7 +6032,7 @@ fn scope_boundary_vectors_shape_the_first_planner_brief() {
         }
         let reply = model.one(Call::send("next"));
         let brief = reply["dispatch"]["brief"].as_str().unwrap_or_default();
-        let holds = brief.contains(adlc_core::planning::SCOPE_BOUNDARY_RULE);
+        let holds = brief.contains(adlc::planning::SCOPE_BOUNDARY_RULE);
         if holds != case.get("expect").as_bool().unwrap() {
             failures.push(format!("{}: {brief}", case.at()));
         }

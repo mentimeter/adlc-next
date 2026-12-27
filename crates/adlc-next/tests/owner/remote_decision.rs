@@ -714,15 +714,15 @@ fn leader_signing_vectors() {
         json!({"op":"tool-before","parentSession":null,"leaderSession":"leader","tool":"read","args":{"filePath":"README.md"}}),
     );
     assert_eq!(linked["ok"], true, "{linked}");
-    let git = adlc_core::git::discover(&model.repo).unwrap();
-    let state = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    let git = adlc::git::discover(&model.repo).unwrap();
+    let state = adlc::state::load(&git.common_dir, &run).unwrap();
     assert_eq!(state.session, "s-1");
-    assert!(adlc_core::state::is_self_or_ancestor(
+    assert!(adlc::state::is_self_or_ancestor(
         &git.common_dir,
         "s-1",
         "leader"
     ));
-    assert!(!adlc_core::state::is_self_or_ancestor(
+    assert!(!adlc::state::is_self_or_ancestor(
         &git.common_dir,
         "s-1",
         "unrelated"
@@ -2700,7 +2700,7 @@ fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
             ("GIT_CONFIG_GLOBAL", "/dev/null".to_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
             ("GIT_CONFIG_COUNT", "0".to_string()),
-            (adlc_core::routes::TEST_PIN_ENV, "1".to_string()),
+            (adlc::routes::TEST_PIN_ENV, "1".to_string()),
             ("HTTPS_PROXY", format!("http://127.0.0.1:{port}")),
         ]
     };
@@ -2708,7 +2708,7 @@ fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
         Model::builtin("remote-repin"),
         json!({}),
         vec![
-            (adlc_core::routes::TEST_PIN_ENV, "1".to_string()),
+            (adlc::routes::TEST_PIN_ENV, "1".to_string()),
             ("HTTPS_PROXY", "http://127.0.0.1:9".to_string()),
         ],
     );

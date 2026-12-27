@@ -1,4 +1,4 @@
-use adlc_core::doctor::{GitHubAccess, prerequisite_checks};
+use adlc::doctor::{GitHubAccess, prerequisite_checks};
 
 #[test]
 fn ready_checks_and_commit_signing_note() {
@@ -40,7 +40,7 @@ fn ready_checks_and_commit_signing_note() {
 
 #[test]
 fn git_line_names_the_version_and_requires_git_2_39() {
-    use adlc_core::doctor::git_line;
+    use adlc::doctor::git_line;
     for (version, expected) in [
         ("git version 2.39.0", "git: 2.39.0"),
         ("git version 2.47.1", "git: 2.47.1"),
@@ -83,7 +83,7 @@ fn git_line_names_the_version_and_requires_git_2_39() {
 
 #[test]
 fn pack_tools_need_node_24() {
-    use adlc_core::doctor::{Probe, pack_tools_with};
+    use adlc::doctor::{Probe, pack_tools_with};
     use std::path::Path;
     let lines = |probe: &dyn Fn(&str) -> Probe| {
         pack_tools_with(Path::new("/fixture"), |_| true, |_| true, probe).unwrap()
@@ -127,7 +127,7 @@ fn pack_tools_need_node_24() {
 
 #[test]
 fn origin_line_warns_only_without_origin() {
-    use adlc_core::doctor::origin_line;
+    use adlc::doctor::origin_line;
     use adlc_evidence::PublicationProbe;
     assert_eq!(
         origin_line(&Ok(PublicationProbe::NoOrigin)).as_deref(),
@@ -313,7 +313,7 @@ fn gh_auth_names_each_cause() {
 
 #[test]
 fn signing_note_names_the_key_and_what_doctor_can_tell() {
-    use adlc_core::doctor::{SIGNING_KEY_NOTE, signing_key_note};
+    use adlc::doctor::{SIGNING_KEY_NOTE, signing_key_note};
     use std::path::{Path, PathBuf};
     // Synthetic public key text, built at run time.
     let body = ["AAAA", "fixture", "body"].join("");
@@ -388,7 +388,7 @@ fn signing_note_names_the_key_and_what_doctor_can_tell() {
 
 #[test]
 fn signing_email_warns_when_the_email_cannot_sign_owner_approvals() {
-    use adlc_core::doctor::signing_email_line;
+    use adlc::doctor::signing_email_line;
     let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
     let warning = |config, email| signing_email_line(Some(config), email, false);
     assert_eq!(warning(git, Some("dev@example.org")), None);
@@ -429,7 +429,7 @@ fn signing_email_warns_when_the_email_cannot_sign_owner_approvals() {
 
 #[test]
 fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only() {
-    use adlc_core::doctor::signing_email_line;
+    use adlc::doctor::signing_email_line;
     let git = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
     let note = |config, email| signing_email_line(Some(config), email, true);
     assert_eq!(note(git, Some("dev@example.org")), None);
@@ -474,7 +474,7 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
 
 #[test]
 fn gh_auth_warns_when_github_says_the_token_cannot_push() {
-    use adlc_core::doctor::push_denied;
+    use adlc::doctor::push_denied;
     let access = GitHubAccess::ReadsWithoutPush("acme/widget".into());
     let lines = prerequisite_checks(|_| None, |_, _| None, &access);
     let line = lines
@@ -501,7 +501,7 @@ fn gh_auth_warns_when_github_says_the_token_cannot_push() {
 
 #[test]
 fn signing_problems_name_a_missing_key_file_and_a_clone_signing_program() {
-    use adlc_core::doctor::{signing_problems, with_signing_problems};
+    use adlc::doctor::{signing_problems, with_signing_problems};
     use std::path::{Path, PathBuf};
     let home = PathBuf::from("/home/fixture");
     let exists = |path: &Path| path == Path::new("/home/fixture/.ssh/present");
@@ -601,7 +601,7 @@ fn doctor_names_no_missing_judge_in_a_cloud_session() {
 
 #[test]
 fn node_line_names_the_version_found_and_the_version_needed() {
-    use adlc_core::node_version::{Found, line};
+    use adlc::node_version::{Found, line};
     let version = |text: &str| Found::Version(text.into());
     assert_eq!(
         line(24, &version("v24.1.0")),
@@ -629,7 +629,7 @@ fn node_line_names_the_version_found_and_the_version_needed() {
 
 #[test]
 fn base_test_run_names_a_too_old_node_before_it_starts_and_points_to_a_newer_one() {
-    use adlc_core::node_version::{Found, base_tests_line};
+    use adlc::node_version::{Found, base_tests_line};
     use std::path::PathBuf;
     let old = Found::Version("v22.11.0".into());
     let newer = vec![
@@ -662,8 +662,8 @@ fn base_test_run_names_a_too_old_node_before_it_starts_and_points_to_a_newer_one
 /// Doctor reads the minimum and the version with the rule of the tests that run `node`.
 #[test]
 fn node_check_uses_the_rule_of_the_tests() {
+    use adlc::node_version::{minimum_major, new_enough};
     use adlc_conformance::test_env::{NODE_MINIMUM_MAJOR, node_version_problem};
-    use adlc_core::node_version::{minimum_major, new_enough};
     let root = adlc_conformance::vectors::repo_root();
     let package = std::fs::read_to_string(root.join("package.json")).unwrap();
     assert_eq!(minimum_major(&package), Some(NODE_MINIMUM_MAJOR));
@@ -692,7 +692,7 @@ fn node_check_uses_the_rule_of_the_tests() {
 #[cfg(unix)]
 #[test]
 fn newer_node_installs_are_found_in_install_folders_and_probed() {
-    use adlc_core::node_version::{candidates, newer_installs};
+    use adlc::node_version::{candidates, newer_installs};
     use std::os::unix::fs::PermissionsExt;
     let dir = adlc_conformance::fixture::Scratch::temp("doctor-node-installs");
     for (folder, version) in [("node22", "v22.11.0"), ("node24", "v24.2.0")] {
@@ -724,7 +724,7 @@ fn newer_node_installs_are_found_in_install_folders_and_probed() {
 
 #[test]
 fn an_unreadable_engines_node_gives_a_warning_that_names_it() {
-    use adlc_core::node_version::{Requirement, requirement, unreadable_line};
+    use adlc::node_version::{Requirement, requirement, unreadable_line};
     let Some(Requirement::Unreadable(raw)) = requirement(r#"{"engines":{"node":"latest"}}"#) else {
         panic!("latest has no lower bound");
     };
@@ -736,7 +736,7 @@ fn an_unreadable_engines_node_gives_a_warning_that_names_it() {
 
 #[test]
 fn serve_orphans_names_serve_processes_whose_parent_is_gone() {
-    use adlc_core::serve_orphans::{Process, line, orphans, parse_ps};
+    use adlc::serve_orphans::{Process, line, orphans, parse_ps};
     let process = |pid: u32, ppid: u32, command: &str| Process {
         pid,
         ppid,
@@ -799,7 +799,7 @@ fn serve_orphans_names_serve_processes_whose_parent_is_gone() {
     // The real list holds this test process with its real parent.
     #[cfg(unix)]
     {
-        let processes = adlc_core::serve_orphans::list().unwrap();
+        let processes = adlc::serve_orphans::list().unwrap();
         let me = processes
             .iter()
             .find(|process| process.pid == std::process::id())

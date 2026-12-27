@@ -1,5 +1,5 @@
 use crate::review_support as support;
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use support::{Repo, StandIn};
 
 fn check(ctx: &CheckCtx) -> Outcome {
-    adlc_core::review_step::check_with_provider(
+    adlc::review_step::check_with_provider(
         ctx,
         Some(&StandIn {
             finding: true,
@@ -22,7 +22,7 @@ fn engine_step() -> Step {
         may_write: &["**"],
         why: "Synthetic review",
         check,
-        dispatch: Some(adlc_core::review_step::dispatch),
+        dispatch: Some(adlc::review_step::dispatch),
     }
 }
 fn engine(repo: &Repo) -> Engine {
@@ -88,8 +88,8 @@ fn changed_tests_review_packet(case: &str) -> Value {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -127,7 +127,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     };
     repo.write(&spec_path, &spec);
     commit(&repo);
-    let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
+    let covered = adlc::planning::covered_plan(&repo.top, run).unwrap();
     if case == "long-approved" {
         let parsed = adlc_ticket::spec::parse(&spec).unwrap();
         assert_eq!(
@@ -135,10 +135,10 @@ fn changed_tests_review_packet(case: &str) -> Value {
             adlc_ticket::approval::covered_ticket(&parsed, &ticket).hash()
         );
     }
-    let approval = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
+    let approval = adlc::planning::approval_statement(&repo.top, run, &covered).unwrap();
     adlc_evidence::append_person(&repo.top, run, approval, &adlc_evidence::Signer::Unsigned)
         .unwrap();
-    assert!(adlc_core::planning::has_approval(&repo.top, run).unwrap());
+    assert!(adlc::planning::has_approval(&repo.top, run).unwrap());
     match case {
         "approved" | "long-approved" => {}
         "changed" => {
@@ -146,18 +146,18 @@ fn changed_tests_review_packet(case: &str) -> Value {
                 &spec_path,
                 &spec.replace("Rename the check.", "Rename the test."),
             );
-            assert!(!adlc_core::planning::has_approval(&repo.top, run).unwrap());
+            assert!(!adlc::planning::has_approval(&repo.top, run).unwrap());
         }
         "broken-plan" => {
             repo.write(&spec_path, "The spec no longer parses.\n");
-            assert!(adlc_core::planning::covered_plan(&repo.top, run).is_err());
+            assert!(adlc::planning::covered_plan(&repo.top, run).is_err());
         }
         "broken-approval" => {
             support::git(
                 &repo.top,
                 &["update-ref", &format!("refs/adlc/cert/{run}"), "HEAD"],
             );
-            assert!(adlc_core::planning::has_approval(&repo.top, run).is_err());
+            assert!(adlc::planning::has_approval(&repo.top, run).is_err());
         }
         _ => unreachable!(),
     }
@@ -166,7 +166,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     if case == "broken-approval" {
         let ctx_folder = adlc_evidence::run_folder::name(run, None);
         // Isolate the optional review lookup from the engine's mandatory chain checks.
-        let outcome = adlc_core::review_step::check_with_provider(
+        let outcome = adlc::review_step::check_with_provider(
             &CheckCtx {
                 eval: None,
                 top: &repo.top,
@@ -234,8 +234,8 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -269,8 +269,8 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
     let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     repo.write(&format!(".adlc/changes/{run_folder}/spec.md"), spec);
     commit(&repo);
-    let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
-    let statement = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo.top, run).unwrap();
+    let statement = adlc::planning::approval_statement(&repo.top, run, &covered).unwrap();
     adlc_evidence::append_person(&repo.top, run, statement, &adlc_evidence::Signer::Unsigned)
         .unwrap();
     repo.write("__tests__/cases.txt", "before\nafter\n");
@@ -312,8 +312,8 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -354,7 +354,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         let repo = Repo::default();
         let engine = Engine::new(
             repo.top.clone(),
-            StepTable::new(vec![adlc_core::review_step::step()]).unwrap(),
+            StepTable::new(vec![adlc::review_step::step()]).unwrap(),
         );
         start(&repo, &engine);
         repo.write("src/a.rs", "changed\n");
@@ -408,8 +408,8 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -447,8 +447,8 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -552,8 +552,8 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -602,8 +602,8 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -699,7 +699,7 @@ fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    let root = adlc_core::git::discover(&repo.top).unwrap().top;
+    let root = adlc::git::discover(&repo.top).unwrap().top;
     let verdicts = format!(".adlc/changes/{run_folder}/review-verdicts.json");
     // The verifier may write and commit only its own answer file.
     assert_eq!(
@@ -743,7 +743,7 @@ fn fixer_adds_a_new_test_file_without_owner() {
         } else {
             json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Add a regression test for the changed behavior."}]})
         };
-        adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+        adlc::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
     }
     let repo = Repo::default();
     repo.write(
@@ -755,7 +755,7 @@ fn fixer_adds_a_new_test_file_without_owner() {
         StepTable::new(vec![
             Step {
                 check: check_test_finding,
-                ..adlc_core::review_step::step()
+                ..adlc::review_step::step()
             },
             Step {
                 id: "build",
@@ -1323,7 +1323,7 @@ fn status_shows_latest_review_test_scope() {
         &["src/a.rs"],
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_core::state::append_log(
+    adlc::state::append_log(
         &dir,
         &json!({"event":"review-test-scope","step":"review","round":1,
                 "commands":[FULL_TESTS],"full":true}),
@@ -1411,7 +1411,7 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     // The other rounds run their own sets of tries.
     let rounds = adlc_paths::config::ROUNDS_PER_CAUSE_DEFAULT as usize;
     for round in 2..=rounds {
-        for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        for _ in 0..adlc::engine::FLAIL_LIMIT {
             refuse_invalid();
         }
         assert_eq!(
@@ -1420,7 +1420,7 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
         );
         assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
     }
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..adlc::engine::FLAIL_LIMIT {
         refuse_invalid();
     }
     // The next set ends the run with no question.
@@ -1439,9 +1439,9 @@ fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
 
     let common = repo.top.join(".git");
-    let mut state = adlc_core::state::load(&common, &run).unwrap();
+    let mut state = adlc::state::load(&common, &run).unwrap();
     state.builder = Some(state.session.clone());
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, &run), &state).unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&common, &run), &state).unwrap();
 
     let reply = ask(&engine, "done");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -1453,7 +1453,7 @@ fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
             .starts_with("Return to the main agent now"),
         "{reply}"
     );
-    let after = adlc_core::state::load(&common, &run).unwrap();
+    let after = adlc::state::load(&common, &run).unwrap();
     assert_eq!(after.flail, state.flail);
 }
 
@@ -1480,10 +1480,10 @@ fn a_stale_verdict_refuses_without_a_try() {
         engine.handle(&json!({"session":"review-fixture","op":"done","step":"not-a-step"}));
     assert_eq!(refused["refusal"]["code"], "unknown-step", "{refused}");
     let common = repo.top.join(".git");
-    let before = adlc_core::state::load(&common, &run).unwrap();
+    let before = adlc::state::load(&common, &run).unwrap();
     assert_eq!(before.flail.get("review"), Some(&1));
 
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT + 2 {
+    for _ in 0..adlc::engine::FLAIL_LIMIT + 2 {
         let reply = ask(&engine, "done");
         assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
         let next = ask(&engine, "next");
@@ -1491,7 +1491,7 @@ fn a_stale_verdict_refuses_without_a_try() {
         assert!(next["questions"].is_null(), "{next}");
         assert_eq!(next["dispatch"]["role"], "verifier", "{next}");
     }
-    let after = adlc_core::state::load(&common, &run).unwrap();
+    let after = adlc::state::load(&common, &run).unwrap();
     assert_eq!(after.flail, before.flail);
 
     verdict(&repo, &run, "confirmed");
@@ -1538,7 +1538,7 @@ fn waits_past_the_limit_count_as_tries() {
             for _ in 0..10 {
                 wait_without_a_try();
             }
-            for count in 1..=adlc_core::engine::FLAIL_LIMIT {
+            for count in 1..=adlc::engine::FLAIL_LIMIT {
                 let reply = ask(&engine, "done");
                 assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
                 assert!(
@@ -1548,8 +1548,8 @@ fn waits_past_the_limit_count_as_tries() {
                         .contains("after many checks"),
                     "{reply}"
                 );
-                let retried = set < rounds && count == adlc_core::engine::FLAIL_LIMIT;
-                if set == rounds && count == adlc_core::engine::FLAIL_LIMIT {
+                let retried = set < rounds && count == adlc::engine::FLAIL_LIMIT;
+                if set == rounds && count == adlc::engine::FLAIL_LIMIT {
                     break;
                 }
                 assert_eq!(
@@ -1669,7 +1669,7 @@ fn until_good(ctx: &CheckCtx) -> Outcome {
     } else {
         json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
     };
-    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    adlc::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
 /// Finds a medium bug in `src/a.rs` until the file holds a good fix.
 fn medium_until_good(ctx: &CheckCtx) -> Outcome {
@@ -1679,7 +1679,7 @@ fn medium_until_good(ctx: &CheckCtx) -> Outcome {
     } else {
         json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
     };
-    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    adlc::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
 /// One review round with `check`, a confirmed finding, then a committed fix and its `done`.
 /// The config sets `review.rounds` to 1, which no longer changes a run.
@@ -1693,7 +1693,7 @@ fn review_with_a_fix(check: fn(&CheckCtx) -> Outcome, fix: &str) -> (Repo, Engin
         repo.top.clone(),
         StepTable::new(vec![Step {
             check,
-            ..adlc_core::review_step::step()
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -1723,7 +1723,7 @@ fn a_review_with_honest_waits_passes_without_the_owner() {
         repo.top.clone(),
         StepTable::new(vec![Step {
             check: until_good,
-            ..adlc_core::review_step::step()
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -1841,7 +1841,7 @@ fn another_round_refuses_at_a_review_handover_with_its_next_action() {
         repo.top.clone(),
         StepTable::new(vec![Step {
             check: until_good,
-            ..adlc_core::review_step::step()
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );
@@ -1865,7 +1865,7 @@ fn another_round_refuses_at_a_review_handover_with_its_next_action() {
 fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
     // Windows temp_dir may use an 8.3 alias. Like tool_before.rs, build absolute
     // requests from Git's root, which is the spelling ADLC compares against.
-    let root = adlc_core::git::discover(&repo.top).unwrap().top;
+    let root = adlc::git::discover(&repo.top).unwrap().top;
     engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"write","args":{"filePath":root.join(path),"content":"synthetic write"}}))
 }
 
@@ -1962,7 +1962,7 @@ fn assert_publication_handover(
     run: &str,
     publication: &(String, String),
 ) {
-    for count in 1..=adlc_core::engine::FLAIL_LIMIT {
+    for count in 1..=adlc::engine::FLAIL_LIMIT {
         let refused = ask(engine, "done");
         assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
         assert!(
@@ -1979,9 +1979,9 @@ fn assert_publication_handover(
                 .contains(&publication.1),
             "{refused}"
         );
-        let state = adlc_core::state::load(&repo.top.join(".git"), run).unwrap();
+        let state = adlc::state::load(&repo.top.join(".git"), run).unwrap();
         assert_eq!(state.flail.get("review"), Some(&count), "{refused}");
-        if count < adlc_core::engine::FLAIL_LIMIT {
+        if count < adlc::engine::FLAIL_LIMIT {
             let actual = adlc_evidence::publish(&repo.top, run).unwrap_err();
             assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
             assert_eq!(refused["refusal"]["message"], actual.message, "{refused}");
@@ -2022,7 +2022,7 @@ fn continue_with_failing_push_adds_no_try() {
     assert!(notice.starts_with("Publication failed:"), "{moved}");
     assert!(notice.contains(&publication.0), "{moved}");
     assert!(notice.contains(&publication.1), "{moved}");
-    let state = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    let state = adlc::state::load(&repo.top.join(".git"), &run).unwrap();
     assert_eq!(state.flail.get("review"), None);
     let review = adlc_review::state::load(&repo.top.join(format!(".git/adlc-next/runs/{run}")))
         .unwrap()
@@ -2096,7 +2096,7 @@ fn failed_review_publication_counts_tries_and_hands_over() {
                 "{refused}"
             );
         }
-        let state = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+        let state = adlc::state::load(&repo.top.join(".git"), &run).unwrap();
         assert_eq!(state.flail.get("review"), Some(&count), "{refused}");
     }
     let next = ask(&engine, "next");
@@ -2181,9 +2181,9 @@ fn review_guard_restricts_answer_only_phases_to_their_answer_files_and_lets_fixe
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let verifying = ask(&engine, "done");
-    let discovered = adlc_core::git::discover(&repo.top).unwrap();
-    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
-    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let discovered = adlc::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc::review_step::step()]).unwrap();
+    let lookup = adlc::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
     let response = format!(".adlc/changes/{run_folder}/review-verdicts.json");
     assert_eq!(verifying["mayWrite"], json!([response]));
     assert_eq!(
@@ -2285,9 +2285,9 @@ fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    let discovered = adlc_core::git::discover(&repo.top).unwrap();
-    let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
-    let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
+    let discovered = adlc::git::discover(&repo.top).unwrap();
+    let table = StepTable::new(vec![adlc::review_step::step()]).unwrap();
+    let lookup = adlc::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
     let mut context = lookup.step_of("review-fixture").unwrap();
     // Synthetic Windows roots use the same text-only resolver on every host.
     context.root = r"C:\Users\Fixture User\repo".into();
@@ -2364,7 +2364,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
     };
     repo.write("src/a.rs", "changed\n");
     let Outcome::NotReady { message, .. } =
-        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+        adlc::review_step::check_with_provider(&ctx, Some(&provider))
     else {
         panic!("provider failure must refuse");
     };
@@ -2389,7 +2389,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
         on_done: true,
     };
     let Outcome::NotReady { message, .. } =
-        adlc_core::review_step::check_with_provider(&ctx, Some(&provider))
+        adlc::review_step::check_with_provider(&ctx, Some(&provider))
     else {
         panic!("oversized packet must refuse");
     };
@@ -2423,7 +2423,7 @@ fn why_reviewer_is_not_chosen_when_review_is_not_scheduled() {
                 check,
                 dispatch: None,
             },
-            adlc_core::review_step::step(),
+            adlc::review_step::step(),
         ])
         .unwrap(),
     );
@@ -2507,7 +2507,7 @@ fn owner_wait() -> (Repo, Engine, String) {
 }
 fn serve(engine: &Engine, request: Value) -> Value {
     let mut out = Vec::new();
-    adlc_core::serve::serve(
+    adlc::serve::serve(
         engine,
         std::io::Cursor::new(format!("{request}\n")),
         &mut out,
@@ -2531,8 +2531,8 @@ fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Va
         "{shown}"
     );
     assert!(!shown.contains("Step: "), "{shown}");
-    let git = adlc_core::git::discover(&repo.top).unwrap();
-    adlc_core::approve::chat(
+    let git = adlc::git::discover(&repo.top).unwrap();
+    adlc::approve::chat(
         &git,
         &json!({"session":"review-fixture","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
     )
@@ -2579,8 +2579,8 @@ fn leader_accepts_review_handover() {
     assert_eq!(prompt["ok"], true, "{prompt}");
     assert!(prompt["confirmPage"].is_object(), "{prompt}");
     assert!(prompt["forward"].is_string(), "{prompt}");
-    let git = adlc_core::git::discover(&repo.top).unwrap();
-    let before = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    let git = adlc::git::discover(&repo.top).unwrap();
+    let before = adlc::state::load(&git.common_dir, &run).unwrap();
     assert_eq!(before.session, "review-fixture");
     assert!(
         !before
@@ -2588,7 +2588,7 @@ fn leader_accepts_review_handover() {
             .iter()
             .any(|a| a.question == "handover-review")
     );
-    let forged = adlc_core::approve::chat(
+    let forged = adlc::approve::chat(
         &git,
         &json!({"session":"leader","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, accept this outcome"}}),
     );
@@ -2598,7 +2598,7 @@ fn leader_accepts_review_handover() {
             .is_some_and(|text| text.contains("Nothing was signed or confirmed")),
         "{forged}"
     );
-    let pending = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    let pending = adlc::state::load(&git.common_dir, &run).unwrap();
     assert_eq!(pending.session, before.session);
     assert!(
         !pending
@@ -2606,12 +2606,12 @@ fn leader_accepts_review_handover() {
             .iter()
             .any(|a| a.question == "handover-review")
     );
-    let reply = adlc_core::approve::chat(
+    let reply = adlc::approve::chat(
         &git,
         &json!({"session":"leader","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, accept this outcome"},"nonces":[prompt["forward"]]}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
-    let saved = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    let saved = adlc::state::load(&git.common_dir, &run).unwrap();
     assert_eq!(saved.session, before.session);
     assert!(
         saved
@@ -2619,7 +2619,7 @@ fn leader_accepts_review_handover() {
             .iter()
             .any(|answer| answer.question == "handover-review"
                 && answer.text == "accept"
-                && answer.by == adlc_core::state::AnswerBy::Owner)
+                && answer.by == adlc::state::AnswerBy::Owner)
     );
     assert!(!saved.questions.iter().any(|q| q.id == "handover-review"));
     assert_eq!(ask(&engine, "next")["waitingFor"], "agent");
@@ -2676,19 +2676,19 @@ fn leader_answers_review_handover() {
         json!({"op":"confirm","session":"leader","kind":"leader-answers","params":{"run":run,"value":"all"},"reason":"Let me answer the child run's waits"}),
     );
     assert_eq!(page["ok"], true, "{page}");
-    let git = adlc_core::git::discover(&repo.top).unwrap();
-    let on = adlc_core::approve::chat(
+    let git = adlc::git::discover(&repo.top).unwrap();
+    let on = adlc::approve::chat(
         &git,
         &json!({"session":"leader","tool":"openchamber_render","input":page["confirmPage"],"data":{"button":"Yes, let the leader chat answer"},"nonces":[page["forward"]]}),
     );
     assert_eq!(on["ok"], true, "{on}");
     let reply = answer(&served);
     assert_eq!(reply["ok"], true, "{reply}");
-    let saved = adlc_core::state::load(&git.common_dir, &run).unwrap();
+    let saved = adlc::state::load(&git.common_dir, &run).unwrap();
     assert!(
         saved.answers.iter().any(|a| a.question == "handover-review"
             && a.text == "accept"
-            && a.by == adlc_core::state::AnswerBy::Leader),
+            && a.by == adlc::state::AnswerBy::Leader),
         "{:?}",
         saved.answers
     );
@@ -2737,11 +2737,11 @@ fn owner_accept_of_a_handover_passes_review_with_needs_attention() {
     );
     assert!(!results.contains(&adlc_evidence::StepResult::Pass));
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let saved = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    let saved = adlc::state::load(&repo.top.join(".git"), &run).unwrap();
     assert!(
         saved.answers.iter().any(|a| a.question == "handover-review"
             && a.text == "accept"
-            && a.by == adlc_core::state::AnswerBy::Owner),
+            && a.by == adlc::state::AnswerBy::Owner),
         "{:?}",
         saved.answers
     );
@@ -2806,7 +2806,7 @@ fn an_agent_answer_cannot_accept_or_restart_a_review_wait() {
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert!(state.waiting_owner());
-    let saved = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    let saved = adlc::state::load(&repo.top.join(".git"), &run).unwrap();
     assert!(saved.answers.is_empty(), "{:?}", saved.answers);
 }
 
@@ -2873,7 +2873,7 @@ fn mixed_check(ctx: &CheckCtx) -> Outcome {
             {"severity":"high","path":"src/a.rs","line":2,"text":"Synthetic dismissed bug"}
         ]})
     };
-    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    adlc::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
 
 #[test]
@@ -3037,8 +3037,8 @@ fn keyless_round(repo: &Repo) -> (Engine, Value) {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );

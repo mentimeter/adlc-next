@@ -1,8 +1,8 @@
 //! New work in its own worktree: the decision, create, reuse and the hand-off reply.
 use crate::support;
-use adlc_core::harness_setup::Harness;
-use adlc_core::settings::WorktreeMode;
-use adlc_core::worktree::{self, Choice, Decision, Here, MARKER, Work};
+use adlc::harness_setup::Harness;
+use adlc::settings::WorktreeMode;
+use adlc::worktree::{self, Choice, Decision, Here, MARKER, Work};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -597,10 +597,10 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
     );
     no_scratch_left(&f);
     // `start` in the worktree knows that the owner chose this branch.
-    let repo = adlc_core::git::discover(path).unwrap();
+    let repo = adlc::git::discover(path).unwrap();
     assert!(worktree::carried(&repo, " Continue this branch "));
     assert!(!worktree::carried(&repo, "Add CSV export"));
-    let main = adlc_core::git::discover(&f.main).unwrap();
+    let main = adlc::git::discover(&f.main).unwrap();
     assert!(!worktree::carried(&main, "Continue this branch"));
 }
 
@@ -1195,7 +1195,7 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
     );
 
     // These keep the usual routing: `start` then follows the `run-open` rules.
-    adlc_core::state::record_parent(&f.common(), "holder-child", "holder").unwrap();
+    adlc::state::record_parent(&f.common(), "holder-child", "holder").unwrap();
     for (name, session, request, mode) in [
         ("the run's own session", "holder", "Add CSV export", None),
         (
@@ -1704,14 +1704,14 @@ fn in_openchamber_this_branch_is_freed_and_its_changes_are_named() {
             "topic",
         ],
     );
-    let repo = adlc_core::git::discover(&elsewhere).unwrap();
+    let repo = adlc::git::discover(&elsewhere).unwrap();
     assert!(worktree::carried(&repo, " Continue this branch "));
     assert!(!worktree::carried(&repo, "Add CSV export"));
     // The undo gives the branch back to the session checkout.
     git(&elsewhere, &["checkout", "--quiet", "--detach"]);
     git(&f.main, &["switch", "--quiet", "topic"]);
     assert_eq!(state(&f.main), before);
-    let main = adlc_core::git::discover(&f.main).unwrap();
+    let main = adlc::git::discover(&f.main).unwrap();
     assert!(
         !worktree::carried(&main, request),
         "the main checkout is not a moved session"
@@ -2749,7 +2749,7 @@ fn pr_link_routing_cases() {
                 assert_eq!(reply["worktree"]["base"], head, "{name}: {reply}");
                 assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "topic");
                 assert_eq!(git(&f.slot(1), &["rev-parse", "HEAD"]), head);
-                let repo = adlc_core::git::discover(&f.slot(1)).unwrap();
+                let repo = adlc::git::discover(&f.slot(1)).unwrap();
                 assert!(worktree::carried(&repo, LINK));
                 let started = serve_with(
                     &f.slot(1),

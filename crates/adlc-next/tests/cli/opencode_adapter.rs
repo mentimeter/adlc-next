@@ -22,12 +22,12 @@ fn opencode_shim_matches_the_bundled_plugin() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/index.ts"),
     )
     .unwrap();
-    assert_eq!(text, adlc_core::doctor::OPENCODE_PLUGIN);
+    assert_eq!(text, adlc::doctor::OPENCODE_PLUGIN);
     let lifecycle = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/lifecycle.mjs"),
     )
     .unwrap();
-    assert_eq!(lifecycle, adlc_core::doctor::OPENCODE_LIFECYCLE);
+    assert_eq!(lifecycle, adlc::doctor::OPENCODE_LIFECYCLE);
     assert!(text.contains("execute.before"), "a stub is not a shim");
 }
 
@@ -374,9 +374,9 @@ fn listed_settings(description: &str) -> Vec<(String, Vec<String>)> {
 /// The settings that ADLC lists for one run, each with its values, from the schema that the
 /// Claude Code server shows.
 fn core_run_settings() -> Vec<(String, Vec<String>)> {
-    let tool = adlc_core::claude_mcp::tool();
+    let tool = adlc::claude_mcp::tool();
     listed_settings(
-        tool[adlc_core::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
+        tool[adlc::claude_mcp::INPUT_SCHEMA]["properties"]["overrides"]["description"]
             .as_str()
             .unwrap(),
     )
@@ -684,7 +684,7 @@ fn opencode_shim_drives_a_run() {
     assert!(r[0].is_array(), "command was not registered: {r:?}");
     assert_eq!(
         r[0][0]["text"],
-        adlc_core::engine::adapter::command_text("Synthetic request")
+        adlc::engine::adapter::command_text("Synthetic request")
     );
     assert!(
         r[0][0]["text"]
@@ -700,7 +700,7 @@ fn opencode_shim_drives_a_run() {
         "{r:?}"
     );
     assert_eq!(r[1]["result"]["step"], "plan", "{r:?}");
-    let engine = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::builtin());
+    let engine = adlc::engine::Engine::new(repo.path.clone(), adlc::steps::builtin());
     let denied = support::handle(
         &engine,
         &json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
@@ -726,10 +726,7 @@ fn opencode_shim_drives_a_run() {
     assert_eq!(r[7]["result"]["run"], r[1]["result"]["run"]);
     assert_eq!(r[8], json!([]));
     assert_eq!(r[9][0]["sessionID"], "s-2");
-    assert_eq!(
-        r[10][0]["text"],
-        adlc_core::engine::adapter::command_text("")
-    );
+    assert_eq!(r[10][0]["text"], adlc::engine::adapter::command_text(""));
     assert!(
         r[10][0]["text"]
             .as_str()
@@ -1097,7 +1094,7 @@ fn fake_scaled(mode: &str, scale: f64, actions: &[Value]) -> Option<Vec<Value>> 
 }
 
 fn fake_scaled_with(mode: &str, scale: f64, extra: Value, actions: &[Value]) -> Option<Vec<Value>> {
-    let repo = scratch_repo("fake-core");
+    let repo = scratch_repo("fake-adlc");
     fake_scaled_in(mode, scale, extra, &repo, actions)
 }
 
@@ -1509,7 +1506,7 @@ fn opencode_outage_allows_writes_at_an_empty_git_folder() {
 /// A core older than the run allows each call with a warning. Each session sees it once, and the
 /// calls pass.
 #[test]
-fn opencode_shows_a_stale_core_warning_once_per_session() {
+fn opencode_shows_a_stale_adlc_warning_once_per_session() {
     let Some(r) = fake(
         "stale-warning",
         &[
@@ -2661,7 +2658,7 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
     assert!(core.iter().all(|r| r["replyBudget"] == true), "{r:?}");
     assert_eq!(core[1]["op"], "tool-before", "{r:?}");
     assert_eq!(core[2]["op"], "done", "{r:?}");
-    // Include the done's before-hook wait, but exclude its fake-core round trip.
+    // Include the done's before-hook wait, but exclude its fake-adlc round trip.
     let held = core[2]["sent"].as_u64().unwrap()
         - core[0]["answered"].as_u64().unwrap()
         - (core[1]["answered"].as_u64().unwrap() - core[1]["sent"].as_u64().unwrap());

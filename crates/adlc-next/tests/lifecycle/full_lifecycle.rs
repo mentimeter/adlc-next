@@ -343,7 +343,7 @@ fn scenario_with_usage(
         assert_eq!(auto["refusal"]["code"], "not-ready", "{auto}");
         assert!(auto["questions"].is_null(), "{auto}");
         assert_eq!(support::auto_retries(&repo.0, run, "test-first"), 1);
-        for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+        for _ in 0..adlc::engine::FLAIL_LIMIT {
             let round = ask(&mut serve, &mut judge, "done");
             assert_eq!(round["refusal"]["code"], "not-ready", "{round}");
             assert!(round["questions"].is_null(), "{round}");
@@ -498,7 +498,7 @@ fn scenario_with_usage(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64;
-            adlc_core::run_usage::record(&dir, &json!({
+            adlc::run_usage::record(&dir, &json!({
                 "op":"usage", "session":"usage-child", "parentSession":"lifecycle",
                 "source":"opencode", "semantics":"opencode-v2",
                 "dispatch":{"call":"synthetic-call", "agent":secret, "model":"synthetic/model", "briefSha256":null, "startedAt":now},

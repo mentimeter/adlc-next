@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 // The plugin runs only an absolute core path. Tests replace spawn, so the fake core's path stands in for
 // the binary unless a test sets its own.
-process.env.ADLC_NEXT_BIN ||= fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+process.env.ADLC_NEXT_BIN ||= fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const nativeTimeout = setTimeout;
 const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {

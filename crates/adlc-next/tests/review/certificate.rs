@@ -1,7 +1,7 @@
 //! Certificate integration through the public engine and a no-write step.
 use crate::fixture as fixtures;
-use adlc_core::engine::Engine;
-use adlc_core::steps::{Outcome, Step, StepTable};
+use adlc::engine::Engine;
+use adlc::steps::{Outcome, Step, StepTable};
 use fixtures::{Repo, git};
 use serde_json::{Value, json};
 
@@ -219,20 +219,20 @@ fn retry_close_does_not_store_another_usage_blob() {
     let start = ask(&engine, "start");
     let run = start["run"].as_str().unwrap();
     let common = repo.0.join(".git");
-    let state = adlc_core::state::load(&common, run).unwrap();
+    let state = adlc::state::load(&common, run).unwrap();
     assert_eq!(ask(&engine, "done")["step"], "pull-request");
     let reference = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
     let before = git(&repo.0, &["rev-parse", &reference]);
     let cert = git(&repo.0, &["rev-parse", &format!("refs/adlc/cert/{run}")]);
     std::fs::write(
-        adlc_core::state::run_dir(&common, run).join("spend.jsonl"),
+        adlc::state::run_dir(&common, run).join("spend.jsonl"),
         format!(
             "{}\n",
             json!({"step":"synthetic","tokens_in":7,"tokens_out":2,"cost_usd":0})
         ),
     )
     .unwrap();
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &state).unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&common, run), &state).unwrap();
     assert_eq!(ask(&engine, "done")["step"], "pull-request");
     assert_eq!(git(&repo.0, &["rev-parse", &reference]), before);
     assert_eq!(
@@ -426,12 +426,12 @@ fn retry_after_pushed_certificate_with_unsaved_state_reuses_the_chain() {
     let started = ask(&engine, "start");
     let run = started["run"].as_str().unwrap();
     let common = repo.0.join(".git");
-    let before = adlc_core::state::load(&common, run).unwrap();
+    let before = adlc::state::load(&common, run).unwrap();
     assert_eq!(ask(&engine, "done")["step"], "pull-request");
     assert_eq!(events(&repo, run).last().unwrap()["pushed"], true);
     let reference = format!("refs/adlc/cert/{run}");
     let tip = git(&remote, &["rev-parse", &reference]);
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &before).unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&common, run), &before).unwrap();
     assert_eq!(ask(&engine, "done")["step"], "pull-request");
     assert_eq!(git(&remote, &["rev-parse", &reference]), tip);
     assert_eq!(git(&repo.0, &["rev-list", "--count", &reference]), "1");
@@ -480,7 +480,7 @@ fn certificate_pushes_run_branch_at_certified_commit() {
             .status
             .success()
     );
-    let state = adlc_core::state::load(&repo.0.join(".git"), run).unwrap();
+    let state = adlc::state::load(&repo.0.join(".git"), run).unwrap();
     let state = serde_json::to_value(state).unwrap();
     assert!(!state.to_string().contains("refs/heads/feature"));
 }
@@ -567,7 +567,7 @@ fn retry_republishes_branch_when_it_differs() {
     let started = ask(&engine, "start");
     let run = started["run"].as_str().unwrap();
     let common = repo.0.join(".git");
-    let before = adlc_core::state::load(&common, run).unwrap();
+    let before = adlc::state::load(&common, run).unwrap();
     assert_eq!(ask(&engine, "done")["step"], "pull-request");
     let reference = format!("refs/adlc/cert/{run}");
     let tip = git(&remote, &["rev-parse", &reference]);
@@ -576,7 +576,7 @@ fn retry_republishes_branch_when_it_differs() {
         &repo.0,
         &["push", "origin", "main:refs/heads/feature", "--force"],
     );
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &before).unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&common, run), &before).unwrap();
     let reply = ask(&engine, "done");
     assert_eq!(reply["step"], "pull-request", "{reply}");
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);

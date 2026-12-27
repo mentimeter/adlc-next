@@ -2368,7 +2368,7 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
 }
 
 fn verify_workflow_path(r: &Repo) -> std::path::PathBuf {
-    r.0.join(adlc_core::init::VERIFY_WORKFLOW_PATH)
+    r.0.join(adlc::init::VERIFY_WORKFLOW_PATH)
 }
 
 const RELEASES_PATH: &str = "/repos/mentimeter/adlc-next/releases?per_page=100";
@@ -2388,8 +2388,8 @@ fn installable_release(version: &str) -> Value {
         version,
         false,
         &[
-            adlc_core::verify_release::archive_name(version),
-            adlc_core::verify_release::SUMS.into(),
+            adlc::verify_release::archive_name(version),
+            adlc::verify_release::SUMS.into(),
         ],
     )
 }
@@ -2461,7 +2461,7 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
     let path = verify_workflow_path(&r);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        adlc_core::init::verify_workflow("9.8.7")
+        adlc::init::verify_workflow("9.8.7")
     );
     // A present file is never changed, also with the learn job in the same call.
     // Init lists no release for it.
@@ -2483,8 +2483,8 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
 
 #[test]
 fn init_verify_ci_without_an_installable_release_writes_nothing() {
-    let archive = adlc_core::verify_release::archive_name("2.0.0");
-    let sums = adlc_core::verify_release::SUMS.to_owned();
+    let archive = adlc::verify_release::archive_name("2.0.0");
+    let sums = adlc::verify_release::SUMS.to_owned();
     // (HTTP status, release list, text of the refusal)
     let rows = [
         (200, serde_json::json!([]), "Publish a public release"),
@@ -2548,7 +2548,7 @@ fn step<'a>(workflow: &'a str, marker: &str) -> &'a str {
 
 #[test]
 fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
-    let text = adlc_core::init::verify_workflow("1.2.3");
+    let text = adlc::init::verify_workflow("1.2.3");
     assert!(!text.contains("@VERSION@"));
     assert!(text.contains("ADLC_NEXT_VERSION: '1.2.3'"));
 
@@ -2684,7 +2684,7 @@ fn formatter_ignore_vectors_drive_doctor_and_init() {
             .iter()
             .map(|name| name.as_str().unwrap())
             .collect();
-        let report: Vec<String> = adlc_core::formatter_ignore::unignored(&r.0)
+        let report: Vec<String> = adlc::formatter_ignore::unignored(&r.0)
             .into_iter()
             .map(|found| found.name)
             .collect();
@@ -2726,7 +2726,7 @@ fn repository_check_proposal_vectors_drive_init_and_doctor() {
         }
         r.git(&["add", "-A"]);
         let expect = case.get("expect");
-        let doctor = adlc_core::repository_check_proposals::doctor_lines(&r.0).len();
+        let doctor = adlc::repository_check_proposals::doctor_lines(&r.0).len();
         if Some(doctor as u64) != expect["doctor"].as_u64() {
             failures.push(format!("{}: doctor gives {doctor} notes", case.at()));
         }
@@ -2798,7 +2798,7 @@ fn repository_check_proposal_vectors_drive_init_and_doctor() {
             failures.push(format!("{}: init wrote {checks:?}", case.at()));
         }
         adlc_packs::config::check_test_settings(&r.config()).unwrap();
-        if !adlc_core::repository_check_proposals::doctor_lines(&r.0).is_empty() {
+        if !adlc::repository_check_proposals::doctor_lines(&r.0).is_empty() {
             failures.push(format!("{}: doctor still reports a CI check", case.at()));
         }
         let before = r.config();

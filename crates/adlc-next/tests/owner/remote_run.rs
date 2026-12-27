@@ -190,7 +190,7 @@ fn approval_leader_case() {
         std::fs::remove_file(&questions_file).unwrap();
     }
     // An open team review cannot be bypassed by a page request or click.
-    let digest = adlc_core::planning::covered_plan(&model.repo, &run)
+    let digest = adlc::planning::covered_plan(&model.repo, &run)
         .unwrap()
         .hash();
     let review = model
@@ -362,7 +362,7 @@ fn approval_leader_case() {
         .as_str()
         .unwrap();
     let dir = state_path(&model.repo, &run).parent().unwrap().to_owned();
-    let steps = adlc_core::state::step_ids(&dir).unwrap();
+    let steps = adlc::state::step_ids(&dir).unwrap();
     let build = steps.iter().position(|step| step == "build").unwrap();
     edit_state(&model.repo, &run, |st| {
         st["open"] = json!(build);
@@ -2847,8 +2847,7 @@ fn a_leader_status_pull_shows_the_child_wait_and_keeps_the_holder() {
                     json!({"session":"holder","request":"Export rows"}),
                 ));
                 let run = started["run"].as_str().unwrap().to_owned();
-                adlc_core::state::record_parent(&model.repo.join(".git"), "planner", "holder")
-                    .unwrap();
+                adlc::state::record_parent(&model.repo.join(".git"), "planner", "holder").unwrap();
                 support::planning::write_plan(&model.repo, &run);
                 let folder = support::planning::folder(&model.repo, &run);
                 let question = json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]);
@@ -3784,8 +3783,8 @@ fn leader_opt_in_in_claude_code() {
         Some(json!({"leaderAnswers":"allowed"})),
         None,
     );
-    let mcp = adlc_core::engine::Engine::new(model.repo.clone(), adlc_core::steps::planning())
-        .with_claude_mcp();
+    let mcp =
+        adlc::engine::Engine::new(model.repo.clone(), adlc::steps::planning()).with_claude_mcp();
     let opt_in = |session: &str| {
         mcp.handle(&json!({"session":session,"op":"leader-opt-in","run":run,"reason":"Let me answer the child run's waits"}))
     };

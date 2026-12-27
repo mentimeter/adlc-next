@@ -56,7 +56,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # than the five-minute limit; the assertions and work are unchanged.
 [[profile.default.overrides]]
 platform = "cfg(windows)"
-filter = "package(adlc-core) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
+filter = "package(adlc) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.default.overrides]]
@@ -101,7 +101,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # than the five-minute limit; the assertions and work are unchanged.
 [[profile.ci.overrides]]
 platform = "cfg(windows)"
-filter = "package(adlc-core) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
+filter = "package(adlc) & test(=pull_request_step::guide::tests::the_guide_holds_the_recorded_caveats_the_template_and_the_rules)"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 [[profile.ci.overrides]]

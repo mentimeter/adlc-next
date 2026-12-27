@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use support::BUILDER_RUNNING;
 use support::model::assert_refusal;
 
-fn builder_request(engine: &adlc_core::engine::Engine, session: &str, op: &str) -> Value {
+fn builder_request(engine: &adlc::engine::Engine, session: &str, op: &str) -> Value {
     support::handle(engine, &json!({"session":session,"op":op}))
 }
 
@@ -20,12 +20,12 @@ fn assert_builder_dispatch_wait(packet: &Value, should_wait: bool) {
         "{packet}"
     );
     assert!(
-        adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        adlc::steps::word_count(instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{instruction}"
     );
 }
 
-fn register_builder_child(s: &Scenario, engine: &adlc_core::engine::Engine) {
+fn register_builder_child(s: &Scenario, engine: &adlc::engine::Engine) {
     let reply = support::handle(
         engine,
         &json!({
@@ -44,7 +44,7 @@ fn main_packet_waits_for_the_builder_already_serving_build() {
         "Synthetic metadata-only change",
     );
     assert_eq!(s.done()["step"], "build");
-    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
     register_builder_child(&s, &engine);
     let child = builder_request(&engine, "child-builder", "next");
     assert!(child["dispatch"].is_null(), "{child}");
@@ -64,12 +64,12 @@ fn main_packet_waits_for_the_builder_already_serving_build() {
             "{packet}"
         );
         assert!(
-            adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            adlc::steps::word_count(instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{instruction}"
         );
-        let repo = adlc_core::git::discover(&s.top).unwrap();
+        let repo = adlc::git::discover(&s.top).unwrap();
         assert_eq!(
-            adlc_core::state::load(&repo.common_dir, &s.run)
+            adlc::state::load(&repo.common_dir, &s.run)
                 .unwrap()
                 .builder
                 .as_deref(),
@@ -96,7 +96,7 @@ fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
         false,
         "Synthetic metadata-only change",
     );
-    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
     register_builder_child(&s, &engine);
     let child = builder_request(&engine, "child-builder", "next");
     assert_eq!(child["step"], "test-first", "{child}");
@@ -122,7 +122,7 @@ fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
 #[test]
 fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
     let s = Scenario::new("builder-handover", true, "Synthetic behaviour change");
-    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
     register_builder_child(&s, &engine);
     let child = builder_request(&engine, "child-builder", "next");
     assert_eq!(child["step"], "test-first", "{child}");
@@ -213,7 +213,7 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         if build {
             assert_eq!(s.done()["step"], "build");
         }
-        let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+        let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
         let session = if child {
             register_builder_child(&s, &engine);
             let packet = if case == "claude-no-turn-end" {
@@ -221,7 +221,7 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
                     &engine,
                     &json!({
                         "session":"child-builder", "op":"next",
-                        "harness":adlc_core::claude_code::harness_report(None)
+                        "harness":adlc::claude_code::harness_report(None)
                     }),
                 )
             } else {
@@ -357,11 +357,11 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
             // The run holder may change, and another builder may be running before retry.
             // The question must keep the reporter's identity, not use this new builder.
             assert_eq!(main["questions"][0]["blockerBuilder"], "child-builder");
-            let repo = adlc_core::git::discover(&s.top).unwrap();
-            let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            let repo = adlc::git::discover(&s.top).unwrap();
+            let mut state = adlc::state::load(&repo.common_dir, &s.run).unwrap();
             state.builder = Some("replacement-builder".into());
             state.builder_step = Some(step.into());
-            adlc_core::state::save_atomic(&s.state(), &state).unwrap();
+            adlc::state::save_atomic(&s.state(), &state).unwrap();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -396,8 +396,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         if case == "unbound-builder" {
             assert_eq!(retry["waitingFor"], "subagent", "{case}: {retry}");
             assert!(retry["dispatch"].is_null(), "{case}: {retry}");
-            let repo = adlc_core::git::discover(&s.top).unwrap();
-            let state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            let repo = adlc::git::discover(&s.top).unwrap();
+            let state = adlc::state::load(&repo.common_dir, &s.run).unwrap();
             assert_eq!(state.builder.as_deref(), Some("child-builder"));
             let flight: Value =
                 serde_json::from_slice(&std::fs::read(s.state().join("dispatch.json")).unwrap())
@@ -406,8 +406,8 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
         } else if case == "changed-builder" {
             assert_eq!(retry["waitingFor"], "subagent", "{case}: {retry}");
             assert!(retry["dispatch"].is_null(), "{case}: {retry}");
-            let repo = adlc_core::git::discover(&s.top).unwrap();
-            let state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+            let repo = adlc::git::discover(&s.top).unwrap();
+            let state = adlc::state::load(&repo.common_dir, &s.run).unwrap();
             assert_eq!(state.builder.as_deref(), Some("replacement-builder"));
             let flight: Value =
                 serde_json::from_slice(&std::fs::read(s.state().join("dispatch.json")).unwrap())
@@ -452,9 +452,9 @@ fn builder_wait_packet_follows_same_step_and_continuation_rules() {
         false,
         "Synthetic metadata-only change",
     );
-    let repo = adlc_core::git::discover(&s.top).unwrap();
-    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
-    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    let repo = adlc::git::discover(&s.top).unwrap();
+    let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
+    let mut state = adlc::state::load(&repo.common_dir, &s.run).unwrap();
     state.builder = Some("child-builder".into());
     for (open, builder_step, should_wait) in [
         (0, "test-first", true),
@@ -490,16 +490,16 @@ fn builder_wait_packet_follows_same_step_and_continuation_rules() {
 
 #[test]
 fn builder_wait_packet_does_not_wait_after_handing_back() {
-    use adlc_core::state::WaitingFor;
+    use adlc::state::WaitingFor;
 
     let s = Scenario::new(
         "builder-handed-back",
         false,
         "Synthetic metadata-only change",
     );
-    let repo = adlc_core::git::discover(&s.top).unwrap();
-    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
-    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    let repo = adlc::git::discover(&s.top).unwrap();
+    let engine = adlc::engine::Engine::new(s.top.clone(), adlc::steps::build_steps());
+    let mut state = adlc::state::load(&repo.common_dir, &s.run).unwrap();
     state.open = 1;
     state.builder = Some("child-builder".into());
     state.builder_step = Some("build".into());
@@ -514,7 +514,7 @@ fn builder_wait_packet_does_not_wait_after_handing_back() {
 }
 
 #[cfg(unix)]
-fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
+fn check_scenario_plan(s: &Scenario) -> adlc::steps::Outcome {
     let ticket_path = s.top.join(format!(
         ".adlc/changes/{}/ticket.json",
         adlc_evidence::run_folder::name(&s.run, None)
@@ -529,7 +529,7 @@ fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
     )
     .unwrap();
     let state = s.state();
-    let ctx = adlc_core::steps::CheckCtx {
+    let ctx = adlc::steps::CheckCtx {
         eval: None,
         top: &s.top,
         run: &s.run,
@@ -538,7 +538,7 @@ fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
         answers: &[],
         on_done: true,
     };
-    let table = adlc_core::steps::planning();
+    let table = adlc::steps::planning();
     let plan = table.steps().iter().find(|step| step.id == "plan").unwrap();
     (plan.check)(&ctx)
 }
@@ -554,10 +554,7 @@ fn build_runs_a_check_with_quoted_arguments() {
     );
     s.spec(r#"./record --x="a b" "" "it's""#, "git --version");
     let planned = check_scenario_plan(&s);
-    assert!(
-        matches!(planned, adlc_core::steps::Outcome::Pass),
-        "{planned:?}"
-    );
+    assert!(matches!(planned, adlc::steps::Outcome::Pass), "{planned:?}");
     let count = s.top.join(".git/quoted-check-runs");
     assert!(!count.exists(), "plan must never execute the check");
     assert_eq!(s.done()["step"], "build");
@@ -572,7 +569,7 @@ fn a_piped_check_is_refused_at_plan_not_build() {
     let s = Scenario::new("plan-piped-check", false, "Synthetic check-only change");
     s.spec("touch .git/piped-check-ran | cat", "git --version");
     let planned = check_scenario_plan(&s);
-    let adlc_core::steps::Outcome::NotReady { message, next } = planned else {
+    let adlc::steps::Outcome::NotReady { message, next } = planned else {
         panic!("plan must refuse a pipe: {planned:?}");
     };
     assert!(message.contains("shell character '|'"), "{message}");
@@ -945,10 +942,7 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
         "{nudge}"
     );
     assert!(nudge.contains("at the certificate step"), "{nudge}");
-    assert!(
-        nudge.contains(adlc_core::engine::adapter::HOOK_ORDER),
-        "{nudge}"
-    );
+    assert!(nudge.contains(adlc::engine::adapter::HOOK_ORDER), "{nudge}");
     for step in [
         "plan",
         "questions",
@@ -956,12 +950,12 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
         "premortem",
         "test-first",
     ] {
-        assert!(adlc_core::engine::adapter::hook_order_step(step), "{step}");
+        assert!(adlc::engine::adapter::hook_order_step(step), "{step}");
     }
     for step in ["build", "review", "pull-request", "minimal"] {
-        assert!(!adlc_core::engine::adapter::hook_order_step(step), "{step}");
+        assert!(!adlc::engine::adapter::hook_order_step(step), "{step}");
         assert!(
-            adlc_core::engine::adapter::hook_order_text(step).is_none(),
+            adlc::engine::adapter::hook_order_text(step).is_none(),
             "{step}"
         );
     }
@@ -979,9 +973,9 @@ fn hook_order_text_names_each_steps_commit() {
         ("premortem", "commit only premortem.json"),
         ("test-first", "commit only the test files you changed"),
     ] {
-        let text = adlc_core::engine::adapter::hook_order_text(step).unwrap();
+        let text = adlc::engine::adapter::hook_order_text(step).unwrap();
         assert!(
-            text.starts_with(adlc_core::engine::adapter::HOOK_ORDER),
+            text.starts_with(adlc::engine::adapter::HOOK_ORDER),
             "{step}: {text}"
         );
         assert!(text.contains(commit), "{step}: {text}");
@@ -996,7 +990,7 @@ fn hook_order_text_names_each_steps_commit() {
 fn commit_packets_name_the_scoped_commit_forms() {
     let scratch = adlc_conformance::target_scratch!("brief-top");
     let top: &std::path::Path = &scratch;
-    let ctx = adlc_core::steps::CheckCtx {
+    let ctx = adlc::steps::CheckCtx {
         eval: None,
         top,
         run: "T-00000000000000000000000000",
@@ -1005,7 +999,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
         answers: &[],
         on_done: false,
     };
-    let table = adlc_core::steps::build_steps();
+    let table = adlc::steps::build_steps();
     for step in table.steps() {
         let mut texts = vec![step.instruction.to_string()];
         if let Some(dispatch) = step.dispatch {
@@ -1030,7 +1024,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
                 );
             }
             assert!(
-                adlc_core::steps::word_count(&text) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                adlc::steps::word_count(&text) <= adlc::steps::MAX_INSTRUCTION_WORDS,
                 "{text}"
             );
         }
@@ -1041,7 +1035,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
 fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
     let scratch = adlc_conformance::target_scratch!("brief-top");
     let top: &std::path::Path = &scratch;
-    let ctx = adlc_core::steps::CheckCtx {
+    let ctx = adlc::steps::CheckCtx {
         eval: None,
         top,
         run: "T-00000000000000000000000000",
@@ -1050,7 +1044,7 @@ fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
         answers: &[],
         on_done: false,
     };
-    let table = adlc_core::steps::build_steps();
+    let table = adlc::steps::build_steps();
     for id in ["test-first", "build"] {
         let step = table.steps().iter().find(|step| step.id == id).unwrap();
         let dispatch = step.dispatch.unwrap()(&ctx).unwrap();
@@ -1061,7 +1055,7 @@ fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
             &top.join("request.md"),
         );
         assert!(
-            adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            adlc::steps::word_count(&brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
         assert!(

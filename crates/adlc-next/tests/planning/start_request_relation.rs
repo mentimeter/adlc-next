@@ -780,8 +780,8 @@ fn concurrent_starts_wait_for_the_first(
         assert!(next_action.contains("confirm"), "{second}");
         assert!(next_action.contains(&run), "{second}");
         let original = f.state(&run);
-        let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
-        adlc_core::state::record_parent(&common, "competing-child", second_session).unwrap();
+        let common = adlc::git::discover(&f.repo).unwrap().common_dir;
+        adlc::state::record_parent(&common, "competing-child", second_session).unwrap();
         for session in [second_session, "competing-child"] {
             for fields in [json!({}), json!({"run": &run})] {
                 let reply = f.ask_from(session, "next", fields);
@@ -825,9 +825,9 @@ fn concurrent_starts_on_one_branch_wait_while_the_first_start_holds() {
 fn children_of_a_pending_session_cannot_adopt_another_run() {
     let mut f = Fixture::new("relation-child-pending");
     let question = question_id(&f.start_ambiguous());
-    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
-    adlc_core::state::record_parent(&common, "child", SESSION).unwrap();
-    adlc_core::state::record_parent(&common, "grandchild", "child").unwrap();
+    let common = adlc::git::discover(&f.repo).unwrap().common_dir;
+    adlc::state::record_parent(&common, "child", SESSION).unwrap();
+    adlc::state::record_parent(&common, "grandchild", "child").unwrap();
     let child_answer = f.ask_from(
         "child",
         "answer",

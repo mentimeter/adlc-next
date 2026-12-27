@@ -146,17 +146,12 @@ fn at_test_first_with_models(
     assert_eq!(planned["step"], "questions", "{planned}");
     assert_eq!(model.one(Call::send("done"))["step"], "plan-approval");
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    adlc_core::approve::approve(
-        &adlc_core::git::discover(&model.repo).unwrap(),
-        &run,
-        &mut Yes,
-    )
-    .unwrap();
+    adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), &run, &mut Yes).unwrap();
     // Without subagents the premortem records "not run" and passes in the same done.
     let opened = model.one(Call::send("done"));
     assert_eq!(opened["step"], "test-first", "{opened}");

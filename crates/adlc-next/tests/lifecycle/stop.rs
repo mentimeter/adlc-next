@@ -1,7 +1,7 @@
 //! A person can stop an open run without advancing or certifying it.
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     git, run_record,
     state::{self, Question, RunStatus, WaitingFor},

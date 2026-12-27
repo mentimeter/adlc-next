@@ -1,7 +1,7 @@
 //! The run record built from run-state answers, checked against the conformance vectors.
 
+use adlc::{run_record, state::RunState};
 use adlc_conformance::{schema, vectors};
-use adlc_core::{run_record, state::RunState};
 use serde_json::{Value, json};
 
 #[test]
@@ -146,8 +146,7 @@ fn run_record_vectors_pass() {
         }
         if let Some(expected) = case.value.get("commitsPlanFilesAtDone") {
             let step = case.value["doneStep"].as_str().unwrap();
-            if adlc_core::planning::commits_plan_files_at_done(step) != expected.as_bool().unwrap()
-            {
+            if adlc::planning::commits_plan_files_at_done(step) != expected.as_bool().unwrap() {
                 failures.push(format!("{}: plan files commit at done differs", case.at()));
             }
         }
