@@ -920,6 +920,13 @@ pub(crate) fn save_description(
     // ADLC drops it and writes its own.
     let text = &super::follow_ups::strip(text);
     let checks = crate::build_steps::held_checks_in(top, dir, run);
+    let on_base = crate::statements::has_continued_failed_step(top, run);
+    let eval = saved_state(dir)["eval"].as_bool().unwrap_or(false);
+    let draft_setting = crate::settings::Settings::load_for_state(eval, dir)
+        .map(|settings| settings.pull_request_draft)
+        .unwrap_or(false);
+    let wants_ready = open_pull.is_some()
+        && super::expected_draft(dir, &checks, on_base, draft_setting) == Some(false);
     let report = facts
         .certified
         .as_deref()
@@ -985,8 +992,13 @@ pub(crate) fn save_description(
         .to_owned();
     let next = match open_pull {
         Some(number) => format!(
-            "Run `gh pr edit {number} --body-file {}`, then call done without `text`.",
-            path.display()
+            "Run `gh pr edit {number} --body-file {}`{}, then call done without `text`.",
+            path.display(),
+            if wants_ready {
+                format!(", then run `gh pr ready {number}`")
+            } else {
+                String::new()
+            }
         ),
         None => format!(
             "Run `gh pr create --head {branch} --title \"…\" --body-file {}` as the instruction says, or `gh pr edit <number> --body-file {}` when the pull request is already open. Then call done without `text`.",
