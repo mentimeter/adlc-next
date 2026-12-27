@@ -13746,8 +13746,10 @@ current repository.
 - `status` is a separate command with its own meaning.
 
 **The dashboard server.** The web dashboard listens on `127.0.0.1` only, accepts only its own `Host`, requires
-`Origin` on a `POST`, and signs in with the session token (`Authorization: Bearer`). Its snapshot carries
-`opencodeConnected`: `true` when the OpenCode server it reads answered on the last pass, else `false`. `POST
+`Origin` on a `POST`, and signs in with the session token (`Authorization: Bearer`). When it starts outside every
+git clone, it reads a registered repository's git from that repository's checkout. When it starts inside a clone, it
+keeps its start folder as the trusted-git lookup. Its snapshot carries `opencodeConnected`: `true` when the OpenCode
+server it reads answered on the last pass, else `false`. `POST
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
@@ -35558,6 +35560,10 @@ ADLC names the control of each key, its phase and the typed default, in
 - `POST /api/settings/repository/preview` merges the patch into the config at the tip of origin's default branch,
   which runs read (§6, "The run's config"). It returns each change in words, the line diff, the problems that the run
   readers and the controls find, and the request text. Removing a key that the file lacks leaves no empty section.
+- When origin's default branch cannot be read, the preview and the Repository tab give the reason and its next
+  action as a problem. A clone with no origin ref keeps the fetch line. A clone with both `origin/main` and
+  `origin/master` and no `refs/remotes/origin/HEAD` names that case and tells the reader to run
+  `git remote set-head origin --auto`.
 - The request starts only when the preview has no problem. It is a new request, as the dashboard's New request starts
   it, with the text `Update .adlc/config.json in <repository> by merging exactly this change, as a JSON merge patch:
   a null removes the key. Change nothing else.` and the patch, pretty-printed in a `json` code block.

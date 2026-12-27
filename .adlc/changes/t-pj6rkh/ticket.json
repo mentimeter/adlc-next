@@ -1,0 +1,83 @@
+{
+  "decisions": [
+    {
+      "answer": "All listed fixes",
+      "by": "owner",
+      "id": "D1",
+      "question": "The request lists several fixes. Which of them must this run ship? The fixes are: git reads for the Repository tab and its preview, git reads for the stats page, error lines that name the real failure, and the tests.",
+      "specSection": null,
+      "noChange": true
+    },
+    {
+      "answer": "Only outside a clone",
+      "by": "owner",
+      "id": "D2",
+      "question": "Which folder should the dashboard use for its trusted-git lookup when it reads a registered repository? Today it uses the folder that it started in. Example: it starts in clone A and reads repository B. Today, git programs inside A and inside B are both skipped.",
+      "specSection": null,
+      "noChange": true
+    },
+    {
+      "answer": "Name it too",
+      "by": "owner",
+      "id": "D3",
+      "question": "The Repository tab also shows the wrong reason when origin has both main and master but no HEAD ref. Today it says that the clone has no local ref. Should the tab name this case too?",
+      "specSection": null,
+      "noChange": true
+    }
+  ],
+  "id": "T-01MAVZHW7GS02G6Q2BT7PJ6RKH",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(dashboard): read repository git when the dashboard starts outside a clone",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix the dashboard so its git reads work when `adlc-next dashboard` (and `dashboard --serve`) runs in a folder that is not inside a git clone, and so a failed git read is reported as itself instead of as a wrong reason.\n\nWhat happens today (reproduced on macOS with the current release binary):\n- Start `adlc-next dashboard --serve --port 0` with the home folder as the working directory (this is how the OpenChamber extension starts it). Keep stdin open, read the JSON line for url and token.\n- POST /api/settings/repository/preview with {\"repo\":\"<commonDir of a registered repo>\",\"patch\":{\"rounds\":{\"perCause\":3}}}. The reply has ok:false, base all null, and the problem \"This clone has no local ref of origin's default branch. Run git fetch origin, then try again.\" The repo does have refs/remotes/origin/HEAD and origin/main, and `git rev-parse --verify 'refs/remotes/origin/HEAD^{commit}'` in its checkout succeeds.\n- The same request against a dashboard started inside any git clone (even a different repository than the one asked for) returns ok:true with base origin/HEAD.\n- GET /api/settings/repository for the same repo also loses its base (no \"Values from origin/... at <sha>\" line), silently.\n\nRoot cause found so far:\n- crates/adlc/src/dashboard/repo_settings.rs origin_config() calls adlc_evidence::default_base(top) and treats any Err as \"no base\"; preview() then pushes the misleading \"no local ref\" problem.\n- default_base -> resolve -> git output -> adlc_evidence git_read_command -> crates/adlc-base/src/program.rs trusted_program -> trusted_program_on_path, which calls repository_top(&cwd, \"working directory\", ...) and fails with \"The working directory is not inside a git clone.\" when the process cwd is outside a clone. crate::git::git_read / git_read_raw in crates/adlc/src/git.rs go through the same path, so every dashboard git read fails the same way.\n- That cwd rule is deliberate and tested: crates/adlc-evidence/tests/it/git_program.rs reads_refuse_outside_a_clone, and crates/adlc-next/tests/cli/cli.rs (conformance mutate run from outside a clone). Do not weaken or remove those tests or the rule for the CLI verbs they cover.\n\nDone when:\n- A dashboard started outside a clone reads git for each registered repository it serves (repository settings view base, preview base, and any other dashboard git read), without lowering the trusted-git protections (PATH entries inside a checkout stay excluded, for the repository being read).\n- When a dashboard git read does fail, the reply names the real failure and its next action, instead of \"no local ref of origin's default branch\".\n- A behaviour test covers the dashboard serve mode started outside a clone (repository preview returns the origin base), plus a test for the reported failure. Existing trusted-program tests stay as they are.\n\nContext: the OpenChamber extension (integrations/openchamber) currently works around this by starting the dashboard in the checkout of the first registered repository (service/main.ts dashboardFolder). That side effect makes personal settings read that repository's config and locks, so once this fix lands the extension should go back to starting the dashboard in the home folder; note that follow-up in the pull request, do not change the extension in this run unless the plan says so."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/dashboard/web.rs",
+    "crates/adlc/src/dashboard/repo_settings.rs",
+    "crates/adlc/src/dashboard/tests.rs",
+    "crates/adlc-next/tests/dashboard/dashboard_web.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request fixes how dashboard git reads behave outside a git clone and how failures are reported, changing runtime behavior."
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Read each repository's git in the dashboard when it starts outside a clone"
+}
