@@ -30,7 +30,8 @@ ADLC.
   when it has runs.
 - **Cards** use the kit: state icon, title, repo · run time, the reason (the question, the failure, or the
   step and percentage), a progress bar on working, failed, stalled, stopped and done runs, a pull-request chip (from the run's recorded pull request;
-  a click opens it), **Stop** and **Resume**.
+  a click opens it), **Stop** and **Resume**. Each repository's folder icon takes its own colour from a
+  rotating palette of twelve.
 - **Clicking a card** opens the chat that needs you (else the run's main chat). If the chat is gone or cannot open, a
   readable message shows.
 - **Replay** (card icon): the run's timeline, oldest first — start, each step visit with its duration,

@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, templateProblem, titleMoments } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, templateProblem, titleMoments } from './model.ts';
 
 export type Surface = 'page' | 'panel';
 
@@ -871,9 +871,14 @@ function listedChats(anyScope = false): Array<{ session: GuestSessionRecord; pro
 
 function chatModels(repo = ''): CardModel[] {
   const query = search.trim().toLowerCase();
+  const colors = repoColorMap(runRepos());
   return listedChats()
     .filter(({ project }) => !repo || projectRepoKey(project.directory) === repo)
-    .map(({ session, project }) => chatModel({ ...session, unread: sessionUnread(session) }, project.name))
+    .map(({ session, project }) => {
+      const model = chatModel({ ...session, unread: sessionUnread(session) }, project.name);
+      const color = colors.get(projectRepoKey(project.directory));
+      return color ? { ...model, metaIconColor: color } : model;
+    })
     .filter((m) => !query || `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(query));
 }
 
@@ -1001,12 +1006,15 @@ function activeRepoFilter(): string {
 
 function allModels(repo = ''): CardModel[] {
   const runs = listedRuns().filter((run) => !repo || runRepoKey(run) === repo);
+  const colors = repoColorMap(runRepos());
   return runs
     .map((run) => {
       const q = questionFor(run);
       const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null);
+      const color = colors.get(runRepoKey(run));
+      const colored = color ? { ...model, metaIconColor: color } : model;
       // A run whose chat OpenChamber marks unread carries the Unread chip, like a plain chat.
-      return runUnread(run) ? { ...model, chips: [...(model.chips ?? []), { kind: 'unread', label: 'Unread' }] } : model;
+      return runUnread(run) ? { ...colored, chips: [...(colored.chips ?? []), { kind: 'unread', label: 'Unread' }] } : colored;
     })
     .filter((m) => {
       const q = search.trim().toLowerCase();

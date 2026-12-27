@@ -66,6 +66,10 @@ describe('kit card meter label', () => {
     const bare = renderCard({ ...base, reason: '', contextPct: 50, contextLabel: null, live: '50% · P4 Build' });
     expect(bare).toContain('<div class="ct-card-reason ct-reason-default"></div>');
   });
+  test('the meta icon takes its colour from the card model, with the kit default otherwise', () => {
+    expect(renderCard({ ...base, metaIcon: 'folder-line' })).toContain('<span class="ct-card-meta-ico">');
+    expect(renderCard({ ...base, metaIcon: 'folder-line', metaIconColor: '#e5484d' })).toContain('<span class="ct-card-meta-ico" style="color:#e5484d">');
+  });
 });
 
 describe('kit card archive control', () => {
