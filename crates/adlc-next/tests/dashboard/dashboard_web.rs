@@ -2025,6 +2025,35 @@ fn why_and_feedback_reach_the_dashboard_server() {
     }
 }
 
+/// The dashboard server can start outside every clone (the OpenChamber service starts it in
+/// the home folder). Feedback still reads the run's repository instead of refusing with a
+/// working-directory error.
+#[test]
+fn feedback_reads_a_registered_repository_when_the_server_starts_outside_a_clone() {
+    let path = support::scratch_repo("dashboard-web-feedback-outside");
+    let common = common_dir(&path);
+    write_run(&common, RUN_1, Some("topic"), "child");
+    let list = path.join("repos.json");
+    adlc::dashboard::repos::add_named(&list, &common).unwrap();
+    let outside = support::tool_dir("dashboard-web-feedback-outside-cwd");
+    let web = Dashboard::with(&path, |command| {
+        command
+            .current_dir(&outside.path)
+            .env("ADLC_NEXT_REPOS", &list);
+    });
+    let token = web.token();
+    let view = web.snapshot_when(&token, |view| {
+        view["runs"].as_array().is_some_and(|runs| runs.len() == 1)
+    });
+    assert_eq!(view["runs"][0]["run"], RUN_1, "{view}");
+
+    let feedback = web.api(&token, "GET", &format!("/api/feedback?run={RUN_1}"), None);
+    assert_eq!(feedback.status, 200, "{}", feedback.text());
+    let body = feedback.json();
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["refusal"]["code"], "no-pull-request", "{body}");
+}
+
 /// Each run row names its chats and its recorded pull request, and `/api/replay` gives the
 /// run's timeline: the start, the step visits in order, the plan approval, the pull request.
 #[test]
