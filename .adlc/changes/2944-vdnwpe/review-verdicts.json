@@ -1,0 +1,28 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "confirmed",
+      "reason": "The approved spec requires a draft that the run did not open to pass the final check. check_with skips a closed, unmerged pull request and passes the selected open pull request's number to ready_refusal. With early-draft.json recording #7 and a replacement draft #8 on the certified head, no holds, and the draft setting off, ready_refusal tests only that the record exists and returns `gh pr ready 8`. The focused draft-state test passed, but its outside-draft row omits the record and its run-opened rows use the same number in the record and on the host. The proposed comparison can work here: the stored PlanPull number and the selected number are both available before the refusal, so equality can guard the draft-to-ready branch without new state or a plan change.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/2944-vdnwpe/spec.md",
+          "crates/adlc/src/pull_request_step.rs",
+          "crates/adlc/src/pull_request_step/early_draft.rs",
+          "crates/adlc/src/pull_request_step/team_host.rs",
+          "crates/adlc-next/tests/build/pull_request_step.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2944'", "exit": 3},
+          {"command": "cargo test -p adlc-next --test build pull_request_step::the_final_check_follows_the_draft_state_of_the_run -- --exact", "exit": 0}
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The refusal changes the public final-check behavior documented for pullRequest.draft by treating a draft the run did not open as a run-opened draft."
+      }
+    }
+  ]
+}
