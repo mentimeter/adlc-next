@@ -1288,6 +1288,18 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 .unwrap_or_else(now);
             respond_json(&mut stream, 200, &replay_json(&row, now))
         }
+        ("GET", "/api/feedback") => {
+            let Some(row) = find(shared, request.query.get("run")) else {
+                return respond_json(&mut stream, 404, &json!({"error": "No such run."}));
+            };
+            respond_json(&mut stream, 200, &feedback_json(&row))
+        }
+        ("GET", "/api/why") => {
+            let Some(row) = find(shared, request.query.get("run")) else {
+                return respond_json(&mut stream, 404, &json!({"error": "No such run."}));
+            };
+            respond_json(&mut stream, 200, &why_json(&row))
+        }
         ("GET", "/api/events") => events(stream, shared),
         ("POST", "/api/prefs") => {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
@@ -1361,6 +1373,75 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
         }
         _ => respond_json(&mut stream, 404, &json!({"error": "Not found."})),
     }
+}
+
+/// The pull request feedback of `row`: CI failures with a short log excerpt, conflicts, pending
+/// checks, reviews, comments and bot findings, and the run's own unfixed findings. The answer is
+/// the feedback reply, or the refusal of a run without a pull request or GitHub read access.
+fn feedback_json(row: &Row) -> Value {
+    let Some(top) = super::worktrees(&row.common_dir)
+        .into_iter()
+        .next()
+        .map(|(top, _)| top)
+    else {
+        return crate::refusal::Refusal::new(
+            "no-repository",
+            "The repository has no checkout on this computer.",
+            "Open the repository on this computer, then retry.",
+        )
+        .to_json();
+    };
+    crate::feedback::read(&top, Some(&row.run)).unwrap_or_else(|error| error.to_json())
+}
+
+/// Why the run is at its open step and what changed its course since approval: the step's
+/// explanation, the recorded signals with their reasons, the signals and approvals added after
+/// absence-or-approval and the feedback rounds, from the run's state and log.
+fn why_json(row: &Row) -> Value {
+    let dir = crate::state::run_dir(&row.common_dir, &row.run);
+    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut reply = json!({"ok": true, "run": row.run});
+    if let Some(step) = row.step.as_ref() {
+        let why = crate::cli_support::step_table()
+            .ok()
+            .and_then(|table| {
+                table
+                    .index_of(&step.id)
+                    .map(|index| table.steps()[index].why)
+            })
+            .unwrap_or_default();
+        reply["step"] = json!({"id": step.id, "label": step.label, "why": why});
+    }
+    let signals = crate::signals::load(&dir)
+        .ok()
+        .flatten()
+        .map(|run| json!(run.signals))
+        .unwrap_or_else(|| json!([]));
+    reply["signals"] = signals;
+    reply["addedAfterApproval"] = json!(crate::run_stats::added_after_approval(&entries));
+    reply["reapprovals"] = json!(crate::run_stats::reapprovals(&entries));
+    let rounds: Vec<Value> = entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry["event"].as_str(),
+                Some("feedback-round" | "resolution-round")
+            )
+        })
+        .map(|entry| {
+            json!({
+                "round": entry["round"],
+                "items": entry["items"],
+                "at": entry["ts"],
+            })
+        })
+        .collect();
+    reply["rounds"] = json!(rounds);
+    reply
 }
 
 fn find(shared: &Shared, run: Option<&String>) -> Option<Row> {

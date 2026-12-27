@@ -1173,6 +1173,15 @@ impl Engine {
                 &repo.top, &state_dir, settings,
             ));
         }
+        if let Some(text) = crate::openchamber::packet_instruction(
+            repo,
+            st,
+            step.as_str(),
+            st.status == RunStatus::Finished,
+        ) {
+            instruction.push(' ');
+            instruction.push_str(&text);
+        }
         let mut packet = json!({
             "ok": true,
             "run": st.run,
