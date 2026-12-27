@@ -130,7 +130,9 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
 
 /// The variables of the test process that [`clean_command`] passes on. A program needs them to
 /// start, to find other programs and to make temporary files, on Unix and on Windows.
-const PASSED_ON: [&str; 13] = [
+/// `ADLC_NEXT_NOTIFIER` is the program that nextest gives every test process in place of a desktop
+/// notification. A core that a child starts must get it too, or the test shows a notification.
+const PASSED_ON: [&str; 14] = [
     "PATH",
     "HOME",
     "TMPDIR",
@@ -144,6 +146,7 @@ const PASSED_ON: [&str; 13] = [
     "COMSPEC",
     "PATHEXT",
     "SYSTEMDRIVE",
+    "ADLC_NEXT_NOTIFIER",
 ];
 
 /// Starts a test child with an empty environment, plus [`PASSED_ON`] and the defaults of
