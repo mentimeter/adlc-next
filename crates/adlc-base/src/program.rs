@@ -484,6 +484,31 @@ pub struct TrustedProgram {
     pub top: PathBuf,
 }
 
+thread_local! {
+    /// A working folder for trusted-program lookups on this thread, when the process
+    /// working directory is not the folder the operation works in (for example the dashboard
+    /// server, which can start in a home folder and read several repositories).
+    static WORKING_DIRECTORY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `directory` as the working folder for trusted-program lookups on this thread.
+/// Restores the previous working folder, including when `f` unwinds.
+pub fn with_working_directory<T>(directory: &Path, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORKING_DIRECTORY.with_borrow_mut(|slot| *slot = self.0.take());
+        }
+    }
+    let previous = WORKING_DIRECTORY.with_borrow_mut(|slot| slot.replace(directory.to_path_buf()));
+    let _restore = Restore(previous);
+    f()
+}
+
+fn working_directory() -> Option<PathBuf> {
+    WORKING_DIRECTORY.with_borrow(Clone::clone)
+}
+
 /// Resolve an inspection tool outside enclosing checkouts and linked git folders. On Unix, require trusted
 /// ownership and write permissions on the file, PATH folder and their ancestors.
 pub fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram, Error> {
@@ -508,8 +533,11 @@ pub fn trusted_program_on_path(
         .canonicalize()
         .map_err(|_| Error::new("Cannot locate the repository directory.", repo_next))?;
     let cwd_next = "Run from the clone, or from a directory inside it, then retry.";
-    let cwd = std::env::current_dir()
-        .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
+    let cwd = match working_directory() {
+        Some(directory) => directory,
+        None => std::env::current_dir()
+            .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?,
+    };
     let cwd = cwd
         .canonicalize()
         .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;

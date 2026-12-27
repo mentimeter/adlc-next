@@ -494,6 +494,10 @@ pub(crate) fn recorded(dir: &Path, run: &str) -> Result<(u64, String), Refusal> 
 
 /// Reads the feedback of the selected run's pull request. Writes nothing.
 pub fn read(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
+    adlc_base::program::with_working_directory(cwd, || read_in(cwd, run_id))
+}
+
+fn read_in(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
     let repo = git::discover(cwd)?;
     let run = select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
     let dir = state::run_dir(&repo.common_dir, &run.run);
