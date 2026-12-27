@@ -607,7 +607,116 @@ fn run_json(
     value["opencodeApp"] =
         json!(in_opencode.then(|| format!("opencode://session/{}", row.session.open)));
     value["branchUrl"] = json!(row.branch_url);
+    // Every chat that works for the run: the open session and the watched holder, ancestors and
+    // children. Another view matches any of them to the run.
+    let mut sessions: Vec<&str> = Vec::new();
+    if !row.session.open.is_empty() {
+        sessions.push(&row.session.open);
+    }
+    for id in &row.session.watch {
+        if !id.is_empty() && !sessions.contains(&id.as_str()) {
+            sessions.push(id);
+        }
+    }
+    value["sessions"] = json!(sessions);
+    // The pull request that the run's pull-request step recorded, when it has one.
+    value["pullRequest"] = json!(recorded_pull_request(row));
     value
+}
+
+/// The pull request number and page URL that the run's `pull-request.json` records.
+fn recorded_pull_request(row: &Row) -> Option<Value> {
+    let dir = crate::state::run_dir(&row.common_dir, &row.run);
+    let record: Value = std::fs::read(dir.join("pull-request.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
+    let number = record["number"].as_u64().filter(|number| *number > 0)?;
+    let url = record["url"]
+        .as_str()
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))?;
+    Some(json!({"url": url, "number": number}))
+}
+
+/// The timeline of one run for the replay view: when it started, each step visit, the plan
+/// approval, the pull request and how it ended, oldest first.
+fn replay_json(row: &Row, now: u64) -> Value {
+    let dir = crate::state::run_dir(&row.common_dir, &row.run);
+    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut events: Vec<(u64, u8, Value)> = Vec::new();
+    events.push((
+        row.times.started,
+        0,
+        json!({"at": row.times.started, "kind": "start", "text": "Run started"}),
+    ));
+    for stats in crate::timing::step_stats(&entries, now) {
+        let label =
+            adlc_signals::steps::phase_label(&stats.step).unwrap_or_else(|| stats.step.clone());
+        for round in &stats.rounds {
+            if let Some(at) = round.started_at {
+                let mut entry = json!({
+                    "at": at,
+                    "kind": "step",
+                    "step": stats.step,
+                    "text": label,
+                });
+                if let Some(ms) = round.wall_ms {
+                    entry["durationMs"] = json!(ms);
+                }
+                events.push((at, 1, entry));
+            }
+        }
+    }
+    for line in &entries {
+        if line["event"] == "plan-approved"
+            && let Some(at) = line["ts"].as_u64()
+        {
+            events.push((
+                at,
+                2,
+                json!({"at": at, "kind": "approval", "text": "Plan approved"}),
+            ));
+        }
+    }
+    if let Some(pr) = recorded_pull_request(row) {
+        let printer_at = crate::timing::step_stats(&entries, now)
+            .into_iter()
+            .find(|stats| stats.step == "pull-request")
+            .and_then(|stats| stats.rounds.first().and_then(|round| round.started_at))
+            .unwrap_or(row.times.last_event);
+        events.push((
+            printer_at,
+            3,
+            json!({
+                "at": printer_at,
+                "kind": "pr",
+                "text": format!("Pull request #{} opened", pr["number"].as_u64().unwrap_or(0)),
+                "url": pr["url"],
+            }),
+        ));
+    }
+    let ending = match row.status {
+        crate::state::RunStatus::Finished => row.times.finished.map(|at| (at, "Done")),
+        crate::state::RunStatus::Stopped => row
+            .times
+            .stopped
+            .or(Some(row.times.last_event))
+            .map(|at| (at, "Stopped")),
+        _ => None,
+    };
+    if let Some((at, text)) = ending {
+        events.push((at, 4, json!({"at": at, "kind": "end", "text": text})));
+    }
+    events.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    json!({
+        "ok": true,
+        "run": row.run,
+        "title": row.session.title,
+        "entries": events.into_iter().map(|(_, _, value)| value).collect::<Vec<Value>>(),
+    })
 }
 
 /// The logo of the repository in `cwd`: `mentimeter`, `none`, or a file in the repository.
@@ -1168,6 +1277,15 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 refresh_soon(shared);
             }
             respond_json(&mut stream, 200, &json!({"ok": true, "idle": idle}))
+        }
+        ("GET", "/api/replay") => {
+            let Some(row) = find(shared, request.query.get("run")) else {
+                return respond_json(&mut stream, 404, &json!({"error": "No such run."}));
+            };
+            let now = lock(&shared.live).snapshot["now"]
+                .as_u64()
+                .unwrap_or_else(now);
+            respond_json(&mut stream, 200, &replay_json(&row, now))
         }
         ("GET", "/api/events") => events(stream, shared),
         ("POST", "/api/prefs") => {

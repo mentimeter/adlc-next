@@ -1946,3 +1946,94 @@ fn the_web_dashboard_serves_another_program() {
     };
     assert!(status.success(), "{status}");
 }
+
+/// Each run row names its chats and its recorded pull request, and `/api/replay` gives the
+/// run's timeline: the start, the step visits in order, the plan approval, the pull request.
+#[test]
+fn run_rows_carry_their_chats_pull_request_and_replay() {
+    let path = support::scratch_repo("dashboard-web-replay");
+    let common = common_dir(&path);
+    let _st = write_run(&common, RUN_1, Some("topic"), "child");
+    let dir = state::run_dir(&common, RUN_1);
+    let t0 = now() - 10_000;
+    let lines = [
+        json!({"ts": t0, "request": {"op": "start"}, "reply": {"ok": true, "step": "plan"}, "ms": 5}),
+        json!({"ts": t0 + 1000, "request": {"op": "next"}, "reply": {"ok": true, "step": "plan", "waitingFor": "owner"}, "ms": 5}),
+        json!({"ts": t0 + 1500, "event": "plan-approved"}),
+        json!({"ts": t0 + 2000, "request": {"op": "answer"}, "reply": {"ok": true, "step": "plan", "waitingFor": "agent"}, "ms": 5}),
+        json!({"ts": t0 + 3000, "request": {"op": "next"}, "reply": {"ok": true, "step": "test-first", "waitingFor": "agent"}, "ms": 5}),
+        json!({"ts": t0 + 4000, "request": {"op": "next"}, "reply": {"ok": true, "step": "pull-request", "waitingFor": "agent"}, "ms": 5}),
+    ];
+    std::fs::write(
+        dir.join("log.jsonl"),
+        lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pull-request.json"),
+        json!({"number": 57, "url": "https://github.com/acme/billing-api/pull/57", "headSha": "0123456789abcdef0123456789abcdef01234567"}).to_string(),
+    )
+    .unwrap();
+
+    let web = Dashboard::web(&path);
+    let token = web.token();
+    let view = web.snapshot_when(&token, |view| {
+        view["runs"].as_array().is_some_and(|runs| runs.len() == 1)
+    });
+    let run = &view["runs"][0];
+    // The run's chats: the open session and the watched ones, without repeats.
+    let sessions: Vec<&str> = run["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(sessions.contains(&"child"), "{sessions:?}");
+    assert_eq!(run["sessions"].as_array().unwrap().len(), sessions.len());
+    // The recorded pull request.
+    assert_eq!(
+        run["pullRequest"],
+        json!({"url": "https://github.com/acme/billing-api/pull/57", "number": 57})
+    );
+
+    let replay = web.api(&token, "GET", &format!("/api/replay?run={RUN_1}"), None);
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    let body = replay.json();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["run"], RUN_1);
+    let entries = body["entries"].as_array().expect("entries");
+    let kinds: Vec<&str> = entries.iter().filter_map(|e| e["kind"].as_str()).collect();
+    assert!(kinds.first() == Some(&"start"), "{kinds:?}");
+    assert!(kinds.contains(&"step"), "{kinds:?}");
+    assert!(kinds.contains(&"approval"), "{kinds:?}");
+    assert!(kinds.contains(&"pr"), "{kinds:?}");
+    let steps: Vec<&str> = entries
+        .iter()
+        .filter(|e| e["kind"] == "step")
+        .filter_map(|e| e["step"].as_str())
+        .collect();
+    assert!(
+        steps.contains(&"plan") && steps.contains(&"test-first") && steps.contains(&"pull-request"),
+        "{steps:?}"
+    );
+    let pr = entries.iter().find(|e| e["kind"] == "pr").unwrap();
+    assert_eq!(pr["url"], "https://github.com/acme/billing-api/pull/57");
+    assert_eq!(pr["text"], "Pull request #57 opened");
+    // Times are oldest first.
+    let times: Vec<u64> = entries.iter().filter_map(|e| e["at"].as_u64()).collect();
+    let mut sorted = times.clone();
+    sorted.sort();
+    assert_eq!(times, sorted);
+
+    // A run the snapshot does not hold answers 404.
+    let missing = web.api(
+        &token,
+        "GET",
+        "/api/replay?run=T-ffffffffffffffffffffffffffff",
+        None,
+    );
+    assert_eq!(missing.status, 404, "{}", missing.text());
+}

@@ -13731,7 +13731,7 @@ current repository.
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
-folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder.
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` that the run's `pull-request.json` records or `null` when it has none. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A run the snapshot does not hold answers 404.
 
 **Open commands.**
 
