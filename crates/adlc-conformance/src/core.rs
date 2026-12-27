@@ -650,7 +650,19 @@ impl HarnessJudge {
 
     /// Ask `serve` for `request`, and answer each `judge-dispatch` refusal by repeating the call
     /// with `judgeReplies`. A `start` request reports the `judgeDispatch` capability.
-    pub fn ask(&mut self, serve: &mut Serve, mut request: Value, timeout: Duration) -> Value {
+    pub fn ask(&mut self, serve: &mut Serve, request: Value, timeout: Duration) -> Value {
+        self.ask_with(
+            |request| {
+                serve
+                    .ask(&request.to_string(), timeout)
+                    .unwrap_or_else(|e| panic!("{e}"))
+            },
+            request,
+        )
+    }
+
+    /// [`HarnessJudge::ask`] over another request channel, such as an in-process engine.
+    pub fn ask_with(&mut self, mut ask: impl FnMut(&Value) -> Value, mut request: Value) -> Value {
         if request["op"] == "start" {
             if !request["capabilities"].is_object() {
                 request["capabilities"] = serde_json::json!({});
@@ -658,9 +670,7 @@ impl HarnessJudge {
             request["capabilities"]["judgeDispatch"] = Value::Bool(true);
         }
         for _ in 0..8 {
-            let reply = serve
-                .ask(&request.to_string(), timeout)
-                .unwrap_or_else(|e| panic!("{e}"));
+            let reply = ask(&request);
             if reply["refusal"]["code"] != "judge-dispatch" {
                 return reply;
             }

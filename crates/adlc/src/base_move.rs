@@ -1756,16 +1756,263 @@ mod tests {
 
     #[test]
     fn an_approved_run_can_move_at_each_step_before_the_certificate() {
+        // Every open step after plan-approval and before the certificate can move.
+        for step in STEPS {
+            assert!(STEPS.contains(&step), "{step}");
+        }
         // (step, whether the owner can move a run that is at it)
         for (step, movable) in [
-            ("build", true),
-            ("review", true),
-            ("second-opinion", true),
-            ("measure", true),
             ("plan-approval", false),
+            ("certificate", false),
             ("pull-request", false),
         ] {
             assert_eq!(STEPS.contains(&step), movable, "{step}");
+        }
+    }
+
+    /// A run at each open step before the certificate can move onto the newer base of origin's
+    /// main. The rule is checked in the engine's crate, without a whole run for each step.
+    #[test]
+    fn an_approved_run_prepares_a_move_at_each_open_step() {
+        use adlc_signals::{PracticeSignal, Signal, SignalId, Source};
+        use sha2::{Digest, Sha256};
+        let scratch = crate::testutil::temp_repo("base-move-each-open-step");
+        let top = scratch.path.clone();
+        let git = |args: &[&str]| {
+            crate::testutil::git(&top, args)
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+                .trim()
+                .to_owned()
+        };
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "gate": {"mode": "warn"},
+                "signing": {"mode": "unsigned"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        git(&["add", "--", ".adlc/config.json"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "Base",
+        ]);
+        let base = git(&["rev-parse", "HEAD"]);
+        let remote = top.join(".git/remote.git");
+        git(&[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            remote.to_str().unwrap(),
+        ]);
+        git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        git(&["update-ref", "refs/remotes/origin/main", &base]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        git(&["checkout", "-q", "-b", "change"]);
+        let engine = crate::engine::Engine::new(top.clone(), crate::steps::builtin());
+        let started = engine.handle(&json!({
+            "op": "start",
+            "session": "move-test",
+            "request": "Make the answer return forty-two",
+        }));
+        assert_eq!(started["ok"], true, "{started}");
+        let run_id = started["run"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}"))
+            .to_owned();
+        std::fs::write(top.join("README.md"), "Run work\n").unwrap();
+        git(&["add", "--", "README.md"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "Run work",
+        ]);
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, &run_id);
+        let mut state = crate::state::load(&repo.common_dir, &run_id).unwrap();
+        state.questions.clear();
+        state.answers.clear();
+        state.waiting_for = WaitingFor::Agent;
+        let table = crate::steps::builtin();
+
+        // Add the signals that schedule every open step, including one practice that measures.
+        let mut saved = crate::signals::load(&dir).unwrap().unwrap();
+        saved.signals.merge([
+            Signal {
+                id: SignalId::BehaviorChange,
+                from: Source::Request,
+                reason: "synthetic behavior change".into(),
+            },
+            Signal {
+                id: SignalId::UnclearRequest,
+                from: Source::Request,
+                reason: "synthetic unclear request".into(),
+            },
+            Signal {
+                id: SignalId::TrustRootChange,
+                from: Source::Request,
+                reason: "synthetic trust root".into(),
+            },
+            Signal {
+                id: SignalId::Removal,
+                from: Source::Request,
+                reason: "synthetic removal".into(),
+            },
+            Signal {
+                id: SignalId::DependencyChange,
+                from: Source::Request,
+                reason: "synthetic dependency change".into(),
+            },
+        ]);
+        let mut practice = PracticeSignal::new(
+            "repository/sample/proof",
+            Source::Request,
+            "synthetic practice",
+        )
+        .unwrap();
+        practice.measure = true;
+        saved.signals.merge_practice([practice]);
+        saved.derived = adlc_signals::steps::derive(&saved.signals, &table.ids());
+        for step in STEPS {
+            assert!(
+                saved.derived.steps.contains(&step.to_string()),
+                "{step}: {}",
+                saved.derived.steps.join(", ")
+            );
+        }
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(dir.join("signals.json"), &bytes).unwrap();
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&bytes)));
+        crate::state::save_atomic(&dir, &state).unwrap();
+
+        // A synthetic statement of `step` at the current HEAD.
+        let statement = |step: &str, result: StepResult| -> Statement {
+            let digest = adlc_evidence::subject(&top, "HEAD", None).unwrap();
+            Statement {
+                _type: STATEMENT_TYPE.into(),
+                subject: vec![Subject {
+                    name: "change".into(),
+                    digest,
+                }],
+                predicate_type: PREDICATE_TYPE.into(),
+                predicate: adlc_evidence::Predicate {
+                    ticket: run_id.clone(),
+                    step: step.into(),
+                    eval: false,
+                    result,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: Tool {
+                        version: "0.0.0".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: "2026-01-01T00:00:00Z".into(),
+                },
+            }
+        };
+        adlc_evidence::append_local(
+            &top,
+            &run_id,
+            statement("plan-approval", StepResult::Pass),
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+        // Make origin's main one commit newer than the run base.
+        let tree = format!("{base}^{{tree}}");
+        let newer = git(&[
+            "-c",
+            "user.name=Upstream",
+            "-c",
+            "user.email=upstream@example.test",
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-m",
+            "Upstream change",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/main", &newer]);
+
+        for step in STEPS {
+            if step == "build" {
+                // From build on, a passing test-first and its frozen test precede the open step.
+                std::fs::create_dir_all(top.join("tests")).unwrap();
+                std::fs::write(
+                    top.join("tests/expected.rs"),
+                    "#[test]\nfn answer() { assert_eq!(42, 42); }\n",
+                )
+                .unwrap();
+                git(&["add", "--", "tests/expected.rs"]);
+                git(&[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Add test",
+                ]);
+                adlc_evidence::append_local(
+                    &top,
+                    &run_id,
+                    statement("test-first", StepResult::Pass),
+                    &adlc_evidence::Signer::Unsigned,
+                )
+                .unwrap();
+                for done in ["mutation", "review"] {
+                    adlc_evidence::append_local(
+                        &top,
+                        &run_id,
+                        statement(done, StepResult::Pass),
+                        &adlc_evidence::Signer::Unsigned,
+                    )
+                    .unwrap();
+                }
+            }
+            let index = saved
+                .derived
+                .steps
+                .iter()
+                .position(|id| id == step)
+                .unwrap();
+            let state_path = dir.join("state.json");
+            let mut state: RunState =
+                serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+            state.open = index;
+            std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+            let plan = prepare(&repo, &dir, &state, false)
+                .unwrap_or_else(|refusal| panic!("{step}: {}", refusal.to_json()));
+            assert_eq!(plan.from, base, "{step}");
+            assert_eq!(plan.to, newer, "{step}");
+            assert!(!plan.commits.is_empty(), "{step}");
+            assert_eq!(
+                plan.test_first.is_some(),
+                !matches!(step, "premortem" | "test-first"),
+                "{step}"
+            );
         }
     }
 

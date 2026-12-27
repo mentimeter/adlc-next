@@ -9340,37 +9340,22 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
     }
     // A scoped test command that only the newer base's config names.
     const NEWER: &str = "cargo test --offline --quiet";
-    // Each case starts from one of three run states, built once: test-first before its first
-    // pass, build with the build work committed, and mutation after the checks of build.
+    // Each case starts from one of two run states, built once: test-first before its first
+    // pass, and build with the build work committed. The engine rows in `base_move.rs` check a
+    // move at each open step; these cases keep the end-to-end paths that differ.
     let mut run = move_at_test_first();
     let at_test_first = Snapshot::take(&run);
     build_after_test_first(&run);
     let at_build = Snapshot::take(&run);
-    let mut at_mutation = None;
     let base = run.base.clone();
     // (case, open step at the move, whether main changes the config)
     for (name, open, config) in [
-        ("at build", "build", false),
         ("at build, with a newer config", "build", true),
-        ("at mutation", "mutation", false),
-        ("at review", "review", false),
         ("at test-first, with no pass", "test-first", false),
     ] {
         match open {
             "test-first" => at_test_first.restore(&run),
-            "review" => {
-                let at_mutation: &Snapshot = at_mutation
-                    .as_ref()
-                    .expect("the case at mutation runs before the case at review");
-                at_mutation.restore(&run);
-                assert_eq!(run.call(&["done"])["step"], "review", "{name}");
-            }
             _ => at_build.restore(&run),
-        }
-        if open == "mutation" {
-            assert_eq!(run.call(&["done"])["step"], "static-checks", "{name}");
-            assert_eq!(run.call(&["done"])["step"], "mutation", "{name}");
-            at_mutation = Some(Snapshot::take(&run));
         }
         run.base = base.clone();
         moved_run_case(&mut run, name, open, config, NEWER, false);
