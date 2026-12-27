@@ -81,6 +81,12 @@ test("a pull request of docs and run data skips the Rust jobs", () => {
   });
 });
 
+test("a pull request that only changes the OpenChamber extension skips the Rust jobs", () => {
+  assert.deepEqual(pr(["apps/openchamber/package.json", "apps/openchamber/kit/cases.json", "apps/openchamber/service/main.ts"]), {
+    rust: false, site: false, packages: [], filter: null, reason: "No changed path is Rust work.",
+  });
+});
+
 test("a site-only pull request skips the Rust jobs", () => {
   const result = pr(["apps/site/src/pages/index.astro"]);
   assert.equal(result.rust, false);

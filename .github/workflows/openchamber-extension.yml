@@ -1,0 +1,45 @@
+name: OpenChamber extension
+
+# The OpenChamber extension lives in apps/openchamber. This workflow checks it when its
+# files change; ci-changes.ts counts that folder as Rust-free, so such a pull request skips the Rust jobs.
+on:
+  pull_request:
+    paths:
+      - 'apps/openchamber/**'
+      - '.github/workflows/openchamber-extension.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/openchamber/**'
+      - '.github/workflows/openchamber-extension.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/openchamber
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bun
+        run: |
+          curl -fsSL -o /tmp/bun-linux-x64.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun-linux-x64.zip" | sha256sum -c -
+          mkdir -p "$HOME/.bun/bin"
+          unzip -q -j /tmp/bun-linux-x64.zip 'bun-linux-x64/bun' -d "$HOME/.bun/bin"
+          chmod +x "$HOME/.bun/bin/bun"
+          ln -sf "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+      # Built files are committed (folder installs run from them): they must match the source.
+      - run: git diff --exit-code -- apps/openchamber/ui apps/openchamber/build
+      - run: bun test
+      - run: bun x openchamber-guest-check .

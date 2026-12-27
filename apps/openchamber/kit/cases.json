@@ -1,0 +1,205 @@
+{
+  "now": 1000000,
+  "cases": [
+    {
+      "name": "waiting for permission without details",
+      "session": { "activity": "waiting-permission", "updatedAt": 940000 },
+      "expect": { "state": "needs", "reason": "Waiting for your permission", "since": 940000 }
+    },
+    {
+      "name": "waiting for permission with the ask the service saw",
+      "session": { "activity": "waiting-permission", "updatedAt": 990000 },
+      "asks": [{ "kind": "permission", "since": 960000, "permission": { "requestId": "perm_1", "action": "bash", "resources": ["pnpm test"], "message": "pnpm test" } }],
+      "expect": { "state": "needs", "reason": "Asks for permission: bash · pnpm test", "since": 960000 }
+    },
+    {
+      "name": "waiting for a question without details",
+      "session": { "activity": "waiting-question", "updatedAt": 900000 },
+      "expect": { "state": "needs", "reason": "Waiting for your answer", "since": 900000 }
+    },
+    {
+      "name": "waiting for a question form with a title",
+      "session": { "activity": "waiting-question", "updatedAt": 990000 },
+      "asks": [{ "kind": "question", "since": 950000, "question": { "formId": "frm_1", "formKind": "form", "title": "Which columns should the export include?" } }],
+      "expect": { "state": "needs", "reason": "Asks a question: Which columns should the export include?", "since": 950000 }
+    },
+    {
+      "name": "waiting for a page",
+      "session": { "activity": "waiting-question", "updatedAt": 990000 },
+      "asks": [{ "kind": "question", "since": 970000, "question": { "formId": "pg_1", "formKind": "page", "title": "Pick a layout" } }],
+      "expect": { "state": "needs", "reason": "Shows a page to answer: Pick a layout", "since": 970000 }
+    },
+    {
+      "name": "two open asks: the one that waited longest is shown",
+      "session": { "activity": "waiting-question", "updatedAt": 990000 },
+      "asks": [
+        { "kind": "question", "since": 980000, "question": { "formId": "frm_2", "formKind": "form", "title": "Second" } },
+        { "kind": "question", "since": 910000, "question": { "formId": "frm_1", "formKind": "form", "title": "First" } }
+      ],
+      "expect": { "state": "needs", "reason": "Asks a question: First", "since": 910000 }
+    },
+    {
+      "name": "an ask of the other kind is ignored",
+      "session": { "activity": "waiting-permission", "updatedAt": 930000 },
+      "asks": [{ "kind": "question", "since": 910000, "question": { "formId": "frm_1", "formKind": "form", "title": "Not this one" } }],
+      "expect": { "state": "needs", "reason": "Waiting for your permission", "since": 930000 }
+    },
+    {
+      "name": "running with a tool and a target",
+      "session": { "activity": "running", "tool": { "name": "edit", "target": "src/a.ts" }, "updatedAt": 990000 },
+      "expect": { "state": "working", "reason": "Working · edit src/a.ts", "since": 990000 }
+    },
+    {
+      "name": "running without a tool",
+      "session": { "activity": "running", "tool": null, "updatedAt": 985000 },
+      "expect": { "state": "working", "reason": "Working", "since": 985000 }
+    },
+    {
+      "name": "retrying",
+      "session": { "activity": "retrying", "updatedAt": 980000 },
+      "expect": { "state": "working", "reason": "Retrying", "since": 980000 }
+    },
+    {
+      "name": "failed with the journal's message",
+      "session": { "activity": "idle", "outcome": "failed", "updatedAt": 970000 },
+      "failures": { "s": { "at": 965000, "message": "The provider returned a rate-limit error", "count": 1 } },
+      "expect": { "state": "failed", "reason": "The provider returned a rate-limit error", "since": 965000 }
+    },
+    {
+      "name": "failed without a journal record",
+      "session": { "activity": "idle", "outcome": "failed", "updatedAt": 970000 },
+      "expect": { "state": "failed", "reason": "The last turn failed", "since": 970000 }
+    },
+    {
+      "name": "failure kept after the host forgot the outcome",
+      "session": { "activity": "idle", "outcome": null, "updatedAt": 900000 },
+      "failures": { "s": { "at": 965000, "message": "Rate limit", "count": 1 } },
+      "expect": { "state": "failed", "reason": "Rate limit", "since": 965000 }
+    },
+    {
+      "name": "idle and unread is your turn",
+      "session": { "activity": "idle", "outcome": "completed", "unread": true, "updatedAt": 960000 },
+      "expect": { "state": "turn", "reason": "Finished", "since": 960000 }
+    },
+    {
+      "name": "idle and read is quiet",
+      "session": { "activity": "idle", "outcome": "completed", "unread": false, "updatedAt": 950000 },
+      "expect": { "state": "quiet", "reason": "Idle", "since": 950000 }
+    },
+    {
+      "name": "unknown activity is quiet",
+      "session": { "activity": "unknown", "updatedAt": 950000 },
+      "expect": { "state": "quiet", "reason": "No activity yet", "since": 950000 }
+    },
+    {
+      "name": "archived chats are hidden",
+      "session": { "activity": "waiting-permission", "archivedAt": 990000 },
+      "expect": null
+    },
+    {
+      "name": "a long failure message is clipped",
+      "session": { "activity": "idle", "outcome": "failed", "updatedAt": 970000 },
+      "failures": { "s": { "at": 965000, "message": "x-very-long-failure-message-x-very-long-failure-message-x-very-long-failure-message-x-very-long-failure-message-x-very-long-failure-message-x-very-long-failure-message-x", "count": 1 } },
+      "expect": { "state": "failed", "reasonLength": 120, "reasonEndsWith": "…" }
+    },
+    {
+      "name": "a timed snooze hides the card until its time",
+      "session": { "activity": "idle", "outcome": "completed", "unread": true, "updatedAt": 900000 },
+      "snoozes": { "s": { "until": 1060000, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "turn", "snoozed": true, "snoozeUntil": 1060000 }
+    },
+    {
+      "name": "an expired snooze does nothing",
+      "session": { "activity": "idle", "outcome": "completed", "unread": true, "updatedAt": 900000 },
+      "snoozes": { "s": { "until": 999000, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "turn", "snoozed": false }
+    },
+    {
+      "name": "a new ask after the snooze ends it early",
+      "session": { "activity": "waiting-question", "updatedAt": 990000 },
+      "asks": [{ "kind": "question", "since": 980000, "question": { "formId": "frm_9", "formKind": "form", "title": "New question" } }],
+      "snoozes": { "s": { "until": 6000000, "createdAt": 950000, "baseline": "working:970000" } },
+      "expect": { "state": "needs", "snoozed": false }
+    },
+    {
+      "name": "a new failure after the snooze ends it early",
+      "session": { "activity": "idle", "outcome": "failed", "updatedAt": 990000 },
+      "failures": { "s": { "at": 980000, "message": "Boom", "count": 1 } },
+      "snoozes": { "s": { "until": 6000000, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "failed", "snoozed": false }
+    },
+    {
+      "name": "a timed snooze survives other changes",
+      "session": { "activity": "idle", "outcome": "completed", "unread": false, "updatedAt": 990000 },
+      "snoozes": { "s": { "until": 1060000, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "quiet", "snoozed": true, "snoozeUntil": 1060000 }
+    },
+    {
+      "name": "until it changes: the same state stays snoozed",
+      "session": { "activity": "idle", "outcome": "completed", "unread": true, "updatedAt": 900000 },
+      "snoozes": { "s": { "until": null, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "turn", "snoozed": true, "snoozeUntil": null }
+    },
+    {
+      "name": "until it changes: a different state wakes it",
+      "session": { "activity": "running", "updatedAt": 990000 },
+      "snoozes": { "s": { "until": null, "createdAt": 950000, "baseline": "turn:900000" } },
+      "expect": { "state": "working", "snoozed": false }
+    }
+  ],
+  "boardCases": [
+    {
+      "name": "a child that waits for permission lifts its parent card to Needs you",
+      "sessions": [
+        { "id": "p", "activity": "running", "updatedAt": 990000 },
+        { "id": "c", "parentId": "p", "agent": "reviewer", "activity": "waiting-permission", "updatedAt": 980000 }
+      ],
+      "expect": { "counts": { "needs": 1, "failed": 0, "working": 0, "turn": 0, "quiet": 0 }, "roots": ["p"], "effective": { "p": "needs" }, "targets": { "p": "c" }, "children": { "p": ["c"] } }
+    },
+    {
+      "name": "minimal view hides child chats and keeps the root's own state",
+      "childChats": false,
+      "sessions": [
+        { "id": "p", "activity": "running", "updatedAt": 990000 },
+        { "id": "c", "parentId": "p", "activity": "waiting-permission", "updatedAt": 980000 }
+      ],
+      "expect": { "counts": { "needs": 0, "failed": 0, "working": 1, "turn": 0, "quiet": 0 }, "roots": ["p"], "effective": { "p": "working" }, "targets": { "p": "p" }, "children": { "p": [] } }
+    },
+    {
+      "name": "archived chats are left out of the board",
+      "sessions": [
+        { "id": "a", "activity": "idle", "unread": true, "archivedAt": 900000 },
+        { "id": "b", "activity": "idle", "unread": true, "updatedAt": 950000 }
+      ],
+      "expect": { "counts": { "needs": 0, "failed": 0, "working": 0, "turn": 1, "quiet": 0 }, "roots": ["b"], "effective": { "b": "turn" }, "targets": { "b": "b" }, "children": { "b": [] } }
+    },
+    {
+      "name": "an orphan child is its own card",
+      "sessions": [{ "id": "c", "parentId": "gone", "activity": "idle", "unread": true, "updatedAt": 950000 }],
+      "expect": { "counts": { "needs": 0, "failed": 0, "working": 0, "turn": 1, "quiet": 0 }, "roots": ["c"], "effective": { "c": "turn" }, "targets": { "c": "c" }, "children": { "c": [] } }
+    },
+    {
+      "name": "grandchildren fold under the root",
+      "sessions": [
+        { "id": "p", "activity": "running", "updatedAt": 990000 },
+        { "id": "c", "parentId": "p", "activity": "running", "updatedAt": 980000 },
+        { "id": "g", "parentId": "c", "activity": "idle", "outcome": "failed", "updatedAt": 970000 }
+      ],
+      "expect": { "counts": { "needs": 0, "failed": 1, "working": 0, "turn": 0, "quiet": 0 }, "roots": ["p"], "effective": { "p": "failed" }, "targets": { "p": "g" }, "children": { "p": ["g", "c"] } }
+    },
+    {
+      "name": "order: Needs you and Failed longest first, Working and Your turn newest first",
+      "sessions": [
+        { "id": "w1", "activity": "running", "updatedAt": 900000 },
+        { "id": "w2", "activity": "running", "updatedAt": 990000 },
+        { "id": "n1", "activity": "waiting-question", "updatedAt": 950000 },
+        { "id": "n2", "activity": "waiting-question", "updatedAt": 910000 },
+        { "id": "t1", "activity": "idle", "unread": true, "updatedAt": 920000 },
+        { "id": "t2", "activity": "idle", "unread": true, "updatedAt": 980000 },
+        { "id": "f1", "activity": "idle", "outcome": "failed", "updatedAt": 940000 },
+        { "id": "q1", "activity": "idle", "unread": false, "updatedAt": 900000 }
+      ],
+      "expect": { "counts": { "needs": 2, "failed": 1, "working": 2, "turn": 2, "quiet": 1 }, "roots": ["n2", "n1", "f1", "w2", "w1", "t2", "t1", "q1"], "effective": { "n1": "needs", "n2": "needs", "f1": "failed", "w1": "working", "w2": "working", "t1": "turn", "t2": "turn", "q1": "quiet" }, "targets": {}, "children": {} }
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+name: OpenChamber extension release
+
+# Publishes the OpenChamber extension (apps/openchamber) to the orphan `openchamber` branch:
+# its root is a ready-to-install package (package.json, ui/, build/service/). People install it from
+#   https://github.com/<owner>/adlc-next.git#openchamber
+# and OpenChamber offers an Update when package.json's version goes up.
+#
+# With an adlc-next release: on every v* tag, the extension is published with the same version.
+# Between releases: run this workflow by hand with a version for a patch or minor publish. It
+# refuses when the extension now needs a newer adlc-next (adlc.minVersion) than the published one.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Extension version to publish, for example 0.1.1 (semver)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: openchamber-extension-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the version and guard a manual publish
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            version="${INPUT_VERSION}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Type a semver version, for example 0.1.1"; exit 1; }
+            # A manual publish may ship a patch or minor that works with the adlc-next people already have.
+            git fetch -q origin openchamber 2>/dev/null || true
+            new=$(node -p "require('./apps/openchamber/package.json').adlc.minVersion")
+            old=$(git show origin/openchamber:package.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).adlc?.minVersion ?? '')}catch{console.log('')}})")
+            if [ -n "$old" ] && [ "$new" != "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" = "$new" ]; then
+              echo "The extension now needs adlc-next $new or newer (the published one needs $old). Wait for the next adlc-next release instead." >&2
+              exit 1
+            fi
+          else
+            version="${REF_NAME#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install bun
+        run: |
+          curl -fsSL -o /tmp/bun-linux-x64.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  /tmp/bun-linux-x64.zip" | sha256sum -c -
+          mkdir -p "$HOME/.bun/bin"
+          unzip -q -j /tmp/bun-linux-x64.zip 'bun-linux-x64/bun' -d "$HOME/.bun/bin"
+          chmod +x "$HOME/.bun/bin/bun"
+          ln -sf "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+
+      - name: Check the extension
+        working-directory: apps/openchamber
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run build
+          bun test
+          bun x openchamber-guest-check .
+
+      # The built package: only what the manifest names, with the release version.
+      - name: Stage the package
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          rm -rf /tmp/oc-release
+          mkdir -p /tmp/oc-release/ui/page /tmp/oc-release/ui/panel /tmp/oc-release/build/service
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('apps/openchamber/package.json','utf8'));p.version=process.env.VERSION;fs.writeFileSync('/tmp/oc-release/package.json',JSON.stringify(p,null,2)+'\n')"
+          cp apps/openchamber/ui/page/index.html apps/openchamber/ui/page/main.js /tmp/oc-release/ui/page/
+          cp apps/openchamber/ui/panel/index.html apps/openchamber/ui/panel/main.js /tmp/oc-release/ui/panel/
+          cp apps/openchamber/build/service/main.js /tmp/oc-release/build/service/
+          cp apps/openchamber/README.md /tmp/oc-release/
+          cp LICENSE /tmp/oc-release/ 2>/dev/null || true
+
+      - name: Check the staged package
+        run: bun x openchamber-guest-check /tmp/oc-release
+
+      # The only job step that writes, and only to the openchamber branch.
+      - name: Publish the openchamber branch
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan openchamber-publish
+          git rm -rf --cached . >/dev/null
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R /tmp/oc-release/. .
+          git add -A
+          git commit -m "OpenChamber extension ${VERSION}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:refs/heads/openchamber

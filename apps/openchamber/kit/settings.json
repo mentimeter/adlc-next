@@ -1,0 +1,64 @@
+[
+  {
+    "id": "default-view",
+    "label": "Default view on desktop",
+    "description": "The phone always opens on Board.",
+    "type": "select",
+    "options": [
+      {
+        "value": "board",
+        "label": "Board"
+      },
+      {
+        "value": "list",
+        "label": "List"
+      }
+    ],
+    "default": "board"
+  },
+  {
+    "id": "card-click",
+    "label": "Clicking a card",
+    "description": "Open the chat, or open the card's details.",
+    "type": "select",
+    "options": [
+      {
+        "value": "open-chat",
+        "label": "Opens the chat"
+      },
+      {
+        "value": "open-details",
+        "label": "Opens the details"
+      }
+    ],
+    "default": "open-chat"
+  },
+  {
+    "id": "child-chats",
+    "label": "Child chats",
+    "description": "Fold subagent chats under the chat that started them. Turn off for a minimal view.",
+    "type": "boolean",
+    "default": true
+  },
+  {
+    "id": "alerts-primary",
+    "label": "This OpenChamber sends alerts",
+    "description": "Turn off on a second OpenChamber so only one computer alerts you.",
+    "type": "boolean",
+    "default": true
+  },
+  {
+    "id": "alerts-failed",
+    "label": "Alert on repeated failures",
+    "description": "Tell me when a chat fails again after a failure.",
+    "type": "boolean",
+    "default": true
+  },
+  {
+    "id": "alerts-waiting-after",
+    "label": "Remind me after (minutes)",
+    "description": "When a chat has waited for you this long, send a reminder.",
+    "type": "text",
+    "default": "10"
+  }
+]

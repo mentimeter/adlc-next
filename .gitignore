@@ -1,2 +1,5 @@
 /target/
 /node_modules/
+
+# OpenChamber extension dependencies
+apps/openchamber/node_modules/
