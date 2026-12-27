@@ -1,0 +1,207 @@
+{
+  "name": "adlc-openchamber",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "ADLC runs inside OpenChamber: a live board of your runs, plan approvals and questions from the card, personal and repository settings, a Work Status line and a rail panel, without keeping a separate dashboard server open.",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.12.0"
+    },
+    "id": "adlc",
+    "name": "ADLC",
+    "icon": "flashlight",
+    "contributes": {
+      "panel": {
+        "entry": "ui/panel/index.html",
+        "mobile": true
+      },
+      "page": {
+        "entry": "ui/page/index.html",
+        "title": "ADLC",
+        "mobile": true
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 3000
+        },
+        "title": "ADLC run",
+        "height": 120
+      },
+      "service": {
+        "entry": "build/service/main.js",
+        "runtime": "host",
+        "keepRunning": true,
+        "permissions": {
+          "exec": [
+            "adlc-next",
+            "opencode"
+          ]
+        }
+      },
+      "marks": true,
+      "sessionEvents": {
+        "events": [
+          "question-asked"
+        ],
+        "content": true
+      },
+      "capabilities": [
+        "sessions",
+        "notify"
+      ],
+      "settings": [
+        {
+          "title": "ADLC",
+          "fields": [
+            {
+              "id": "adlc-path",
+              "label": "adlc-next binary",
+              "description": "Where adlc-next is, if it is not on PATH. Empty finds it automatically (PATH, ~/.cargo/bin, /opt/homebrew/bin, /usr/local/bin, ~/.local/bin).",
+              "type": "text",
+              "default": ""
+            },
+            {
+              "id": "state-dir",
+              "label": "ADLC state folder (XDG_STATE_HOME)",
+              "description": "Set only when your shell sets XDG_STATE_HOME for ADLC. Empty uses ~/.local/state.",
+              "type": "text",
+              "default": ""
+            },
+            {
+              "id": "repos-file",
+              "label": "ADLC repository list (ADLC_NEXT_REPOS)",
+              "description": "Set only when your shell sets ADLC_NEXT_REPOS. Empty uses the state folder's repos.json.",
+              "type": "text",
+              "default": ""
+            },
+            {
+              "id": "default-view",
+              "label": "Default view on desktop",
+              "description": "The phone always opens on Board.",
+              "type": "select",
+              "options": [
+                {
+                  "value": "board",
+                  "label": "Board"
+                },
+                {
+                  "value": "list",
+                  "label": "List"
+                }
+              ],
+              "default": "board"
+            },
+            {
+              "id": "alerts-primary",
+              "label": "This OpenChamber sends alerts",
+              "description": "Turn off on a second OpenChamber so only one computer alerts you.",
+              "type": "boolean",
+              "default": true
+            },
+            {
+              "id": "alerts-failed",
+              "label": "Alert on failed or stalled runs",
+              "description": "Tell me when an ADLC run fails or stalls. OpenChamber already alerts on questions in the chat, so ADLC never repeats those.",
+              "type": "boolean",
+              "default": true
+            }
+          ]
+        }
+      ],
+      "instructions": true,
+      "tools": [
+        {
+          "match": "adlc_next",
+          "name": "ADLC",
+          "icon": "flashlight",
+          "output": "card",
+          "title": "{output.dispatch.title}",
+          "subtitle": "{output.step}",
+          "card": {
+            "label": "{output.stepPhase.label}",
+            "title": "{output.dispatch.title}",
+            "status": {
+              "value": "{output.stepPhase.label}",
+              "tones": {
+                "P1 Plan": "info",
+                "P3 Test": "info",
+                "P4 Build": "info",
+                "P5 Review": "info"
+              }
+            },
+            "fields": [
+              {
+                "label": "Step",
+                "value": "{output.step}"
+              },
+              {
+                "label": "Waiting for",
+                "value": "{output.waitingFor}"
+              }
+            ],
+            "open": {
+              "label": "Open run",
+              "item": "{output.run}"
+            }
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "export-session-json",
+          "label": "JSON file",
+          "icon": "download",
+          "where": "session",
+          "mode": "background"
+        }
+      ],
+      "waits": [
+        {
+          "id": "pr-feedback",
+          "title": "ADLC pull request feedback",
+          "description": "Wakes this chat when the run's pull request has a failing check, conflict, review or comment, or its checks settle",
+          "params": {
+            "run": {
+              "type": "string",
+              "required": true,
+              "description": "The ADLC run id, for example T-..."
+            }
+          },
+          "interval": 30000
+        },
+        {
+          "id": "child-run",
+          "title": "ADLC child run",
+          "description": "Wakes this chat when the child run needs the owner, finishes or fails",
+          "params": {
+            "run": {
+              "type": "string",
+              "required": true,
+              "description": "The child ADLC run id"
+            }
+          },
+          "interval": 30000
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run typecheck && bun run build && bun test && bun x openchamber-guest-check ."
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.12.0",
+    "@types/bun": "1.2.21",
+    "happy-dom": "21.0.4",
+    "typescript": "5.9.3"
+  },
+  "adlc": {
+    "minVersion": "0.1.0-alpha.6"
+  }
+}

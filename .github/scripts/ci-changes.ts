@@ -85,7 +85,7 @@ const READERS: Reader[] = [
 // Paths that the site build reads: its own files, the workspace, the documents, the lint rule data, the schemas and
 // ADLC's step rules. apps/site/scripts/generate.ts lists the same sources.
 const SITE = [
-  /^apps\//,
+  /^apps\/site\//,
   /^docs\//,
   /^package\.json$/,
   /^pnpm-workspace\.yaml$/,

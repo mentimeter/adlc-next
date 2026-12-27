@@ -1,0 +1,28 @@
+{
+  "order": ["needs", "failed", "working", "turn", "quiet"],
+  "states": {
+    "needs": { "label": "Needs you", "icon": "question-line", "tone": "warning" },
+    "failed": { "label": "Failed", "icon": "error-warning-line", "tone": "error" },
+    "working": { "label": "Working", "icon": "loader-4-line", "tone": "info" },
+    "turn": { "label": "Your turn", "icon": "chat-1-line", "tone": "accent" },
+    "quiet": { "label": "Quiet", "icon": "pause-circle-line", "tone": "muted" }
+  },
+  "aux": {
+    "permission": "shield-keyhole-line",
+    "snoozed": "zzz-line",
+    "issue": "record-circle-line",
+    "change": "git-pull-request-line",
+    "shell": "terminal-box-line",
+    "warning": "alert-line",
+    "peek": "eye-line",
+    "add": "add-line",
+    "close": "close-line",
+    "check": "check-line",
+    "board": "layout-column-line",
+    "list": "list-unordered",
+    "logo": "radar-line",
+    "refresh": "refresh-line",
+    "search": "search-line",
+    "open": "external-link-line"
+  }
+}

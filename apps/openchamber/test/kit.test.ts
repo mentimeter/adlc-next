@@ -1,0 +1,91 @@
+// The shared kit's case table, run against the ADLC extension's copy of the kit (parity with Control Tower).
+import { describe, expect, test } from 'bun:test';
+import cases from '../kit/cases.json' with { type: 'json' };
+import { buildBoard, deriveState } from '../kit/derive-state.ts';
+import { badgeCount, statusLine } from '../kit/status-line.ts';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import states from '../kit/states.json' with { type: 'json' };
+import { renderCard } from '../kit/card.ts';
+
+const now = cases.now;
+
+describe('ADLC kit copy: cases.json', () => {
+  for (const row of cases.cases as Array<any>) {
+    test(row.name, () => {
+      const s = { id: 's', title: 'A chat', parentId: null, archivedAt: null, activity: 'idle', outcome: null, unread: false, tool: null, updatedAt: now - 60000, ...row.session };
+      const asks: Record<string, any[]> = {};
+      if (row.asks) asks[s.id] = row.asks.map((a: any) => ({ sessionId: s.id, ...a }));
+      const failures = row.failures ? Object.fromEntries(Object.entries(row.failures).map(([id, f]: any) => [id, { sessionId: id, ...f }])) : undefined;
+      const d = deriveState(s, { asks, failures, snoozes: row.snoozes, now });
+      if (row.expect === null) {
+        expect(d).toBeNull();
+        return;
+      }
+      const e = row.expect;
+      expect(d).not.toBeNull();
+      if (e.state !== undefined) expect(d!.state).toBe(e.state);
+      if (e.reason !== undefined) expect(d!.reason).toBe(e.reason);
+      if (e.reasonLength !== undefined) expect(d!.reason.length).toBeLessThanOrEqual(e.reasonLength);
+      if (e.since !== undefined) expect(d!.since).toBe(e.since);
+      if (e.snoozed !== undefined) expect(d!.snoozed).toBe(e.snoozed);
+      if ('snoozeUntil' in e) expect(d!.snoozeUntil ?? null).toBe(e.snoozeUntil ?? null);
+    });
+  }
+  for (const row of cases.boardCases as Array<any>) {
+    test(`board: ${row.name}`, () => {
+      const board = buildBoard(row.sessions.map((s: any) => ({ id: 's', title: 'A chat', parentId: null, archivedAt: null, activity: 'idle', outcome: null, unread: false, tool: null, updatedAt: now - 60000, ...s })), { now, childChats: row.childChats });
+      expect(board.counts).toEqual(row.expect.counts);
+      expect(board.cards.map((c) => c.root.id)).toEqual(row.expect.roots);
+    });
+  }
+  test('status line and badge are the shared ones', () => {
+    expect(statusLine({ needs: 2, failed: 1, working: 3 })).toBe('2 need you · 1 failed · 3 working');
+    expect(statusLine({ needs: 0, failed: 0, working: 0 })).toBe('All quiet');
+    expect(badgeCount({ needs: 2 })).toBe(2);
+  });
+  test('every icon the kit names is bundled', () => {
+    const names = new Set<string>();
+    for (const s of Object.values(states.states)) names.add((s as any).icon);
+    for (const i of Object.values(states.aux)) names.add(i as string);
+    for (const name of names) expect(existsSync(join(import.meta.dir, '..', 'kit', 'icons', `${name}.svg`))).toBe(true);
+  });
+});
+
+describe('kit card meter label', () => {
+  const base = { id: 'r1', targetId: 's1', state: 'working', tone: 'info', icon: 'loader-4-line', title: 'Working run', meta: 'repo · branch', reason: 'Working', reasonTone: 'default' } as any;
+  test('shows context by default and no label when contextLabel is null', () => {
+    expect(renderCard({ ...base, contextPct: 50, live: '50%' })).toContain('ct-ctx-label');
+    const bare = renderCard({ ...base, contextPct: 50, contextLabel: null, live: '50% · P4 Build' });
+    expect(bare).not.toContain('ct-ctx-label');
+    expect(bare).not.toContain('ct-card-ico');
+    expect(bare).toContain('50% · P4 Build');
+    expect(renderCard(base, { showIcon: true })).toContain('ct-card-ico');
+  });
+  test('an empty reason keeps its line so the card keeps its height', () => {
+    const bare = renderCard({ ...base, reason: '', contextPct: 50, contextLabel: null, live: '50% · P4 Build' });
+    expect(bare).toContain('<div class="ct-card-reason ct-reason-default"></div>');
+  });
+});
+
+describe('kit card archive control', () => {
+  const model = {
+    id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',
+    title: 'Done run', meta: 'repo · branch · 2h', reason: 'Done in 2h', reasonTone: 'default',
+    archive: { label: 'Archive chat', deleteLabel: 'Delete chat', act: 'archive-run' },
+  } as any;
+  test('Done cards show an archive button and no snooze', () => {
+    const html = renderCard(model);
+    expect(html).toContain('data-act="archive-run"');
+    expect(html).toContain('aria-label="Archive chat"');
+    expect(html).toContain('M3 10H2V4.00293');
+    expect(html).not.toContain('data-act="snooze"');
+    expect(html).not.toContain('zzz-line');
+  });
+  test('holding Shift arms the button as a red delete', () => {
+    const html = renderCard({ ...model, archive: { ...model.archive, armed: true } });
+    expect(html).toContain('ct-delete-armed');
+    expect(html).toContain('M17 6H22V8H20V21');
+    expect(html).toContain('aria-label="Delete chat"');
+  });
+});
