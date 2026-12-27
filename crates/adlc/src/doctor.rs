@@ -1445,7 +1445,6 @@ fn token_outside_repository() -> GitHubAccess {
     let host = crate::pull_request_step::env_token_host();
     // stdout is discarded, so doctor never holds the token.
     match status_within(
-        Path::new("gh"),
         &["auth", "token", "--hostname", &host],
         crate::github_token::timeout(),
     ) {
@@ -1466,10 +1465,10 @@ enum Status {
     Stalled,
 }
 
-fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
+fn status_within(args: &[&str], limit: Duration) -> Status {
     let start = adlc_base::clock::now();
     let deadline = start + limit;
-    let Ok(mut child) = std::process::Command::new(program)
+    let Ok(mut child) = std::process::Command::new("gh")
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(std::process::Stdio::null())
@@ -1497,8 +1496,8 @@ fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
     }
 }
 
-fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new(program);
+fn prerequisite_command(args: &[&str]) -> Option<String> {
+    let mut command = std::process::Command::new("git");
     command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -2562,10 +2561,10 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     writeln!(out, "{}", git_line(git_version.as_deref()))?;
     let lines = prerequisite_checks(
         |name| std::env::var(name).ok(),
-        prerequisite_command,
+        |_, args| prerequisite_command(args),
         &github,
     );
-    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
+    let git_config = |name: &str| prerequisite_command(&["config", "--get", name]);
     // The signer refuses a signing program from the clone's own config, so doctor asks it too.
     let clone_programs = repo
         .as_ref()
@@ -2583,7 +2582,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if let Some(repo) = &repo {
         let config =
             adlc_paths::config::read_regular_to_string(&repo.top.join(".adlc/config.json")).ok();
-        let email = prerequisite_command("git", &["config", "--get", "user.email"]);
+        let email = prerequisite_command(&["config", "--get", "user.email"]);
         if let Some(line) = signing_email_line(
             config.as_deref(),
             email.as_deref(),
