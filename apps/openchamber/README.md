@@ -34,7 +34,9 @@ ADLC.
 - **Clicking a card** opens the chat that needs you (else the run's main chat). If the chat is gone or cannot open, a
   readable message shows.
 - **Replay** (card icon): the run's timeline, oldest first — start, each step visit with its duration,
-  the plan approval, the pull request and the end — from ADLC's `/api/replay`.
+  the plan approval, the pull request and the end — from ADLC's `/api/replay`. **Export JSON** saves the
+  replay as a JSON file in Downloads, or in the home folder when there is no Downloads folder, and shows
+  the path with a copy button.
 - **Why** (card icon): why the run is at its open step, its recorded signals with their reasons, the
   signals and approvals added after approval, and its feedback rounds, from ADLC's `/api/why`.
 - **PR activity** (run details): the pull request's state, conflict and pending checks, and its feedback grouped as
@@ -88,7 +90,7 @@ ADLC.
   (finding the binary, passing `XDG_STATE_HOME` and `ADLC_NEXT_REPOS` when set), reads its `{url, token}` line, polls
   the snapshot every 3 seconds, sets marks, sends alerts, draws `/status`, and proxies only what the frames need:
   snapshot, stop/resume/delete (allowlisted), settings, repository view and preview, a repository request
-  (preview first, then `new`), replay, why, the wait routes (`/waits/start`,
+  (preview first, then `new`), replay and replay export, why, the wait routes (`/waits/start`,
   `/waits/check`, `/waits/stop`), and the Done-card chat archive/delete routes (`/done/archive`, `/done/delete`). The
   archive/delete routes call OpenCode's loopback v2 session API with the password from its registration file; the
   password never reaches the frames and is never logged. It tells ADLC to collect slowly (`/api/idle`) while no ADLC
