@@ -891,9 +891,13 @@ impl Engine {
                     _ => ("waiting-for-engineer", "an engineer"),
                 };
                 let next = if Self::is_subagent_holder(st) {
-                    crate::build_steps::HAND_BACK
+                    crate::build_steps::HAND_BACK.to_owned()
+                } else if matches!(other, WaitingFor::Owner)
+                    && let Some(confirm) = crate::agent_question::done_next(st)
+                {
+                    confirm
                 } else {
-                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>."
+                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>.".to_owned()
                 };
                 return Err(Refusal::new(
                     code,

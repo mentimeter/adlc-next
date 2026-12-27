@@ -1,5 +1,6 @@
 //! What a packet asks the agent to tell the owner when the turn ends (contract §7.2,
 //! "Packet field: `quiet`" and "Packet field: `nextStep`").
+use crate::agent_question::Route;
 use crate::state::{Question, RunState, ShownQuestion};
 use serde_json::{Value, json};
 
@@ -20,8 +21,12 @@ pub(crate) const QUIET: &str = "Nothing changed for the owner, so write no messa
 const MAX_LINE: usize = 120;
 
 /// The one-line next step for the open `questions`, in packet order, or `None` without one.
-/// `marked` tells whether a question waits for the confirmation page instead of a reply.
-pub(crate) fn line(questions: &[Question], marked: impl Fn(&Question) -> bool) -> Option<String> {
+/// `marked` tells how a question that waits for the confirmation of ADLC is confirmed, or
+/// `None` for a question that waits for a reply.
+pub(crate) fn line(
+    questions: &[Question],
+    marked: impl Fn(&Question) -> Option<Route>,
+) -> Option<String> {
     let first = questions.first()?;
     let more = questions.len() - 1;
     let target = if more == 0 {
@@ -35,8 +40,11 @@ pub(crate) fn line(questions: &[Question], marked: impl Fn(&Question) -> bool) -
         n => format!(" Then {n} more questions."),
     };
     let line = |reply: &str| format!("Next step{target}: {reply}.{then}");
-    if marked(first) {
-        return Some(line("confirm it on its confirmation page"));
+    match marked(first) {
+        Some(Route::QuestionTool) => return Some(line("confirm it in the question form")),
+        Some(Route::Page) => return Some(line("confirm it on its confirmation page")),
+        Some(Route::Neither) => return Some(line("wait, as this chat cannot confirm it")),
+        None => {}
     }
     if first.options.is_empty() {
         return Some(line("reply with your answer"));
@@ -188,25 +196,25 @@ mod tests {
     #[test]
     fn line_names_the_reply() {
         let long = "a long option label that keeps going on and on";
-        let marked = Question {
-            asked_by_agent: true,
-            ..question("D1", &["a", "b"])
-        };
-        let cases: Vec<(Vec<Question>, Option<&str>)> = vec![
+        let cases: Vec<(Vec<Question>, Option<Route>, Option<&str>)> = vec![
             (
                 vec![question("handover-build", &["retry", "stop"])],
+                None,
                 Some("Next step: reply `retry` or `stop`."),
             ),
             (
                 vec![question("D1", &["CSV", "TSV", "JSON"])],
+                None,
                 Some("Next step: reply `CSV`, `TSV` or `JSON`."),
             ),
             (
                 vec![question("D1", &[])],
+                None,
                 Some("Next step: reply with your answer."),
             ),
             (
                 vec![question("D1", &["CSV\nfile", "TSV"]), question("D2", &[])],
+                None,
                 Some("Next step for D1: reply `CSV file` or `TSV`. Then 1 more question."),
             ),
             (
@@ -215,16 +223,30 @@ mod tests {
                     question("D2", &[]),
                     question("D3", &[]),
                 ],
+                None,
                 Some("Next step for D1: reply with one of its 3 options. Then 2 more questions."),
             ),
             (
-                vec![marked],
+                vec![question("D1", &["a", "b"])],
+                Some(Route::QuestionTool),
+                Some("Next step: confirm it in the question form."),
+            ),
+            (
+                vec![question("D1", &["a", "b"])],
+                Some(Route::Page),
                 Some("Next step: confirm it on its confirmation page."),
             ),
-            (Vec::new(), None),
+            (
+                vec![question("D1", &[]), question("D2", &[])],
+                Some(Route::Neither),
+                Some(
+                    "Next step for D1: wait, as this chat cannot confirm it. Then 1 more question.",
+                ),
+            ),
+            (Vec::new(), None, None),
         ];
-        for (questions, expected) in cases {
-            let got = line(&questions, |q| q.asked_by_agent);
+        for (questions, route, expected) in cases {
+            let got = line(&questions, |_| route);
             assert_eq!(got.as_deref(), expected, "{questions:?}");
         }
     }

@@ -1,0 +1,4 @@
+{"id":"start-run.session-id","section":"7.1","issue":2894,"scenario":"session-id","note":"A session id is not a run id.","run":"session-0f3c9a52-4d1e","expect":{"code":"bad-request","stopRuns":[]}}
+{"id":"start-run.unknown-run","section":"7.1","issue":2894,"scenario":"unknown-run","note":"The value has the form of a run id, but no run has it.","run":"T-0000000000000000000000000A","expect":{"code":"unknown-run","stopRuns":[]}}
+{"id":"start-run.no-run","section":"7.1","issue":2894,"scenario":"no-run","expect":{"code":"uncommitted-changes","stopRuns":[]}}
+{"id":"start-run.existing-run","section":"7.1","issue":2894,"scenario":"existing-run","note":"The run exists on another branch, so the refused start can offer to stop it.","run":"existing","expect":{"code":"uncommitted-changes","stopRuns":["existing"]}}

@@ -1267,19 +1267,15 @@ fn request_inner(
                     )
                 })?;
             let (question, digest) = crate::agent_question::prepare(repo, &st, id)?;
-            let detail = format!(
-                "{}\n{}\n{}: {}",
+            let mut detail = format!(
+                "{}\n{}",
                 crate::agent_question::HEADING,
-                one_line(&question.text),
-                crate::agent_question::REPORTED_EARLIER,
-                one_line(
-                    question
-                        .earlier_answer
-                        .as_deref()
-                        .or(question.recommended.as_deref())
-                        .unwrap_or_default()
-                )
+                one_line(&question.text)
             );
+            // The earlier answer only when the agent reported one; else the recommendation.
+            if let Some((tag, text)) = crate::agent_question::lead(&question) {
+                detail.push_str(&format!("\n{tag}: {}", one_line(text)));
+            }
             agent_question = Some(question);
             binding = Some(digest);
             run = Some(st.run.clone());

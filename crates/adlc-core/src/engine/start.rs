@@ -400,6 +400,19 @@ impl Engine {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
         }
+        // `run` names a run, as for `next` (contract §7.1, "The `run` field at `start`").
+        match obj.get("run") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(run)) if ids::is_ticket_id(run) => {
+                state::load(&repo.common_dir, run)?;
+            }
+            Some(_) => {
+                return Err(bad_request(
+                    "`run` is not a ticket id.",
+                    "Pass a run id like T-… as given by start, or leave `run` out to start a new run.",
+                ));
+            }
+        }
         let start_message = match obj.get("startMessage") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) if !id.trim().is_empty() => Some(id.clone()),

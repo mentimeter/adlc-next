@@ -248,7 +248,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read request verbatim: `{requestFile}`.
-Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
+Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). New questions: no askedByAgent. Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
 "#,
     planner_done!(),
     " ",

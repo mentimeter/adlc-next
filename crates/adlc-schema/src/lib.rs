@@ -436,6 +436,83 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/marked-question-wait.jsonl",
+        id_prefix: "marked-question-wait.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&[
+                    "question-tool",
+                    "page-only",
+                    "neither",
+                    "native-question",
+                    "unmarked",
+                    "planner-subagent",
+                ]),
+            ),
+            // Whether the first open question is marked `askedByAgent`.
+            req("marked", Ty::Bool),
+            // Who holds the run: the main agent or the planner subagent.
+            req("holder", Ty::OneOf(&["main", "planner"])),
+            // The capabilities that the adapter reported at `start`.
+            req("capabilities", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The packet's one-line question, or null when the packet has none.
+                    req("nextStep", Ty::NonEmptyStrOrNull),
+                    // What the next action of a refused `done` tells the agent to do.
+                    req("doneNext", Ty::OneOf(&["confirm", "answer", "hand-back"])),
+                ],
+                "expect",
+            )?;
+            let capabilities = v["capabilities"].as_object().expect("an object");
+            if capabilities.values().any(|value| !value.is_boolean()) {
+                return Err("capabilities hold booleans".into());
+            }
+            if (v["expect"]["doneNext"] == "hand-back") != (v["holder"] == "planner") {
+                return Err("only a subagent gets the hand-back".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/start-run.jsonl",
+        id_prefix: "start-run.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["session-id", "unknown-run", "no-run", "existing-run"]),
+            ),
+            // The `run` of the request. `existing` stands for a run that exists on another
+            // branch. Absent means the request has no `run`.
+            opt("run", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    // The runs that the refusal offers to stop. `existing` is the run above.
+                    req("stopRuns", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            if (v["scenario"] == "no-run") != v.get("run").is_none() {
+                return Err("run is absent exactly for no-run".into());
+            }
+            let stops = v["expect"]["stopRuns"].as_array().expect("a list");
+            if (v["scenario"] == "existing-run") == stops.is_empty() {
+                return Err("only an existing run gets a stop route".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/leader-wait.jsonl",
         id_prefix: "leader-wait.",
         fields: &[

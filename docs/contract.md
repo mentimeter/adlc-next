@@ -1480,6 +1480,10 @@ confirm it.
   names the planner's recommendation separately with its reason. With `scopeOnly: true`, it names that recommendation
   `Smallest scope`. A free-text answer may have multiple lines. The page escapes line breaks and hidden characters in
   displayed question text.
+- Without `earlierAnswer`, the form lists `recommended` first and the page selects it. The form and page label it
+  `Recommended`, or `Smallest scope` with `scopeOnly: true`. Only an existing `earlierAnswer` gets the earlier-answer
+  label, also in the confirmation text. Without `recommended` too, no option is first or selected, and no option has
+  a tag.
 - A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
   that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. ADLC cannot detect an earlier external question when the agent omits it. Ordinary
@@ -15443,6 +15447,19 @@ ADLC deletes a ref only if both hold:
 ADLC never deletes refs on origin. If origin is configured, the refusal names the refs that a push may have left
 there.
 
+#### The `run` field at `start`
+
+`start` opens a new run, so it needs no `run`. When a request has one, `start` checks it as `next` does. `run` is a
+run id like `T-…`, as `start` printed it.
+
+- A `run` that is not a run id refuses `bad-request`. A session id is such a value.
+- A run id that names no run in this repository refuses `unknown-run`.
+- A request without `run`, or with `run: null`, is unchanged.
+- A refusal that offers the owner a choice to stop a run names only a run that exists. A `run` that is not a run
+  never gives that choice.
+
+[`start-run.jsonl`](../conformance/vectors/planning/start-run.jsonl) holds the cases.
+
 #### Start on an unmerged parent branch
 
 `start --parent <branch> <request>` starts a run on a parent branch that is not merged yet (§3, "The stack base").
@@ -18751,7 +18768,15 @@ The line starts with `Next step` and names how the owner answers the first open 
 | Has options | ``Next step: reply `retry` or `stop`.`` The options are in order. |
 | Has options, and the line would be longer than 120 characters | `Next step: reply with one of its 3 options.` |
 | Has no options | `Next step: reply with your answer.` |
-| Waits for the confirmation page (§4, "Questions the agent asked") | `Next step: confirm it on its confirmation page.` |
+| Waits for ADLC's confirmation (§4, "Questions the agent asked"), and the harness has a question tool | `Next step: confirm it in the question form.` |
+| Waits for ADLC's confirmation, and only the confirmation page is available | `Next step: confirm it on its confirmation page.` |
+| Waits for ADLC's confirmation, and neither is available | `Next step: wait, as this chat cannot confirm it.` |
+
+The question tool is available when the adapter reported `questions` and not `nativeQuestion`. The page is available
+when it reported `approvalPage` and not `nativeQuestion`. An eval run has neither.
+
+[`marked-question-wait.jsonl`](../conformance/vectors/planning/marked-question-wait.jsonl) holds the cases, also for
+the next action of a refused `done` (§7.2, "Refusals").
 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
@@ -19345,6 +19370,10 @@ A **refusal** always names the next action and its audience:
 
 - `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
+- A `done` while the run waits for the owner refuses `waiting-for-owner`. For the main agent, the next action says to
+  call `next` and submit the reply with `answer`. While the first open question has `askedByAgent: true` and a route
+  confirms it (§7.2, "Packet field: `nextStep`"), it says to call `confirm` with kind `agent-question` instead. A
+  subagent gets the hand-back.
 - After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
   check stays with the agent until the tries run out. Then ADLC gives the agent new automatic rounds ("Rules
   for `done`: the automatic retry"). After the round limit, ADLC ends the run without a question ("Rules for

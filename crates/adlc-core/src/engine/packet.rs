@@ -1677,8 +1677,9 @@ impl Engine {
             && !outliving_build_handover
             && !approval_notice_only
             && (blocker.is_none() || !blocker_subagent)
-            && let Some(line) =
-                crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))
+            && let Some(line) = crate::next_step::line(&st.questions, |q| {
+                crate::agent_question::marked(st, q).then(|| crate::agent_question::route(st))
+            })
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(

@@ -603,9 +603,13 @@ impl Engine {
                     && owner_ask::needs_refusal_ask(&reply)
                     && let Ok(repo) = git::discover(&self.cwd)
                 {
+                    // A run that the request names takes a route only when it is a run that
+                    // exists: a session id or an unknown id has nothing to stop (contract
+                    // §7.1, "The `run` field at `start`").
                     let target = req["run"]
                         .as_str()
-                        .or_else(|| req["params"]["run"].as_str());
+                        .or_else(|| req["params"]["run"].as_str())
+                        .filter(|id| state::run_exists(&repo.common_dir, id));
                     let runs: Vec<_> = req["session"]
                         .as_str()
                         .map(|session| {
