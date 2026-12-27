@@ -120,7 +120,7 @@ pub(crate) fn push_run_branch_setting(top: &Path) -> Result<PushRunBranch, Refus
 pub(crate) const UPDATE_MERGE_NOTICE: &str = "Origin's run branch holds an update from the default branch, so ADLC pushed nothing. Review checks only the branch's own change. ADLC adds the update when the run closes. Do not pull or merge the default branch into the run branch.";
 
 /// After a `done` reply: push the run branch when the setting and the session allow it and HEAD
-/// moved since the last push. The push never changes the step's result. Its outcome goes into
+/// moved since the last push by more than run data. The push never changes the step's result. Its outcome goes into
 /// the reply's `branchPush` only when ADLC tried to push.
 pub(crate) fn push_branch_after_done(
     repo: &Repo,
@@ -166,6 +166,19 @@ pub(crate) fn push_branch_after_done(
         PushRunBranch::Cloud => cloud_session,
     };
     if !wanted {
+        return;
+    }
+    // A head that adds only run data to the last pushed head would start CI again on code that
+    // did not change. The next `done` that changes other paths pushes these commits too.
+    if adlc_evidence::only_run_data_since_push(
+        &repo.top,
+        &branch,
+        &head,
+        &st.run,
+        st.branch_pushed.as_deref(),
+    )
+    .unwrap_or(false)
+    {
         return;
     }
     before_push();

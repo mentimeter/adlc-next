@@ -98,6 +98,98 @@ fn done_pushes_the_run_branch_once_per_new_head() {
     assert_eq!(remote_branch(&remote), Some(head(&repo)));
 }
 
+/// A `done` that adds only run data pushes nothing, and the next `done` that changes another
+/// path pushes the skipped commits too. A row lists commits, each followed by a `done`, and says
+/// whether that `done` pushes. `{run}` stands for the folder that the run id names under `.adlc/changes/`.
+#[test]
+fn a_done_that_adds_only_run_data_pushes_nothing() {
+    /// A name, whether origin holds the run branch at the start, and the commits.
+    type Row = (&'static str, bool, &'static [(&'static str, bool)]);
+    const ROWS: &[Row] = &[
+        (
+            "run data after a push",
+            false,
+            &[
+                ("work.txt", true),
+                ("{run}/questions.json", false),
+                ("{run}/review-r1-tests.json", false),
+            ],
+        ),
+        (
+            "a later change pushes the skipped run data too",
+            false,
+            &[
+                ("work.txt", true),
+                ("{run}/questions.json", false),
+                ("work.txt", true),
+            ],
+        ),
+        (
+            "run data before any push, with no run branch on origin",
+            false,
+            &[("{run}/spec.md", false), ("work.txt", true)],
+        ),
+        (
+            "run data before any push, with a run branch on origin",
+            true,
+            &[("{run}/spec.md", false), ("work.txt", true)],
+        ),
+        (
+            "practices.json is run data",
+            false,
+            &[("work.txt", true), ("{run}/practices.json", false)],
+        ),
+        (
+            "an unlisted file in the run folder counts",
+            false,
+            &[("work.txt", true), ("{run}/notes.json", true)],
+        ),
+        (
+            "another run's folder counts",
+            false,
+            &[
+                ("work.txt", true),
+                (".adlc/changes/other-run/questions.json", true),
+            ],
+        ),
+    ];
+    for (name, origin_holds_branch, commits) in ROWS {
+        let (repo, remote) = setup(Some(json!({"pushRunBranch": true})));
+        if *origin_holds_branch {
+            git(
+                &repo.0,
+                &[
+                    "push",
+                    "--quiet",
+                    "origin",
+                    &format!("HEAD:refs/heads/{BRANCH}"),
+                ],
+            );
+        }
+        let engine = engine(&repo, false);
+        let started = call(&engine, "start");
+        // A folder named by the run id is the run's folder without a committed ticket.
+        let folder = started["run"].as_str().unwrap().to_owned();
+        let mut pushed = remote_branch(&remote);
+        for (index, (path, pushes)) in commits.iter().enumerate() {
+            let path = path.replace("{run}", &format!(".adlc/changes/{folder}"));
+            std::fs::create_dir_all(repo.0.join(&path).parent().unwrap()).unwrap();
+            repo.commit(&path, &format!("{index}\n"));
+            let reply = call(&engine, "done");
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+            assert_eq!(
+                reply.get("branchPush").is_some(),
+                *pushes,
+                "{name}: {reply}"
+            );
+            if *pushes {
+                pushed = Some(head(&repo));
+            }
+            assert_eq!(remote_branch(&remote), pushed, "{name}: commit {index}");
+        }
+    }
+}
+
 #[test]
 fn the_default_pushes_only_in_a_cloud_session() {
     for (cloud, pushed) in [(false, false), (true, true)] {

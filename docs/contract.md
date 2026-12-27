@@ -25602,6 +25602,16 @@ commits survive when a cloud container is reclaimed.
   run took place.
 - **Which head.** ADLC pushes only when origin exists, HEAD is on the run branch, and HEAD differs from the last
   head that ADLC pushed. So it pushes at most once for each new head.
+- **Run data only.** ADLC pushes nothing when every path that differs between the last pushed head and HEAD is run
+  data (§9.2, "Subject and patch id"). So a `done` that adds only run data does not start the repository's CI again
+  on code that did not change. The reply adds no `branchPush` field. The next `done` that changes any other path
+  pushes HEAD, with the commits that ADLC skipped.
+  - With no pushed head, ADLC compares with origin's run branch. When origin has no run branch, it compares with
+    the merge base of HEAD and origin's default branch.
+  - ADLC pushes as usual when it cannot find that commit, when the commit is not in HEAD's history, or when the
+    tree holds a symlink or gitlink that turns the run-data exclusion off.
+  - A cloud container can lose the run-data commits that ADLC did not push. The agent then redoes that step.
+  - The early draft, the plan pushes and the close push (§9.3, "The run branch") do not follow this rule.
 - **What.** One spec, `<HEAD>:refs/heads/<run branch>`, to every push URL of origin, in either publication namespace.
   No other ref, no `+` spec and no force.
 - **Fast-forward only.** When origin's run branch is not in HEAD's history, ADLC pushes nothing. It never
@@ -25958,7 +25968,7 @@ this run's single verified [run folder](#run-folders) in the committed tree (a r
 holds this run's id and whose code matches, or the folder named by the run id), and it must be safe: ASCII letters,
 digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
+- `ticket.json`, `spec.md`, `practices.json`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
   `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json`,
   `premortem-cover.json` or `test-removals.json`.
 - `review-r<round>-<id>.json`, where:
@@ -25974,7 +25984,7 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
-The record commit deletes these files, other than `ticket.json`, `spec.md` and `run-record.json` (§7.2, "Folded
+The record commit deletes these files, other than `ticket.json`, `spec.md`, `practices.json` and `run-record.json` (§7.2, "Folded
 run files"). A deletion is run data too, so the patch id stays the same.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-base/src/run_data.rs). Names match byte for byte,
