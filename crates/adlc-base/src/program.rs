@@ -509,6 +509,11 @@ fn working_directory() -> Option<PathBuf> {
     WORKING_DIRECTORY.with_borrow(Clone::clone)
 }
 
+/// The working folder for this lookup: the scoped override, or the process working directory.
+pub fn effective_working_directory() -> std::io::Result<PathBuf> {
+    working_directory().map_or_else(std::env::current_dir, Ok)
+}
+
 /// Resolve an inspection tool outside enclosing checkouts and linked git folders. On Unix, require trusted
 /// ownership and write permissions on the file, PATH folder and their ancestors.
 pub fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram, Error> {
@@ -533,11 +538,8 @@ pub fn trusted_program_on_path(
         .canonicalize()
         .map_err(|_| Error::new("Cannot locate the repository directory.", repo_next))?;
     let cwd_next = "Run from the clone, or from a directory inside it, then retry.";
-    let cwd = match working_directory() {
-        Some(directory) => directory,
-        None => std::env::current_dir()
-            .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?,
-    };
+    let cwd = effective_working_directory()
+        .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;
     let cwd = cwd
         .canonicalize()
         .map_err(|_| Error::new("Cannot locate the working directory.", cwd_next))?;

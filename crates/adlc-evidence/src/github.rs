@@ -198,7 +198,7 @@ impl GitHub {
         }
         // curl's personal config is disabled. A relative PATH or a shim in the
         // current checkout is not allowed to intercept the authorization data.
-        let cwd = std::env::current_dir()
+        let cwd = adlc_base::program::effective_working_directory()
             .map_err(|_| invalid("Cannot locate the working directory; run from the clone."))?;
         let executable = crate::program::trusted_program("curl", &cwd)?;
         let max_bytes = max_bytes.to_string();
