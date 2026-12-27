@@ -108,7 +108,7 @@ input, textarea { font: inherit; color: inherit; }
 .ct-card-ico { flex: none; display: inline-flex; padding-top: 0.071429rem; }
 .ct-card-title { font-size: 0.892857rem; font-weight: 600; line-height: 1.35; min-height: 1.35em; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .ct-card-zz { flex: none; display: inline-flex; color: var(--ct-muted); padding: 0; border: 0; background: transparent; cursor: pointer; }
-.ct-zzbtn { opacity: 0; border-radius: 0.357143rem; padding: 0.142857rem; }
+.ct-zzbtn { opacity: 0; border-radius: 0.357143rem; padding: 0.071429rem 0.142857rem; }
 .ct-card:hover .ct-zzbtn, .ct-card:focus-within .ct-zzbtn { opacity: 1; }
 .ct-zzbtn:hover { background: var(--ct-card2); color: var(--ct-fg); }
 .ct-archivebtn.ct-delete-armed, .ct-archivebtn.ct-delete-armed:hover { color: var(--ct-err); }

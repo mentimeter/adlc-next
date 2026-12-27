@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, templateProblem, titleMoments } from '../src/shared/model.ts';
+import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, templateProblem, titleMoments } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -118,6 +118,31 @@ describe('runModel', () => {
     const m = runModel({ ...base, runTime: null, times: { lastEvent: NOW - 5 * 60000 }, pullRequest: { url: 'https://example.test/pr/57', number: 57 } }, null, NOW);
     expect(m.chips).toEqual([{ kind: 'change', label: '#57', url: 'https://example.test/pr/57' }]);
     expect(m.meta).toBe('billing-api · 5m');
+  });
+});
+
+describe('repository colours', () => {
+  test('five repositories get five different colours, ordered by name', () => {
+    const map = repoColorMap([
+      { key: '/repos/zeta', name: 'zeta' },
+      { key: '/repos/alpha', name: 'alpha' },
+      { key: '/repos/gamma', name: 'gamma' },
+      { key: '/repos/beta', name: 'beta' },
+      { key: '/repos/delta', name: 'delta' },
+    ]);
+    const colors = [...map.values()];
+    expect(new Set(colors).size).toBe(5);
+    expect(map.get('/repos/alpha')).toBe(REPO_COLORS[0]);
+    expect(map.get('/repos/zeta')).toBe(REPO_COLORS[4]);
+  });
+  test('the palette rotates after twelve repositories, and order of input does not matter', () => {
+    const repos = Array.from({ length: 13 }, (_, index) => ({ key: `/repos/r${index}`, name: `repo-${String(index).padStart(2, '0')}` }));
+    const forwards = repoColorMap(repos);
+    const backwards = repoColorMap([...repos].reverse());
+    expect([...forwards]).toEqual([...backwards]);
+    expect(new Set(REPO_COLORS).size).toBe(12);
+    expect(new Set([...forwards.values()].slice(0, 12)).size).toBe(12);
+    expect(forwards.get('/repos/r12')).toBe(forwards.get('/repos/r0')!);
   });
 });
 

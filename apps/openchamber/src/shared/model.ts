@@ -64,6 +64,18 @@ export function mappedState(run: Pick<AdlcRun, 'state'>): { state: StateId; info
   }
 }
 
+/** Twelve distinguishable colours for repository folder icons, cycled by repository order. */
+export const REPO_COLORS = [
+  '#e5484d', '#f76b15', '#d6a312', '#8bbf2f', '#30a46c', '#12a594',
+  '#0ea5e9', '#3e63dd', '#6e56cf', '#8e4ec6', '#d6409f', '#ad7f58',
+] as const;
+
+/** One colour per repository key, unique while the list is within the palette, ordered by name. */
+export function repoColorMap(repos: ReadonlyArray<{ key: string; name: string }>): Map<string, string> {
+  const ordered = [...repos].sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+  return new Map(ordered.map((repo, index) => [repo.key, REPO_COLORS[index % REPO_COLORS.length]!]));
+}
+
 export function repoNameOf(run: Pick<AdlcRun, 'repo' | 'commonDir'>): string {
   if (run.repo) return run.repo;
   const cd = run.commonDir ?? '';

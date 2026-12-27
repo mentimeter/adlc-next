@@ -126,6 +126,8 @@ export type CardModel = {
   meta: string;
   /** A line icon shown before the meta text, such as the folder of the card's project. */
   metaIcon?: string;
+  /** CSS colour for the meta icon; defaults to the kit's warning colour. */
+  metaIconColor?: string;
   reason: string;
   reasonTone: 'warning' | 'error' | 'muted' | 'default';
   /** A short live line, for example "62% context · 184k tokens". */
