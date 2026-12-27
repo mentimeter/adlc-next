@@ -27,6 +27,14 @@ pub fn write_ticket(repo: &Path, run: &str) {
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
 }
 
+/// Makes every commit that ADLC itself makes fail, so a plan written to the run folder stays
+/// uncommitted at `done`. Test commits pass `--no-gpg-sign`.
+#[allow(dead_code)]
+pub fn block_core_commits(repo: &Path) {
+    super::git(repo, &["config", "commit.gpgsign", "true"]);
+    super::git(repo, &["config", "gpg.program", "false"]);
+}
+
 pub fn write_plan(repo: &Path, run: &str) {
     write_ticket(repo, run);
     std::fs::write(
@@ -67,31 +75,6 @@ pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String,
     (model, run, reply)
 }
 
-/// Existing scenarios that cross planning must commit ADLC's final run
-/// fields before their second done. The dedicated commit lifecycle checks the
-/// refusal and governed shell commands itself, without this helper.
-pub fn commit_after_refusal(repo: &Path, reply: &Value) -> bool {
-    if reply["refusal"]["code"] != "uncommitted-changes"
-        || !reply["refusal"]["next"]
-            .as_str()
-            .is_some_and(|next| next.contains("ADLC has updated the run fields"))
-    {
-        return false;
-    }
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    // The refusal names the paths once in `git add -- <paths> && git commit … -- <paths>`.
-    let added = next
-        .split("git add -- ")
-        .nth(1)
-        .unwrap()
-        .split('`')
-        .next()
-        .unwrap();
-    let paths: Vec<&str> = added.split(" && ").next().unwrap().split(' ').collect();
-    commit_paths(repo, &paths);
-    true
-}
-
 pub fn commit(repo: &Path, folder: &str) {
     commit_paths(repo, &[folder]);
 }
@@ -99,7 +82,13 @@ pub fn commit(repo: &Path, folder: &str) {
 fn commit_paths(repo: &Path, paths: &[&str]) {
     let mut add = vec!["add", "--"];
     add.extend(paths);
-    let mut commit = vec!["commit", "-m", "chore(plan): update plan files", "--"];
+    let mut commit = vec![
+        "commit",
+        "--no-gpg-sign",
+        "-m",
+        "chore(plan): update plan files",
+        "--",
+    ];
     commit.extend(paths);
     for args in [add, commit] {
         let output = adlc_conformance::test_env::git()

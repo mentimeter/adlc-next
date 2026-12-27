@@ -144,10 +144,11 @@ fn run_record_vectors_pass() {
                 failures.push(format!("{}: stop commit rule differs", case.at()));
             }
         }
-        if let Some(expected) = case.value.get("foldsAfterDone") {
+        if let Some(expected) = case.value.get("commitsPlanFilesAtDone") {
             let step = case.value["doneStep"].as_str().unwrap();
-            if run_record::folds_after_done(step) != expected.as_bool().unwrap() {
-                failures.push(format!("{}: fold after done differs", case.at()));
+            if adlc_core::planning::commits_plan_files_at_done(step) != expected.as_bool().unwrap()
+            {
+                failures.push(format!("{}: plan files commit at done differs", case.at()));
             }
         }
         // ADLC's own write record never enters the record.

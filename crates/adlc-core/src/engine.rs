@@ -603,13 +603,9 @@ impl Engine {
                     && owner_ask::needs_refusal_ask(&reply)
                     && let Ok(repo) = git::discover(&self.cwd)
                 {
-                    // A run that the request names takes a route only when it is a run that
-                    // exists: a session id or an unknown id has nothing to stop (contract
-                    // §7.1, "The `run` field at `start`").
                     let target = req["run"]
                         .as_str()
-                        .or_else(|| req["params"]["run"].as_str())
-                        .filter(|id| state::run_exists(&repo.common_dir, id));
+                        .or_else(|| req["params"]["run"].as_str());
                     let runs: Vec<_> = req["session"]
                         .as_str()
                         .map(|session| {
@@ -623,16 +619,44 @@ impl Engine {
                         owner_ask::open_question_refusal(st, &mut reply, false);
                     }
                     if reply.get("ask").is_none() {
+                        let code = reply["refusal"]["code"].as_str().unwrap_or_default();
+                        let needs_stopped = matches!(code, "run-stopped" | "stopped-run-folder");
+                        let matches_status = |st: &RunState| {
+                            !st.eval
+                                && if needs_stopped {
+                                    st.status == RunStatus::Stopped
+                                } else {
+                                    st.status == RunStatus::Open
+                                }
+                        };
+                        let refusal_concerns = |st: &RunState| {
+                            req["op"].as_str() != Some("start")
+                                || st.branch == repo.branch
+                                || reply["refusal"]["message"]
+                                    .as_str()
+                                    .is_some_and(|msg| msg.contains(&st.run))
+                                || reply["refusal"]["next"]
+                                    .as_str()
+                                    .is_some_and(|next| next.contains(&st.run))
+                        };
                         let run_id = target
-                            .map(str::to_owned)
+                            .filter(|id| ids::is_ticket_id(id))
+                            .and_then(|id| state::load(&repo.common_dir, id).ok())
+                            .filter(|st| matches_status(st) && refusal_concerns(st))
+                            .map(|st| st.run)
                             .or_else(|| match runs.as_slice() {
-                                [st] if !st.eval => Some(st.run.clone()),
+                                [st] if matches_status(st) && refusal_concerns(st) => {
+                                    Some(st.run.clone())
+                                }
                                 _ => None,
                             })
                             .or_else(|| {
+                                if needs_stopped {
+                                    return None;
+                                }
                                 let open: Vec<_> = state::open_runs(&repo.common_dir)
                                     .into_iter()
-                                    .filter(|st| !st.eval && st.branch == repo.branch)
+                                    .filter(|st| matches_status(st) && st.branch == repo.branch)
                                     .collect();
                                 match open.as_slice() {
                                     [st] => Some(st.run.clone()),
@@ -4606,14 +4630,14 @@ const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs
 
 /// The `questions` instruction after the eval policy answered the planner
 /// questions.
-const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner commits and calls done itself; when it returns, call next. If the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again.";
 
 /// The `plan-approval` instruction after the eval policy approved the plan.
 const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// The `questions` instruction after the human gate policy answered the planner
 /// questions.
-const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner commits and calls done itself; when it returns, call next. If the step is still questions after the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again.";
 
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";

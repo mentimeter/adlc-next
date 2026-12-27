@@ -187,6 +187,10 @@ fn planning_dirty_handover_contract() {
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
+    // ADLC commits the plan files itself, so Git must refuse its commit for `done` to keep the
+    // dirty refusal.
+    fixture::git(&repo.0, &["config", "commit.gpgsign", "true"]);
+    fixture::git(&repo.0, &["config", "gpg.program", "false"]);
     let first = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     assert_eq!(first["refusal"]["audience"], "agent", "{first}");
@@ -241,95 +245,6 @@ fn planning_dirty_handover_contract() {
     assert_eq!(state["answers"][1]["text"], "retry", "{state}");
 }
 
-/// Contract 7.2: the `plan` packet names the add-and-commit command for the run folder up
-/// front. It is the command the `uncommitted-changes` refusal gives, with the run folder in
-/// place of the listed paths, and it commits the plan files so that `done` passes. An agent
-/// that calls `done` before it commits gets that refusal; the plan files never count
-/// uncommitted. `planner_commits_and_calls_done_contract` checks the commit-first order.
-#[test]
-fn plan_packet_commit_command_contract() {
-    let Some(bin) = core::bin_or_skip("plan_packet_commit_command_contract") else {
-        return;
-    };
-    let repo = fixture::Repo::new();
-    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
-    repo.commit(
-        ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-    );
-    let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
-    let mut id = 0;
-    let started = ask(
-        &mut serve,
-        &mut id,
-        "start",
-        json!({"request":"Export synthetic rows"}),
-    );
-    assert_eq!(started["step"], "plan", "{started}");
-    let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(run, None);
-    let folder = format!(".adlc/changes/{run_folder}");
-    let instruction = started["instruction"].as_str().unwrap();
-    let packet_command = instruction
-        .split("For the whole run folder, that command is `")
-        .nth(1)
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
-        .to_owned();
-    assert_eq!(
-        packet_command,
-        format!(
-            "git add -- {folder} && git commit -m \"chore(plan): update plan files\" -- {folder}"
-        )
-    );
-    let change = repo.0.join(&folder);
-    std::fs::create_dir_all(&change).unwrap();
-    let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
-    ))
-    .unwrap();
-    ticket["id"] = json!(run);
-    ticket["decisions"] = json!([]);
-    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    std::fs::write(
-        change.join("spec.md"),
-        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
-    )
-    .unwrap();
-    std::fs::write(change.join("questions.json"), "[]").unwrap();
-    let refusal = ask(&mut serve, &mut id, "done", json!({}));
-    assert_eq!(
-        refusal["refusal"]["code"], "uncommitted-changes",
-        "{refusal}"
-    );
-    let next = refusal["refusal"]["next"].as_str().unwrap();
-    let commands: Vec<&str> = next.split('`').skip(1).step_by(2).collect();
-    assert_eq!(commands.len(), 1, "{next}");
-    let words = commands[0]
-        .strip_prefix("git add -- ")
-        .and_then(|rest| rest.split(" && ").next())
-        .unwrap_or_else(|| panic!("unexpected refusal command: {next}"));
-    assert_eq!(
-        packet_command.replace(&folder, "<paths>"),
-        commands[0].replace(words, "<paths>"),
-        "{next}"
-    );
-    let out = std::process::Command::new("sh")
-        .current_dir(&repo.0)
-        .args(["-c", &packet_command])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{packet_command}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let passed = ask(&mut serve, &mut id, "done", json!({}));
-    assert_eq!(passed["ok"], true, "{passed}");
-    assert_ne!(passed["step"], "plan", "{passed}");
-}
-
 /// Like [`ask`], from another session of the run tree.
 fn ask_as(serve: &mut Serve, id: &mut u32, session: &str, op: &str, mut extra: Value) -> Value {
     *id += 1;
@@ -342,7 +257,7 @@ fn ask_as(serve: &mut Serve, id: &mut u32, session: &str, op: &str, mut extra: V
 }
 
 /// Contract 7.2, "The commit flow for a new plan" and "Running planners and builders": the
-/// planner commits and calls `done` itself. A refusal goes to the planner, which fixes the
+/// planner calls `done` itself, and ADLC commits the plan files. A refusal goes to the planner, which fixes the
 /// plan in its own session and gets no nudge at its turn end. After a passing `done` the
 /// planner is told to return, and the main agent takes the run back with `next`.
 #[test]
@@ -371,25 +286,6 @@ fn planner_commits_and_calls_done_contract() {
     let folder = format!(".adlc/changes/{run_folder}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.contains("call done"), "{brief}");
-    let instruction = started["instruction"].as_str().unwrap();
-    let packet_command = instruction
-        .split("For the whole run folder, that command is `")
-        .nth(1)
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
-        .to_owned();
-    let commit = || {
-        let out = std::process::Command::new("sh")
-            .current_dir(&repo.0)
-            .args(["-c", &packet_command])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{packet_command}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
     // The planner is a child of the main session.
     let seen = ask_as(
         &mut serve,
@@ -413,7 +309,6 @@ fn planner_commits_and_calls_done_contract() {
     std::fs::create_dir_all(&change).unwrap();
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(change.join("spec.md"), "# Incomplete\n").unwrap();
-    commit();
 
     // A refused `done` goes to the planner, which keeps working in its own session.
     let refused = ask_as(&mut serve, &mut id, "planner", "done", json!({}));
@@ -438,7 +333,6 @@ fn planner_commits_and_calls_done_contract() {
         include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
-    commit();
     let mut passed = ask_as(&mut serve, &mut id, "planner", "done", json!({}));
     assert_eq!(passed["ok"], true, "{passed}");
     assert_ne!(passed["step"], "plan", "{passed}");
@@ -597,6 +491,10 @@ fn planning_dirty_turn_handover_contract() {
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
+    // ADLC commits the plan files itself, so Git must refuse its commit for `done` to keep the
+    // dirty refusal.
+    fixture::git(&repo.0, &["config", "commit.gpgsign", "true"]);
+    fixture::git(&repo.0, &["config", "gpg.program", "false"]);
     let first = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     let repeat = ask(&mut serve, &mut id, "done", json!({}));
@@ -992,21 +890,7 @@ fn numbered_and_unclear_answers_contract() {
             &folder,
         ],
     );
-    let mut reply = ask(&mut serve, &mut id, "done", json!({}));
-    if reply["refusal"]["code"] == "uncommitted-changes" {
-        fixture::git(&repo.0, &["add", "--", &folder]);
-        fixture::git(
-            &repo.0,
-            &[
-                "commit",
-                "-qm",
-                "chore(plan): synthetic run fields",
-                "--",
-                &folder,
-            ],
-        );
-        reply = ask(&mut serve, &mut id, "done", json!({}));
-    }
+    let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     let answer = |serve: &mut Serve, id: &mut u32, question: &str, text: &str| {
         ask(
@@ -1116,21 +1000,7 @@ fn question_prompt_contract() {
             &folder,
         ],
     );
-    let mut reply = ask(&mut serve, &mut id, "done", json!({}));
-    if reply["refusal"]["code"] == "uncommitted-changes" {
-        fixture::git(&repo.0, &["add", "--", &folder]);
-        fixture::git(
-            &repo.0,
-            &[
-                "commit",
-                "-qm",
-                "chore(plan): synthetic run fields",
-                "--",
-                &folder,
-            ],
-        );
-        reply = ask(&mut serve, &mut id, "done", json!({}));
-    }
+    let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     assert_eq!(
         reply["questionPrompt"],
@@ -1238,21 +1108,7 @@ fn question_page_contract() {
             &folder,
         ],
     );
-    let mut reply = ask(&mut serve, &mut id, "done", json!({}));
-    if reply["refusal"]["code"] == "uncommitted-changes" {
-        fixture::git(&repo.0, &["add", "--", &folder]);
-        fixture::git(
-            &repo.0,
-            &[
-                "commit",
-                "-qm",
-                "chore(plan): synthetic run fields",
-                "--",
-                &folder,
-            ],
-        );
-        reply = ask(&mut serve, &mut id, "done", json!({}));
-    }
+    let reply = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(reply["step"], "questions", "{reply}");
     let page = &reply["questionPage"];
     assert_eq!(page["action"], "render.page", "{reply}");

@@ -200,22 +200,6 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         support::planning::write_plan(&repo.0, run);
         fs::write(dir.join("questions.json"), "[]").unwrap();
         if case.str("stage") == "questions" {
-            let ready = ask(&mut serve, "done");
-            assert_eq!(
-                ready["refusal"]["code"],
-                "uncommitted-changes",
-                "{}: {ready}",
-                case.at()
-            );
-            repo.git(&["add", "--", &folder]);
-            repo.git(&[
-                "commit",
-                "--no-gpg-sign",
-                "-m",
-                "chore(plan): update plan files",
-                "--",
-                &folder,
-            ]);
             let questions = ask(&mut serve, "done");
             assert_eq!(questions["step"], "questions", "{}: {questions}", case.at());
         }
@@ -270,7 +254,12 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
             "{}: {refusal}",
             case.at()
         );
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD"]),
+            head,
+            "{}: {refusal}",
+            case.at()
+        );
         assert_eq!(
             ask(&mut serve, "next")["step"],
             case.str("stage"),
@@ -283,26 +272,25 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         }
         fs::write(dir.join("questions.json"), "[]").unwrap();
         let retry = ask(&mut serve, "done");
-        if case.str("stage") == "plan" {
+        assert_eq!(retry["ok"], true, "{}: {retry}", case.at());
+        assert_ne!(retry["step"], case.str("stage"), "{}: {retry}", case.at());
+        // At `plan` the passing `done` is the first commit, and ADLC makes it. At `questions`
+        // the plan is committed and the retry rewrites `questions.json` to what it was.
+        let committed = case.str("stage") == "plan";
+        assert_eq!(
+            repo.git(&["rev-parse", if committed { "HEAD~" } else { "HEAD" }]),
+            head,
+            "{}: {retry}",
+            case.at()
+        );
+        if committed {
             assert_eq!(
-                retry["refusal"]["code"],
-                "uncommitted-changes",
+                repo.git(&["log", "-1", "--format=%s"]).trim(),
+                "chore(plan): update plan files",
                 "{}: {retry}",
                 case.at()
             );
-            assert!(
-                retry["refusal"]["next"]
-                    .as_str()
-                    .unwrap()
-                    .contains("commit"),
-                "{}: {retry}",
-                case.at()
-            );
-        } else {
-            assert_eq!(retry["ok"], true, "{}: {retry}", case.at());
-            assert_ne!(retry["step"], "questions", "{}: {retry}", case.at());
         }
-        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
         drop(serve);
     }
 }

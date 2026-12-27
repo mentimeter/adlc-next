@@ -400,7 +400,6 @@ impl Engine {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
         }
-        // `run` names a run, as for `next` (contract §7.1, "The `run` field at `start`").
         match obj.get("run") {
             None | Some(Value::Null) => {}
             Some(Value::String(run)) if ids::is_ticket_id(run) => {
@@ -409,7 +408,7 @@ impl Engine {
             Some(_) => {
                 return Err(bad_request(
                     "`run` is not a ticket id.",
-                    "Pass a run id like T-… as given by start, or leave `run` out to start a new run.",
+                    "Pass a run id like T-… as given by start, or leave `run` out to use the run of this branch.",
                 ));
             }
         }

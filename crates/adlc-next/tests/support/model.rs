@@ -203,12 +203,7 @@ impl Model {
                         request["session"] = json!(self.session);
                     }
                     let serve = self.serve.as_mut().expect("the process was killed");
-                    let mut reply = timed_ask(serve, &request);
-                    if request["op"] == "done"
-                        && super::planning::commit_after_refusal(&self.repo, &reply)
-                    {
-                        reply = timed_ask(serve, &request);
-                    }
+                    let reply = timed_ask(serve, &request);
                     assert_eq!(reply["id"], request["id"], "the id must come back");
                     if reply["forward"].is_string() {
                         self.nonces.push(reply["forward"].clone());

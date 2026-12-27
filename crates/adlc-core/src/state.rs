@@ -1193,12 +1193,6 @@ pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
     runs_dir(common_dir).join(run)
 }
 
-/// Whether `run` is the id of a run in this repository: a ticket id with a run state file.
-/// The file may be damaged; [`load`] says so.
-pub(crate) fn run_exists(common_dir: &Path, run: &str) -> bool {
-    crate::ids::is_ticket_id(run) && run_dir(common_dir, run).join(STATE_FILE).is_file()
-}
-
 /// The name of the run's folder under `.adlc/changes/`, from its run state (contract §2, "Run
 /// folders"). A run without a readable state uses its id.
 pub fn folder_of(common_dir: &Path, run: &str) -> String {

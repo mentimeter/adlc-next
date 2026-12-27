@@ -970,15 +970,12 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
 #[test]
 fn hook_order_text_names_each_steps_commit() {
     for (step, commit) in [
+        ("plan", "commit nothing: ADLC commits the plan files"),
+        ("questions", "commit nothing: ADLC commits the plan files"),
         (
-            "plan",
-            "commit only the plan files in the run folder when the planner returns",
+            "plan-approval",
+            "unless the packet says the ticket is locked",
         ),
-        (
-            "questions",
-            "commit only the plan files in the run folder when the planner returns",
-        ),
-        ("plan-approval", "after the owner asks for changes"),
         ("premortem", "commit only premortem.json"),
         ("test-first", "commit only the test files you changed"),
     ] {

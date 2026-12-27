@@ -64,20 +64,7 @@ fn done_checks_note_contract() {
         include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
-    // The first done updates the run fields of the plan files, so commit after it.
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    fixture::git(&repo.0, &["add", "--", &folder]);
-    fixture::git(
-        &repo.0,
-        &[
-            "commit",
-            "-qm",
-            "chore(plan): synthetic plan",
-            "--",
-            &folder,
-        ],
-    );
+    // ADLC commits the plan files and its run fields when this done passes.
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");

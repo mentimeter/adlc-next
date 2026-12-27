@@ -264,14 +264,10 @@ pub(crate) fn refresh(
                     .is_none_or(|plan| plan.hash() != review.digest) =>
             {
                 review.commit = None;
-                let prefix = format!(".adlc/changes/{}", st.folder());
-                let paths = crate::statements::dirty_under(repo, "plan-approval", &prefix)
-                    .map(|(_, hidden, changed)| [hidden, changed].concat())
-                    .unwrap_or_default();
-                review.error = Some(format!(
-                    "Commit the covered plan before opening team review. {}",
-                    planning::approval_commit_next(st.folder(), &dir, &paths)
-                ));
+                review.error = Some(
+                    "The covered plan is not committed, so team review cannot open. Call done: ADLC commits the plan files when done passes."
+                        .to_owned(),
+                );
                 Ok(())
             }
             Ok(head) => {

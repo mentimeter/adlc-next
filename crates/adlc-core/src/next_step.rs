@@ -1,6 +1,5 @@
 //! What a packet asks the agent to tell the owner when the turn ends (contract §7.2,
 //! "Packet field: `quiet`" and "Packet field: `nextStep`").
-use crate::agent_question::Route;
 use crate::state::{Question, RunState, ShownQuestion};
 use serde_json::{Value, json};
 
@@ -20,12 +19,40 @@ pub(crate) const QUIET: &str = "Nothing changed for the owner, so write no messa
 /// The longest `nextStep` line that names the options. A longer one names only their count.
 const MAX_LINE: usize = 120;
 
+/// Which confirmation route this run's harness can show for a marked question
+/// (contract §7.2, "Packet field: `nextStep`").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfirmRoute {
+    /// The harness question tool can show ADLC's confirmation prompt.
+    Prompt,
+    /// Only ADLC's confirmation page is available.
+    Page,
+    /// Neither a confirmation prompt nor a confirmation page is available.
+    None,
+}
+
+impl ConfirmRoute {
+    pub(crate) fn for_run(st: &RunState) -> Self {
+        if crate::engine::no_approve_action(st) {
+            return Self::None;
+        }
+        if st.capabilities.get("confirmPrompt") == Some(&true) {
+            Self::Prompt
+        } else if st.capabilities.get("approvalPage") == Some(&true) {
+            Self::Page
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// The one-line next step for the open `questions`, in packet order, or `None` without one.
-/// `marked` tells how a question that waits for the confirmation of ADLC is confirmed, or
-/// `None` for a question that waits for a reply.
+/// `marked` tells whether a question waits for an `agent-question` confirmation instead of a
+/// plain reply, and `route` names the available confirmation route for this run.
 pub(crate) fn line(
     questions: &[Question],
-    marked: impl Fn(&Question) -> Option<Route>,
+    marked: impl Fn(&Question) -> bool,
+    route: ConfirmRoute,
 ) -> Option<String> {
     let first = questions.first()?;
     let more = questions.len() - 1;
@@ -40,11 +67,13 @@ pub(crate) fn line(
         n => format!(" Then {n} more questions."),
     };
     let line = |reply: &str| format!("Next step{target}: {reply}.{then}");
-    match marked(first) {
-        Some(Route::QuestionTool) => return Some(line("confirm it in the question form")),
-        Some(Route::Page) => return Some(line("confirm it on its confirmation page")),
-        Some(Route::Neither) => return Some(line("wait, as this chat cannot confirm it")),
-        None => {}
+    if marked(first) {
+        let step = match route {
+            ConfirmRoute::Prompt => "confirm it in the question tool",
+            ConfirmRoute::Page => "confirm it on its confirmation page",
+            ConfirmRoute::None => "wait until a confirmation route is available",
+        };
+        return Some(line(step));
     }
     if first.options.is_empty() {
         return Some(line("reply with your answer"));
@@ -196,58 +225,68 @@ mod tests {
     #[test]
     fn line_names_the_reply() {
         let long = "a long option label that keeps going on and on";
-        let cases: Vec<(Vec<Question>, Option<Route>, Option<&str>)> = vec![
+        let marked = Question {
+            asked_by_agent: true,
+            ..question("D1", &["a", "b"])
+        };
+        let cases: Vec<(&str, Vec<Question>, ConfirmRoute, Option<&str>)> = vec![
             (
+                "handover options",
                 vec![question("handover-build", &["retry", "stop"])],
-                None,
+                ConfirmRoute::Prompt,
                 Some("Next step: reply `retry` or `stop`."),
             ),
             (
+                "three options",
                 vec![question("D1", &["CSV", "TSV", "JSON"])],
-                None,
+                ConfirmRoute::Prompt,
                 Some("Next step: reply `CSV`, `TSV` or `JSON`."),
             ),
             (
+                "free text",
                 vec![question("D1", &[])],
-                None,
+                ConfirmRoute::Prompt,
                 Some("Next step: reply with your answer."),
             ),
             (
+                "multiple open questions",
                 vec![question("D1", &["CSV\nfile", "TSV"]), question("D2", &[])],
-                None,
+                ConfirmRoute::Prompt,
                 Some("Next step for D1: reply `CSV file` or `TSV`. Then 1 more question."),
             ),
             (
+                "options longer than max line",
                 vec![
                     question("D1", &[long, long, long]),
                     question("D2", &[]),
                     question("D3", &[]),
                 ],
-                None,
+                ConfirmRoute::Prompt,
                 Some("Next step for D1: reply with one of its 3 options. Then 2 more questions."),
             ),
             (
-                vec![question("D1", &["a", "b"])],
-                Some(Route::QuestionTool),
-                Some("Next step: confirm it in the question form."),
+                "marked question with question tool",
+                vec![marked.clone()],
+                ConfirmRoute::Prompt,
+                Some("Next step: confirm it in the question tool."),
             ),
             (
-                vec![question("D1", &["a", "b"])],
-                Some(Route::Page),
+                "marked question with page only",
+                vec![marked.clone()],
+                ConfirmRoute::Page,
                 Some("Next step: confirm it on its confirmation page."),
             ),
             (
-                vec![question("D1", &[]), question("D2", &[])],
-                Some(Route::Neither),
-                Some(
-                    "Next step for D1: wait, as this chat cannot confirm it. Then 1 more question.",
-                ),
+                "marked question with neither route",
+                vec![marked],
+                ConfirmRoute::None,
+                Some("Next step: wait until a confirmation route is available."),
             ),
-            (Vec::new(), None, None),
+            ("no open questions", Vec::new(), ConfirmRoute::Prompt, None),
         ];
-        for (questions, route, expected) in cases {
-            let got = line(&questions, |_| route);
-            assert_eq!(got.as_deref(), expected, "{questions:?}");
+        for (name, questions, route, expected) in cases {
+            let got = line(&questions, |q| q.asked_by_agent, route);
+            assert_eq!(got.as_deref(), expected, "{name}: {questions:?}");
         }
     }
 }

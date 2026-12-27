@@ -190,13 +190,68 @@ fn is_plan_files_commit(top: &Path, folder: &str, commit: &str) -> bool {
 ///
 /// - The record commit and the restore commit of the run record (contract §7.2), by
 ///   [`adlc_packs::changes::is_record_commit`].
+/// - The commit of the plan files: one parent, and it changes only files inside the run's folder.
 /// - The commit of the run fields: one parent, and it changes only the run's `ticket.json`.
 fn core_wrote(top: &Path, folder: &str, commit: &str, subject: &str) -> bool {
     if subject == crate::run_record::COMMIT_MESSAGE || subject == crate::run_record::RESTORE_MESSAGE
     {
         return adlc_packs::changes::is_record_commit(top, folder, commit);
     }
+    if subject == crate::planning::PLAN_FILES_SUBJECT {
+        return is_run_folder_commit(top, folder, commit);
+    }
     subject == crate::planning::RUN_FIELDS_SUBJECT && is_run_fields_commit(top, folder, commit)
+}
+
+/// Whether `commit` has one parent and changes only regular files inside the run's folder: it
+/// adds, changes or deletes at least one, and nothing else.
+fn is_run_folder_commit(top: &Path, folder: &str, commit: &str) -> bool {
+    let Some(parents) = git(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            commit,
+        ],
+    ) else {
+        return false;
+    };
+    let [id, parent] = parents.trim().split(' ').collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let Some(raw) = git(
+        top,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            parent,
+            id,
+        ],
+    ) else {
+        return false;
+    };
+    let fields: Vec<&str> = raw.split('\0').filter(|field| !field.is_empty()).collect();
+    let prefix = format!(".adlc/changes/{folder}/");
+    !fields.is_empty()
+        && fields.len().is_multiple_of(2)
+        && fields.chunks(2).all(|entry| {
+            let header: Vec<&str> = entry[0].trim_start_matches(':').split(' ').collect();
+            let regular = |mode: &str| matches!(mode, "100644" | "100755" | "000000");
+            header.len() == 5
+                && regular(header[0])
+                && regular(header[1])
+                && matches!(header[4], "A" | "M" | "D")
+                && entry[1]
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.is_empty())
+        })
 }
 
 /// Whether `commit` has one parent and changes only the run's `ticket.json`, as a regular file.
@@ -380,6 +435,7 @@ mod tests {
         let record = crate::run_record::COMMIT_MESSAGE;
         let restore = crate::run_record::RESTORE_MESSAGE;
         let fields = crate::planning::RUN_FIELDS_SUBJECT;
+        let plan_files = crate::planning::PLAN_FILES_SUBJECT;
         let run_record = ".adlc/changes/{folder}/run-record.json";
         let (premortem, ticket, spec) = (
             ".adlc/changes/{folder}/premortem.json",
@@ -462,6 +518,50 @@ mod tests {
                 ],
                 pushed: false,
                 refused: &[],
+            },
+            Row {
+                name: "ADLC's plan files commit",
+                config: pattern,
+                commits: &[
+                    ("feat: base", &[(premortem, Some("{}"))]),
+                    (
+                        plan_files,
+                        &[
+                            (ticket, Some("{}")),
+                            (spec, Some("# Spec")),
+                            (premortem, None),
+                        ],
+                    ),
+                ],
+                pushed: false,
+                refused: &[],
+            },
+            Row {
+                name: "the plan files subject on a code change",
+                config: pattern,
+                commits: &[(
+                    plan_files,
+                    &[(spec, Some("# Spec")), ("src/lib.rs", Some("fn main() {}"))],
+                )],
+                pushed: false,
+                refused: &[plan_files],
+            },
+            Row {
+                name: "the plan files subject in another run folder",
+                config: pattern,
+                commits: &[(
+                    plan_files,
+                    &[(".adlc/changes/other/spec.md", Some("# Spec"))],
+                )],
+                pushed: false,
+                refused: &[plan_files],
+            },
+            Row {
+                name: "the plan files subject on an empty commit",
+                config: pattern,
+                commits: &[(plan_files, &[])],
+                pushed: false,
+                refused: &[plan_files],
             },
             Row {
                 name: "ADLC's subject on a code change",

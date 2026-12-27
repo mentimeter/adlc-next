@@ -137,35 +137,47 @@ pub(crate) fn agent_confirmation(
     let mut wait = ask["options"][1].clone();
     wait["effect"] = json!("Records nothing. The run keeps waiting.");
     wait["wait"] = json!(true);
-    // The option that the form lists first and the page selects: the earlier answer that the
-    // agent reported, else the recommendation. Only a reported earlier answer is `reported`.
-    let start = crate::agent_question::lead(q).map_or("", |(_, text)| text);
-    let start_labels = crate::agent_question::lead_labels(q);
-    let reported = q.earlier_answer.is_some();
+    let earlier = q
+        .earlier_answer
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let recommended = q
+        .recommended
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let earlier_labels: Vec<&str> = match earlier {
+        Some(text) if q.multiple => text.lines().collect(),
+        Some(text) => vec![text],
+        None => Vec::new(),
+    };
     let mut options = Vec::new();
     for (index, label) in q.options.iter().enumerate() {
         let mut option = confirm.clone();
         option["label"] = json!(label);
         option["effect"] = json!(q.effects.get(index));
-        option["recommended"] = json!(q.recommended.as_deref() == Some(label));
-        option["reported"] = json!(reported && start_labels.contains(&label.as_str()));
+        option["recommended"] = json!(recommended == Some(label.as_str()));
+        option["reported"] = json!(earlier_labels.contains(&label.as_str()));
         option["choiceIndex"] = json!(index);
         options.push(option);
     }
-    if q.options.is_empty() && !start.trim().is_empty() && !start.contains(['\n', '\r']) {
+    let lead = earlier.or(recommended);
+    if q.options.is_empty()
+        && let Some(lead) = lead
+        && !lead.contains(['\n', '\r'])
+    {
         let mut option = confirm.clone();
-        option["label"] = json!(start);
+        option["label"] = json!(lead);
         option["effect"] = Value::Null;
-        option["recommended"] = json!(q.recommended.as_deref() == Some(start));
-        option["reported"] = json!(reported);
+        option["recommended"] = json!(recommended == Some(lead));
+        option["reported"] = json!(earlier.is_some());
         option["suggestion"] = json!(true);
         options.push(option);
     }
-    options.sort_by_key(|option| {
-        !option["label"]
-            .as_str()
-            .is_some_and(|label| start_labels.contains(&label))
-    });
+    if earlier.is_some() {
+        options.sort_by_key(|option| option["reported"] != true);
+    } else if recommended.is_some() {
+        options.sort_by_key(|option| option["recommended"] != true);
+    }
     options.push(wait);
     ask["confirmLabel"] = confirm["label"].clone();
     if !confirm["leaderCall"].is_null() {
@@ -303,10 +315,17 @@ pub(super) fn open_question_refusal(st: &RunState, reply: &mut Value, newly_open
         } else {
             format!("; its options are {}", q.options.join(", "))
         };
-        reply["refusal"]["next"] = json!(format!(
-            "The run waits for the owner. Show ask unchanged{options}. Submit the owner's choice with answer {}.",
-            q.id
-        ));
+        reply["refusal"]["next"] = if shown.asked_by_agent {
+            json!(format!(
+                "The run waits for the owner. Show ask unchanged{options}. Confirm the owner's choice with confirm kind agent-question for {}.",
+                q.id
+            ))
+        } else {
+            json!(format!(
+                "The run waits for the owner. Show ask unchanged{options}. Submit the owner's choice with answer {}.",
+                q.id
+            ))
+        };
     }
 }
 

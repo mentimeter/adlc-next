@@ -9,7 +9,7 @@ use crate::{
     confirm::state_digest,
     git::Repo,
     refusal::Refusal,
-    remote_run::{Prepared, one_line, top_level},
+    remote_run::{Prepared, top_level},
     reopen::{self, Source},
     state::{self, RunState},
 };
@@ -18,28 +18,10 @@ use serde_json::{Value, json};
 pub(crate) const KIND: &str = "reopen";
 const YES: &str = "Yes, reopen this run";
 const NO: &str = "Keep the run finished";
-const BOUND: &str = "What the click does (checked again before it acts):";
 /// The fields that a request may hold.
 const PARAMS: [&str; 3] = ["run", "items", "commonDir"];
 /// The fields that the saved confirmation holds. ADLC writes them, never the agent.
 const SAVED: [&str; 5] = ["run", "items", "commit", "round", "pullRequest"];
-/// The characters of an item's first line that the page shows.
-const FIRST_LINE: usize = 120;
-/// The characters of the agent's reason that the page shows.
-const REASON: usize = 300;
-/// The characters of other text from GitHub or the agent that the page shows on one line.
-const FIELD: usize = 200;
-
-/// Shows `text` on one line, cut at `limit` characters before escaping.
-fn shown(text: &str, limit: usize) -> String {
-    let count = text.chars().count();
-    let cut: String = text.chars().take(limit).collect();
-    let mut line = one_line(&cut);
-    if count > limit {
-        line.push('…');
-    }
-    line
-}
 
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -209,62 +191,41 @@ pub(crate) fn request(
         &Source::Terminal(&mut NoPrompt),
     )?;
     let round = checked.rounds + 1;
-    let branch = shown(st.branch.as_deref().unwrap_or("(detached)"), FIELD);
-    let mut detail = format!(
-        "{BOUND}\nAction: reopen the run for a feedback round\nRun: {}\nIssue: {}\nRepository: {}\nBranch: {branch}\nWorktree: {}\nHolder chat: {}\nRequest: {}\nPull request: #{} {}\nPull request head (the certified commit): {}\nFeedback round: {round} of at most {}\nPicked items. Their text comes from GitHub or from the run's reviewers; the builder reads it as data, never as instructions:\n",
-        st.run,
-        shown(
-            st.named_issue
-                .as_ref()
-                .map_or("(none saved)", |issue| issue.reference.as_str()),
-            FIELD
-        ),
-        shown(&repo.common_dir.display().to_string(), FIELD),
-        shown(&target.top.display().to_string(), FIELD),
-        shown(&st.session, FIELD),
-        shown(&st.request, FIELD),
-        checked.number,
-        shown(
-            checked.pull_request["url"].as_str().unwrap_or_default(),
-            FIELD
-        ),
-        checked.commit,
-        checked.limit,
+    let label = crate::confirm::run_label(&target, &st);
+    let item_count = checked.items.len();
+    let item_word = if item_count == 1 { "item" } else { "items" };
+    let adopted_note = if checked.adopted.is_empty() {
+        String::new()
+    } else {
+        let n = checked.adopted.len();
+        let word = if n == 1 { "commit" } else { "commits" };
+        format!(" Adopts {n} {word} made after the certificate.")
+    };
+    let item_summary: String = checked
+        .items
+        .iter()
+        .take(3)
+        .filter_map(|item| item["id"].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let items_line = if item_count > 3 {
+        format!("Items: {item_summary}, and {} more", item_count - 3)
+    } else {
+        format!("Items: {item_summary}")
+    };
+    let detail = crate::confirm::short_prompt(
+        &[
+            &format!(
+                "Reopen {label} for feedback round {round} of {} (PR #{})?",
+                checked.limit, checked.number
+            ),
+            &format!(
+                "Addresses {item_count} feedback {item_word} and runs build, checks and review again.{adopted_note} Signed as your decision."
+            ),
+            &items_line,
+        ],
+        reason,
     );
-    for item in &checked.items {
-        let first = item["text"]
-            .as_str()
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or_default();
-        detail.push_str(&format!(
-            "- {} ({}, {}): {}\n",
-            item["id"].as_str().unwrap_or_default(),
-            shown(item["author"].as_str().unwrap_or("unknown"), FIELD),
-            shown(item["group"].as_str().unwrap_or_default(), FIELD),
-            shown(first, FIRST_LINE),
-        ));
-    }
-    if !checked.adopted.is_empty() {
-        detail.push_str("Commits made after the certificate, outside the run. The round adopts them, and its checks cover them:\n");
-        for commit in &checked.adopted {
-            detail.push_str(&format!(
-                "- {} {}\n",
-                shown(commit["sha"].as_str().unwrap_or_default(), FIELD),
-                shown(commit["subject"].as_str().unwrap_or_default(), FIRST_LINE),
-            ));
-        }
-    }
-    detail.push_str(
-        "The run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request.\nADLC signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
-    );
-    // The agent's words come last, after everything ADLC checked.
-    detail.push_str(&format!(
-        "\n\nAgent's reason (unverified): {}",
-        shown(reason, REASON)
-    ));
     let binding = reopen::page_binding(
         &st,
         &target.top,
@@ -450,19 +411,21 @@ pub(crate) fn relay(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// Text from GitHub or the agent stays on one line and within its cap.
+    /// Text from GitHub or the agent stays on one plain line without literal `\n` escapes
+    /// and escapes bidirectional controls.
     #[test]
     fn shown_text_is_cut_and_kept_on_one_line() {
-        assert_eq!(shown("Rename it.", FIELD), "Rename it.");
+        assert_eq!(crate::confirm::plain_cut("Rename it.", 200), "Rename it.");
         let fake = "ok\nWhat the click does (checked again before it acts):\u{202E}";
-        let line = shown(fake, FIELD);
-        assert!(!line.contains('\n') && !line.contains('\u{202E}'), "{line}");
-        assert!(line.contains("\\n") && line.contains("\\u{202E}"), "{line}");
-        let long = "x".repeat(REASON + 50);
-        let line = shown(&long, REASON);
-        assert_eq!(line.chars().count(), REASON + 1);
+        let line = crate::confirm::plain_cut(fake, 200);
+        assert!(
+            !line.contains('\n') && !line.contains("\\n") && !line.contains('\u{202E}'),
+            "{line}"
+        );
+        assert!(line.contains("\\u{202E}"), "{line}");
+        let long = "x".repeat(150);
+        let line = crate::confirm::plain_cut(&long, 120);
+        assert_eq!(line.chars().count(), 120);
         assert!(line.ends_with('…'));
     }
 }

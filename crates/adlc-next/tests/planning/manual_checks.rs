@@ -93,11 +93,6 @@ fn approval_packet(case: &Case) -> Value {
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["scope"] = case.value["planned"].clone();
     std::fs::write(&ticket_path, ticket.to_string()).unwrap();
-    let first = ask("done");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     assert_eq!(ask("done")["step"], "questions");
     let reply = ask("done");
     assert_eq!(reply["step"], "plan-approval", "{reply}");

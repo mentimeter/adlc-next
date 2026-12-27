@@ -40,6 +40,21 @@ fn start_shape_plan(
     (repo, serve, started)
 }
 
+/// Makes Git refuse every commit that signs, so ADLC's own commit of the run folder fails and
+/// `done` keeps the `uncommitted-changes` refusal. The agent's commits in these tests skip
+/// signing.
+fn block_core_commits(repo: &Path, blocked: bool) {
+    git(
+        repo,
+        &[
+            "config",
+            "commit.gpgsign",
+            if blocked { "true" } else { "false" },
+        ],
+    );
+    git(repo, &["config", "gpg.program", "false"]);
+}
+
 #[test]
 fn planning_dirty_review_clean_before_test_command_question() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
@@ -63,7 +78,9 @@ fn planning_dirty_review_clean_before_test_command_question() {
         ],
     );
     support::planning::commit(&repo, &folder);
-    // A dirty spec.md is not ADLC's own run-field write, so `done` refuses it.
+    block_core_commits(&repo, true);
+    // A dirty spec.md is not ADLC's own run-field write, so `done` refuses it when ADLC cannot
+    // commit it.
     let spec = repo.join(&folder).join("spec.md");
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, format!("{text}\nExtra appendix text.\n")).unwrap();
@@ -72,12 +89,15 @@ fn planning_dirty_review_clean_before_test_command_question() {
     support::planning::commit(&repo, &folder);
     let question = ask(&mut serve, "done", json!({}));
     assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
+    // ADLC commits the answered test command through Git too.
+    block_core_commits(&repo, false);
     let answer = ask(
         &mut serve,
         "answer",
         json!({"question":"test-command","text":"git status --short"}),
     );
     assert_eq!(answer["ok"], true, "{answer}");
+    block_core_commits(&repo, true);
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, format!("{text}\nMore appendix text.\n")).unwrap();
     let again = ask(&mut serve, "done", json!({}));
@@ -143,7 +163,8 @@ fn planning_dirty_review_skip_worktree_repeat_counts() {
 
 #[test]
 fn planning_dirty_repeats_handover_and_retry() {
-    let (_repo, mut serve, _started) = start_shape_plan("planning-dirty-repeat", true);
+    let (repo, mut serve, _started) = start_shape_plan("planning-dirty-repeat", true);
+    block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
@@ -190,6 +211,7 @@ fn planning_dirty_different_message_is_free() {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     support::planning::commit(&repo, &folder);
+    block_core_commits(&repo, true);
     let spec = repo.join(&folder).join("spec.md");
     std::fs::write(
         &spec,
@@ -229,6 +251,7 @@ fn planning_dirty_counted_try_resets_marker() {
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
+    block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     std::fs::write(&spec, "# Incomplete\n").unwrap();
@@ -254,67 +277,12 @@ fn planning_dirty_counted_try_resets_marker() {
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
 }
 
-/// The plan packet names the add-and-commit command up front. It is the command that the
-/// `uncommitted-changes` refusal gives, for the run folder instead of the listed paths. The
-/// guard allows it, and after it runs, `done` passes.
-#[test]
-fn plan_packet_names_the_refusal_commit_command() {
-    let (repo, mut serve, started) = start_shape_plan("plan-packet-commit-command", true);
-    let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(run, None);
-    let folder = format!(".adlc/changes/{run_folder}");
-    let instruction = started["instruction"].as_str().unwrap();
-    let packet_command = instruction
-        .split("For the whole run folder, that command is `")
-        .nth(1)
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
-        .to_owned();
-    let refusal = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        refusal["refusal"]["code"], "uncommitted-changes",
-        "{refusal}"
-    );
-    let next = refusal["refusal"]["next"].as_str().unwrap();
-    let refusal_command: Vec<&str> = next.split('`').skip(1).step_by(2).collect();
-    assert_eq!(refusal_command.len(), 1, "{next}");
-    let refusal_command = refusal_command[0];
-    let words = refusal_command
-        .strip_prefix("git add -- ")
-        .and_then(|rest| rest.split(" && ").next())
-        .unwrap_or_else(|| panic!("unexpected refusal command: {refusal_command}"));
-    assert!(words.contains(&folder), "{refusal_command}");
-    assert_eq!(
-        packet_command.replace(&folder, "<paths>"),
-        refusal_command.replace(words, "<paths>"),
-        "packet: {packet_command}\nrefusal: {refusal_command}"
-    );
-    let allowed = ask(
-        &mut serve,
-        "tool-before",
-        json!({"tool":"bash","args":{"command":packet_command}}),
-    );
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    let out = Command::new("sh")
-        .current_dir(&repo)
-        .args(["-c", &packet_command])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{packet_command}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let passed = ask(&mut serve, "done", json!({}));
-    assert_eq!(passed["ok"], true, "{passed}");
-    assert_ne!(passed["step"], "plan", "{passed}");
-}
-
 #[test]
 fn planning_dirty_early_refusal_keeps_marker() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-early", true);
     let run = started["run"].as_str().unwrap();
     let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
+    block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     let original = std::fs::read(&signals).unwrap();
@@ -341,6 +309,7 @@ fn planning_dirty_pass_clears_marker() {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let state_path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
@@ -360,6 +329,7 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = repo.join(&folder).join("spec.md");
+    block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     support::planning::commit(&repo, &folder);
@@ -380,6 +350,7 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     support::planning::commit(&repo, &folder);
     let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "plan-approval", "{packet}");
+    block_core_commits(&repo, false);
     struct Yes;
     impl adlc_core::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
@@ -389,6 +360,7 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
     // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
     // approval is signed").
+    block_core_commits(&repo, true);
     std::fs::write(
         &spec,
         revised.replace("Reuse the existing line writer.", "Write a TSV writer."),
@@ -466,65 +438,16 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
     );
 }
 
-/// Contract 7.2, "The commit flow for a new plan": when the planner returns without a passing
-/// `done`, the coordinator commits with the packet's command and the first `done` passes.
+/// Contract 7.2, "Rules for `done`: planning steps": the planner leaves its plan files
+/// uncommitted. A step-check refusal commits nothing, and the `done` that passes commits the
+/// plan files once, and only the run folder.
 #[test]
-fn plan_step_that_follows_the_brief_passes_done_first() {
-    let (repo, mut serve, started) = start_shape_plan("plan-follows-brief", true);
-    let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(run, None);
-    let folder = format!(".adlc/changes/{run_folder}");
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let instruction = started["instruction"].as_str().unwrap();
-    let brief = started["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("call done, fix refusals."), "{brief}");
-    let commit_at = instruction
-        .find("commit the run folder")
-        .unwrap_or_else(|| panic!("{instruction}"));
-    let done_at = instruction
-        .find("then call done")
-        .unwrap_or_else(|| panic!("{instruction}"));
-    assert!(commit_at < done_at, "{instruction}");
-    // The planner fills the brief's ticket shape and keeps its run fields.
-    let mut draft = brief_shape(&started);
-    draft["title"] = json!("Synthetic plan");
-    draft["request"]["text"] = json!("Record synthetic planning fields");
-    draft["scope"] = json!(["src/**"]);
-    std::fs::write(repo.join(&folder).join("ticket.json"), draft.to_string()).unwrap();
-    agent_commit(&mut serve, &repo, instruction, &folder);
-    let reply = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_ne!(reply["step"], "plan", "{reply}");
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
-    assert_eq!(
-        git(
-            &repo,
-            &["rev-list", "--count", &format!("{}..HEAD", base.trim())]
-        )
-        .trim(),
-        "1"
-    );
-}
-
-/// Contract 7.2, "The commit flow for a new plan": whoever calls `done` commits before each
-/// `done`. A step-check refusal after a commit means fix, commit again and call `done`
-/// again; an uncommitted fix never counts.
-#[test]
-fn coordinator_commits_before_each_plan_done() {
+fn a_planning_done_commits_the_plan_files_once() {
     let (repo, mut serve, started) = start_shape_plan("commit-each-plan-done", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let base = git(&repo, &["rev-parse", "HEAD"]);
-    let instruction = started["instruction"].as_str().unwrap();
-    let brief = started["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        instruction
-            .contains("If the step is still plan, do not dispatch again: commit the run folder"),
-        "{instruction}"
-    );
-    assert!(brief.contains("call done, fix refusals."), "{brief}");
-    assert!(instruction.contains("After any other refusal, fix the plan files, commit them"));
     // The planner fills the brief's ticket shape and keeps its run fields.
     let mut draft = brief_shape(&started);
     draft["title"] = json!("Synthetic plan");
@@ -533,40 +456,32 @@ fn coordinator_commits_before_each_plan_done() {
     std::fs::write(repo.join(&folder).join("ticket.json"), draft.to_string()).unwrap();
     let spec = repo.join(&folder).join("spec.md");
     std::fs::write(&spec, "# Incomplete\n").unwrap();
-    agent_commit(&mut serve, &repo, instruction, &folder);
     let invalid = ask(&mut serve, "done", json!({"step":"plan"}));
     assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
-    assert!(
-        !invalid["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("commit"),
-        "{invalid}"
-    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{invalid}");
     std::fs::write(&spec, support::planning::SPEC).unwrap();
-
-    // The fix counts only once it is committed.
-    let dirty = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
-    let spec_path = format!("{folder}/spec.md");
-    agent_commit(
-        &mut serve,
-        &repo,
-        dirty["refusal"]["next"].as_str().unwrap(),
-        &spec_path,
-    );
-    let retry = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(retry["ok"], true, "{retry}");
-    assert_ne!(retry["step"], "plan", "{retry}");
-    assert_eq!(
-        git(
-            &repo,
-            &["rev-list", "--count", &format!("{}..HEAD", base.trim())]
-        )
-        .trim(),
-        "2"
-    );
+    // A change outside the run folder stays as it is: ADLC commits the run folder only.
+    let outside = repo.join("outside.txt");
+    std::fs::write(&outside, "outside\n").unwrap();
+    let passed = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    let range = format!("{}..HEAD", base.trim());
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", &range]).trim(),
+        "chore(plan): update plan files"
+    );
+    assert_eq!(
+        git(&repo, &["diff", "--name-only", &range])
+            .lines()
+            .collect::<Vec<_>>(),
+        [format!("{folder}/spec.md"), format!("{folder}/ticket.json")]
+    );
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]).trim(),
+        "?? outside.txt"
+    );
 }
 
 #[test]
@@ -625,7 +540,8 @@ fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
     assert!(brief.contains("change cut at"), "{brief}");
 }
 
-/// ADLC commits its own run-field write. When Git cannot commit, `done` keeps the refusal.
+/// ADLC commits its own run-field write and the plan files. When Git cannot commit, `done` keeps
+/// the refusal.
 #[test]
 fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
     let last = first_plan_done("timing-plan-rewrite", true);
@@ -671,10 +587,10 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
     support::planning::write_plan(&repo, run);
     if commit {
         support::planning::commit(&repo, &format!(".adlc/changes/{run_folder}"));
-        // ADLC cannot commit its own run fields now, so `done` falls back to the refusal.
-        git(&repo, &["config", "commit.gpgsign", "true"]);
-        git(&repo, &["config", "gpg.program", "false"]);
     }
+    // ADLC cannot commit now, so `done` falls back to the refusal.
+    git(&repo, &["config", "commit.gpgsign", "true"]);
+    git(&repo, &["config", "gpg.program", "false"]);
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     let path = repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"));
@@ -711,80 +627,23 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-// These are the agent's commands, not a commit-everything helper. Each must
-// appear in the packet or refusal and pass the same hook the adapter uses.
-fn agent_commit(serve: &mut Serve, repo: &Path, text: &str, folder: &str) {
-    for args in [
-        vec!["add", "--", folder],
-        vec![
-            "commit",
-            "-m",
-            "chore(plan): update plan files",
-            "--",
-            folder,
-        ],
-    ] {
-        let command = if args[0] == "add" {
-            format!("git add -- {folder}")
-        } else {
-            format!("git commit -m \"chore(plan): update plan files\" -- {folder}")
-        };
-        assert!(
-            text.contains(&command),
-            "Command missing from instructions: {command}\n{text}"
-        );
-        let allowed = ask(
-            serve,
-            "tool-before",
-            json!({"tool":"bash","args":{"command":command}}),
-        );
-        assert_eq!(allowed["decision"], "allow", "{allowed}");
-        git(repo, &args);
-    }
-}
-
+/// `done` at a planning step whose plan files are uncommitted. It passes, makes one commit of
+/// ADLC's own with the plan files, and leaves the run folder clean.
 fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
-    let ticket = repo.join(&folder).join("ticket.json");
-    let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
-    let first = ask(serve, "done", json!({"step":step}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    let ticket_bytes = std::fs::read(&ticket).unwrap();
-    let signal_bytes = std::fs::read(&signals).unwrap();
-    assert_eq!(ask(serve, "status", json!({}))["flail"]["count"], 0);
-    let again = ask(serve, "next", json!({}));
-    if step == "plan-approval" {
-        // The owner's approval is signed, so `next` closes the step as `done` does and
-        // refuses the same way (contract §7.1, "After the approval is signed").
-        assert_eq!(again["refusal"]["code"], "uncommitted-changes", "{again}");
-    } else {
-        assert_eq!(again["step"], step, "{again}");
-    }
-    // The refusal gives one add-and-commit command for the paths it lists, and the guard
-    // allows it as one call.
-    let next = first["refusal"]["next"].as_str().unwrap();
-    let one = next.split('`').nth(1).unwrap();
-    assert!(
-        one.starts_with(&format!("git add -- {folder}/")) && one.contains(" && git commit -m "),
-        "{first}"
-    );
-    let allowed = ask(
-        serve,
-        "tool-before",
-        json!({"tool":"bash","args":{"command":one,"workdir":repo}}),
-    );
-    assert_eq!(allowed["decision"], "allow", "{one}: {allowed}");
-    agent_commit(
-        serve,
-        repo,
-        first["refusal"]["next"].as_str().unwrap(),
-        &folder,
-    );
+    let before = git(repo, &["rev-parse", "HEAD"]);
     let packet = ask(serve, "done", json!({"step":step}));
-    assert_eq!(std::fs::read(&ticket).unwrap(), ticket_bytes);
-    assert_eq!(std::fs::read(&signals).unwrap(), signal_bytes);
+    let range = format!("{}..HEAD", before.trim());
+    assert_eq!(
+        git(repo, &["log", "--format=%s", &range])
+            .lines()
+            .collect::<Vec<_>>(),
+        ["chore(plan): update plan files"],
+        "{step}: {packet}"
+    );
     assert!(git(repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    assert_eq!(ask(serve, "status", json!({}))["flail"]["count"], 0);
     packet
 }
 
@@ -813,7 +672,7 @@ fn build_commit(serve: &mut Serve, repo: &Path, packet: &Value, message: &str, p
 }
 
 #[test]
-fn agent_commits_planning_files_before_test_first() {
+fn adlc_commits_planning_files_before_test_first() {
     let repo = support::scratch_repo("commit-plan-files");
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -866,29 +725,7 @@ fn agent_commits_planning_files_before_test_first() {
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = support::planning::SPEC.replace("cargo test", "cargo test --offline doubles");
     std::fs::write(repo.join(&folder).join("spec.md"), &spec).unwrap();
-    let ticket = repo.join(&folder).join("ticket.json");
-    let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
-    let first = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert!(
-        first["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(&folder)
-    );
-    let ticket_bytes = std::fs::read(&ticket).unwrap();
-    let signal_bytes = std::fs::read(&signals).unwrap();
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
-    agent_commit(
-        &mut serve,
-        &repo,
-        first["refusal"]["next"].as_str().unwrap(),
-        &folder,
-    );
-    let mut packet = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(std::fs::read(&ticket).unwrap(), ticket_bytes);
-    assert_eq!(std::fs::read(&signals).unwrap(), signal_bytes);
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    let mut packet = finish_dirty(&mut serve, &repo, run, "plan");
     assert_eq!(packet["step"], "questions", "{packet}");
     std::fs::write(
         repo.join(&folder).join("spec.md"),

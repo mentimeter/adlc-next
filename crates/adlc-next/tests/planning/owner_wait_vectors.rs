@@ -2,7 +2,7 @@
 //! for the owner has no planner dispatch and ends with ADLC's one-line next
 //! step, an eval answer names the policy, and a wake while the planner runs
 //! gets a quiet packet. Following the packet's text records every answer of one reply. A question
-//! that the agent asked names the route that confirms it, and `start` checks its `run` field.
+//! that the agent asked names the route that confirms it.
 use crate::planning_hygiene_vectors;
 use crate::support;
 
@@ -55,11 +55,6 @@ fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value, Engine, Scrat
         .to_string(),
     )
     .unwrap();
-    let first = ask(&engine, "done");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     let reply = ask(&engine, "done");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "questions", "{reply}");
@@ -204,7 +199,6 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
     }
     ask_vectors();
     marked_question_vectors();
-    start_run_vectors();
 }
 
 /// A question that the agent asked: the packet's next step and the refusal of `done` name the
@@ -254,8 +248,15 @@ fn marked_question_vectors() {
         let next = refused["refusal"]["next"].as_str().unwrap();
         let kind = if next.starts_with("Return to the main agent now") {
             "hand-back"
-        } else if next.contains("kind agent-question") && next.contains("params.question D1") {
+        } else if next.contains("kind agent-question")
+            && next.contains("params.question")
+            && next.contains("D1")
+        {
             "confirm"
+        } else if next.contains("No confirmation tool or page")
+            || next.contains("native-question harness")
+        {
+            "no-route"
         } else if next.contains("submit the reply with answer") {
             "answer"
         } else {
@@ -265,72 +266,6 @@ fn marked_question_vectors() {
         std::fs::write(&path, &saved).unwrap();
     }
     assert_eq!(seen, 6);
-}
-
-/// `start` checks `run` as `next` does, and a refusal offers to stop only a run that exists
-/// (contract §7.1, "The `run` field at `start`").
-fn start_run_vectors() {
-    let file = "planning/start-run.jsonl";
-    for case in vectors::load(file).unwrap() {
-        schema::check_vector(file, &case.value)
-            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
-        let repo = support::scratch_repo(&format!("start-run-{}", case.str("scenario")));
-        let engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
-        let send = |request: Value| support::handle(&engine, &request);
-        let existing = send(json!({"op":"start","session":"holder","request":"Synthetic change"}))
-            ["run"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        // The run belongs to its branch. A new branch with an uncommitted change makes the
-        // next start refuse for the owner.
-        let git = |args: &[&str]| {
-            let status = adlc_conformance::core::isolated_command("git")
-                .current_dir(&repo.path)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        };
-        git(&["checkout", "-q", "-b", "other"]);
-        std::fs::write(repo.join("tracked.txt"), "synthetic\n").unwrap();
-        git(&["add", "tracked.txt"]);
-        git(&["commit", "-q", "--no-gpg-sign", "-m", "Add a file"]);
-        std::fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
-        // A start with no request checks the commits of the branch, which the change blocks.
-        let mut request = json!({"op":"start","session":"asker"});
-        if let Some(run) = case.value.get("run").and_then(Value::as_str) {
-            request["run"] = json!(if run == "existing" { &existing } else { run });
-        }
-        let reply = send(request);
-        let expect = case.get("expect");
-        assert_eq!(
-            reply["refusal"]["code"],
-            expect["code"],
-            "{}: {reply}",
-            case.at()
-        );
-        let stops: Vec<String> = reply["ask"]["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|option| option["call"]["kind"] == "stop")
-            .map(|option| option["call"]["params"]["run"].as_str().unwrap().to_owned())
-            .collect();
-        let wanted: Vec<String> = expect["stopRuns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|run| {
-                if run == "existing" {
-                    existing.clone()
-                } else {
-                    run.as_str().unwrap().to_owned()
-                }
-            })
-            .collect();
-        assert_eq!(stops, wanted, "{}: {reply}", case.at());
-    }
 }
 
 fn ask_vectors() {

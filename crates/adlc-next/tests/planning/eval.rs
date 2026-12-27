@@ -407,9 +407,6 @@ fn stop_policy_wins_even_when_an_eval_approval_exists() {
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
     for _ in 0..8 {
         let reply = ask(&e, "done", json!({}));
-        if support::planning::commit_after_refusal(&repo, &reply) {
-            continue;
-        }
         assert_eq!(reply["ok"], true, "{reply}");
         if reply["status"] == "stopped" {
             break;
@@ -1241,9 +1238,6 @@ fn eval_plan_approval_is_signed_as_eval() {
     support::planning::write_plan(&repo, run);
     for _ in 0..8 {
         let r = ask(&e, "done", json!({}));
-        if support::planning::commit_after_refusal(&repo, &r) {
-            continue;
-        }
         assert_eq!(r["ok"], true, "{r}");
         if adlc_evidence::read_chain(&repo, run)
             .unwrap()
@@ -1514,11 +1508,6 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             json!([question]).to_string(),
         )
         .unwrap();
-        let first = ask(&engine, "done", json!({}));
-        assert!(
-            support::planning::commit_after_refusal(&repo, &first),
-            "{first}"
-        );
         let reply = ask(&engine, "done", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
         if recommended {
@@ -2403,11 +2392,6 @@ fn eval_run_ignores_owner_away() {
         json!([q]).to_string(),
     )
     .unwrap();
-    let first = cli("done");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
     let signals: Value =
@@ -2617,9 +2601,6 @@ fn eval_plan_approval_packet_after_approval_only_asks_for_done() {
     let mut approved = None;
     for _ in 0..8 {
         let r = ask(&e, "done", json!({}));
-        if support::planning::commit_after_refusal(&repo, &r) {
-            continue;
-        }
         assert_eq!(r["ok"], true, "{r}");
         if r["step"] == "plan-approval" {
             approved = Some(r);
