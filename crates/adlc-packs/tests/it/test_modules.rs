@@ -132,8 +132,8 @@ fn counted_diff_leaves_out_inline_test_module_lines() {
             files: vec![FileChange {
                 path: "src/lib.rs".into(),
                 status: Status::Modified,
-                old: Some(before.into()),
-                new: Some(after.into()),
+                old: Some(before),
+                new: Some(after),
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
