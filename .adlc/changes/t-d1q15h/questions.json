@@ -9,7 +9,7 @@
     "recommended": "In this repository's AGENTS.md",
     "reason": "The template belongs to this repository, and the commit already puts the rule there.",
     "askedByAgent": true,
-    "earlierAnswer": "In this repository's `AGENTS.md`, for contributors to this repo."
+    "earlierAnswer": "In this repository's AGENTS.md"
   },
   {
     "id": "D3",
@@ -21,7 +21,7 @@
     "recommended": "Leave it alone",
     "reason": "The rule is about this repository's template.",
     "askedByAgent": true,
-    "earlierAnswer": "Do not put the PR template rule in `~/.agents/AGENTS.md`; leave that file alone."
+    "earlierAnswer": "Leave it alone"
   },
   {
     "id": "D4",
@@ -33,7 +33,7 @@
     "recommended": "Keep the template as it is",
     "reason": "The request is only to point agents at the template.",
     "askedByAgent": true,
-    "earlierAnswer": "Do not change `.github/pull_request_template.md`."
+    "earlierAnswer": "Keep the template as it is"
   },
   {
     "id": "D5",

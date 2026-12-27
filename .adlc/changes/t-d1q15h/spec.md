@@ -12,7 +12,9 @@ Agents in this repository wrote pull request bodies without the repository templ
 
 - No new test: the change adds one line of instructions to a doc. No program reads that line, and tests do not check the words of a doc.
 - Keeps: ADLC reads the same template and checks a description against its headings, as before.
-- The template is unchanged. Its own hints still say when a section may be "N/A".
+- The rule lives in this repository's AGENTS.md. Other repositories do not change.
+- Keep the template as it is. Its own hints still say when a section may be "N/A".
+- Keep "Fill every section": agents keep every template heading and write N/A where nothing applies. They never omit a section.
 
 ## Out of scope
 

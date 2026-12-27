@@ -6,6 +6,35 @@
       "id": "D1",
       "question": "This branch has 1 commits that no run has checked:\n- `point pull requests at the template`\n\nThe agent reports that the chat agreed this:\n> ``Make agents and contributors to adlc-next write pull request bodies with the repository's pull request template (`.github/pull_request_template.md`).``\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
       "specSection": "Intent"
+    },
+    {
+      "answer": "In this repository's AGENTS.md",
+      "by": "agent",
+      "id": "D2",
+      "question": "Where should the rule to use the pull request template live?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Leave it alone",
+      "by": "agent",
+      "confirms": true,
+      "id": "D3",
+      "question": "Should this change also add the rule to the personal agent config outside the repository?",
+      "specSection": "Out of scope"
+    },
+    {
+      "answer": "Keep the template as it is",
+      "by": "agent",
+      "id": "D4",
+      "question": "Should this change edit the pull request template file itself?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep \"Fill every section\"",
+      "by": "owner",
+      "id": "D5",
+      "question": "The new AGENTS.md line says \"Fill every section\". The template's Unknowns hint says \"Omit or say N/A if nothing applies\". How should these fit together?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MAWF3Q7ZQFHJ7VJZY2D1Q15H",
