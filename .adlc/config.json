@@ -225,7 +225,7 @@
       "paths": ["crates/adlc-conformance/**"]
     },
     {
-      "name": "clippy-core",
+      "name": "clippy-adlc",
       "command": "cargo clippy --offline --all-targets -p adlc -- -D warnings",
       "paths": ["crates/adlc/**"]
     },

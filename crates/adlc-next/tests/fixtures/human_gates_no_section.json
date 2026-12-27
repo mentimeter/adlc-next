@@ -626,27 +626,27 @@
       },
       "timing": {
         "minimal": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "adlcMs": "<ms>",
           "done": 1,
           "machineWaitMs": "<ms>",
           "refused": 0,
           "wallMs": "<ms>"
         },
         "plan": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "adlcMs": "<ms>",
           "done": 1,
           "machineWaitMs": "<ms>",
           "refused": 0,
           "wallMs": "<ms>"
         },
         "plan-approval": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "adlcMs": "<ms>",
           "done": 0,
           "machineWaitMs": "<ms>",
           "refused": 0,
