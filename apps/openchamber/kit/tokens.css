@@ -100,6 +100,8 @@ input, textarea { font: inherit; color: inherit; }
 
 /* ---- card ---- */
 .ct-card { position: relative; background: var(--ct-card); border: 0.071429rem solid var(--ct-border); border-radius: var(--ct-radius); padding: 0.571429rem 0.642857rem; cursor: pointer; outline: none; }
+.ct-card-accent { position: absolute; left: 0.214286rem; top: 0.428571rem; bottom: 0.428571rem; width: 0.214286rem; border-radius: 71.357143rem; opacity: .85; pointer-events: none; }
+.ct-card.ct-card-accented { padding-left: 0.785714rem; }
 .ct-card:hover { border-color: var(--ct-accent); }
 .ct-card:focus-visible { box-shadow: 0 0 0 0.142857rem var(--ct-accent); }
 .ct-card.ct-selected { border-color: var(--ct-accent); }

@@ -72,6 +72,21 @@ describe('kit card meter label', () => {
   });
 });
 
+describe('kit card repository colour', () => {
+  const model = {
+    id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',
+    title: 'Done run', meta: 'billing-api · 2h', metaIcon: 'folder-line', metaIconColor: '#30a46c',
+    reason: '', reasonTone: 'default',
+  } as any;
+  test('the folder icon and the inset left accent bar use the same repo colour', () => {
+    const html = renderCard(model);
+    expect(html).toContain('style="color:#30a46c"');
+    expect(html).toContain('class="ct-card-accent"');
+    expect(html).toContain('style="background:#30a46c"');
+    expect(html).toContain('ct-card-accented');
+  });
+});
+
 describe('kit card archive control', () => {
   const model = {
     id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',

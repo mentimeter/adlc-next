@@ -1,12 +1,16 @@
 import { connectHost, type GuestItem, type GuestSessionRecord, type HostClient, type HostReadyContext } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import tokens from '../../kit/tokens.css' with { type: 'text' };
-import { renderColumns, renderList, sectionCount, type Section } from '../../kit/columns.ts';
+import { renderList, sectionCount, type Section } from '../../kit/columns.ts';
 import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, templateProblem, titleMoments } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from './model.ts';
+import type { ColumnId } from './model.ts';
+import { connectorPath, renderBoardColumns } from './board-view.ts';
+import { emptyTransitionState, extendGhost, expireGhosts, ghostFor, markColumnSeen, markSeen, updateTransitions } from './transitions.ts';
+import type { BoardCardRef, TransitionState } from './transitions.ts';
 
 export type Surface = 'page' | 'panel';
 
@@ -300,6 +304,14 @@ const CHAT_RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 // restore a caret inside a number input.
 let snapshotRenderPending = false;
 let visibleIds: string[] = [];
+// Client-side column transition tracking: Just arrived shelf, directional ghosts and hover spotlight.
+let transitions: TransitionState = emptyTransitionState();
+let boardHovered = false;
+let hoverUpdateQueued = false;
+let ghostHover: { id: string; started: number } | null = null;
+let ghostTimer: number | null = null;
+let spotlightId: string | null = null;
+let connectorEl: SVGSVGElement | null = null;
 
 
 export function boot(which: Surface): void {
@@ -327,6 +339,8 @@ export function boot(which: Surface): void {
   root.addEventListener('click', onClick);
   root.addEventListener('input', onInput);
   root.addEventListener('change', onChange);
+  root.addEventListener('mouseover', onHoverOver);
+  root.addEventListener('mouseout', onHoverOut);
   // The JSON preview of a repository setting stays open or closed across redraws.
   root.addEventListener(
     'toggle',
@@ -354,6 +368,9 @@ export function boot(which: Surface): void {
   window.addEventListener('pointermove', modifier, capture);
   window.addEventListener('pointerdown', modifier, capture);
   window.addEventListener('blur', () => setShift(false));
+  const refreshConnector = (): void => updateConnector();
+  window.addEventListener('scroll', refreshConnector, true);
+  window.addEventListener('resize', refreshConnector);
   host.onReady(onReady);
 }
 
@@ -573,6 +590,53 @@ button.ct-chip.ct-chip-unread.adlc-unread-none:hover { border-color:var(--ct-mut
 .adlc-bar .s { color:var(--ct-muted); font-size:0.857143rem; }
 .adlc-change { display:grid; grid-template-columns:1.571429rem 1fr; gap:0.428571rem; margin-bottom:0.428571rem; font-size:0.857143rem; }
 .adlc-change .v { color:var(--ct-muted); }
+/* Updates wait while the pointer rests on the board, so cards never dodge a click. */
+.adlc-queue-ind { position:fixed; right:0.857143rem; bottom:0.857143rem; z-index:55; padding:0.285714rem 0.642857rem; border:0.071429rem solid var(--ct-border); border-radius:71.357143rem; background:var(--ct-panel); color:var(--ct-muted); font-size:0.785714rem; box-shadow:0 0.285714rem 0.857143rem rgba(0,0,0,.35); pointer-events:none; }
+/* Just arrived shelf + tinted zone + arrival glow */
+.adlc-shelf { display:flex; flex-direction:column; gap:0.428571rem; padding:0.428571rem; border:0.071429rem dashed color-mix(in srgb, var(--ct-accent) 40%, var(--ct-border)); border-radius:0.785714rem; background:color-mix(in srgb, var(--ct-accent) 6%, transparent); }
+.adlc-shelf-head { display:flex; align-items:center; gap:0.428571rem; padding:0.071429rem 0.142857rem; }
+.adlc-shelf-title { display:inline-flex; align-items:center; gap:0.285714rem; color:var(--ct-accent); font-size:0.785714rem; font-weight:600; letter-spacing:.02em; }
+.adlc-shelf-title .ct-i { width:0.857143rem; height:0.857143rem; }
+.adlc-shelf-seen { all:unset; cursor:pointer; margin-left:auto; padding:0.142857rem 0.5rem; border:0.071429rem solid var(--ct-border); border-radius:71.357143rem; color:var(--ct-muted); font-size:0.785714rem; }
+.adlc-shelf-seen:hover { color:var(--ct-fg); border-color:var(--ct-muted); }
+.adlc-shelf-cards { display:flex; flex-direction:column; gap:0.5rem; }
+.adlc-arrived { display:flex; flex-direction:column; gap:0.214286rem; }
+.adlc-arrived > .ct-card { border-color:color-mix(in srgb, var(--ct-accent) 42%, var(--ct-border)); box-shadow:0 0 0 0.071429rem color-mix(in srgb, var(--ct-accent) 12%, transparent), 0 0 1.142857rem color-mix(in srgb, var(--ct-accent) 14%, transparent); }
+.adlc-arrived > .ct-card.adlc-landed { animation:adlc-land-pulse 700ms ease-out 1; }
+.adlc-arrival-pill { display:flex; align-items:center; gap:0.357143rem; padding:0 0.142857rem; font-size:0.785714rem; color:var(--ct-muted); min-height:1.285714rem; }
+.adlc-arrival-pill-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.adlc-arrival-age { margin-left:auto; opacity:.75; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.adlc-earlier { display:flex; align-items:center; gap:0.428571rem; color:var(--ct-muted); font-size:0.785714rem; margin:0.142857rem 0 0; }
+.adlc-earlier::before, .adlc-earlier::after { content:""; flex:1; height:0.071429rem; background:var(--ct-border); }
+@keyframes adlc-land-pulse { 0% { box-shadow:0 0 0 0.214286rem color-mix(in srgb, var(--ct-accent) 42%, transparent); } 100% { box-shadow:0 0 0 0.071429rem color-mix(in srgb, var(--ct-accent) 12%, transparent); } }
+/* Departure ghost stubs: one dashed line, destination icon on the edge it moved toward. */
+.adlc-ghost { --adlc-ghost-color:var(--ct-muted); position:relative; display:flex; align-items:center; gap:0.357143rem; min-height:1.714286rem; padding:0.214286rem 0.5rem; border:0.071429rem dashed var(--ct-border); border-radius:0.5rem; color:var(--ct-muted); font-size:0.785714rem; cursor:default; overflow:hidden; transition:border-color .15s ease, opacity .15s ease; }
+.adlc-ghost-to-needs { --adlc-ghost-color:var(--ct-warn); }
+.adlc-ghost-to-failed { --adlc-ghost-color:var(--ct-err); }
+.adlc-ghost-to-working { --adlc-ghost-color:var(--ct-info); }
+.adlc-ghost-to-done { --adlc-ghost-color:var(--ct-ok); }
+.adlc-ghost-left { border-left:0.142857rem solid color-mix(in srgb, var(--adlc-ghost-color) 55%, var(--ct-border)); padding-left:0.428571rem; }
+.adlc-ghost-right { border-right:0.142857rem solid color-mix(in srgb, var(--adlc-ghost-color) 55%, var(--ct-border)); padding-right:0.428571rem; }
+.adlc-ghost-left:hover { border-left-color:color-mix(in srgb, var(--adlc-ghost-color) 80%, var(--ct-border)); }
+.adlc-ghost-right:hover { border-right-color:color-mix(in srgb, var(--adlc-ghost-color) 80%, var(--ct-border)); }
+.adlc-ghost-cue { display:inline-flex; align-items:center; gap:0.142857rem; flex:none; font-size:0.821429rem; line-height:1; }
+.adlc-ghost-cue .ct-i { width:0.857143rem; height:0.857143rem; }
+.adlc-ghost-arrow { font-weight:700; line-height:1; }
+.adlc-ghost-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.adlc-ghost-decay { position:absolute; left:0; bottom:0; height:0.142857rem; width:100%; background:color-mix(in srgb, var(--ct-muted) 45%, transparent); transform-origin:left center; animation-name:adlc-ghost-decay; animation-timing-function:linear; animation-fill-mode:forwards; }
+.adlc-ghost:hover .adlc-ghost-decay { animation-play-state:paused; }
+@keyframes adlc-ghost-decay { from { transform:scaleX(1); } to { transform:scaleX(0); } }
+.adlc-ghost-decay { background:color-mix(in srgb, var(--adlc-ghost-color) 45%, transparent); }
+/* Hover-linked ghost and arrived card pair */
+.ct-cols.adlc-spotlighting .ct-card:not(.adlc-spot), .ct-cols.adlc-spotlighting .adlc-ghost:not(.adlc-spot) { opacity:.55; }
+.ct-card.adlc-spot { box-shadow:0 0 0 0.142857rem color-mix(in srgb, var(--ct-accent) 65%, transparent); }
+.adlc-ghost.adlc-spot { box-shadow:0 0 0 0.142857rem color-mix(in srgb, var(--ct-accent) 45%, transparent); border-color:color-mix(in srgb, var(--ct-accent) 55%, var(--ct-border)); }
+.adlc-connector { position:fixed; inset:0; width:100vw; height:100vh; pointer-events:none; z-index:35; }
+.adlc-connector path { fill:none; stroke:var(--ct-accent); stroke-width:1.4; stroke-dasharray:4 4; stroke-linecap:round; opacity:.65; }
+@media (prefers-reduced-motion: reduce) {
+  .adlc-arrived > .ct-card.adlc-landed, .adlc-ghost-decay { animation:none; }
+  .adlc-arrived > .ct-card { animation:none; }
+}
 `;
 
 async function api(method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -643,44 +707,44 @@ async function onReady(ctx: HostReadyContext): Promise<void> {
     host.onSettings((s) => {
       rawSettings = s ?? {};
       if (!userPickedView && view !== 'settings') view = preferredView();
-      render();
+      backgroundRender();
     });
     host.onServiceEvent((event) => {
       if (event.topic === 'changed') void refreshSnapshot();
       if (event.topic === 'read-marks') {
         mergeReadMarks((event.data as { marks?: unknown } | null)?.marks);
-        render();
+        backgroundRender();
       }
       if (event.topic === 'archived-marks') {
         mergeArchivedMarks((event.data as { marks?: unknown } | null)?.marks);
-        render();
+        backgroundRender();
       }
       if (event.topic === 'hidden-done') {
         const keys = (event.data as { keys?: unknown } | null)?.keys;
         if (Array.isArray(keys)) {
           for (const key of keys) if (typeof key === 'string') hiddenDone.add(key);
-          render();
+          backgroundRender();
         }
       }
       if (event.topic === 'repo-filter') {
         const value = (event.data as { value?: unknown } | null)?.value;
         if (typeof value === 'string' && value !== repoFilter) {
           repoFilter = value;
-          render();
+          backgroundRender();
         }
       }
       if (event.topic === 'older-runs') {
         const on = (event.data as { on?: unknown } | null)?.on;
         if (typeof on === 'boolean' && on !== olderRuns) {
           olderRuns = on;
-          render();
+          backgroundRender();
         }
       }
       if (event.topic === 'unread-only') {
         const on = (event.data as { on?: unknown } | null)?.on;
         if (typeof on === 'boolean' && on !== unreadOnly) {
           unreadOnly = on;
-          render();
+          backgroundRender();
         }
       }
       if (event.topic === 'board-scope') {
@@ -769,7 +833,7 @@ async function onReady(ctx: HostReadyContext): Promise<void> {
       })
       .catch(() => {});
     timers.push(window.setInterval(() => void refreshSnapshot(), 5000));
-    timers.push(window.setInterval(() => render(), 30000));
+    timers.push(window.setInterval(() => backgroundRender(), 30000));
     await refreshSnapshot();
   }
   render();
@@ -800,7 +864,7 @@ function watchProjects(): void {
           found.push({ commonDir: entry.commonDir, name: projects[index]?.name || repoNameOf({ commonDir: entry.commonDir }) });
         });
         adlcProjects = found;
-        render();
+        backgroundRender();
       });
     })
     .catch(() => {});
@@ -829,7 +893,7 @@ function syncChatSubscriptions(): void {
         const before = boardScope === 'chats' || chatNeedsYou();
         chatSessions.set(id, snapshot.sessions);
         // In ADLC runs, a chat change redraws only when the All switch's needs-you mark changes.
-        if (boardScope === 'chats' || before !== chatNeedsYou()) render();
+        if (boardScope === 'chats' || before !== chatNeedsYou()) backgroundRender();
       })
       .then((stop) => {
         if (chatUnsubs.has(id)) chatUnsubs.set(id, stop);
@@ -847,6 +911,7 @@ async function setBoardScope(next: 'runs' | 'chats', save = true): Promise<void>
     void api('POST', '/board-scope', { scope: next });
   }
   syncChatSubscriptions();
+  syncTransitions();
   render();
 }
 
@@ -873,8 +938,8 @@ function listedChats(anyScope = false): Array<{ session: GuestSessionRecord; pro
   return out;
 }
 
-function chatModels(repo = ''): CardModel[] {
-  const query = search.trim().toLowerCase();
+function chatModels(repo = '', searchText = search): CardModel[] {
+  const query = searchText.trim().toLowerCase();
   const colors = repoColorMap(runRepos());
   return listedChats()
     .filter(({ project }) => !repo || projectRepoKey(project.directory) === repo)
@@ -914,6 +979,7 @@ async function refreshSnapshot(): Promise<void> {
     }
     const changed = next.version !== reply.version || JSON.stringify(next.questions) !== JSON.stringify(reply.questions);
     reply = next;
+    if (changed || stopped || !transitions.initialized) syncTransitions();
     const nextSettings = next.snapshot?.settingsVersion;
     if (typeof nextSettings === 'number' && nextSettings !== settingsVersion) {
       const first = settingsVersion === null;
@@ -922,6 +988,7 @@ async function refreshSnapshot(): Promise<void> {
     }
     if (changed || stopped) {
       if (repoNumberFocused()) snapshotRenderPending = true;
+      else if (boardHoverActive()) queueHoverUpdate();
       else render();
     } else if (!serviceOnline) render();
   } else {
@@ -1008,9 +1075,10 @@ function activeRepoFilter(): string {
   return repoFilter && runRepos().some((r) => r.key === repoFilter) ? repoFilter : '';
 }
 
-function allModels(repo = ''): CardModel[] {
+function allModels(repo = '', searchText = search): CardModel[] {
   const runs = listedRuns().filter((run) => !repo || runRepoKey(run) === repo);
   const colors = repoColorMap(runRepos());
+  const query = searchText.trim().toLowerCase();
   return runs
     .map((run) => {
       const q = questionFor(run);
@@ -1021,9 +1089,8 @@ function allModels(repo = ''): CardModel[] {
       return runUnread(run) ? { ...colored, chips: [...(colored.chips ?? []), { kind: 'unread', label: 'Unread' }] } : colored;
     })
     .filter((m) => {
-      const q = search.trim().toLowerCase();
-      if (!q) return true;
-      return `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(q);
+      if (!query) return true;
+      return `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(query);
     })
     .map((m) => (m.archive ? { ...m, archive: { ...m.archive, armed: shiftHeld } } : m));
 }
@@ -1217,6 +1284,59 @@ function selectFocused(): boolean {
   return !!root && active instanceof HTMLSelectElement && root.contains(active);
 }
 
+type CardPlacement = { rect: DOMRect; column: string; inShelf: boolean };
+
+function captureCardPlacements(): Map<string, CardPlacement> {
+  const placements = new Map<string, CardPlacement>();
+  if (!root) return placements;
+  for (const el of root.querySelectorAll<HTMLElement>('[data-card-id]')) {
+    const id = el.dataset.cardId;
+    if (!id) continue;
+    placements.set(id, {
+      rect: el.getBoundingClientRect(),
+      column: el.closest<HTMLElement>('[data-col]')?.dataset.col ?? '',
+      inShelf: !!el.closest('.adlc-shelf'),
+    });
+  }
+  return placements;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** FLIP with getBoundingClientRect: 420ms cross-column glides and shelf folds, never progress ticks. */
+function animateCardMoves(placements: Map<string, CardPlacement>): void {
+  if (!root || !placements.size) return;
+  const reduce = prefersReducedMotion();
+  const moves: Array<{ el: HTMLElement; dx: number; dy: number; landed: boolean }> = [];
+  for (const el of root.querySelectorAll<HTMLElement>('[data-card-id]')) {
+    const id = el.dataset.cardId;
+    const before = id ? placements.get(id) : null;
+    if (!id || !before) continue;
+    const column = el.closest<HTMLElement>('[data-col]')?.dataset.col ?? '';
+    const inShelf = !!el.closest('.adlc-shelf');
+    const movedColumn = before.column !== column && !!before.column && !!column;
+    const folded = !movedColumn && before.inShelf !== inShelf;
+    if (!movedColumn && !folded) continue;
+    const after = el.getBoundingClientRect();
+    moves.push({ el, dx: before.rect.left - after.left, dy: before.rect.top - after.top, landed: movedColumn });
+  }
+  if (!moves.length) return;
+  for (const move of moves) {
+    if (move.landed && !reduce) move.el.classList.add('adlc-landed');
+    if (typeof move.el.animate !== 'function') continue;
+    if (reduce) {
+      move.el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+    } else if (Math.abs(move.dx) > 0.5 || Math.abs(move.dy) > 0.5) {
+      move.el.animate(
+        [{ transform: `translate(${move.dx}px, ${move.dy}px)` }, { transform: 'translate(0, 0)' }],
+        { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+    }
+  }
+}
+
 function render(): void {
   if (!root) return;
   if (selectFocused()) {
@@ -1224,23 +1344,214 @@ function render(): void {
     return;
   }
   selectRenderPending = false;
+  // A redraw replaces the DOM; let go of hover-only spotlight state first.
+  if (ghostHover) {
+    const elapsed = Date.now() - ghostHover.started;
+    transitions = extendGhost(transitions, ghostHover.id, elapsed);
+    ghostHover = null;
+  }
+  setSpotlight(null);
   let html: string;
   if (surface === 'panel') html = renderPanel();
   else html = view === 'settings' ? renderSettings() : renderPage();
   const focus = captureFocus();
   const scroll = captureScroll();
+  const placements = captureCardPlacements();
   root.innerHTML = html + overlays();
   restoreFocus(focus);
   restoreScroll(scroll);
+  animateCardMoves(placements);
   focusReview();
   syncArchiveButtons();
   syncArmedButtons();
   syncStoppingButtons();
   visibleIds = [...root.querySelectorAll<HTMLElement>('[data-card-id]')].map((el) => el.dataset.cardId as string);
+  hoverUpdateQueued = false;
+  syncQueueIndicator();
+  scheduleGhostExpiry();
   const badge = counts().needs;
   if (surface === 'page' && badge !== lastBadge) {
     lastBadge = badge;
     void host.setBadge(badge > 0 ? badge : null).catch(() => {});
+  }
+}
+
+/** True while the pointer rests over the live board columns. */
+function boardHoverActive(): boolean {
+  return boardHovered && surface === 'page' && view === 'board';
+}
+
+function queueHoverUpdate(): void {
+  hoverUpdateQueued = true;
+  syncQueueIndicator();
+}
+
+function syncQueueIndicator(): void {
+  if (!root) return;
+  let el = root.querySelector<HTMLElement>('.adlc-queue-ind');
+  if (hoverUpdateQueued && boardHoverActive()) {
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'adlc-queue-ind';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      el.textContent = 'Updates waiting · move pointer away to refresh';
+      root.appendChild(el);
+    }
+  } else {
+    el?.remove();
+  }
+}
+
+/** A background redraw that waits while the pointer is on the board, then flushes on leave. */
+function backgroundRender(): void {
+  if (boardHoverActive()) {
+    queueHoverUpdate();
+    return;
+  }
+  render();
+}
+
+function setBoardHovered(next: boolean): void {
+  if (next === boardHovered) return;
+  boardHovered = next;
+  if (!next && hoverUpdateQueued) {
+    hoverUpdateQueued = false;
+    syncQueueIndicator();
+    render();
+  } else {
+    syncQueueIndicator();
+  }
+}
+
+function closestSpot(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null;
+  return target.closest<HTMLElement>('[data-ghost-id], .ct-card[data-card-id]');
+}
+
+function spotIdOf(el: HTMLElement): { id: string; kind: 'ghost' | 'card' } | null {
+  if (el.dataset.ghostId) return { id: el.dataset.ghostId, kind: 'ghost' };
+  const id = el.dataset.cardId;
+  if (!id || !ghostFor(transitions, id)) return null;
+  return { id, kind: 'card' };
+}
+
+function clearConnector(): void {
+  connectorEl?.remove();
+  connectorEl = null;
+}
+
+function updateConnector(): void {
+  if (!spotlightId || !root) {
+    clearConnector();
+    return;
+  }
+  const ghost = root.querySelector<HTMLElement>(`[data-ghost-id="${CSS.escape(spotlightId)}"]`);
+  const card = root.querySelector<HTMLElement>(`.ct-card[data-card-id="${CSS.escape(spotlightId)}"]`);
+  if (!ghost || !card) {
+    clearConnector();
+    return;
+  }
+  const direction = ghost.dataset.ghostDirection === 'left' ? 'left' : 'right';
+  const path = connectorPath(ghost.getBoundingClientRect(), card.getBoundingClientRect(), direction);
+  if (!connectorEl) {
+    connectorEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    connectorEl.setAttribute('class', 'adlc-connector');
+    connectorEl.setAttribute('aria-hidden', 'true');
+    const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    connectorEl.appendChild(pathEl);
+    document.body.appendChild(connectorEl);
+  }
+  const pathEl = connectorEl.querySelector('path');
+  if (pathEl) pathEl.setAttribute('d', path);
+}
+
+function setSpotlight(id: string | null): void {
+  if (spotlightId === id) {
+    if (id) updateConnector();
+    return;
+  }
+  if (spotlightId) {
+    for (const el of root?.querySelectorAll<HTMLElement>('.adlc-spot') ?? []) el.classList.remove('adlc-spot');
+    root?.querySelector('.ct-cols')?.classList.remove('adlc-spotlighting');
+  }
+  clearConnector();
+  spotlightId = null;
+  if (!id || !root) return;
+  const ghost = root.querySelector<HTMLElement>(`[data-ghost-id="${CSS.escape(id)}"]`);
+  const card = root.querySelector<HTMLElement>(`.ct-card[data-card-id="${CSS.escape(id)}"]`);
+  if (!ghost || !card) return;
+  spotlightId = id;
+  root.querySelector('.ct-cols')?.classList.add('adlc-spotlighting');
+  ghost.classList.add('adlc-spot');
+  card.classList.add('adlc-spot');
+  updateConnector();
+}
+
+function startGhostHover(id: string): void {
+  if (ghostHover?.id === id) return;
+  endGhostHover();
+  ghostHover = { id, started: Date.now() };
+  if (ghostTimer != null) {
+    clearTimeout(ghostTimer);
+    ghostTimer = null;
+  }
+}
+
+function endGhostHover(): void {
+  if (!ghostHover) return;
+  const { id, started } = ghostHover;
+  ghostHover = null;
+  transitions = extendGhost(transitions, id, Date.now() - started);
+  scheduleGhostExpiry();
+}
+
+function scheduleGhostExpiry(): void {
+  if (ghostTimer != null) {
+    clearTimeout(ghostTimer);
+    ghostTimer = null;
+  }
+  const now = Date.now();
+  const active = transitions.ghosts.filter((ghost) => ghost.id !== ghostHover?.id);
+  if (!active.length) return;
+  const next = Math.min(...active.map((ghost) => ghost.expiresAt));
+  const delay = Math.max(0, Math.min(next - now, 2_000_000_000));
+  ghostTimer = window.setTimeout(() => {
+    ghostTimer = null;
+    const nextState = expireGhosts(transitions, Date.now());
+    if (nextState !== transitions) {
+      transitions = nextState;
+      if (spotlightId && !ghostFor(transitions, spotlightId)) setSpotlight(null);
+      backgroundRender();
+    }
+    scheduleGhostExpiry();
+  }, delay);
+}
+
+function onHoverOver(event: MouseEvent): void {
+  const target = event.target as Element | null;
+  if (!target) return;
+  if (target.closest('.ct-cols')) setBoardHovered(true);
+  const ghost = target.closest<HTMLElement>('[data-ghost-id]');
+  if (ghost?.dataset.ghostId) startGhostHover(ghost.dataset.ghostId);
+  else endGhostHover();
+  const spotEl = closestSpot(target);
+  const spot = spotEl ? spotIdOf(spotEl) : null;
+  setSpotlight(spot?.id ?? null);
+}
+
+function onHoverOut(event: MouseEvent): void {
+  const target = event.target as Element | null;
+  if (!target) return;
+  const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+  if (target.closest('.ct-cols') && !(next && next.closest('.ct-cols'))) setBoardHovered(false);
+  const ghost = target.closest<HTMLElement>('[data-ghost-id]');
+  if (ghost && !(next && next.closest('[data-ghost-id]') === ghost)) endGhostHover();
+  const spotEl = closestSpot(target);
+  if (spotEl) {
+    const nextEl = next ? closestSpot(next) : null;
+    const nextSpot = nextEl ? spotIdOf(nextEl) : null;
+    if (nextSpot?.id !== spotlightId) setSpotlight(nextSpot?.id ?? null);
   }
 }
 
@@ -1313,7 +1624,7 @@ function renderPage(): string {
   if (reply.error && !reply.snapshot) {
     body = `<div class="ct-empty">${esc(reply.error)}</div>`;
   } else if (view === 'board') {
-    body = renderColumns(sections(models)) + (models.length ? '' : emptyBoard());
+    body = renderBoardColumns(sections(models), { transitions, now: Date.now(), selected }) + (models.length ? '' : emptyBoard());
   } else {
     body = renderList(sections(models)) + (models.length ? '' : emptyBoard());
   }
@@ -1352,14 +1663,44 @@ function chatNeedsYou(): boolean {
   return listedChats(true).some(({ session }) => session.activity === 'waiting-question' || session.activity === 'waiting-permission');
 }
 
-/** The cards of the board: runs, and chats in All chats. Within each column, the most recently
- *  updated card comes first, runs and chats alike. */
+/** The cards of the board: runs, and chats in All chats. Working keeps a stable order by start
+ *  time so progress ticks never move cards; other columns show the most recent update first. */
 function boardModels(repo = '', unreadFilter = true): CardModel[] {
+  const started = new Map<string, number>();
   const updated = new Map<string, number>();
-  for (const run of allRuns()) updated.set(run.run, run.times?.lastEvent ?? 0);
-  for (const { session } of listedChats()) updated.set(`chat:${session.id}`, session.updatedAt ?? 0);
-  const models = [...allModels(repo), ...chatModels(repo)].sort((a, b) => (updated.get(b.id) ?? 0) - (updated.get(a.id) ?? 0));
+  for (const run of allRuns()) {
+    started.set(run.run, run.times?.started ?? 0);
+    updated.set(run.run, run.times?.lastEvent ?? 0);
+  }
+  for (const { session } of listedChats()) {
+    const createdAt = (session as { createdAt?: number }).createdAt;
+    started.set(`chat:${session.id}`, typeof createdAt === 'number' ? createdAt : 0);
+    updated.set(`chat:${session.id}`, session.updatedAt ?? 0);
+  }
+  const models = sortBoardModels([...allModels(repo), ...chatModels(repo)], (model) => ({
+    started: started.get(model.id) ?? 0,
+    updated: updated.get(model.id) ?? 0,
+  }));
   return unreadFilter && unreadActive() ? models.filter(isUnread) : models;
+}
+
+/** The cards used by transition tracking: every card on the current board scope, without search. */
+function transitionModels(): BoardCardRef[] {
+  return [...allModels('', ''), ...chatModels('', '')].map((model) => ({
+    id: model.id,
+    title: model.title,
+    column: columnOf(model),
+  }));
+}
+
+/** Compare the latest snapshot's columns with the previous one. First load only seeds the tracker. */
+function syncTransitions(): void {
+  const now = Date.now();
+  const next = updateTransitions(transitions, transitionModels(), now);
+  if (next === transitions) return;
+  transitions = next;
+  if (spotlightId && !ghostFor(transitions, spotlightId)) setSpotlight(null);
+  scheduleGhostExpiry();
 }
 
 function isUnread(model: CardModel): boolean {
@@ -2639,14 +2980,20 @@ function closeSheet(): void {
 }
 
 async function cardClick(runId: string): Promise<void> {
+  selected = runId;
+  const seen = markSeen(transitions, runId);
+  if (seen !== transitions) {
+    transitions = seen;
+    if (spotlightId === runId) setSpotlight(null);
+    if (!ghostFor(transitions, runId)) setSpotlight(null);
+    render();
+  }
   if (runId.startsWith('chat:')) {
-    selected = runId;
     await openSession(runId.slice(5));
     return;
   }
   const run = runById(runId);
   if (!run) return;
-  selected = runId;
   if (!canOpenChat(run)) {
     toast('This run has no chat to open in OpenChamber.');
     render();
@@ -2778,6 +3125,16 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
     case 'bulk-archive': {
       if (needsConfirm(el)) return;
       await bulkArchive(String(el.dataset.id ?? ''), shiftHeld || !!event?.shiftKey);
+      return;
+    }
+    case 'mark-seen': {
+      const column = String(el.dataset.id ?? '') as ColumnId;
+      const next = markColumnSeen(transitions, column);
+      if (next !== transitions) {
+        transitions = next;
+        setSpotlight(null);
+        render();
+      }
       return;
     }
     case 'column-read': {

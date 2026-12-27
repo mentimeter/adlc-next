@@ -57,7 +57,8 @@ export function renderCard(model: CardModel, opts: { compact?: boolean; selected
   const unreadOnlyChip = !!model.chips?.length && model.chips.every((chip) => chip.kind === 'unread');
   if (unreadOnlyChip) parts.push(`<span class="ct-chip ct-chip-unread ct-chip-top">${icon('sparkles')}<span>Unread</span></span>`);
   parts.push(snooze);
-  let html = `<article class="ct-card${showIcon ? ' ct-card-has-ico' : ''}${opts.selected ? ' ct-selected' : ''}${model.snoozed ? ' ct-snoozed' : ''}" data-card-id="${esc(model.id)}" tabindex="0" role="button" aria-label="${esc(model.title)}, ${esc(model.stateLabel ?? stateInfo(model.state).label)}">` + `<div class="ct-card-top">${parts.join('')}</div>`;
+  const accent = model.metaIconColor ? `<span class="ct-card-accent" aria-hidden="true" style="background:${esc(model.metaIconColor)}"></span>` : '';
+  let html = `<article class="ct-card${showIcon ? ' ct-card-has-ico' : ''}${opts.selected ? ' ct-selected' : ''}${model.snoozed ? ' ct-snoozed' : ''}${accent ? ' ct-card-accented' : ''}" data-card-id="${esc(model.id)}" tabindex="0" role="button" aria-label="${esc(model.title)}, ${esc(model.stateLabel ?? stateInfo(model.state).label)}">` + accent + `<div class="ct-card-top">${parts.join('')}</div>`;
   const metaIconStyle = model.metaIconColor ? ` style="color:${esc(model.metaIconColor)}"` : '';
   html += `<div class="ct-card-meta">${model.metaIcon ? `<span class="ct-card-meta-ico"${metaIconStyle}>${icon(model.metaIcon)}</span>` : ''}<span class="ct-card-meta-text">${esc(model.meta)}</span></div>`;
   if (model.reason !== undefined) html += `<div class="ct-card-reason ct-reason-${model.reasonTone}">${esc(model.reason)}</div>`;
