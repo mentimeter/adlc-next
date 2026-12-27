@@ -177,7 +177,17 @@ impl Run {
     }
     /// A new documentation run at build.
     fn fresh_build_open() -> Self {
-        Self::open_with_command(false, None)
+        // The change is a document, which adds no test command by itself. A scope entry that
+        // covers it makes `git --version` the test command of the build.
+        Self::open_with(
+            false,
+            json!({
+                "command": "git --version",
+                "scopes": [{"paths": ["guide.md"], "command": "git --version"}]
+            }),
+            Self::default_static_checks(),
+            |_| {},
+        )
     }
     /// A documentation run at build, whose plan holds an answered planner question.
     fn answered_open() -> Self {
@@ -2669,8 +2679,9 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // Windows has no config stamp, so the config scan and remote list are read again at each
     // read phase instead of outliving a check boundary. One done scans the filters in four
     // read phases and lists the remotes in two. With test.selection "auto", build and
-    // static-checks each add the test-selection evidence entry (+2 starts).
-    let max_own = if cfg!(windows) { 30 } else { 26 };
+    // static-checks each add the test-selection evidence entry (+2 starts). The scope entry
+    // that makes the test command run for the document adds one more start.
+    let max_own = if cfg!(windows) { 31 } else { 27 };
     assert!(
         own <= max_own,
         "build: one done starts git {own} times (limit {max_own})"
@@ -3268,7 +3279,17 @@ fn check_that_touches_the_tree_writes_no_statement() {
     if fixture::isolated("run_passes_gate::check_that_touches_the_tree_writes_no_statement") {
         return;
     }
-    let run = Run::open_with_command(false, Some("sh .git/check.sh"));
+    // The change is a document, which adds no test command by itself. A scope entry that
+    // covers it makes `.git/check.sh` the test command of the build.
+    let run = Run::open_with(
+        false,
+        json!({
+            "command": "sh .git/check.sh",
+            "scopes": [{"paths": ["guide.md"], "command": "sh .git/check.sh"}]
+        }),
+        Run::default_static_checks(),
+        |_| {},
+    );
     let at_build = Snapshot::take(&run);
     let before = run.chain();
     let check = |script: &str| std::fs::write(run.repo.0.join(".git/check.sh"), script).unwrap();
@@ -6567,8 +6588,8 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
     review_verdict(&run, "confirmed");
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
-    run.repo
-        .commit("guide.md", "# Answer\n\nThe answer is a constant.\n");
+    // A document changes no test result, so the file outside every scope is not one.
+    run.repo.commit("answer.dat", "answer=42\n");
     let rerun_head = run.repo.commit(
         "src/lib.rs",
         "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",

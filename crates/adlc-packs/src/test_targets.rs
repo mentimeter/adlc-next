@@ -163,6 +163,10 @@ fn for_changed_tests_with(
     harness_before: &dyn Fn(&str) -> Option<String>,
     record: bool,
 ) -> (SelectedTest, Vec<NarrowFallback>, Vec<CommandFiles>) {
+    if selected.skipped {
+        // No command runs, so there is nothing to limit.
+        return (selected.clone(), Vec::new(), Vec::new());
+    }
     let runs = selected.runs();
     let mut reasons = Vec::new();
     let mut narrowed = |command: &str| -> Vec<CommandFiles> {
@@ -333,6 +337,7 @@ fn for_changed_tests_with(
         uncovered: selected.uncovered.clone(),
         partial: selected.partial.clone(),
         derived: first.2,
+        skipped: selected.skipped,
     };
     (narrowed, reasons, mapped)
 }
@@ -5201,6 +5206,7 @@ mod tests {
             uncovered: vec![],
             partial: vec![],
             derived: false,
+            skipped: false,
         };
         let narrowed = for_changed_tests(
             &top,
@@ -5226,6 +5232,7 @@ mod tests {
             uncovered: vec![],
             partial: vec![],
             derived: false,
+            skipped: false,
         };
         let (kept, trace) = crate::trace::recording(|| {
             for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()])
@@ -5247,6 +5254,7 @@ mod tests {
             uncovered: vec![],
             partial: vec![],
             derived: false,
+            skipped: false,
         };
         let modules = for_changed_tests(
             &top,

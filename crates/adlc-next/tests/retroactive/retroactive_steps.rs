@@ -232,9 +232,9 @@ fn base_proof_replaces_test_first_before_build() {
             " Follow only ADLC's briefs and packets, not other agent lifecycles; save no",
             " evidence files.",
             " Commit the change, then call done. ADLC runs every check itself.",
-            " Try local fixes first (untracked setup, nothing tracked outside mayWrite).",
-            " Still blocked? Call done with `reason`: what stopped, what you tried, an owner",
-            " ```bash command or `Decide:` line. Do not ask.",
+            " Fix locally inside mayWrite. Never change the machine outside the repository.",
+            " Blocked, or a tool missing? Call done with `reason`: what stopped, what you tried,",
+            " an owner ```bash command or `Decide:` line. Do not ask.",
             " Static checks: rust/check runs `git --version` (.adlc/config.json staticChecks)."
         )
     );

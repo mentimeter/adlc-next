@@ -62,7 +62,12 @@ pub(crate) fn before_command(
         ))
     } else {
         fit_check(ctx.run_dir, command, remaining)
-    }?;
+    };
+    let Some(error) = error else {
+        // The command starts. A long one waits first while the machine is loaded.
+        crate::load_wait::before(ctx.run_dir, command);
+        return None;
+    };
     if let Some(cause) = error.cause {
         crate::trace::cause(cause);
     }

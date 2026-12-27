@@ -422,6 +422,24 @@ fn scope_tree_file(top: &Path, base: &str, head: &str, path: &str) -> bool {
     true
 }
 
+/// The paths that the diff from the base to the recorded head of a retroactive run classifies as
+/// `instruction-change`. The plan's scope raises no `trust-root-change` for them (contract §5,
+/// "Instruction documents"). Empty for a run with new work, and when the diff cannot be read: the
+/// scope scan then keeps its rule.
+fn retroactive_instruction_paths(
+    top: &Path,
+    ticket: &Value,
+    rules: &adlc_signals::RepoRules,
+) -> Vec<String> {
+    let work = &ticket["retroactive"];
+    let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str()) else {
+        return Vec::new();
+    };
+    adlc_signals::diff_between(top, base, recorded)
+        .map(|diff| adlc_signals::retroactive_instruction_paths(&diff, rules))
+        .unwrap_or_default()
+}
+
 /// Derive gated signals from the committed plan with the trusted base's path rules.
 fn planned_scope_signals(
     top: &Path,
@@ -463,10 +481,13 @@ fn planned_scope_signals(
         .filter(|path| !path.is_empty())
         .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect();
-    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules)
-        .into_iter()
-        .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
-        .collect())
+    let instruction_paths = retroactive_instruction_paths(top, ticket, rules);
+    Ok(
+        adlc_signals::scope_path_signals_except(&entries, &tracked, rules, &instruction_paths)
+            .into_iter()
+            .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
+            .collect(),
+    )
 }
 
 fn bounded_ticket_scope(

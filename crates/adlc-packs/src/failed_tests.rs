@@ -62,6 +62,27 @@ impl Failed {
     }
 }
 
+/// Whether the recorded failure of a test command is a complete report: the command ran every
+/// test (`--no-fail-fast`, which ADLC adds to a whole-suite command) and the record names
+/// every failed test, so a rerun of the named tests by name covers the whole failure.
+pub fn complete_report(failed: &Failed) -> bool {
+    failed
+        .command
+        .split_whitespace()
+        .any(|word| word == "--no-fail-fast")
+        && !failed.tests.is_empty()
+        && failed.tests.len() < NAMES_LIMIT
+}
+
+/// The exit code of a recorded failure (`exit code 101`). A failure that ended another way
+/// gives 1, so a flaky record always names a nonzero code.
+pub fn exit_code(exit: &str) -> i32 {
+    exit.strip_prefix("exit code ")
+        .and_then(|code| code.trim().parse::<i32>().ok())
+        .filter(|code| *code != 0)
+        .unwrap_or(1)
+}
+
 /// A test name that the record keeps: no control character and no backtick.
 fn plain_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 512 && !name.chars().any(|c| c.is_control() || c == '`')

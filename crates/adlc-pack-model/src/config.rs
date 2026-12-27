@@ -120,12 +120,20 @@ pub struct SelectedTest {
     pub partial: Vec<SelectedScope>,
     /// Whether the first selected entry was derived by ADLC rather than configured.
     pub derived: bool,
+    /// Whether `build` runs no test command, because every changed file is inert (a document
+    /// or an image) and no entry covers any of them. `command` then still holds
+    /// `test.command`, but nothing runs it.
+    pub skipped: bool,
 }
 
 impl SelectedTest {
     /// The commands to run, in config order, without repeats. Each command comes with
     /// the paths of every selected entry that names it, or `None` for `test.command`.
+    /// Empty when `skipped` is set.
     pub fn runs(&self) -> Vec<(&str, Option<Vec<&str>>)> {
+        if self.skipped {
+            return Vec::new();
+        }
         let mut runs: Vec<(&str, Option<Vec<&str>>)> = vec![(
             self.command.as_str(),
             self.paths

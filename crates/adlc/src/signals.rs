@@ -4376,14 +4376,43 @@ fn skip_current_reviews(
 
 /// The signals that the entries of the plan's `scope` raise, each with the path that raised it. A folder or glob entry
 /// expands to the files that the run base tracks under it (contract §5, "Rules for the scope scan").
+///
+/// `instruction_paths` are the paths that the diff of a retroactive run already classifies as `instruction-change`.
+/// They raise no `trust-root-change` here ([`retroactive_instruction_paths`]).
 fn scope_hits(
     top: &Path,
     planned: &[String],
     base: Option<&str>,
     rules: &RepoRules,
+    instruction_paths: &[String],
 ) -> Result<Vec<(String, Signal)>, Refusal> {
     let (entries, tracked) = scope_inputs(top, planned, base)?;
-    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules))
+    Ok(adlc_signals::scope_path_signals_except(
+        &entries,
+        &tracked,
+        rules,
+        instruction_paths,
+    ))
+}
+
+/// The paths that the diff from the base `B` to the recorded head `H` of a retroactive run classifies as
+/// `instruction-change`, an additive instruction document (contract §5, "Instruction documents"). The spec and scope
+/// scans of the run raise no `trust-root-change` for them. Empty for a run with new work, whose diff does not exist
+/// when the plan is written. A later commit that changes such a path in another way still raises
+/// `trust-root-change` from the diff scan of `B..HEAD`.
+fn retroactive_instruction_paths(
+    top: &Path,
+    st: &RunState,
+    rules: &RepoRules,
+) -> Result<Vec<String>, Refusal> {
+    let Some(work) = &st.retroactive else {
+        return Ok(vec![]);
+    };
+    let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str()) else {
+        return Ok(vec![]);
+    };
+    let diff = adlc_signals::diff_between(top, base, recorded).map_err(diff_failure)?;
+    Ok(adlc_signals::retroactive_instruction_paths(&diff, rules))
 }
 
 /// The paths that the plan's `scope` names, expanded as the scope scan expands them.
@@ -4530,7 +4559,8 @@ pub(crate) fn planned_approval_signals(repo: &Repo, st: &RunState) -> Vec<(Strin
             RepoRules::from_config_json(config(&repo.top).map_err(config_error)?.as_deref())
                 .map_err(config_error)?;
         let rules = base_rules(&repo.top, base.as_deref())?.union(current);
-        scope_hits(&repo.top, &planned, base.as_deref(), &rules)
+        let exempt = retroactive_instruction_paths(&repo.top, st, &rules)?;
+        scope_hits(&repo.top, &planned, base.as_deref(), &rules, &exempt)
     })();
     let Ok(hits) = hits else {
         return vec![];
@@ -4719,8 +4749,9 @@ pub(crate) fn after_with_eval(
             .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
         let unavailable = current.is_none();
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
+        let instruction_paths = retroactive_instruction_paths(&repo.top, st, &rules)?;
         if let Some(spec) = &spec {
-            let found = adlc_signals::spec_path_signals(spec, &rules);
+            let found = adlc_signals::spec_path_signals_except(spec, &rules, &instruction_paths);
             for signal in &found {
                 origins.push(SignalOrigin::new(
                     signal.id.as_str(),
@@ -4740,7 +4771,7 @@ pub(crate) fn after_with_eval(
             }
             practice_added.raised.extend(practices);
         }
-        let hits = scope_hits(&repo.top, &planned, base, &rules)?;
+        let hits = scope_hits(&repo.top, &planned, base, &rules, &instruction_paths)?;
         for (_, signal) in &hits {
             origins.push(SignalOrigin::new(
                 signal.id.as_str(),
@@ -7602,7 +7633,7 @@ mod scope_hits_tests {
         ];
         for (name, planned, base, expected) in rows {
             let planned: Vec<String> = planned.iter().map(|entry| entry.to_string()).collect();
-            let hits = scope_hits(&dir, &planned, *base, &rules).unwrap();
+            let hits = scope_hits(&dir, &planned, *base, &rules, &[]).unwrap();
             let paths: Vec<&str> = hits.iter().map(|(path, _)| path.as_str()).collect();
             assert_eq!(&paths, expected, "{name}");
         }

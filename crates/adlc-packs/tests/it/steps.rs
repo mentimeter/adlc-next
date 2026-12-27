@@ -153,6 +153,77 @@ fn build_records_the_test_and_each_check() {
     }
 }
 
+/// A done-when check that fails with a log line about a missing program or module (contract
+/// §6, "`build`: a check that fails for a missing tool"). Each row: name, the log line of
+/// the check, and the tool that the refusal names. A line that shows no missing tool, and a
+/// module that the repository holds, add no line and no report.
+#[cfg(unix)]
+#[test]
+fn a_failed_check_that_shows_a_missing_tool_names_it_and_asks_for_a_report() {
+    let rows: [(&str, &str, Option<&str>); 5] = [
+        (
+            "a program that is not found",
+            "check: line 1: synthetic-runner: command not found",
+            Some("synthetic-runner"),
+        ),
+        (
+            "a Python module that is not installed",
+            "python3: No module named synthetic_module",
+            Some("synthetic_module"),
+        ),
+        (
+            "a dotted Python module",
+            "ModuleNotFoundError: No module named 'synthetic_module.sub'",
+            Some("synthetic_module"),
+        ),
+        (
+            "a module that the repository holds",
+            "ModuleNotFoundError: No module named 'localmod'",
+            None,
+        ),
+        ("a plain failure", "synthetic failure", None),
+    ];
+    let s = Scenario::new(
+        "build-missing-tool",
+        false,
+        &support::file_check("Cargo.toml"),
+    );
+    std::fs::write(s.top.join("src/localmod.py"), "").unwrap();
+    s.spec("./check", &support::file_check("Cargo.lock"));
+    s.script("exit 0");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    for (name, line, tool) in rows {
+        s.script(&format!("echo \"{line}\" >&2\nexit 1"));
+        let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+            panic!("{name}: expected a refusal");
+        };
+        assert!(
+            message.contains("Check 1 (`./check`) failed"),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            message.contains("is missing on this machine"),
+            tool.is_some(),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            next.contains("Call done with `reason` that names the missing tool"),
+            tool.is_some(),
+            "{name}: {next}"
+        );
+        if let Some(tool) = tool {
+            assert!(
+                message.contains(&format!("`{tool}` is missing")),
+                "{name}: {message}"
+            );
+            assert!(
+                next.contains("Do not install, upgrade or remove a tool"),
+                "{name}: {next}"
+            );
+        }
+    }
+}
+
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
@@ -585,6 +656,7 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
         assert_eq!(review.commands(), [expected_command.as_str()], "{name}");
     }
     broad_ci_data_file_cases();
+    inert_file_cases();
     mixed_change_narrowing_cases();
     selected_build_cases();
     selected_result_certainty_cases();
@@ -729,6 +801,116 @@ fn broad_ci_data_file_cases() {
             );
         } else {
             assert_eq!(notice, None, "{name}");
+        }
+    }
+}
+
+/// `build` runs no test command for a document or an image, which changes no test result by
+/// itself, in `ci` and in `local` mode. With other changed files it runs only the commands
+/// for those files. The whole-suite notice never names an inert file (contract §11, "Scoped
+/// test commands", rule 8). Each row: name, whether CI runs the broad tests, the changed
+/// files, the Cargo arguments of each run, and the file that the whole-suite notice names.
+#[cfg(unix)]
+fn inert_file_cases() {
+    type Row<'a> = (&'a str, bool, &'a [&'a str], &'a [&'a str], Option<&'a str>);
+    let rows: [Row; 7] = [
+        ("a document, CI", true, &["AGENTS.md"], &[], None),
+        ("a document, local", false, &["AGENTS.md"], &[], None),
+        (
+            "a document and an image, local",
+            false,
+            &["docs/guide.md", "docs/shape.png"],
+            &[],
+            None,
+        ),
+        (
+            "a document and a covered file, CI",
+            true,
+            &["README.md", "src/lib.rs"],
+            &["test --offline -p shipping"],
+            None,
+        ),
+        (
+            "a document and a covered file, local",
+            false,
+            &["README.md", "src/lib.rs"],
+            &["test --offline -p shipping"],
+            None,
+        ),
+        (
+            "a document and an uncovered code file, CI",
+            true,
+            &["README.md", "benches/speed.rs"],
+            &["test --no-fail-fast"],
+            Some("benches/speed.rs"),
+        ),
+        (
+            "a document and an uncovered code file, local",
+            false,
+            &["README.md", "benches/speed.rs"],
+            &["test --no-fail-fast"],
+            Some("benches/speed.rs"),
+        ),
+    ];
+    for (name, ci, changed, expected_runs, notice_file) in rows {
+        let s = Scenario::new(
+            &format!("inert-{}", name.replace([' ', ','], "-")),
+            false,
+            "./cargo test",
+        );
+        let mut test = json!({
+            "command": "./cargo test",
+            "selection": "configured",
+            "scopes": [
+                {"paths": ["src/**"], "command": "./cargo test --offline -p shipping"}
+            ]
+        });
+        if ci {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(["tests"]);
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-args\necho 'test missing ... ok'\nexit 0\n",
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        for (index, path) in changed.iter().enumerate() {
+            let path = s.top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = if path.extension().is_some_and(|ext| ext == "rs") {
+                format!("pub fn changed_{index}() {{}}\n")
+            } else {
+                format!("changed {index}\n")
+            };
+            std::fs::write(path, text).unwrap();
+        }
+        support::commit(&s.top);
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap_or_default();
+        assert_eq!(args.lines().collect::<Vec<_>>(), expected_runs, "{name}");
+        let notice = steps::whole_suite_build_notice(&s.ctx());
+        match notice_file {
+            Some(file) => {
+                let notice =
+                    notice.unwrap_or_else(|| panic!("{name}: expected a whole-suite notice"));
+                assert!(
+                    notice.contains(&format!("`{file}`")) && !notice.contains("README.md"),
+                    "{name}: {notice}"
+                );
+            }
+            None => assert_eq!(notice, None, "{name}"),
         }
     }
 }
@@ -2126,7 +2308,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             &s,
             &tree,
             name,
-            &["test --no-fail-fast"],
+            &[],
             Some(("configured", Some("core-cannot-select"))),
             None,
             false,
@@ -6529,18 +6711,18 @@ fn a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner(
 }
 
 /// A broad Cargo command whose fake `cargo`, committed at the run base, fails `lock::free` in
-/// target `-p shipping --test passing` with the text of `fail.txt`, and passes without it.
+/// target `-p shipping --test passing` with the text of `fail.dat`, and passes without it.
 #[cfg(unix)]
 const BASE_FAILURE_CARGO: &str = r#"#!/bin/sh
-[ -f fail.txt ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
-printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+[ -f fail.dat ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.dat)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
 exit 101
 "#;
 
 #[cfg(unix)]
 #[test]
 fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_recorded() {
-    // (case, fail.txt at the base, files at the base, the change's files, whether the
+    // (case, fail.dat at the base, files at the base, the change's files, whether the
     // failure is verified)
     type Row<'a> = (
         &'a str,
@@ -6561,14 +6743,14 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             "another failure on the base",
             Some("boom"),
             &[],
-            &[("fail.txt", "bang\n")],
+            &[("fail.dat", "bang\n")],
             true,
         ),
         (
             "a base that passes",
             None,
             &[],
-            &[("fail.txt", "boom\n")],
+            &[("fail.dat", "boom\n")],
             false,
         ),
         (
@@ -6615,7 +6797,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
             &[],
             &[
                 ("tests/support/helper.rs", "pub fn help() {}\n"),
-                ("fail.txt", "bang\n"),
+                ("fail.dat", "bang\n"),
             ],
             true,
         ),
@@ -6648,7 +6830,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
         );
         evidence_repo::write_executable(&s.top.join("cargo"), BASE_FAILURE_CARGO, 0o755);
         if let Some(text) = base {
-            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+            std::fs::write(s.top.join("fail.dat"), format!("{text}\n")).unwrap();
         }
         for (path, text) in base_files {
             let path = s.top.join(path);
@@ -6788,6 +6970,7 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
     // A review rerun of a kept related selection verifies its failed commands the same way.
     kept_selection_rerun_rows();
     timeout_guard_rows();
+    failed_retry_rows();
     fail_fast_rows();
     cheapest_evidence_rows();
     unchanged_tree_rows();
@@ -6798,14 +6981,14 @@ fn a_build_that_fails_only_in_tests_that_fail_the_same_way_on_the_base_is_record
 }
 
 /// A fake `cargo nextest` that prints libtest-json-plus output. It passes on a build with
-/// `.git/build-ok`, fails when `head.txt` or `base-fail` exists, and otherwise passes.
+/// `.git/build-ok`, fails when `head.dat` or `base-fail` exists, and otherwise passes.
 #[cfg(unix)]
 const NEXTEST_BASE_CARGO: &str = r#"#!/bin/sh
 pass() { printf '%s\n' '{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}' '{"type":"test","event":"started","name":"shipping::passing$lock::free"}' '{"type":"test","event":"ok","name":"shipping::passing$lock::free","exec_time":0.01}' '{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.01,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}'; exit 0; }
-fail() { printf '%s\n' '{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}' '{"type":"test","event":"started","name":"shipping::passing$lock::free"}' "{\"type\":\"test\",\"event\":\"failed\",\"name\":\"shipping::passing\$lock::free\",\"exec_time\":0.01,\"stdout\":\"thread 'lock::free' (123) panicked at tests/passing.rs:3:5:\\n$(cat fail.txt)\\n\"}" '{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.01,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}'; exit 101; }
+fail() { printf '%s\n' '{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}' '{"type":"test","event":"started","name":"shipping::passing$lock::free"}' "{\"type\":\"test\",\"event\":\"failed\",\"name\":\"shipping::passing\$lock::free\",\"exec_time\":0.01,\"stdout\":\"thread 'lock::free' (123) panicked at tests/passing.rs:3:5:\\n$(cat fail.dat)\\n\"}" '{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.01,"nextest":{"crate":"shipping","test_binary":"passing","kind":"test"}}'; exit 101; }
 [ -f .git/build-ok ] && pass
-[ -f fail.txt ] && fail
-[ -f head.txt ] && fail
+[ -f fail.dat ] && fail
+[ -f head.dat ] && fail
 [ -f base-fail ] && fail
 pass
 "#;
@@ -6817,7 +7000,7 @@ pass
 fn nextest_base_rows() {
     let command = "./cargo nextest run --offline -p shipping --test passing";
     let filterset = "-E (package(=shipping) & kind(=test) & binary(=passing) & test(=lock::free))";
-    // Build rows: (case, fail.txt at the base, the change's files, verified).
+    // Build rows: (case, fail.dat at the base, the change's files, verified).
     for (name, base_fail, change, verified) in [
         (
             "nextest the same failure on the base",
@@ -6828,7 +7011,7 @@ fn nextest_base_rows() {
         (
             "nextest a base that passes",
             None,
-            vec![("fail.txt", "boom\n")],
+            vec![("fail.dat", "boom\n")],
             false,
         ),
     ] {
@@ -6842,7 +7025,7 @@ fn nextest_base_rows() {
         );
         logging_cargo(&s, &calls, NEXTEST_BASE_CARGO);
         if let Some(text) = base_fail {
-            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+            std::fs::write(s.top.join("fail.dat"), format!("{text}\n")).unwrap();
         }
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
@@ -6909,7 +7092,7 @@ fn nextest_base_rows() {
     let calls = calls_scratch.path.join("calls");
     let s = Scenario::new("static-base-nextest", false, command);
     logging_cargo(&s, &calls, NEXTEST_BASE_CARGO);
-    std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+    std::fs::write(s.top.join("fail.dat"), "base failure\n").unwrap();
     std::fs::write(s.top.join("base-fail"), "").unwrap();
     std::fs::write(
         s.top.join(".adlc/config.json"),
@@ -6931,7 +7114,7 @@ fn nextest_base_rows() {
         "static nextest build"
     );
     std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
-    std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+    std::fs::write(s.top.join("head.dat"), "changed\n").unwrap();
     support::commit(&s.top);
     let (verdict, trace) = adlc_packs::trace::recording(|| steps::static_checks(&s.ctx()));
     assert!(
@@ -7000,8 +7183,8 @@ fn nextest_base_rows() {
 /// `--no-fail-fast`, the output ends with Cargo's list of failed targets.
 #[cfg(unix)]
 const FAIL_FAST_CARGO: &str = r#"#!/bin/sh
-[ -f fail.txt ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
-printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
+[ -f fail.dat ] || { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
+printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.dat)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'
 case "$*" in *--no-fail-fast*) printf '%s\n' 'error: 1 target failed:' '    `-p shipping --test passing`' ;; esac
 exit 101
 "#;
@@ -7012,7 +7195,7 @@ exit 101
 #[cfg(unix)]
 fn fail_fast_rows() {
     let command = "./cargo test --offline -p shipping";
-    // (case, fail.txt at the base, the change's files, whether the failure is verified)
+    // (case, fail.dat at the base, the change's files, whether the failure is verified)
     type Row<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, &'a str)], bool);
     let rows: [Row; 2] = [
         (
@@ -7024,7 +7207,7 @@ fn fail_fast_rows() {
         (
             "fail-fast, a base that passes",
             None,
-            &[("fail.txt", "boom\n")],
+            &[("fail.dat", "boom\n")],
             false,
         ),
     ];
@@ -7036,7 +7219,7 @@ fn fail_fast_rows() {
         );
         evidence_repo::write_executable(&s.top.join("cargo"), FAIL_FAST_CARGO, 0o755);
         if let Some(text) = base {
-            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+            std::fs::write(s.top.join("fail.dat"), format!("{text}\n")).unwrap();
         }
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
@@ -7142,7 +7325,7 @@ fn cheapest_evidence_rows() {
             command,
         );
         logging_cargo(&s, &calls, FAIL_FAST_CARGO);
-        std::fs::write(s.top.join("fail.txt"), "boom\n").unwrap();
+        std::fs::write(s.top.join("fail.dat"), "boom\n").unwrap();
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();
         std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
@@ -7264,7 +7447,7 @@ fn unchanged_tree_rows() {
     logging_cargo(&s, &calls, BASE_FAILURE_CARGO);
     support::commit(&s.top);
     changes::record_base(&s.top, &s.state).unwrap();
-    std::fs::write(s.top.join("fail.txt"), "boom\n").unwrap();
+    std::fs::write(s.top.join("fail.dat"), "boom\n").unwrap();
     support::commit(&s.top);
     assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
     let Verdict::NotReady { message, .. } = steps::build(&s.ctx()) else {
@@ -7494,16 +7677,16 @@ exit 101
     }
 }
 
-/// A fake `cargo`, committed at the run base, that passes until `head.txt` exists at HEAD.
-/// With `base-fail` at the base it fails on the base with the text of the base `fail.txt`;
-/// at HEAD it always fails with the text of the HEAD `fail.txt`. The test `lock::free` is
+/// A fake `cargo`, committed at the run base, that passes until `head.dat` exists at HEAD.
+/// With `base-fail` at the base it fails on the base with the text of the base `fail.dat`;
+/// at HEAD it always fails with the text of the HEAD `fail.dat`. The test `lock::free` is
 /// outside the change.
 #[cfg(unix)]
 const STATIC_BASE_FAILURE_CARGO: &str = r#"#!/bin/sh
 pass() { printf '%s\n' 'running 1 test' 'test lock::free ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
-fail() { printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.txt)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'; exit 101; }
+fail() { printf '%s\n' 'running 2 tests' 'test lock::held ... ok' 'test lock::free ... FAILED' '' 'failures:' '' '---- lock::free stdout ----' "thread 'lock::free' ($$) panicked at tests/passing.rs:3:5:" "$(cat fail.dat)" '' '' 'failures:' '    lock::free' '' 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s' '' 'error: test failed, to rerun pass `-p shipping --test passing`'; exit 101; }
 [ -f .git/build-ok ] && pass
-[ -f head.txt ] && fail
+[ -f head.dat ] && fail
 [ -f base-fail ] && fail
 pass
 "#;
@@ -7571,7 +7754,7 @@ fn static_checks_rows() {
             command,
         );
         evidence_repo::write_executable(&s.top.join("cargo"), STATIC_BASE_FAILURE_CARGO, 0o755);
-        std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+        std::fs::write(s.top.join("fail.dat"), "base failure\n").unwrap();
         if base_fails {
             std::fs::write(s.top.join("base-fail"), "").unwrap();
         }
@@ -7592,9 +7775,9 @@ fn static_checks_rows() {
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
         std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
         // The tree moves after build, so static-checks reruns the test command.
-        std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+        std::fs::write(s.top.join("head.dat"), "changed\n").unwrap();
         if other_lines {
-            std::fs::write(s.top.join("fail.txt"), "head failure\n").unwrap();
+            std::fs::write(s.top.join("fail.dat"), "head failure\n").unwrap();
         }
         support::commit(&s.top);
         if let Some(source) = recorded {
@@ -7672,7 +7855,7 @@ fn static_checks_repeat_rows() {
     let command = "./cargo test --offline -p shipping --test passing";
     let s = Scenario::new("static-base-repeat", false, command);
     evidence_repo::write_executable(&s.top.join("cargo"), STATIC_BASE_FAILURE_CARGO, 0o755);
-    std::fs::write(s.top.join("fail.txt"), "base failure\n").unwrap();
+    std::fs::write(s.top.join("fail.dat"), "base failure\n").unwrap();
     std::fs::write(s.top.join("base-fail"), "").unwrap();
     std::fs::write(
         s.top.join(".adlc/config.json"),
@@ -7685,7 +7868,7 @@ fn static_checks_repeat_rows() {
     assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     std::fs::remove_file(s.top.join(".git/build-ok")).unwrap();
-    std::fs::write(s.top.join("head.txt"), "changed\n").unwrap();
+    std::fs::write(s.top.join("head.dat"), "changed\n").unwrap();
     support::commit(&s.top);
     let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
     adlc_packs::failed_tests::save(
@@ -7725,6 +7908,83 @@ fn static_checks_repeat_rows() {
                 .is_some()
     );
     assert!(adlc_packs::failed_tests::last(&s.state).is_none());
+}
+
+/// Rows for the rule that a whole-suite command that failed on a tree does not run again on
+/// that tree at the next `done`: ADLC runs only the failed tests, as the retry of `build`
+/// says (contract §6, "`build` and `static-checks`: the named failed tests first on a
+/// retry"). Each row: name, whether the failure is gone at the retry, whether the retry has a
+/// new commit, the whole-suite runs that the fake `cargo` counts, the runs of only the failed
+/// tests, and whether the build passes.
+#[cfg(unix)]
+fn failed_retry_rows() {
+    let names = ["outside::tests::first", "outside::tests::second"];
+    let cargo = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-calls\nif [ -f .git/broken ]; then\n{}\nfi\necho 'test outside::tests::first ... ok'\necho 'test result: ok. 2 passed'\nexit 0\n",
+        failed_first_body(&names)
+    );
+    let rows: [(&str, bool, bool, usize, usize, bool); 4] = [
+        ("the failure stays", false, false, 1, 3, false),
+        ("the failed tests pass", true, false, 1, 3, true),
+        ("a new commit clears the entry", true, true, 2, 3, true),
+        (
+            "a new commit and the failure stays",
+            false,
+            true,
+            2,
+            3,
+            false,
+        ),
+    ];
+    for (name, fixed, commit, whole, only_failed, passes) in rows {
+        let s = Scenario::new(
+            &format!("failed-retry-{}", name.replace(' ', "-")),
+            false,
+            "./cargo test --offline",
+        );
+        evidence_repo::write_executable(&s.top.join("cargo"), &cargo, 0o755);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        assert_eq!(
+            steps::prepare_without_test_first(&s.ctx()),
+            Verdict::Pass,
+            "{name}"
+        );
+        std::fs::write(s.top.join("src/helper.rs"), "pub fn helper() {}\n").unwrap();
+        support::commit(&s.top);
+        std::fs::write(s.top.join(".git/broken"), "1\n").unwrap();
+        assert!(
+            matches!(steps::build(&s.ctx()), Verdict::NotReady { .. }),
+            "{name}: the first build refuses"
+        );
+        let counted = || -> (usize, usize) {
+            let text = std::fs::read_to_string(s.top.join(".git/cargo-calls")).unwrap_or_default();
+            let exact = text.lines().filter(|line| line.contains("--exact")).count();
+            (text.lines().count() - exact, exact)
+        };
+        let (_, first_exact) = counted();
+        if fixed {
+            std::fs::remove_file(s.top.join(".git/broken")).unwrap();
+        }
+        if commit {
+            std::fs::write(
+                s.top.join("src/helper.rs"),
+                "pub fn helper() {}\npub fn more() {}\n",
+            )
+            .unwrap();
+            support::commit(&s.top);
+        }
+        let verdict = steps::build(&s.ctx());
+        let (whole_runs, exact_runs) = counted();
+        assert_eq!(whole_runs, whole, "{name}: whole-suite runs");
+        assert!(
+            exact_runs > first_exact && exact_runs <= only_failed,
+            "{name}: the retry runs only the failed tests first ({exact_runs} runs)"
+        );
+        assert_eq!(verdict == Verdict::Pass, passes, "{name}: {verdict:?}");
+        let flaky = s.state.join(steps::FLAKY_FILE).exists();
+        assert_eq!(flaky, passes && !commit, "{name}: the flaky record");
+    }
 }
 
 /// Rows for the rule that a test command that timed out on a tree never runs again there with
@@ -7953,21 +8213,21 @@ fn timeout_guard_rows() {
 
 /// A fake `cargo`, committed at the run base, modelled on a review rerun of a kept related
 /// selection. Every target passes, but target `it` fails
-/// `adapter_ops::turn_ended_keeps_a_concurrent_claim` with the text of `fail.txt`, when that
-/// file exists. With `extra.txt`, `adapter_ops::new_failure` fails too.
+/// `adapter_ops::turn_ended_keeps_a_concurrent_claim` with the text of `fail.dat`, when that
+/// file exists. With `extra.dat`, `adapter_ops::new_failure` fails too.
 #[cfg(unix)]
 const KEPT_SELECTION_CARGO: &str = r#"#!/bin/sh
 pass() { printf '%s\n' 'running 1 test' 'test lock::held ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0; }
 case "$*" in *'--test it'*) ;; *) pass ;; esac
-[ -f fail.txt ] || pass
+[ -f fail.dat ] || pass
 n=1
-[ -f extra.txt ] && n=2
+[ -f extra.dat ] && n=2
 printf '%s\n' "running $((n + 1)) tests" 'test adapter_ops::other ... ok' 'test adapter_ops::turn_ended_keeps_a_concurrent_claim ... FAILED'
-[ -f extra.txt ] && printf '%s\n' 'test adapter_ops::new_failure ... FAILED'
+[ -f extra.dat ] && printf '%s\n' 'test adapter_ops::new_failure ... FAILED'
 printf '%s\n' '' 'failures:' ''
-[ -f extra.txt ] && printf '%s\n' '---- adapter_ops::new_failure stdout ----' "thread 'adapter_ops::new_failure' ($$) panicked at tests/it/adapter_ops.rs:10:9:" 'a new failure' ''
-printf '%s\n' '---- adapter_ops::turn_ended_keeps_a_concurrent_claim stdout ----' "thread 'adapter_ops::turn_ended_keeps_a_concurrent_claim' ($$) panicked at tests/it/adapter_ops.rs:2898:9:" "$(cat fail.txt)" '' '' 'failures:'
-[ -f extra.txt ] && printf '%s\n' '    adapter_ops::new_failure'
+[ -f extra.dat ] && printf '%s\n' '---- adapter_ops::new_failure stdout ----' "thread 'adapter_ops::new_failure' ($$) panicked at tests/it/adapter_ops.rs:10:9:" 'a new failure' ''
+printf '%s\n' '---- adapter_ops::turn_ended_keeps_a_concurrent_claim stdout ----' "thread 'adapter_ops::turn_ended_keeps_a_concurrent_claim' ($$) panicked at tests/it/adapter_ops.rs:2898:9:" "$(cat fail.dat)" '' '' 'failures:'
+[ -f extra.dat ] && printf '%s\n' '    adapter_ops::new_failure'
 printf '%s\n' '    adapter_ops::turn_ended_keeps_a_concurrent_claim' '' "test result: FAILED. 1 passed; $n failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s" '' 'error: test failed, to rerun pass `-p shipping --test it`'
 exit 101
 "#;
@@ -7978,7 +8238,7 @@ exit 101
 fn kept_selection_rerun_rows() {
     use adlc_packs::related_plan::PlannedCommand;
     let pipe = "called `Result::unwrap()` on an `Err` value: Os { code: 32, kind: BrokenPipe, message: \"Broken pipe\" }";
-    // (case, fail.txt at the base, the change's files, the kept commands, verified)
+    // (case, fail.dat at the base, the change's files, the kept commands, verified)
     type Row<'a> = (
         &'a str,
         Option<&'a str>,
@@ -8004,14 +8264,14 @@ fn kept_selection_rerun_rows() {
         (
             "a base that passes",
             None,
-            &[("fail.txt", pipe)],
+            &[("fail.dat", pipe)],
             broad,
             false,
         ),
         (
             "one more failure on the head only",
             Some(pipe),
-            &[("extra.txt", "")],
+            &[("extra.dat", "")],
             broad,
             false,
         ),
@@ -8024,7 +8284,7 @@ fn kept_selection_rerun_rows() {
         );
         evidence_repo::write_executable(&s.top.join("cargo"), KEPT_SELECTION_CARGO, 0o755);
         if let Some(text) = base {
-            std::fs::write(s.top.join("fail.txt"), format!("{text}\n")).unwrap();
+            std::fs::write(s.top.join("fail.dat"), format!("{text}\n")).unwrap();
         }
         support::commit(&s.top);
         changes::record_base(&s.top, &s.state).unwrap();

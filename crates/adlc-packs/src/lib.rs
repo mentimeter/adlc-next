@@ -20,6 +20,7 @@ pub mod go_results;
 pub mod head_failures;
 pub mod kept_folder;
 pub mod learned_lint;
+pub mod load_wait;
 pub mod measure_check;
 pub mod measure_findings;
 pub mod measure_judgment;

@@ -19,10 +19,10 @@ macro_rules! format_tests {
 /// their word limit and take the short form; ADLC's refusal of a report names its parts.
 macro_rules! blocker_note {
     (short) => {
-        "Before a blocker, try each local fix inside mayWrite. Still blocked? Call done with `reason`; do not ask."
+        "Fix locally inside mayWrite. Never change the machine outside the repository. Blocked, or a tool missing? Call done with `reason`; do not ask."
     };
     (full) => {
-        "Try local fixes first (untracked setup, nothing tracked outside mayWrite). Still blocked? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
+        "Fix locally inside mayWrite. Never change the machine outside the repository. Blocked, or a tool missing? Call done with `reason`: what stopped, what you tried, an owner ```bash command or `Decide:` line. Do not ask."
     };
 }
 
@@ -2320,6 +2320,25 @@ mod tests {
             );
         }
         assert!(!EXISTING_BUILD_BRIEF.contains(note));
+        // Every brief with a blocker note says that the builder leaves the machine alone and
+        // reports a missing tool, and still fits the word limit.
+        for text in [
+            test_first_brief(false, false),
+            test_first_brief(true, true),
+            BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
+            STATIC_FIX_BRIEF,
+            MUTATION_BRIEF,
+            EXISTING_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
+        ] {
+            let rule = "Never change the machine outside the repository.";
+            assert!(text.contains(rule), "missing {rule}: {text}");
+            assert!(
+                crate::steps::word_count(text) <= crate::steps::MAX_BRIEF_WORDS,
+                "{text}"
+            );
+        }
         for text in [
             BUILD_BRIEF,
             PLANNED_CONFIG_BUILD_BRIEF,

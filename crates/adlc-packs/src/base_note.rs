@@ -108,7 +108,7 @@ pub fn build_sentence(run_dir: &Path) -> Option<String> {
     let tests = tests(&record);
     if tests.is_empty() {
         text.push_str(
-            " The pack named no failed test. Repair the local, untracked setup that the command needs, such as an installed tool or a folder that it reads.",
+            " The pack named no failed test. Repair the local, untracked setup in the repository that the command needs, such as a folder that it reads. If the command needs a tool that the machine lacks, call done with `reason` that names it.",
         );
     } else {
         let shown: Vec<String> = tests
@@ -117,7 +117,7 @@ pub fn build_sentence(run_dir: &Path) -> Option<String> {
             .map(|name| format!("`{name}`"))
             .collect();
         text.push_str(&format!(
-            " Failed tests: {}. Make each of these tests that fails at HEAD pass, and repair the local, untracked setup that the command needs.",
+            " Failed tests: {}. Make each of these tests that fails at HEAD pass, and repair the local, untracked setup in the repository that the command needs.",
             shown.join(", ")
         ));
     }

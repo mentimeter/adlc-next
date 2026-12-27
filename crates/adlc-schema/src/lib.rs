@@ -5182,13 +5182,16 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "phase",
-                Ty::OneOf(&["request", "plan", "diff", "wide", "scope", "spec"]),
+                Ty::OneOf(&["request", "plan", "diff", "wide", "scope", "spec", "scan"]),
             ),
             opt("request", Ty::Str),
             // The whole text of a plan's `spec.md`, for the `spec` phase.
             opt("spec", Ty::Str),
             opt("scope", Ty::StrList),
             opt("tracked", Ty::StrList),
+            // For the `scan` phase: the diff from the run base to the recorded head of a retroactive
+            // run, as a list of files like `files`. A `scan` without it is a run with new work.
+            opt("recorded", Ty::List),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             opt("baseConfigUnreadable", Ty::Bool),
@@ -6570,7 +6573,15 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     if let Some(ids) = v.get("plannerSignals") {
         check_signal_ids(ids)?;
     }
-    for f in v["files"].as_array().into_iter().flatten() {
+    if v.get("recorded").is_some() && v["phase"] != "scan" {
+        return Err("recorded needs phase scan".into());
+    }
+    for f in v["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(v["recorded"].as_array().into_iter().flatten())
+    {
         check_fields(
             f,
             &[
