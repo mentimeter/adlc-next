@@ -236,20 +236,30 @@ pub(crate) fn page(ask: &Value) -> Value {
         .expect("wait label");
     let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
     let shown = |text: &str| crate::remote_run::one_line(text);
-    let earlier = q
+    let _ = (run, worktree);
+    let earlier_answer = q
         .earlier_answer
         .as_deref()
-        .or(q.recommended.as_deref())
-        .unwrap_or_default();
+        .filter(|text| !text.trim().is_empty());
+    let recommended = q
+        .recommended
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
     // On a `multiple` question the earlier answer can be a list: one label per line.
-    let earlier_labels: Vec<&str> = if q.multiple {
-        earlier.lines().collect()
-    } else {
-        vec![earlier]
+    let earlier_labels: Vec<&str> = match earlier_answer {
+        Some(earlier) if q.multiple => earlier.lines().collect(),
+        Some(earlier) => vec![earlier],
+        None => Vec::new(),
     };
-    let earlier_is_option = !q.options.is_empty()
-        && !earlier_labels.is_empty()
-        && earlier_labels
+    let preselected = earlier_answer.or(recommended);
+    let preselected_labels: Vec<&str> = if earlier_answer.is_some() {
+        earlier_labels.clone()
+    } else {
+        preselected.into_iter().collect()
+    };
+    let preselected_is_option = !q.options.is_empty()
+        && !preselected_labels.is_empty()
+        && preselected_labels
             .iter()
             .all(|label| q.options.iter().any(|option| option == label));
     let recommendation = if q.scope_only {
@@ -258,33 +268,32 @@ pub(crate) fn page(ask: &Value) -> Value {
         "Recommended"
     };
     let reason = shown(q.reason.as_deref().unwrap_or_default());
-    let mut intro = format!(
-        "Confirmation C-{nonce} · {HEADING} · Run {}\n\n{REPORTED_EARLIER}: **{}**",
-        shown(run),
-        shown(&earlier_labels.join(", "))
-    );
-    if let Some(worktree) = worktree {
+    let mut intro = format!("Confirmation C-{nonce} · {HEADING}");
+    if earlier_answer.is_some() {
         intro.push_str(&format!(
-            "\n\nWorktree: {}",
-            shown(&worktree.display().to_string())
+            "\n\n{REPORTED_EARLIER}: **{}**",
+            shown(&earlier_labels.join(", "))
         ));
+        if let Some(rec) = recommended.filter(|r| Some(*r) != earlier_answer) {
+            let label = if q.scope_only {
+                "Smallest scope"
+            } else {
+                "Planner recommendation"
+            };
+            intro.push_str(&format!("\n\n{label}: {}", shown(rec)));
+        }
+    } else if let Some(rec) = recommended {
+        intro.push_str(&format!("\n\n{recommendation}: {}", shown(rec)));
     }
-    if let Some(recommended) = q.recommended.as_deref().filter(|r| *r != earlier) {
-        let label = if q.scope_only {
-            "Smallest scope"
-        } else {
-            "Planner recommendation"
-        };
-        intro.push_str(&format!("\n\n{label}: {}", shown(recommended)));
+    if !reason.is_empty() {
+        intro.push_str(&format!("\n\nWhy: {reason}"));
     }
-    intro.push_str(&format!(
-        "\n\nWhy: {reason}\n\nOnly the answer and conditions you confirm here are recorded."
-    ));
+    intro.push_str("\n\nOnly the answer and conditions you confirm here are recorded.");
     let field = if q.options.is_empty() {
         format!(
             "Input({}, \"Your answer\", \"Type your answer\", true, {})",
             quote(FIELD_ANSWER),
-            quote(earlier)
+            quote(preselected.unwrap_or_default())
         )
     } else {
         let options: Vec<String> = q
@@ -296,12 +305,14 @@ pub(crate) fn page(ask: &Value) -> Value {
                 if earlier_labels.contains(&option.as_str()) {
                     tags.push(REPORTED_EARLIER);
                 }
-                if q.recommended.as_deref() == Some(option.as_str()) {
+                if recommended == Some(option.as_str()) {
                     tags.push(recommendation);
                 }
                 let effect = shown(q.effects.get(i).map_or("", String::as_str));
                 let description = if tags.is_empty() {
                     effect
+                } else if effect.is_empty() {
+                    format!("{}.", tags.join(" · "))
                 } else {
                     format!("{}. {effect}", tags.join(" · "))
                 };
@@ -312,19 +323,19 @@ pub(crate) fn page(ask: &Value) -> Value {
                 )
             })
             .collect();
-        let value = if !earlier_is_option {
+        let value = if !preselected_is_option {
             String::new()
         } else if q.multiple {
             format!(
                 ", [{}]",
-                earlier_labels
+                preselected_labels
                     .iter()
                     .map(|label| quote(label))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
         } else {
-            format!(", {}", quote(earlier))
+            format!(", {}", quote(preselected.unwrap_or_default()))
         };
         format!(
             "Choice({}, [{}], \"Your answer\", {}{value})\nother = Input({}, \"Other answer\", \"Type another answer instead\", true, {})",
@@ -332,7 +343,11 @@ pub(crate) fn page(ask: &Value) -> Value {
             options.join(", "),
             q.multiple,
             quote(FIELD_OTHER),
-            quote(if earlier_is_option { "" } else { earlier })
+            quote(if preselected_is_option {
+                ""
+            } else {
+                preselected.unwrap_or_default()
+            })
         )
     };
     let fields = if q.options.is_empty() {
@@ -551,33 +566,54 @@ pub(crate) fn form(ask: &Value) -> Value {
         .iter()
         .find(|option| option["wait"] == true)
         .expect("wait option");
-    let earlier = q
+    let earlier_answer = q
         .earlier_answer
         .as_deref()
-        .or(q.recommended.as_deref())
-        .unwrap_or_default();
-    let earlier_labels: Vec<&str> = if q.multiple {
-        earlier.lines().collect()
+        .filter(|text| !text.trim().is_empty());
+    let recommended = q
+        .recommended
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let recommendation = if q.scope_only {
+        "Smallest scope"
     } else {
-        vec![earlier]
+        "Recommended"
+    };
+    let earlier_labels: Vec<&str> = match earlier_answer {
+        Some(earlier) if q.multiple => earlier.lines().collect(),
+        Some(earlier) => vec![earlier],
+        None => Vec::new(),
     };
     let option = |label: &str, effect: &str| {
-        let description = if earlier_labels.contains(&label) {
-            format!("{REPORTED_EARLIER}. {effect}")
+        let tag = if earlier_answer.is_some() {
+            earlier_labels.contains(&label).then_some(REPORTED_EARLIER)
+        } else if recommended == Some(label) {
+            Some(recommendation)
         } else {
-            effect.to_string()
+            None
+        };
+        let description = match tag {
+            None => effect.to_string(),
+            Some(tag) if effect.is_empty() => format!("{tag}."),
+            Some(tag) => format!("{tag}. {effect}"),
         };
         json!({"label": label, "description": description.trim()})
     };
     let mut options: Vec<Value> = Vec::new();
     if q.options.is_empty() {
-        // A free-text answer is an option only when it fits on one line.
-        if !earlier.trim().is_empty() && !earlier.contains(['\n', '\r']) {
-            options.push(option(earlier, ""));
+        // A free-text suggestion is an option only when it fits on one line.
+        if let Some(lead) = earlier_answer.or(recommended)
+            && !lead.contains(['\n', '\r'])
+        {
+            options.push(option(lead, ""));
         }
     } else {
         let mut ordered: Vec<usize> = (0..q.options.len()).collect();
-        ordered.sort_by_key(|&i| !earlier_labels.contains(&q.options[i].as_str()));
+        if earlier_answer.is_some() {
+            ordered.sort_by_key(|&i| !earlier_labels.contains(&q.options[i].as_str()));
+        } else if recommended.is_some() {
+            ordered.sort_by_key(|&i| recommended != Some(q.options[i].as_str()));
+        }
         for i in ordered {
             options.push(option(
                 &q.options[i],
@@ -854,19 +890,29 @@ mod tests {
             None,
         );
         let ask = ask_for(&number);
+        let ui = page(&ask)["parameters"]["ui"].as_str().unwrap().to_owned();
+        assert!(ui.contains(r##""Your answer", false, "#2 ")"##), "{ui}");
+        assert!(!ui.contains(REPORTED_EARLIER), "{ui}");
         assert!(
-            page(&ask)["parameters"]["ui"]
-                .as_str()
-                .unwrap()
-                .contains(r##""Your answer", false, "#2 ")"##)
+            ui.contains(r##"{label: "#2 ", description: "Recommended. Uses the first format."}"##),
+            "{ui}"
         );
         let form = form_for(&ask);
         assert_eq!(form["questions"][0]["options"][0]["label"], "#2 ");
+        assert_eq!(
+            form["questions"][0]["options"][0]["description"],
+            "Recommended. Uses the first format.",
+            "{form}"
+        );
         assert!(
-            form["questions"][0]["options"][0]["description"]
-                .as_str()
+            !form["questions"][0]["options"]
+                .as_array()
                 .unwrap()
-                .starts_with(REPORTED_EARLIER)
+                .iter()
+                .any(|o| o["description"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(REPORTED_EARLIER))),
+            "{form}"
         );
 
         let free = question(
@@ -882,6 +928,8 @@ mod tests {
             ui.contains(r#"Input("answer", "Your answer", "Type your answer", true, "rows.csv")"#),
             "{ui}"
         );
+        assert!(!ui.contains(REPORTED_EARLIER), "{ui}");
+        assert!(ui.contains("Recommended: rows.csv"), "{ui}");
         assert!(!ui.contains("Other answer"), "{ui}");
         assert!(ui.contains("\\\\u{202E}<b>text</b>"), "{ui}");
         assert!(!ui.contains('\u{202e}'), "{ui}");
@@ -891,10 +939,115 @@ mod tests {
             "{form}"
         );
         assert_eq!(
-            form["questions"][0]["options"][0]["description"],
-            format!("{REPORTED_EARLIER}."),
+            form["questions"][0]["options"][0]["description"], "Recommended.",
             "{form}"
         );
+
+        // Table rows: earlierAnswer vs Recommended vs Smallest scope vs no advice.
+        struct LabelRow {
+            name: &'static str,
+            recommended: Option<&'static str>,
+            earlier: Option<&'static str>,
+            scope_only: bool,
+            first_label: &'static str,
+            first_desc: &'static str,
+            page_selected: Option<&'static str>,
+            expect_earlier_tag: bool,
+        }
+        let label_rows = [
+            LabelRow {
+                name: "earlier answer present",
+                recommended: Some("CSV"),
+                earlier: Some("TSV"),
+                scope_only: false,
+                first_label: "TSV",
+                first_desc: "Earlier answer, as the agent reports it. Rows keep commas inside cells.",
+                page_selected: Some(r#""Your answer", false, "TSV")"#),
+                expect_earlier_tag: true,
+            },
+            LabelRow {
+                name: "no earlier answer with recommendation",
+                recommended: Some("TSV"),
+                earlier: None,
+                scope_only: false,
+                first_label: "TSV",
+                first_desc: "Recommended. Rows keep commas inside cells.",
+                page_selected: Some(r#""Your answer", false, "TSV")"#),
+                expect_earlier_tag: false,
+            },
+            LabelRow {
+                name: "no earlier answer with scope-only advice",
+                recommended: Some("TSV"),
+                earlier: None,
+                scope_only: true,
+                first_label: "TSV",
+                first_desc: "Smallest scope. Rows keep commas inside cells.",
+                page_selected: Some(r#""Your answer", false, "TSV")"#),
+                expect_earlier_tag: false,
+            },
+            LabelRow {
+                name: "no earlier answer and no advice",
+                recommended: None,
+                earlier: None,
+                scope_only: false,
+                first_label: "CSV",
+                first_desc: "Rows open in any spreadsheet.",
+                page_selected: None,
+                expect_earlier_tag: false,
+            },
+        ];
+        for row in label_rows {
+            let mut q = question(
+                "D1",
+                "Which format?",
+                &[
+                    ("CSV", "Rows open in any spreadsheet."),
+                    ("TSV", "Rows keep commas inside cells."),
+                ],
+                row.recommended,
+                row.earlier,
+            );
+            q.scope_only = row.scope_only;
+            let ask = ask_for(&q);
+            let ui = page(&ask)["parameters"]["ui"].as_str().unwrap().to_owned();
+            assert_eq!(
+                ui.contains(REPORTED_EARLIER),
+                row.expect_earlier_tag,
+                "{}: {ui}",
+                row.name
+            );
+            if let Some(selected) = row.page_selected {
+                assert!(ui.contains(selected), "{}: {ui}", row.name);
+            } else {
+                assert!(
+                    ui.contains(r#""Your answer", false)"#),
+                    "{}: {ui}",
+                    row.name
+                );
+                assert!(!ui.contains("Recommended"), "{}: {ui}", row.name);
+                assert!(!ui.contains("Smallest scope"), "{}: {ui}", row.name);
+            }
+            let rendered_form = form_for(&ask);
+            let opts = rendered_form["questions"][0]["options"].as_array().unwrap();
+            assert_eq!(
+                opts[0]["label"], row.first_label,
+                "{}: {rendered_form}",
+                row.name
+            );
+            assert_eq!(
+                opts[0]["description"], row.first_desc,
+                "{}: {rendered_form}",
+                row.name
+            );
+            assert_eq!(
+                opts.iter().any(|o| o["description"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(REPORTED_EARLIER))),
+                row.expect_earlier_tag,
+                "{}: {rendered_form}",
+                row.name
+            );
+        }
 
         let multiline = question(
             "D1",

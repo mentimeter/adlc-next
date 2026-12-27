@@ -230,7 +230,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Example(state+input); exact numeric boundaries. Name file/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Example(state+input); numeric boundaries. File/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing unless changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -248,7 +248,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read request verbatim: `{requestFile}`.
-Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
+Write .adlc/changes/{folder}/ticket.json+spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). askedByAgent: only when asked outside ADLC; else unset. Preserve answers. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true quotes answer.
 "#,
     planner_done!(),
     " ",
@@ -261,7 +261,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---: plain words, paths only where asked; others/code/commands below. Roles: config names (`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no code; Test-plan skips Changed tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts.
+Above ---: plain words, paths only where asked; others/code/commands below. Roles: config(`verifier`)/glossary. Intent: outcome+issue-link. {textLimits} Links: line+status; Changes: files+mechanism+`Check N`/`No check: <why>`, no-code; Test-plan skips Changed-tests. Done-when line N: one Check N runnable at repo-root, distinct+self-contained. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder; quotes allowed; pipes/redirects/`;`/`&&`/`$`: scripts.
 "#,
     spec_order!(),
     r#"
@@ -278,7 +278,7 @@ spec.md:
 
 ## Appendix
 ### Test plan
-<Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>
+<Test: `<path>` each; - Unchanged: <reason>, indented `<file>`; CI tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
 End spec."#

@@ -1,5 +1,4 @@
 //! Owner confirmations. A pending prompt does not perform its action.
-use crate::remote_run::one_line;
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -129,6 +128,168 @@ pub(crate) const HEADER: &str = "Owner confirmation";
 /// What the agent does when the question tool refuses the confirmation prompt.
 const REFUSED_PROMPT: &str = "If the question tool call fails before it runs, for example because another plugin rejects it, the tool is available but refused: do not show confirmPage. Call confirm with the same kind and the tool's error text in promptRefused, and follow that reply.";
 const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.";
+/// Longest run title or request handle shown in an owner confirmation prompt.
+const MAX_TITLE_CHARS: usize = 72;
+/// Longest reason shown in an owner confirmation prompt (about one line).
+const MAX_SHORT_REASON_CHARS: usize = 120;
+
+/// Shows `text` as one plain line for the owner: line breaks, tabs and whitespace runs become
+/// single spaces (never literal `\n` escapes), while hidden and bidirectional controls stay
+/// escaped so agent text cannot spoof direction or draw a fake field.
+pub(crate) fn plain_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r' | '\t') || c.is_whitespace() {
+            if !out.is_empty() {
+                space = true;
+            }
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        {
+            out.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    crate::remote_decision::escaped(&out)
+}
+
+/// Shows `text` as one plain line, cut to at most `limit` characters with `…`.
+pub(crate) fn plain_cut(text: &str, limit: usize) -> String {
+    let flat = plain_line(text);
+    if flat.chars().count() <= limit {
+        flat
+    } else {
+        let cut: String = flat.chars().take(limit.saturating_sub(1)).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
+/// Strips simple Markdown markers from a heading or request line so owner prompts stay plain.
+fn strip_markdown(line: &str) -> String {
+    let trimmed = line.trim().trim_start_matches('#').trim_start();
+    let trimmed = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))
+        .or_else(|| trimmed.strip_prefix("> "))
+        .unwrap_or(trimmed);
+    let cleaned = trimmed.replace("**", "").replace("__", "").replace('`', "");
+    plain_line(&cleaned)
+}
+
+/// First meaningful plain line of `text`, stripped of Markdown and cut to `limit` characters.
+pub(crate) fn plain_title(text: &str, limit: usize) -> String {
+    let first = text
+        .lines()
+        .map(strip_markdown)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    plain_cut(&first, limit)
+}
+
+/// Plain `Reason: ...` line, included only when `reason` is non-empty and fits on about one line.
+pub(crate) fn short_reason_line(reason: &str) -> Option<String> {
+    let plain = plain_line(reason);
+    if plain.is_empty() || plain.chars().count() > MAX_SHORT_REASON_CHARS {
+        None
+    } else {
+        Some(format!("Reason: {plain}"))
+    }
+}
+
+/// Builds a short plain owner confirmation prompt from lines plus an optional short reason.
+pub(crate) fn short_prompt(lines: &[&str], reason: &str) -> String {
+    let mut parts: Vec<String> = lines
+        .iter()
+        .map(|line| plain_line(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(reason_line) = short_reason_line(reason) {
+        parts.push(reason_line);
+    }
+    parts.join("\n")
+}
+
+/// Plain owner-facing name for a run (e.g. `run #242 "Fix the parser"`). Never includes raw run
+/// ids (`T-...`), worktree paths, step names or a multi-line request.
+pub(crate) fn run_label(repo: &Repo, st: &RunState) -> String {
+    let issue = st
+        .named_issue
+        .as_ref()
+        .map(|issue| plain_line(&issue.reference))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            crate::named_issue::linear(&st.request)
+                .map(|issue| plain_line(&issue.reference))
+                .or_else(|| crate::named_issue::github_number(&st.request).map(|n| format!("#{n}")))
+        });
+    let title = crate::planning::plan_title(&repo.top, &st.run)
+        .and_then(|t| {
+            let p = plain_title(&t, MAX_TITLE_CHARS);
+            (!p.is_empty()).then_some(p)
+        })
+        .or_else(|| {
+            let issue_md = state::run_dir(&repo.common_dir, &st.run).join("issue.md");
+            std::fs::read_to_string(issue_md)
+                .ok()
+                .and_then(|md| crate::named_issue::title(&md))
+                .and_then(|t| {
+                    let p = plain_title(&t, MAX_TITLE_CHARS);
+                    (!p.is_empty()).then_some(p)
+                })
+        })
+        .or_else(|| {
+            let p = plain_title(&st.request, MAX_TITLE_CHARS);
+            (!p.is_empty()).then_some(p)
+        });
+    let title = title.filter(|t| issue.as_deref() != Some(t.as_str()));
+    match (issue, title) {
+        (Some(issue), Some(title)) => format!("run {issue} \"{title}\""),
+        (Some(issue), None) => format!("run {issue}"),
+        (None, Some(title)) => format!("run \"{title}\""),
+        (None, None) => match st
+            .branch
+            .as_deref()
+            .map(plain_line)
+            .filter(|b| !b.is_empty())
+        {
+            Some(branch) => format!("run on {branch}"),
+            None => "this run".to_string(),
+        },
+    }
+}
+
+/// Refusal for a stale stop confirmation, naming the cause and the route for this chat.
+pub(crate) fn stale_stop_refusal(pending: &Value) -> Refusal {
+    if pending["remote"] == true {
+        refused(
+            "confirmation-stale",
+            "The run or session changed after the stop confirmation was shown, so the owner's click did not act.",
+            "From this chat, request a new confirmation with `confirm` kind remote-run, the same params, and show its page to the owner. Do not call `next` for this: it moves the run.",
+        )
+        .explained_in_chat()
+    } else {
+        refused(
+            "confirmation-stale",
+            "The run or session changed after the confirmation was shown.",
+            "Call confirm again with kind stop.",
+        )
+    }
+}
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
 const CHANGE: &str = "Yes, change this setting";
@@ -601,9 +762,10 @@ fn bound_repo(repo: &Repo, pending: &Value) -> Result<Option<Repo>, Refusal> {
     let stale = || {
         refused(
             "confirmation-stale",
-            "The run, its session or its worktree changed after the confirmation was shown.",
-            "Request the confirmation again in the leader chat.",
+            "The run, its session or its worktree changed after the confirmation was shown, so the owner's click did not act.",
+            "From this chat, request a new confirmation with `confirm` kind remote-run, the same params, and show its page to the owner. Do not call `next` for this: it moves the run.",
         )
+        .explained_in_chat()
     };
     let run = if remote {
         pending["remoteRun"]
@@ -798,18 +960,7 @@ fn form(ask: &Value) -> Value {
         .iter()
         .map(|option| json!({"label":option["label"], "description":option["effect"]}))
         .collect();
-    let text = ask["text"].as_str().unwrap_or_default();
-    let text = if ask["confirmKind"] == crate::stopped_run_page::KIND {
-        match text.split_once("\n\n").and_then(|(id, detail)| {
-            let (summary, _) = detail.split_once("\nRun: ")?;
-            Some(format!("###### {id}\n\n## {summary}"))
-        }) {
-            Some(summary) => summary,
-            None => form_text(text),
-        }
-    } else {
-        form_text(text)
-    };
+    let text = form_text(ask["text"].as_str().unwrap_or_default());
     json!({"questions":[{"header":HEADER,"question":text,"multiple":ask["multiple"],"options":options}]})
 }
 
@@ -925,18 +1076,18 @@ fn checked_run_id<'a>(
     Ok(run_id(obj, params))
 }
 
-/// The line of a stop confirmation that names the `done` check that the stop ends.
+/// The line of a stop confirmation that names a running `done` check that the stop ends.
 fn running_check_line(dir: &Path) -> Option<String> {
     if !crate::done_running::lock_busy(dir) || !crate::done_running::has_active_marker(dir) {
         return None;
     }
     let marker = crate::done_running::marker(dir)?;
-    let step = marker["step"].as_str().filter(|step| !step.is_empty())?;
+    let _step = marker["step"].as_str().filter(|step| !step.is_empty())?;
     let minutes = marker["startedAt"].as_u64().map_or(0, |since| {
         crate::engine::now_millis().saturating_sub(since) / 60_000
     });
     Some(format!(
-        "This ends the running check `{step}`, running for {minutes} min."
+        "This ends the running check (running for {minutes} min)."
     ))
 }
 
@@ -1171,8 +1322,6 @@ fn request_inner(
                 "Pass a short reason.",
             )
         })?;
-    // The pages show the agent's reason on one line, so it cannot draw a fake field.
-    let shown_reason = one_line(reason);
     let mut params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
     let mut ask_params = params.clone();
     if !params.is_object() {
@@ -1267,19 +1416,33 @@ fn request_inner(
                     )
                 })?;
             let (question, digest) = crate::agent_question::prepare(repo, &st, id)?;
-            let detail = format!(
-                "{}\n{}\n{}: {}",
-                crate::agent_question::HEADING,
-                one_line(&question.text),
-                crate::agent_question::REPORTED_EARLIER,
-                one_line(
-                    question
-                        .earlier_answer
-                        .as_deref()
-                        .or(question.recommended.as_deref())
-                        .unwrap_or_default()
-                )
-            );
+            let mut lines = vec![
+                crate::agent_question::HEADING.to_string(),
+                plain_line(&question.text),
+            ];
+            if let Some(earlier) = question
+                .earlier_answer
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+            {
+                lines.push(format!(
+                    "{}: {}",
+                    crate::agent_question::REPORTED_EARLIER,
+                    plain_line(earlier)
+                ));
+            } else if let Some(recommended) = question
+                .recommended
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+            {
+                let label = if question.scope_only {
+                    "Smallest scope"
+                } else {
+                    "Recommended"
+                };
+                lines.push(format!("{label}: {}", plain_line(recommended)));
+            }
+            let detail = lines.join("\n");
             agent_question = Some(question);
             binding = Some(digest);
             run = Some(st.run.clone());
@@ -1339,14 +1502,14 @@ fn request_inner(
             }
             params["session"] = json!(blocked);
             ask_params["session"] = json!(blocked);
-            let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
-            let detail = format!(
-                "Run: {}\nStep: {}\nBlocked session: {}\nResuming makes that session follow the existing run and its rules.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
-                st.run,
-                step,
-                one_line(&blocked),
-                one_line(st.branch.as_deref().unwrap_or("detached")),
-                one_line(&st.request),
+            let label = run_label(repo, &st);
+            let action = format!("Resume {label} in this chat?");
+            let detail = short_prompt(
+                &[
+                    &action,
+                    "This chat will follow the existing run and its rules.",
+                ],
+                reason,
             );
             run = Some(st.run.clone());
             snapshot = Some(policy.snapshot(&repo.common_dir, &st, &blocked)?);
@@ -1377,20 +1540,22 @@ fn request_inner(
             params["answer"] = json!(decision.as_str());
             let (step, waiting) = review_waiting(repo, &st)?;
             params["step"] = json!(step);
-            let meaning = match decision {
-                adlc_review::step::OwnerDecision::Accept => format!(
-                    "Accept: {step} passes on the reviewed tree. Its statement says needs-attention, and the run goes on."
+            let label = run_label(repo, &st);
+            let (action, effect) = match decision {
+                adlc_review::step::OwnerDecision::Accept => (
+                    format!("Accept the review outcome for {label}?"),
+                    "The review passes as needs-attention and the run continues.",
                 ),
-                adlc_review::step::OwnerDecision::Restart => {
-                    format!("Restart: {step} starts again at round 1 on the current tree.")
-                }
+                adlc_review::step::OwnerDecision::Restart => (
+                    format!("Restart review from round 1 for {label}?"),
+                    "The review starts again at round 1 on the current tree.",
+                ),
             };
-            let detail = format!(
-                "Run: {}\nStep: {step}\nWaiting because: {}\n{meaning}\nBranch: {}\nReason: {shown_reason}",
-                st.run,
-                waiting.notice().unwrap_or_default(),
-                one_line(st.branch.as_deref().unwrap_or("detached")),
-            );
+            let notice = waiting
+                .notice()
+                .map(|n| plain_cut(&n, 140))
+                .unwrap_or_default();
+            let detail = short_prompt(&[&action, effect, &notice], reason);
             review_digest = Some(review_state_digest(repo, &st.run, &step)?);
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
@@ -1430,19 +1595,17 @@ fn request_inner(
                 ));
             }
             let dir = state::run_dir(&repo.common_dir, &st.run);
-            let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
-            let mut detail = format!(
-                "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing. The owner can resume the run later, on ADLC's page in a chat or in a terminal.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
-                st.run,
-                step,
-                one_line(st.branch.as_deref().unwrap_or("detached")),
-                one_line(&st.request),
+            let label = run_label(repo, &st);
+            let action = format!("Stop {label}?");
+            let check = running_check_line(&dir).unwrap_or_default();
+            let detail = short_prompt(
+                &[
+                    &action,
+                    "Your commits stay. You can resume it later.",
+                    &check,
+                ],
+                reason,
             );
-            // A confirmed stop ends a running check (contract §7.1, "Stop a run").
-            if let Some(check) = running_check_line(&dir) {
-                detail.push('\n');
-                detail.push_str(&check);
-            }
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
             (detail, STOP, KEEP)
@@ -1482,12 +1645,16 @@ fn request_inner(
                 .as_array()
                 .and_then(|options| options.iter().find(|option| option["value"] == resolved))
                 .and_then(|option| option["description"].as_str())
-                .unwrap_or("");
-            let detail = format!(
-                "Setting: {key}\nCurrent: {}\nNew: {resolved}\nMeaning: {}\nEffect: {effect}\nReason: {shown_reason}",
-                setting["current"],
-                setting["meaning"].as_str().unwrap_or("")
-            );
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| setting["meaning"].as_str().filter(|s| !s.trim().is_empty()))
+                .unwrap_or("This updates your personal ADLC settings.");
+            let current = match &setting["current"] {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let action = format!("Change {key} from {current} to {resolved}?");
+            let effect = plain_cut(effect, 140);
+            let detail = short_prompt(&[&action, &effect], reason);
             snapshot = Some(adlc_evidence::sha256(
                 &serde_json::to_vec(setting).expect("setting serializes"),
             ));
@@ -1531,13 +1698,15 @@ fn request_inner(
                         "Call next to check team review.",
                     )
                 })?;
-            let detail = format!(
-                "Run: {}\nCovered plan: {}\n\n{}\n\nTeam review: {}\nThe normal plan approval still follows.\nReason: {shown_reason}",
-                st.run,
-                covered.hash(),
-                crate::approve::prompt_body(&covered),
-                review.packet()
+            let label = run_label(repo, &st);
+            let header = short_prompt(
+                &[
+                    &format!("Skip team review for {label}?"),
+                    "The normal plan approval still follows.",
+                ],
+                reason,
             );
+            let detail = format!("{header}\n\n{}", crate::approve::prompt_body(&covered));
             plan_digest = Some(covered.hash());
             review_digest = Some(adlc_evidence::sha256(
                 &serde_json::to_vec(&review.packet()).expect("review packet serializes"),
@@ -1588,16 +1757,17 @@ fn request_inner(
                     "Inspect the archive before retrying.",
                 ));
             }
+            let label = run_label(repo, &st);
+            let action = format!("Archive {label}?");
+            let detail = short_prompt(
+                &[
+                    &action,
+                    "This moves the saved run state to the archive. Your files and branch stay.",
+                ],
+                reason,
+            );
             run = Some(id.to_string());
-            (
-                format!(
-                    "Run: {id}\nRun folder: {}\nArchive folder: {}\nThis moves the state folder only. It does not delete files or change the branch.\nReason: {shown_reason}",
-                    dir.display(),
-                    target.join("state").display()
-                ),
-                ARCHIVE,
-                KEEP_ARCHIVE,
-            )
+            (detail, ARCHIVE, KEEP_ARCHIVE)
         }
         crate::remote_run::KIND => {
             let prepared = crate::remote_run::request(repo, &params, reason, session)?;
@@ -1711,13 +1881,10 @@ fn request_inner(
             ));
         }
     };
-    let detail = match &target {
-        Some(target) => format!(
-            "Worktree: {}\n{detail}",
-            one_line(&target.top.display().to_string())
-        ),
-        None => detail,
-    };
+    // Worktree binding stays in pending["targetWorktree"], never as a raw path in owner text.
+    let relay_only_stop = remote.is_none()
+        && kind == "stop"
+        && obj.get("capabilities").and_then(|c| c.get("questions")) == Some(&Value::Bool(false));
     let nonce = crate::ids::new_ticket_id()
         .trim_start_matches("T-")
         .to_string();
@@ -1735,7 +1902,11 @@ fn request_inner(
                 _ => None,
             }
         });
-    let text = format!("Confirmation C-{nonce}\n\n{detail}");
+    let text = if relay_only_stop {
+        detail
+    } else {
+        format!("Confirmation C-{nonce}\n\n{detail}")
+    };
     let mut ask = crate::engine::owner_ask::confirmation(
         kind,
         &ask_params,
@@ -1745,6 +1916,13 @@ fn request_inner(
         no,
         reason,
     );
+    if relay_only_stop {
+        return Ok(json!({
+            "ok": true,
+            "ask": ask,
+            "instruction": "Return the ask block unchanged to your parent agent.",
+        }));
+    }
     if let Some(q) = &agent_question {
         crate::engine::owner_ask::agent_confirmation(
             &mut ask,
@@ -3498,6 +3676,10 @@ mod security_tests;
 #[cfg(test)]
 #[path = "confirm_expiry_followup_tests.rs"]
 mod expiry_followup_tests;
+
+#[cfg(test)]
+#[path = "confirm_vector_tests.rs"]
+mod vector_tests;
 
 #[cfg(test)]
 mod archive_recovery_tests {

@@ -1446,18 +1446,23 @@ ADLC writes the decision in `ticket.json` with `by: agent`.
 - Eval runs never take agent answers.
 
 **The owner's confirmation.** With `questions.agentAnswers` off, or without an earlier answer, only ADLC's
-`agent-question` confirmation records an answer. The earlier answer that the agent reported is the first option of
-the form and is selected on the page. The form and page label it `Earlier answer, as the agent reports it`. The owner
-may choose another option or type another answer. On the page, they can add conditions or notes before confirming. A
-bare `answer`, a relayed confirmation, away answers and policy answers cannot answer it. Eval does not answer it or
+`agent-question` confirmation records an answer. When `earlierAnswer` exists, it is the first option of the form and is
+selected on the page, labelled `Earlier answer, as the agent reports it`. Without `earlierAnswer`, ADLC shows no
+earlier-answer intro or tag; instead, `recommended` leads on the form and is selected on the page, labelled `Recommended`
+(or `Smallest scope` when `scopeOnly` is `true`). Without `earlierAnswer` or `recommended`, no option carries a tag. The
+owner may choose another option or type another answer. On the page, they can add conditions or notes before confirming.
+A bare `answer`, a relayed confirmation, away answers and policy answers cannot answer it. Eval does not answer it or
 confirm it.
 
 - Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Call the question tool
   with `confirmPrompt.args` unchanged. Show `confirmPage` unchanged only when no question tool is available. ADLC
   records the answer when the owner gives it; the agent does not relay it with `answer`.
-- The form lists the options with the earlier answer first, then `Keep waiting`. On a free-text question, the earlier
-  answer is an option when it fits on one line. The adapter forwards the completed form with the confirmation's nonce,
-  as for every confirmation prompt.
+- For the main agent, a `done` call refused with `waiting-for-owner` while a marked question waits names `confirm` with
+  kind `agent-question` when the question tool or confirmation page is available. A subagent holder keeps its hand-back
+  instruction, and a run with no available confirmation route keeps its wait refusal.
+- The form lists the options with the earlier answer first (or the recommendation first when `earlierAnswer` is absent),
+  then `Keep waiting`. On a free-text question, the earlier answer or recommendation is an option when it fits on one
+  line. The adapter forwards the completed form with the confirmation's nonce, as for every confirmation prompt.
 - All picks on the form must be options, or the one pick is the owner's typed answer. Any other result records nothing.
   `Keep waiting` records nothing.
 - The form and the page bind the open question, run state and `questions.json`. A stale form or page, or a result
@@ -1465,8 +1470,8 @@ confirm it.
   waits.
 - The page is built from the chat's own controls, like the `Planner questions` page: one card with the question, a
   choice field, an `Other answer` field, a `Conditions or notes` field, and the buttons `Confirm answer` and
-  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` and
-  `Recommended` where they apply.
+  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` (only when
+  `earlierAnswer` is present) and `Recommended` or `Smallest scope` where they apply.
 - The page sends the picked labels, not numbers. ADLC records the exact label of each pick. A typed
   `Other answer` wins over the picks. ADLC appends confirmed conditions, notes on the choice and the page note to
   the answer. A note without a click on `Confirm answer` records nothing.
@@ -14452,13 +14457,14 @@ refuses `run-stopped` too. For an owner's stop, the next action names the two re
 
 The next action also names a new run with `start`. A stopped run's packet names the same two routes.
 
-The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
-consequences. The consequences say that the owner can resume the run later, in a chat or in a terminal. When a `done` call holds the run, the confirmation also says "This ends the running check `<step>`,
-running for N min." A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
-does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
-owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
-a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
-"Stop in the chat under Claude Code").
+The owner can instead confirm a stop in the chat. The confirmation shows a few short plain lines: what will happen with
+the run's title or handle, the effect (commits stay and the run can resume later), and the reason only when short. When
+a `done` call holds the run, it also says "This ends the running check (running for N min)." A child session that cannot
+show prompts returns one stable `ask` block and does not open a pending confirmation record on each turn. A confirmed
+stop has the same state, `sessions` and `notice` as the terminal path. From a chat that does not hold the run, the
+owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the owner signs a remote stop ("Act
+on a run from another machine" below). Under Claude Code, where the run base allows a relayed chat approval, the agent
+relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8, "Stop in the chat under Claude Code").
 
 #### Resume a stopped run: `adlc-next resume`
 
@@ -14519,8 +14525,8 @@ rules of "Moves from chat" (§7.2).
 - The resumption runs in the worktree that has the run's branch checked out. Without one, it runs in the requesting
   checkout, and the checks refuse `resume-branch`.
 - The request runs the checks of `adlc-next resume` and gives their refusals, in the same order. Only
-  `person-resume-required` does not apply. The page shows the text of the terminal: the run, branch, request,
-  stopped step, stop reason and what the resumption does.
+  `person-resume-required` does not apply. The page and form show a few short plain lines (the run handle, what the
+  resumption keeps and runs again, and a short reason when present), while the confirmation binds the full terminal text.
 - The no choice, or a page without a choice, refuses `resume-cancelled`. The run stays stopped.
 - The click builds the text again and resumes the run only when the text is the one that the page showed. It then
   runs the checks again with the run lock, and the step-table and move checks, as the terminal does. Under the run
@@ -15667,9 +15673,20 @@ feedback round, signed remote decision (kind `remote-decision`), run grant (kind
 move onto a newer base (kind `move`), resumption of a stopped run (kind `resume`), removal of a stopped run's folder
 (kind `remove-stopped-run`), or an answer to a marked agent-asked question (kind `agent-question`). The request does not act.
 
-A confirmation page shows the facts that ADLC checked first. Text that an agent can write comes after them, each on
-one line, as for a remote run action: the branch, the request, the command, the note and the
-reason.
+An owner confirmation prompt shows a few short plain lines (at most about five short lines), and ADLC's confirmation
+page and question form show the same short text:
+
+1. One line that says what will happen, naming the run's title or handle (when the request is the only name, its first
+   line is stripped of Markdown syntax and cut to one short line; the full request is never shown).
+2. One line (or at most two short lines) on the effect.
+3. The agent's reason, only when short (about one line, at most 120 characters), after the bound facts.
+
+Owner-visible confirmation text contains no raw worktree or repository paths, no run ids, no step names, no literal `\n`
+escapes and no Markdown syntax. Line breaks and tabs collapse to spaces, while hidden and bidirectional control
+characters stay escaped so agent text cannot draw a fake field. The confirmation id and all binding fields stay in the
+`ask` block and pending confirmation record, so binding checks are unchanged. Confirmation kinds that must display
+signed or verified content (`remote-run` `approve`, `skip-team-review`, `update-core`, `remote-decision`, `move`,
+`grant` and `repin`) keep their bound verification lines after the short plain header.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -15769,7 +15786,7 @@ Who can confirm:
 Blocked resume:
 
 - A session whose different request was refused can ask for `confirm` with kind `resume-run` and the run id in
-  `params.run`. The page shows the run, branch, step and existing request.
+  `params.run`. The prompt shows short plain lines naming the run handle and that the chat will follow the existing run.
 - A confirmed current page removes that session's block and grants that session a resume. It does not adopt the run.
   A later `next` may adopt it. The grant does not clear another session's block.
 - A later refused different request from the granted session revokes its grant when it is outside the run's tree.
@@ -15792,8 +15809,8 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 - `params.answer` is `accept` or `restart`. Any other value refuses `bad-request`.
 - The open step must be `review` or `second-opinion`, with its handover question open and the review state waiting for
   the owner. Otherwise the request refuses `confirmation-step`.
-- The requesting session follows the same rule as for `stop`. The page shows the run, the step, why it waits, the
-  decision's effect and the reason.
+- The requesting session follows the same rule as for `stop`. The prompt shows short plain lines naming the run handle,
+  the decision's effect, why it waits and a short reason when present.
 - The buttons are `Yes, accept this outcome` or `Yes, restart at round 1`, and `Keep waiting`.
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - The click refuses `confirmation-stale` when the run state or the step's review state changed after the page was
@@ -15948,14 +15965,13 @@ worktree must belong to the same shared git folder and have the same branch.
 - A nested confirmation that reads or changes files uses the run's worktree, not the requesting chat's worktree.
 - `stop` does not need a worktree. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
-shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
-reason follows them. Then come the question with its options, the answer as it will be recorded and the consequences.
-A stop says that it does not end an agent that is already running.
+**The prompt and page** use the short plain confirmation shape: what will happen with the run's title or handle, the
+question and answer for `answer`, the effect (for `stop`, that commits stay, the run can resume later, and an agent
+already running is not ended), and the reason only when short. For `approve`, the covered plan and notices follow the
+short header.
 
-- Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
-  branch, the worktree, the question, its options and the answer. Line breaks, tabs, other control characters,
-  zero-width characters and bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+- Text that an agent can write stays on one plain line with no literal `\n` escapes and no Markdown syntax. Hidden,
+  control, zero-width and bidirectional characters show as escapes such as `\u{202E}`.
 - The page escapes HTML.
 
 | Action | Buttons |
@@ -15972,7 +15988,8 @@ choice on its current form or page confirms it. A synthetic message or a page no
 be off at the request and at the click.
 
 Under the run lock, ADLC checks again that the run, the question, the answer, the branch, the worktree and the
-holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and changes nothing. Then it acts once:
+holder are as the page showed. It also looks for the worktree again. Any difference refuses `confirmation-stale` and
+changes nothing. Then it acts once:
 
 - `stop` saves the stop as a terminal stop does, with the same reply. The log request has `source: remote-page` and
   the clicking session.
@@ -16039,24 +16056,11 @@ worktree that does not match refuses `remote-worktree-changed`. The reopen reads
 **The request reads.** It runs every check of a terminal reopen and writes nothing. Each refusal of §6 applies, with
 the same code. It reads the pull request's feedback from GitHub as `feedback` does.
 
-**The page** shows first, under the fixed header "What the click does", what ADLC checked:
-
-- the run, the saved issue, the shared git folder, the branch, the worktree, the holder chat and the request;
-- the pull request number and address;
-- the pull request head, which is the full certified commit;
-- the round number and the `pullRequest.feedbackRounds` limit;
-- for each picked item, its id, author, group and the first 120 characters of its first line;
-- each commit after the certificate that the round adopts, with its subject (§6, "Commits made after the
-  certificate");
-- what the round does, and that ADLC signs it as the owner's decision with the source chat.
-
-The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`. It is cut at 300
-characters.
-
-Text that an agent or GitHub can write stays on one line, as for a remote run action. ADLC cuts an item's first
-line at 120 characters and other such text at 200 characters before it escapes it, and marks a cut with `…`. When item text holds reserved
-command text, the page cannot be shown safely, and the request refuses `confirmation-content`. The owner then asks in
-chat, and the agent relays their words ("Feedback rounds from the owner's words" below).
+**The prompt and page** use the short plain confirmation shape: one line naming the run handle, feedback round number,
+round limit and pull request number; one line with the picked item count, any adopted commit count and that ADLC signs
+the round as the owner's decision; one short line listing the picked item ids; and the agent's reason only when short.
+When the confirmation text holds reserved command text, the request refuses `confirmation-content`. The owner then asks
+in chat, and the agent relays their words ("Feedback rounds from the owner's words" below).
 
 The buttons are `Yes, reopen this run` and `Keep the run finished`.
 
@@ -16301,10 +16305,9 @@ otherwise write by hand.
   that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
   detached HEAD refuses `detached-head`. An uncommitted change in the folder, an untracked file included, refuses
   `uncommitted-changes`.
-- The form asks about removing the old run folder. It names the folder and its file count, and says that the run's
-  saved state and commits stay. It shows the confirmation id in a small heading. The page also shows the run, worktree,
-  branch, HEAD and commit subject `chore: remove stopped run <run>`. The choices are `Yes, remove this folder` and
-  `Keep the folder`.
+- The prompt and page use the same short plain shape: one line asking to remove the old run folder for the run handle,
+  one line naming the file count and stating that saved state and commits stay, and a short reason when present. The
+  choices are `Yes, remove this folder` and `Keep the folder`.
 - The confirmation binds the run, the folder, the worktree, the branch, HEAD, the folder's tree and its file count.
   The click takes the stopped run's lock and reads them again. Any difference refuses `confirmation-stale`, and
   nothing changes.
@@ -18768,7 +18771,9 @@ The line starts with `Next step` and names how the owner answers the first open 
 | Has options | ``Next step: reply `retry` or `stop`.`` The options are in order. |
 | Has options, and the line would be longer than 120 characters | `Next step: reply with one of its 3 options.` |
 | Has no options | `Next step: reply with your answer.` |
-| Waits for the confirmation page (§4, "Questions the agent asked") | `Next step: confirm it on its confirmation page.` |
+| Marked `askedByAgent` (§4, "Questions the agent asked"), question tool available (`confirmPrompt: true`, not `nativeQuestion: true`) | `Next step: confirm it in the question tool.` |
+| Marked `askedByAgent`, only confirmation page available (`approvalPage: true`) | `Next step: confirm it on its confirmation page.` |
+| Marked `askedByAgent`, neither route available | `Next step: wait until a confirmation route is available.` |
 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
@@ -18825,10 +18830,12 @@ The run's own planner or builder does not relay. Its reply keeps the instruction
 omits prompt and page fields. The main agent takes the run back with `next` and gets the prompt (§7.2, "Running
 planners and builders").
 
-A refusal that carries text for the owner also carries an `ask` block with options and their calls. When a refusal
-occurs while an owner question or handover is open, it gives one line for the owner and repeats that open question's
-`ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but name different
-options, ADLC refuses it and names the options.
+A refusal that carries text for the owner also carries an `ask` block with options and their calls. `start` validates
+`run` the same way as `locate`: a non-ticket id refuses `bad-request`, and a valid-looking id with no run refuses
+`unknown-run`. A refusal builds a `Stop run` route only for an identified open run that exists and that the refusal
+concerns. When a refusal occurs while an owner question or handover is open, it gives one line for the owner and repeats
+that open question's `ask` block without saying "Ask the owner". If an answer's `text` and `reply` both name options but
+name different options, ADLC refuses it and names the options.
 
 #### Packet field: `questions`
 
@@ -34102,9 +34109,9 @@ shell verb sends one.
 **The opt-in.** The leader chat requests `confirm` with kind `leader-answers` and params `{run, value: "all",
 hours}`. `hours` is optional: 1 to 24, and 8 by default.
 
-- Only the owner's click on the page turns it on, or under Claude Code their answer to ADLC's prompt ("The
-  opt-in in Claude Code" below). The page names the run, the holder, the leader chat, the duration, what a leader may
-  decide and what stays with the owner.
+- Only the owner's click on the prompt or page turns it on, or under Claude Code their answer to ADLC's prompt ("The
+  opt-in in Claude Code" below). The prompt uses the short plain confirmation shape: the run handle, duration, what a
+  leader may decide, what stays with the owner, and a short reason when present.
 - The buttons are `Yes, let the leader chat answer` and `Keep answering myself`.
 - The requesting chat must be top-level, and it must be the run's leader. The run must be open, and the base must
   allow leader answers. ADLC checks this at the request and again at the click.

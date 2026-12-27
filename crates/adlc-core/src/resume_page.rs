@@ -11,8 +11,6 @@ use serde_json::{Value, json};
 pub(crate) const KIND: &str = "resume";
 pub(crate) const YES: &str = "Yes, resume the stopped run";
 pub(crate) const NO: &str = "Keep the run stopped";
-const BOUND: &str = "What the click does (checked again before it acts):";
-const REASON: usize = 300;
 
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(
@@ -119,12 +117,14 @@ pub(crate) fn request(
     let st = state::load(&repo.common_dir, &run)?;
     let target = checkout(repo, &st);
     let text = text(&target, &run)?;
-    let cut: String = reason.chars().take(REASON).collect();
-    let mut shown_reason = crate::remote_run::one_line(&cut);
-    if reason.chars().count() > REASON {
-        shown_reason.push('…');
-    }
-    let detail = format!("{BOUND}\n{text}\n\nAgent's reason (unverified): {shown_reason}");
+    let label = crate::confirm::run_label(&target, &st);
+    let detail = crate::confirm::short_prompt(
+        &[
+            &format!("Resume stopped {label}?"),
+            "Your commits and earlier checks stay. The stopped step runs again.",
+        ],
+        reason,
+    );
     let bound = json!({
         "request": parsed,
         "worktree": target.top.to_string_lossy(),

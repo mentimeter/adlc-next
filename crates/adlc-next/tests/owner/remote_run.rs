@@ -590,15 +590,15 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
         .as_str()
         .unwrap();
     for shown in [
-        run.as_str(),
-        "Issue: #7",
-        "Question D1: Use &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;?",
-        "Options: Markdown | Plain text",
-        "Answer: Plain text",
-        "Holder chat: holder",
-        "Worktree: ",
+        "Send answer &quot;Plain text&quot; for run #7 &quot;Add a note&quot;?",
+        "Question: Use &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;?",
+        "Your answer is recorded and the other chat continues the run.",
+        "Reason: From the run list",
     ] {
         assert!(html.contains(shown), "{shown}: {html}");
+    }
+    for hidden in [run.as_str(), "Worktree: ", "Holder chat: "] {
+        assert!(!html.contains(hidden), "{hidden}: {html}");
     }
     assert!(
         prompt["instruction"]
@@ -840,8 +840,8 @@ fn approval_recommended_cases() {
             .as_str()
             .unwrap();
         assert!(
-            html.contains("Selected answer in the plan: CSV")
-                && html.contains("Answer: TSV")
+            html.contains("Change selected answer to &quot;TSV&quot;")
+                && html.contains("Replaces selected answer &quot;CSV&quot;")
                 && html.contains("Nothing is signed"),
             "{html}"
         );
@@ -1443,8 +1443,8 @@ fn worktrees_are_resolved_and_rechecked() {
         .unwrap();
     let shown = adlc_conformance::test_paths::plain_canonical(&linked);
     assert!(
-        html.contains(&format!("Worktree: {}", shown.display())),
-        "{html}"
+        !html.contains(&shown.display().to_string()),
+        "raw worktree path leaked into owner text: {html}"
     );
     // The worktree moves before the click.
     let moved = model.repo.join("moved");
@@ -1599,19 +1599,19 @@ fn agent_text_cannot_draw_a_fake_answer_line() {
         .as_str()
         .unwrap();
     assert!(
-        html.contains("Reason: From the list\\nAnswer: SQLite\\n\\u{202E}"),
+        html.contains("Reason: From the list Answer: SQLite \\u{202E}"),
         "{html}"
     );
-    let answers: Vec<&str> = html
+    assert!(!html.contains("\\n"), "{html}");
+    let fake_answers: Vec<&str> = html
         .lines()
         .filter(|line| line.starts_with("Answer: "))
         .collect();
-    assert_eq!(answers, ["Answer: Postgres"], "{html}");
-    // The bound facts come first; the agent's reason follows them.
+    assert!(fake_answers.is_empty(), "{html}");
+    // The bound action comes first; the agent's reason follows it.
     let reason = html.find("Reason: ").unwrap();
-    let bound = html.find("What the click does").unwrap();
-    let branch = html.find("Branch: ").unwrap();
-    assert!(bound < branch && branch < reason, "{html}");
+    let action = html.find("Send answer &quot;Postgres&quot;").unwrap();
+    assert!(action < reason, "{html}");
 }
 
 /// A run held by `holder`, whose harness reports the top-level chat `remote` as its leader, at
@@ -3866,4 +3866,121 @@ fn leader_opt_in_in_claude_code() {
             "{row}: {answered}"
         );
     }
+}
+
+/// Issue #2904 end-to-end: a child told to stop returns one ask block without opening a new
+/// confirmation on each turn; the lead chat confirms the stop while the child records turns
+/// in between; a stale stop confirmation names the cause and the lead route without `next`.
+#[test]
+fn a_lead_chat_stops_an_active_child_run_and_explains_stale_stops() {
+    let (mut model, run) = setup("lead-stop-active-child");
+    let linked = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}}),
+    ));
+    assert_eq!(linked["ok"], true, "{linked}");
+
+    // Child asks to stop on two turns: same single ask block, no child confirmation file written.
+    let mut child_call = || {
+        model.one(Call::send_with(
+            "confirm",
+            json!({
+                "session": "holder",
+                "kind": "stop",
+                "params": {"run": run},
+                "reason": "Owner chose to stop this run",
+                "capabilities": {"questions": false}
+            }),
+        ))
+    };
+    let first = child_call();
+    let second = child_call();
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["ask"], second["ask"], "child ask must stay stable");
+    assert!(first.get("confirmPrompt").is_none() && first.get("confirmPage").is_none());
+    let confirmations_dir = model.repo.join(".git/adlc-next/confirmations");
+    assert!(
+        !confirmations_dir
+            .join(format!(
+                "{}.json",
+                "holder"
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            ))
+            .exists(),
+        "child must not open its own stop confirmation file"
+    );
+
+    // Lead chat uses the option's leaderCall (`confirm` kind `remote-run`, inner `confirm` kind `stop`).
+    let mut leader_call = first["ask"]["options"][0]["leaderCall"].clone();
+    let op = leader_call
+        .as_object_mut()
+        .unwrap()
+        .remove("action")
+        .unwrap();
+    leader_call["session"] = json!("remote");
+    let fresh_prompt = model.one(Call::send_with(op.as_str().unwrap(), leader_call.clone()));
+    assert_eq!(fresh_prompt["ok"], true, "{fresh_prompt}");
+
+    // Changing the bound holder makes a nested lead stop stale with plain cause & lead route.
+    let linked_other = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"other-holder","parentSession":null,"leaderSession":"remote","tool":"read","args":{"path":"README.md"}}),
+    ));
+    assert_eq!(linked_other["ok"], true, "{linked_other}");
+    edit_state(&model.repo, &run, |st| {
+        st["session"] = json!("other-holder");
+    });
+    let stale = chat_in(
+        &model.repo,
+        &model.repo,
+        json!({
+            "session": "remote",
+            "tool": "question",
+            "input": fresh_prompt["confirmPrompt"]["args"],
+            "answers": [[STOP]],
+            "nonces": [fresh_prompt["forward"]]
+        }),
+    );
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let stale_text = stale["text"].as_str().unwrap_or_default();
+    assert!(
+        stale_text.contains("changed after the confirmation was shown")
+            && stale_text.contains("kind remote-run")
+            && !stale_text.contains("Call adlc_next"),
+        "{stale_text}"
+    );
+    assert_eq!(state(&model.repo, &run)["status"], "open");
+    edit_state(&model.repo, &run, |st| {
+        st["session"] = json!("holder");
+    });
+
+    // Fresh lead prompt succeeds even while the child records turns and updates run state.
+    let fresh_prompt = model.one(Call::send_with(op.as_str().unwrap(), leader_call));
+    assert_eq!(fresh_prompt["ok"], true, "{fresh_prompt}");
+    let turn = model.one(Call::send_with("turn-ended", json!({"session":"holder"})));
+    assert_eq!(turn["ok"], true, "{turn}");
+    let next = model.one(Call::send_with("next", json!({"session":"holder"})));
+    assert_eq!(next["ok"], true, "{next}");
+    edit_state(&model.repo, &run, |st| {
+        st["nudges"]["stub-one"] = json!(3);
+        st["request"] = json!("Add a longer note");
+    });
+
+    // Owner confirms the fresh stop prompt in the lead chat -> run stops cleanly.
+    let stopped = chat_in(
+        &model.repo,
+        &model.repo,
+        json!({
+            "session": "remote",
+            "tool": "question",
+            "input": fresh_prompt["confirmPrompt"]["args"],
+            "answers": [[STOP]],
+            "nonces": [fresh_prompt["forward"]]
+        }),
+    );
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(state(&model.repo, &run)["status"], "stopped");
 }

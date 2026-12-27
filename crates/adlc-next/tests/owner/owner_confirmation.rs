@@ -1254,17 +1254,20 @@ fn agent_text_on_a_confirmation_page_cannot_draw_a_fake_field() {
         .as_str()
         .unwrap();
     assert!(
-        html.contains("Reason: Restart\\nRun: T-OTHER\\n\\u{202E}"),
+        html.contains("Reason: Restart Run: T-OTHER \\u{202E}"),
         "{html}"
     );
+    assert!(!html.contains("\\n"), "{html}");
     let runs: Vec<&str> = html
         .lines()
         .filter(|line| line.starts_with("Run: "))
         .collect();
-    assert_eq!(runs, [format!("Run: {run}")], "{html}");
+    assert!(runs.is_empty(), "{html}");
     // The bound facts come first; the agent's text follows them.
     let reason = html.find("Reason: ").unwrap();
-    let effect = html.find("Stopping clears pending questions").unwrap();
+    let effect = html
+        .find("Your commits stay. You can resume it later.")
+        .unwrap();
     assert!(effect < reason, "{html}");
 }
 
@@ -1416,14 +1419,15 @@ fn a_stopped_run_resumes_from_the_page_as_from_the_terminal() {
     let html = prompt["confirmPage"]["parameters"]["html"]
         .as_str()
         .unwrap();
-    for label in [
-        "Run: ",
-        "Branch: ",
-        "Request: ",
-        "Stopped at step: ",
-        "Stop reason: ",
+    for text in [
+        "Resume stopped run &quot;Add a note&quot;?",
+        "Your commits and earlier checks stay. The stopped step runs again.",
+        "Reason: Continue the work",
     ] {
-        assert!(html.contains(label), "{label}: {html}");
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    for hidden in [run.as_str(), "Stopped at step: ", "Checkout: "] {
+        assert!(!html.contains(hidden), "{hidden}: {html}");
     }
     let resumed = stubs_page(
         &model,
