@@ -2861,7 +2861,7 @@ fn light_report_for(
         }
         f.head = f.repo.commit(path, text);
     }
-    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let path = format!(".adlc/changes/{ID}/ticket.json"); // adlc-lint-ignore run-data-reference -- The test edits the synthetic run ticket of its fixture.
     let mut ticket: serde_json::Value =
         serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
     ticket["size"] = json!("light");
@@ -2871,7 +2871,7 @@ fn light_report_for(
     f.repo.commit(&path, &ticket.to_string());
     f.head = f
         .repo
-        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC); // adlc-lint-ignore run-data-reference -- The test commits a synthetic spec to its fixture.
     let mut size = put_evidence(
         &f.repo.0,
         ID,

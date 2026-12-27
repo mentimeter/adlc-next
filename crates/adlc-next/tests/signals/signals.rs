@@ -8561,7 +8561,7 @@ fn a_new_file_in_a_new_folder_keeps_the_plan_light() {
     support::planning::write_plan(&r.repo, &id);
     let folder = support::planning::folder(&r.repo, &id);
     std::fs::write(
-        r.repo.join(format!(".adlc/changes/{folder}/spec.md")),
+        r.repo.join(format!(".adlc/changes/{folder}/spec.md")), // adlc-lint-ignore run-data-reference -- The test writes the synthetic plan of its run.
         support::planning::SPEC
             .replace("cargo test", "git --version")
             .replace(
