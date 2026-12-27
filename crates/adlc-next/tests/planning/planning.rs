@@ -4304,8 +4304,8 @@ fn personal_question_levels_change_only_the_planner_brief() {
 
 #[test]
 fn planner_brief_carries_the_pull_request_title_rules() {
-    let long_rule = vec!["word"; 60].join(" ");
-    let long_rule_shown = format!("{}…", vec!["word"; 50].join(" "));
+    let long_rule = vec!["w"; 60].join(" ");
+    let long_rule_shown = format!("{}…", vec!["w"; 50].join(" "));
     // (name, repository rule, owner rule, owner rule shown in the brief)
     let rows: &[(&str, Option<&str>, Option<&str>, Option<&str>)] = &[
         ("owner-rule-only", None, Some("Use imperative verbs"), None),
