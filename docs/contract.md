@@ -9327,7 +9327,8 @@ the pull request with the body file. The step writes no file in the worktree.
 When the spec has evidence checks, the instruction names the record of each one. It asks for a heading with exactly
 the words of the record, and the result under it.
 
-The step's read-only check requires an open pull request that meets all of these. A draft counts.
+The step's read-only check requires an open pull request that meets all of these. A draft counts, except a draft
+that the run opened and wants ready for review: the check refuses it and names `gh pr ready`.
 
 - Its head repository matches the selected repository, ignoring case.
 - Its head branch is the run's branch.
@@ -9422,8 +9423,10 @@ At `pull-request`, the instruction names the draft. The agent writes the title a
 runs `gh pr edit <number> --title "…" --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
 `gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
 design changes"). So does a step that failed only in tests that fail the same way on the run base (§6, "Tests that
-fail the same way on the run base"). The check of the step refuses a description that still holds the banner, with the
-structure rule `draft-banner` (see "`pull-request`: the description check").
+fail the same way on the run base"). When the run opened the pull request as a draft and wants it ready, the reply
+after the description passes keeps `gh pr ready <number>`, and the check of the step refuses the draft until it is
+ready. The check refuses a description that still holds the banner, with the structure rule `draft-banner` (see
+"`pull-request`: the description check").
 `the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
 [`early_draft.rs`](../crates/adlc/src/pull_request_step/early_draft.rs) pins the rule.
 
@@ -34600,7 +34603,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   or the early draft before review opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check
-  already accepts a draft.
+  refuses a run-opened draft when the run wants it ready, and accepts a draft that the setting or an open decision
+  keeps as a draft.
 - `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: the artifacts level (§6, "`pull-request`: artifacts"). The settings questions show each

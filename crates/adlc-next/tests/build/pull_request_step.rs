@@ -40,6 +40,14 @@ fn scenario_files(
     files: &[(&str, &str)],
     edit: impl FnOnce(&Repo, &mut Vec<PullRequest>),
 ) -> (Repo, Outcome) {
+    scenario_files_with(files, Settings::default(), edit)
+}
+/// A scenario with `settings`, whose run base and certified commit hold `files`.
+fn scenario_files_with(
+    files: &[(&str, &str)],
+    settings: Settings,
+    edit: impl FnOnce(&Repo, &mut Vec<PullRequest>),
+) -> (Repo, Outcome) {
     let repo = Repo::new();
     for (path, text) in files {
         commit_file(&repo, path, text);
@@ -79,7 +87,7 @@ fn scenario_files(
         answers: &[],
         on_done: true,
     };
-    let result = check_with(&ctx, &Host(pulls), &Settings::default());
+    let result = check_with(&ctx, &Host(pulls), &settings);
     (repo, result)
 }
 fn next(outcome: Outcome, text: &str) {
@@ -677,6 +685,219 @@ fn a_design_change_keeps_the_pull_request_a_draft() {
         });
         let undo = matches!(&outcome, Outcome::NotReady { next, .. } if next.contains("gh pr ready 7 --undo"));
         assert_eq!(undo, row.held, "{}: {outcome:?}", row.name);
+    }
+}
+
+/// The final check refuses a draft that the run opened and wants ready for review, and accepts
+/// a draft that the owner's setting or an open decision holds. A draft that the run did not
+/// open still passes.
+#[test]
+fn the_final_check_follows_the_draft_state_of_the_run() {
+    use serde_json::json;
+    struct Row {
+        name: &'static str,
+        /// The number of the pull request the run opened as a draft, when it opened one.
+        opened: Option<u64>,
+        draft: bool,
+        setting: bool,
+        hold: bool,
+        decision: bool,
+        kept: bool,
+        next: Option<&'static str>,
+    }
+    let rows = [
+        Row {
+            name: "run-opened draft, setting off",
+            opened: Some(7),
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: Some("Run `gh pr ready 7`, then call done."),
+        },
+        Row {
+            name: "run-opened ready, setting off",
+            opened: Some(7),
+            draft: false,
+            setting: false,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "run-opened draft, setting on",
+            opened: Some(7),
+            draft: true,
+            setting: true,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "run-opened ready, setting on",
+            opened: Some(7),
+            draft: false,
+            setting: true,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "run-opened draft, open decision",
+            opened: Some(7),
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: true,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "run-opened ready, open decision",
+            opened: Some(7),
+            draft: false,
+            setting: false,
+            hold: false,
+            decision: true,
+            kept: false,
+            next: Some("Run `gh pr ready 7 --undo` to keep it a draft, then call done."),
+        },
+        Row {
+            name: "run-opened draft, decision kept as built",
+            opened: Some(7),
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: true,
+            kept: true,
+            next: None,
+        },
+        Row {
+            name: "run-opened ready, decision kept as built",
+            opened: Some(7),
+            draft: false,
+            setting: false,
+            hold: false,
+            decision: true,
+            kept: true,
+            next: None,
+        },
+        Row {
+            name: "draft the run did not open",
+            opened: None,
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "draft with another number than the run-opened one",
+            opened: Some(6),
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "run-opened draft, held",
+            opened: Some(7),
+            draft: true,
+            setting: false,
+            hold: true,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+    ];
+    for row in &rows {
+        let settings = Settings {
+            pull_request_hold: row.hold,
+            pull_request_draft: row.setting,
+            ..Settings::default()
+        };
+        let (repo, mut outcome) = scenario_files_with(&[], settings.clone(), |repo, pulls| {
+            pulls[0].draft = row.draft;
+            let dir = repo.0.join(".git/run");
+            if let Some(number) = row.opened {
+                std::fs::write(
+                    dir.join("early-draft.json"),
+                    json!({
+                        "schema": "adlc.early-draft/1",
+                        "commit": "unused",
+                        "pull": {"number": number, "url": format!("https://example.test/pull/{number}"), "author": "owner"}
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            if row.decision {
+                pulls[0].body = "Synthetic change R1".into();
+                let review = json!({
+                    "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+                    "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+                    "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+                    "evidence": [], "last_id": 1,
+                    "unfixed": [{
+                        "id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
+                        "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."},
+                        "decision": {"approved": "The export keeps no stored state.", "observed": "It times out.", "remedy": "Queue it.", "consequence": "A queue to own."}
+                    }],
+                });
+                std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+            }
+            if row.kept {
+                std::fs::write(
+                    dir.join("feedback-round.json"),
+                    json!({
+                        "schema": "adlc.feedback-round/1", "round": 1, "items": [],
+                        "draftAtReopen": false, "decisionsAtReopen": ["R1"]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+        });
+        if row.next.is_none()
+            && matches!(&outcome, Outcome::NotReady { message, .. } if message.contains("does not end with ADLC's current footer block"))
+        {
+            let dir = repo.0.join(".git/run");
+            let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+            let pulls = vec![PullRequest {
+                number: 7,
+                url: "https://github.com/example/project/pull/7".into(),
+                head_ref: "main".into(),
+                head_sha: git(&repo.0, &["rev-parse", "HEAD"]),
+                state: "open".into(),
+                merged: false,
+                draft: row.draft,
+                title: "Synthetic title".into(),
+                body,
+            }];
+            let folder = adlc_evidence::run_folder::name(RUN, None);
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo.0,
+                run: RUN,
+                folder: &folder,
+                state_dir: &dir,
+                answers: &[],
+                on_done: true,
+            };
+            outcome = check_with(&ctx, &Host(pulls), &settings);
+        }
+        match (row.next, &outcome) {
+            (None, Outcome::Pass) => {}
+            (Some(next), Outcome::NotReady { next: text, .. }) if text.contains(next) => {}
+            _ => panic!("{}: {outcome:?}", row.name),
+        }
     }
 }
 #[test]
@@ -1754,6 +1975,78 @@ fn done_with_text_checks_the_description_and_saves_the_body_file() {
             .get("pull-request"),
         None
     );
+}
+
+/// After the description passes for a draft that the run opened, the reply still tells the
+/// agent to mark the pull request ready, exactly when the first instruction did.
+#[test]
+fn a_passed_description_keeps_the_ready_step_of_an_early_draft() {
+    use adlc::{engine::Engine, git::discover, state, steps::StepTable};
+    use serde_json::json;
+    let text = "## Why\n\nSynthetic change for a reader.\n\n## Unknowns\n\n- None known.\n";
+    for (name, early, setting, decision, ready) in [
+        ("early draft, setting off", true, false, false, true),
+        ("no early draft", false, false, false, false),
+        ("early draft, setting on", true, true, false, false),
+        ("early draft, open decision", true, false, true, false),
+    ] {
+        let fixture = Repo::new();
+        let top = fixture.0.clone();
+        commit_file(
+            &fixture,
+            ".github/pull_request_template.md",
+            "## Why\n\n## Unknowns\n",
+        );
+        let settings_path = top.join(".git/settings.json");
+        std::fs::write(
+            &settings_path,
+            format!(r#"{{"pullRequest":{{"draft":{setting}}}}}"#),
+        )
+        .unwrap();
+        let engine = Engine::new(
+            top.clone(),
+            StepTable::new(vec![adlc::pull_request_step::step()]).unwrap(),
+        )
+        .with_settings(Some(settings_path));
+        let start = engine
+            .handle(&json!({"session":"ready-step","op":"start","request":"Synthetic change"}));
+        assert_eq!(start["ok"], true, "{name}: {start}");
+        let run = start["run"].as_str().unwrap();
+        let dir = state::run_dir(&discover(&top).unwrap().common_dir, run);
+        if early {
+            std::fs::write(
+                dir.join("early-draft.json"),
+                json!({
+                    "schema": "adlc.early-draft/1", "commit": "unused",
+                    "pull": {"number": 7, "url": "https://example.test/pull/7", "author": "owner"}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        if decision {
+            let review = json!({
+                "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+                "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+                "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+                "evidence": [], "last_id": 1,
+                "unfixed": [{
+                    "id": "R1", "group": "not-fixed", "reason": "design-change: In the request.",
+                    "finding": {"id": "F-1", "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": "Times out."},
+                    "decision": {"approved": "The export keeps no stored state.", "observed": "It times out.", "remedy": "Queue it.", "consequence": "A queue to own."}
+                }],
+            });
+            std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+        }
+        let saved = engine.handle(&json!({"session":"ready-step","op":"done","text":text}));
+        assert_eq!(saved["ok"], true, "{name}: {saved}");
+        let notice = saved["notice"].as_str().unwrap();
+        assert_eq!(
+            notice.contains("then run `gh pr ready 7`"),
+            ready,
+            "{name}: {notice}"
+        );
+    }
 }
 
 /// At `complex`, the first `done` of `pull-request` asks the judge through the harness whether
