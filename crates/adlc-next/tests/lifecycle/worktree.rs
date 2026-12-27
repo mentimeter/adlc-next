@@ -831,11 +831,18 @@ fn serve(cwd: &Path, settings: &Path, request: Value) -> Value {
 }
 
 fn serve_with(cwd: &Path, settings: &Path, request: Value, env: &[(&str, &str)]) -> Value {
-    let mut child = adlc_conformance::core::clean_command(BIN)
+    let mut command = adlc_conformance::core::clean_command(BIN);
+    command
         .arg("serve")
         .current_dir(cwd)
         .env("ADLC_NEXT_SETTINGS", settings)
-        .envs(env.iter().copied())
+        .envs(env.iter().copied());
+    // Under Claude Code ADLC refuses a launch variable that the session-start hook did not record,
+    // and the test runner's notifier is one.
+    if env.contains(&("ADLC_NEXT_HARNESS", "claude-code")) {
+        command.env_remove("ADLC_NEXT_NOTIFIER");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
