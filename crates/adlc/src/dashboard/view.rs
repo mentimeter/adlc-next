@@ -1731,6 +1731,7 @@ fn pending_row(pending: &Pending, now: u64) -> Row {
         }),
         folder,
         branch_url: None,
+        pull_request: None,
         run_part: None,
         placeholder: Some(placeholder.into()),
         health: super::Health::Ok,

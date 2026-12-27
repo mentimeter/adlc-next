@@ -1324,6 +1324,7 @@ impl Engine {
                 close: None,
                 certificate_deferred: false,
                 pull_request_held: false,
+                pull_request: None,
                 flail: BTreeMap::new(),
                 build_failure_ms: 0,
                 setup_refusals: BTreeMap::new(),

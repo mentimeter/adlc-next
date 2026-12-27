@@ -309,6 +309,13 @@ pub fn build(st: &RunState) -> Value {
     let mut record = Map::new();
     record.insert("schema".into(), json!(SCHEMA));
     record.insert("run".into(), json!(st.run));
+    // The pull request that the run opened, once its `pull-request` step recorded one.
+    if let Some(pr) = &st.pull_request {
+        record.insert(
+            "pullRequest".into(),
+            json!({"url": pr.url, "number": pr.number}),
+        );
+    }
     record.insert("decisions".into(), Value::Array(decisions));
     // Each optional section is absent when it is empty.
     if !st.follow_ups.is_empty() {
@@ -1751,6 +1758,21 @@ mod tests {
             by,
             at,
         }
+    }
+
+    #[test]
+    fn the_record_keeps_the_recorded_pull_request() {
+        let mut st = state();
+        assert!(build(&st).get("pullRequest").is_none());
+        st.pull_request = Some(crate::state::PullRequestRef {
+            url: "https://github.com/acme/billing-api/pull/57".into(),
+            number: 57,
+        });
+        let record = build(&st);
+        assert_eq!(
+            record["pullRequest"],
+            json!({"url": "https://github.com/acme/billing-api/pull/57", "number": 57})
+        );
     }
 
     #[test]
