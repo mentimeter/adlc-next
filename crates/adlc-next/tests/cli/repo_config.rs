@@ -33,7 +33,8 @@ fn repository_config_is_accepted_by_every_reader() {
         .collect();
     let scripts_paths = serde_json::json!([
         ".github/scripts/**",
-        ".github/workflows/pr-intake.yml",
+        ".github/workflows/**",
+        ".github/actions/**",
         ".github/ISSUE_TEMPLATE/**",
         "CONTRIBUTING.md",
         "install.sh"
@@ -48,6 +49,23 @@ fn repository_config_is_accepted_by_every_reader() {
         "expected exactly one scope for .github/scripts"
     );
     assert_eq!(scripts[0]["command"], "node .github/scripts/run-tests.ts");
+    for (name, paths, command) in [
+        ("root config files", ROOT_CONFIG_PATHS, ROOT_CONFIG_COMMAND),
+        ("root tests", ROOT_TESTS_PATHS, ROOT_TESTS_COMMAND),
+        (
+            "root build and lint config",
+            ROOT_BUILD_CONFIG_PATHS,
+            ROOT_BUILD_CONFIG_COMMAND,
+        ),
+        ("TypeScript config", TSCONFIG_PATHS, TSCONFIG_COMMAND),
+    ] {
+        let matching: Vec<_> = scopes
+            .iter()
+            .filter(|scope| scope["paths"] == serde_json::json!(paths))
+            .collect();
+        assert_eq!(matching.len(), 1, "expected exactly one scope for {name}");
+        assert_eq!(matching[0]["command"], command, "{name}");
+    }
     // ADLC's command runner refuses these characters (crates/adlc-packs/src/command.rs).
     // Until the config reader refuses them too (#285), keep them out of every test command.
     let commands = std::iter::once(&value["test"]["command"])
@@ -69,9 +87,9 @@ fn repository_config_is_accepted_by_every_reader() {
         );
     }
     // Core, conformance, the binary tests and the schema share one scope; every other crate
-    // scope belongs to exactly one crate. The scripts scope, the docs scope, the OpenCode
-    // adapter scope and each vector folder scope belong to no crate.
-    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len());
+    // scope belongs to exactly one crate. The scripts scope, the four root config scopes, the
+    // docs scope, the OpenCode adapter scope and each vector folder scope belong to no crate.
+    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len() + 4);
     for folder in VECTOR_FOLDERS {
         let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
         let matching: Vec<_> = scopes
@@ -330,11 +348,21 @@ const NODE_COMMAND: &str = "node .github/scripts/run-tests.ts";
 const GATE_PATHS: &[&str] = &["crates/adlc-gate/**", "docs/decisions/**"];
 const SCRIPTS_PATHS: &[&str] = &[
     ".github/scripts/**",
-    ".github/workflows/pr-intake.yml",
+    ".github/workflows/**",
+    ".github/actions/**",
     ".github/ISSUE_TEMPLATE/**",
     "CONTRIBUTING.md",
     "install.sh",
 ];
+const ROOT_CONFIG_PATHS: &[&str] = &[".config/nextest.toml", "Cargo.toml"];
+const ROOT_CONFIG_COMMAND: &str = "node .github/scripts/run-tests.ts";
+const ROOT_TESTS_PATHS: &[&str] = &["Cargo.lock", "package.json"];
+const ROOT_TESTS_COMMAND: &str = "cargo nextest run --offline -p adlc-mutator -p adlc-next -- --exact language_free::engine_and_pack_loader_have_no_language_specific_code doctor_checks::node_check_uses_the_rule_of_the_tests";
+const ROOT_BUILD_CONFIG_PATHS: &[&str] =
+    &[".cargo/config.toml", "clippy.toml", "rust-toolchain.toml"];
+const ROOT_BUILD_CONFIG_COMMAND: &str = "cargo clippy --offline --all-targets -- -D warnings";
+const TSCONFIG_PATHS: &[&str] = &["tsconfig.json"];
+const TSCONFIG_COMMAND: &str = "node node_modules/typescript/bin/tsc --noEmit";
 
 struct ExpectedMore {
     command: &'static str,
@@ -397,6 +425,8 @@ fn repository_changed_files_select_the_expected_test_commands() {
                 ".github/scripts/pr-intake.ts",
                 ".github/scripts/pr-intake.test.ts",
                 ".github/workflows/pr-intake.yml",
+                ".github/workflows/platforms.yml",
+                ".github/actions/rust-setup/action.yml",
                 ".github/ISSUE_TEMPLATE/bug_report.yml",
                 "CONTRIBUTING.md",
                 "install.sh",
@@ -415,15 +445,50 @@ fn repository_changed_files_select_the_expected_test_commands() {
         SelectionCase {
             name: "ci workflow",
             files: &[".github/workflows/ci.yml"],
-            command: FULL_COMMAND,
-            paths: None,
+            command: NODE_COMMAND,
+            paths: Some(SCRIPTS_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "platform workflow",
+            files: &[".github/workflows/platforms.yml"],
+            command: NODE_COMMAND,
+            paths: Some(SCRIPTS_PATHS),
             more: NO_MORE,
         },
         SelectionCase {
             name: "workspace manifest",
             files: &["Cargo.toml"],
-            command: FULL_COMMAND,
-            paths: None,
+            command: ROOT_CONFIG_COMMAND,
+            paths: Some(ROOT_CONFIG_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "nextest config",
+            files: &[".config/nextest.toml"],
+            command: ROOT_CONFIG_COMMAND,
+            paths: Some(ROOT_CONFIG_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "cargo lockfile and package manifest",
+            files: &["Cargo.lock", "package.json"],
+            command: ROOT_TESTS_COMMAND,
+            paths: Some(ROOT_TESTS_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "root build and lint config",
+            files: &[".cargo/config.toml", "clippy.toml", "rust-toolchain.toml"],
+            command: ROOT_BUILD_CONFIG_COMMAND,
+            paths: Some(ROOT_BUILD_CONFIG_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "TypeScript config",
+            files: &["tsconfig.json"],
+            command: TSCONFIG_COMMAND,
+            paths: Some(TSCONFIG_PATHS),
             more: NO_MORE,
         },
         SelectionCase {
