@@ -215,10 +215,12 @@ fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) ->
     ids_known && checks_known
 }
 
-/// The refusal of a ready pull request while the run leaves a decision for the owner: a design
-/// change, a changed check, or a failed step whose tests fail the same way on the run base. The
-/// owner can keep the first two as built at a feedback round, never the last (contract §6,
-/// "Tests that fail the same way on the run base").
+/// The refusal of a pull request whose draft state does not match what the run wants. A ready
+/// pull request is refused while the run leaves a decision for the owner: a design change, a
+/// changed check, or a failed step whose tests fail the same way on the run base. The owner can
+/// keep the first two as built at a feedback round, never the last (contract §6, "Tests that
+/// fail the same way on the run base"). A draft is refused when the run opened this pull
+/// request as a draft and wants it ready for review.
 fn ready_refusal(
     dir: &Path,
     number: u64,
@@ -226,8 +228,17 @@ fn ready_refusal(
     ids: &[String],
     checks: &[HeldCheck],
     on_base: bool,
+    setting: bool,
 ) -> Option<(String, String)> {
     if draft {
+        if opened_draft(dir).is_some_and(|opened| opened.number == number)
+            && expected_draft(dir, checks, on_base, setting) == Some(false)
+        {
+            return Some((
+                format!("Pull request {number} is still a draft, but nothing holds it as a draft."),
+                format!("Run `gh pr ready {number}`, then call done."),
+            ));
+        }
         return None;
     }
     let what = decisions_text(ids, checks, on_base)?;
@@ -281,6 +292,17 @@ fn decisions_text(ids: &[String], checks: &[HeldCheck], on_base: bool) -> Option
         );
     }
     (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// The draft state that the run expects of its pull request: `Some(true)` a draft, `Some(false)`
+/// ready for review, and `None` when the owner kept the open decisions as built and the run
+/// leaves the draft state alone. `setting` is the owner's `pullRequest.draft`.
+fn expected_draft(dir: &Path, checks: &[HeldCheck], on_base: bool, setting: bool) -> Option<bool> {
+    match decision_sentence(dir, checks, on_base) {
+        Some((_, true)) => Some(true),
+        Some((_, false)) => None,
+        None => Some(setting),
+    }
 }
 
 /// What the instruction says about the draft state while the run leaves design changes or
@@ -356,13 +378,8 @@ pub(crate) fn instruction(
 ) -> String {
     // A design change or a changed check for the owner keeps the pull request a draft. When the
     // owner kept them as built, the instruction leaves the draft state as it is.
-    let decisions = decision_sentence(dir, checks, on_base);
-    let draft = match &decisions {
-        Some((_, true)) => Some(true),
-        Some((_, false)) => None,
-        None => Some(draft),
-    };
-    let decisions = decisions.map(|(sentence, _)| sentence);
+    let draft = expected_draft(dir, checks, on_base, draft);
+    let decisions = decision_sentence(dir, checks, on_base).map(|(sentence, _)| sentence);
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -1299,9 +1316,15 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let ids = crate::review_findings::decision_ids(ctx.state_dir);
         // A failed step (verified on the run base or continued by the owner) holds the draft too.
         let on_base = crate::statements::has_continued_failed_step(ctx.top, ctx.run);
-        if let Some((message, next)) =
-            ready_refusal(ctx.state_dir, pr.number, pr.draft, &ids, &checks, on_base)
-        {
+        if let Some((message, next)) = ready_refusal(
+            ctx.state_dir,
+            pr.number,
+            pr.draft,
+            &ids,
+            &checks,
+            on_base,
+            settings.pull_request_draft,
+        ) {
             return Ok(not_ready(message, next));
         }
         // Retroactive mode: the personal setting or the owner's answer in planning says whether
@@ -2084,7 +2107,7 @@ mod tests {
                 on_base,
                 "{text}"
             );
-            let refusal = ready_refusal(&dir, 7, draft, &ids, &[], on_base);
+            let refusal = ready_refusal(&dir, 7, draft, &ids, &[], on_base, false);
             assert_eq!(refusal.is_some(), refused, "{on_base} {draft}: {refusal:?}");
             if let Some((message, next)) = refusal {
                 assert!(
@@ -2132,6 +2155,7 @@ mod tests {
             false,
             &[],
             std::slice::from_ref(&failed),
+            false,
             false,
         )
         .unwrap();

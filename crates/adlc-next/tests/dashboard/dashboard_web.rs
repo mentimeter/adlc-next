@@ -1126,21 +1126,28 @@ fn stats_reads_committed_run_records_in_window_for_me() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    commit("me@example.com", "2026-12-20T12:00:00Z", "Mine");
+    let days_ago = |days: u64| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        format!("{} +0000", now.saturating_sub(days * 24 * 60 * 60))
+    };
+    commit("me@example.com", &days_ago(3), "Mine");
     std::fs::create_dir_all(path.join(".adlc/changes/b")).unwrap();
     std::fs::write(
         path.join(".adlc/changes/b/run-record.json"),
         record("T-2", 2000),
     )
     .unwrap();
-    commit("other@example.com", "2026-12-21T12:00:00Z", "Theirs");
+    commit("other@example.com", &days_ago(2), "Theirs");
     std::fs::create_dir_all(path.join(".adlc/changes/c")).unwrap();
     std::fs::write(
         path.join(".adlc/changes/c/run-record.json"),
         record("T-3", 3000),
     )
     .unwrap();
-    commit("me@example.com", "2026-10-01T12:00:00Z", "Old");
+    commit("me@example.com", &days_ago(60), "Old");
     let common = common_dir(&path);
     let web = Dashboard::web(&path);
     let token = web.token();
