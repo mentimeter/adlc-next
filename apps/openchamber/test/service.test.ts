@@ -24,6 +24,8 @@ const opencodeCalls: Array<{ method: string; path: string; body: any; auth: stri
 let snapshot: any;
 let feedback: any;
 let why: any;
+let serviceSpawnedAt = 0;
+let firstSnapshotAt: number | null = null;
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -171,6 +173,7 @@ beforeAll(async () => {
       } catch {
         parsed = null;
       }
+      if (url.pathname === '/api/snapshot' && firstSnapshotAt === null) firstSnapshotAt = Date.now();
       adlcCalls.push({ method: req.method, path: url.pathname, body: parsed, origin: req.headers.get('origin'), auth: req.headers.get('authorization') });
       if (req.headers.get('authorization') !== `Bearer ${ADLC_TOKEN}`) return Response.json({ error: 'unauthorized' }, { status: 401 });
       if (req.method === 'POST' && req.headers.get('origin') !== new URL(req.url).origin) return Response.json({ error: 'Unknown origin.' }, { status: 403 });
@@ -226,6 +229,7 @@ beforeAll(async () => {
 
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
+  serviceSpawnedAt = Date.now();
   child = spawn(process.execPath, [serviceFile], {
     env: {
       PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
@@ -274,6 +278,11 @@ describe('ADLC extension service', () => {
     expect(hostCalls.some((c) => c.method === 'marks.set')).toBe(false);
     // ADLC calls carry the token and the Origin header its POST rules require.
     expect(adlcCalls.some((c) => c.path === '/api/snapshot' && c.auth === `Bearer ${ADLC_TOKEN}`)).toBe(true);
+  });
+
+  test('the first snapshot is polled at startup without waiting for the 3s timer', () => {
+    expect(firstSnapshotAt).not.toBeNull();
+    expect(firstSnapshotAt! - serviceSpawnedAt).toBeLessThan(2800);
   });
 
   test('Work Status rows come from the snapshot and Stop stops the run', async () => {
