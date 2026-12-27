@@ -233,16 +233,47 @@ fn bounded_scope(
     let valid_path = |path: &str| {
         let parts: Vec<&str> = path.split('/').collect();
         let mut current = top.to_path_buf();
+        let mut prefix = String::new();
         for (index, part) in parts.iter().enumerate() {
             current.push(part);
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
             let last = index + 1 == parts.len();
             match std::fs::symlink_metadata(&current) {
                 Ok(meta) if meta.file_type().is_symlink() => return false,
                 Ok(meta) if last && meta.is_dir() => return false,
                 Ok(meta) if !last && !meta.is_dir() => return false,
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return false,
+            }
+            let entry = crate::git::git_read(
+                top,
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    "--full-tree",
+                    base,
+                    "--",
+                    prefix.as_str(),
+                ],
+            );
+            match entry {
+                Err(_) => return false,
+                Ok(entry) if entry.is_empty() => {}
+                Ok(entry) => {
+                    let valid = if last {
+                        entry.starts_with("100644 ") || entry.starts_with("100755 ")
+                    } else {
+                        entry.starts_with("040000 ")
+                    };
+                    if !valid {
+                        return false;
+                    }
+                }
             }
         }
         true

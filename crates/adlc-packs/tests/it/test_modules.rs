@@ -122,16 +122,43 @@ fn counted_diff_leaves_out_inline_test_module_lines() {
         .replace("assert_eq!(answer(), 1);", "assert_eq!(answer(), 2);");
     let unparsed = "pub fn answer() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 2);\n    }\n"
         .to_string();
-    for (name, before, after, expected) in [
-        ("module-only change", old.clone(), module_only, Some(0)),
-        ("mixed change", old.clone(), mixed, Some(2)),
-        ("unparsed new side", old.clone(), unparsed.clone(), None),
-        ("unparsed old side", unparsed, old, None),
+    for (name, before, after, expected, status) in [
+        (
+            "module-only change",
+            old.clone(),
+            module_only.clone(),
+            Some(0),
+            Status::Modified,
+        ),
+        (
+            "moved module-only change",
+            old.clone(),
+            module_only,
+            Some(0),
+            Status::Renamed {
+                from: "src/old.rs".into(),
+            },
+        ),
+        (
+            "mixed change",
+            old.clone(),
+            mixed,
+            Some(2),
+            Status::Modified,
+        ),
+        (
+            "unparsed new side",
+            old.clone(),
+            unparsed.clone(),
+            None,
+            Status::Modified,
+        ),
+        ("unparsed old side", unparsed, old, None, Status::Modified),
     ] {
         let diff = Diff {
             files: vec![FileChange {
                 path: "src/lib.rs".into(),
-                status: Status::Modified,
+                status,
                 old: Some(before),
                 new: Some(after),
                 binary: false,

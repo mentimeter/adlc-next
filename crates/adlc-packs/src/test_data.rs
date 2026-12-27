@@ -14,7 +14,7 @@
 
 use crate::PackError;
 use crate::manifest::Pack;
-use adlc_signals::{Diff, FileChange};
+use adlc_signals::{Diff, FileChange, Status};
 use serde_json::Value;
 use std::path::Path;
 
@@ -428,7 +428,9 @@ pub fn counted_diff(diff: &Diff, data: &TestData) -> Diff {
         let before_changed = file.old != file.new;
         strip_test_modules(file);
         if before_changed && file.old == file.new && file.status.renamed_from().is_some() {
-            file.mode_changed = true;
+            // A move whose only edit is in its test modules still counts as one changed file
+            // with no changed lines.
+            file.status = Status::Modified;
         }
     }
     counted
