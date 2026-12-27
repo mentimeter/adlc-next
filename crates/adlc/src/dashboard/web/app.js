@@ -1498,12 +1498,31 @@
     say(null);
     const ids = bar.runs.map((r) => `#${r.n}`).join(', ');
     const one = bar.runs.length === 1 ? bar.runs[0] : null;
+    const warnBar = (text, buttons) => {
+      const box = document.createElement('div');
+      box.className = 'bar warnbar';
+      const label = document.createElement('span');
+      label.className = 'text';
+      label.textContent = text;
+      box.append(label);
+      for (const [name, cls, act] of buttons) {
+        const button = document.createElement('button');
+        button.className = cls;
+        button.dataset.act = act;
+        button.textContent = name;
+        box.append(button);
+      }
+      return box;
+    };
     if (bar.kind === 'delete') {
-      el.innerHTML = `<div class="bar warnbar"><span class="text">Delete ${one ? `#${esc(one.n)} in ${esc(one.repo)}${one.branch ? ` on ${esc(one.branch)}` : ''}` : `${esc(bar.runs.length)} runs (${esc(ids)})`}? This removes ${one ? 'its worktree, branch and run folder' : 'their worktrees, branches and run folders'}.</span><button class="pill sm negf" data-act="yes">Delete</button><button class="pill sm" data-act="no">Keep</button></div>`;
+      const text = `Delete ${one ? `#${one.n} in ${one.repo}${one.branch ? ` on ${one.branch}` : ''}` : `${bar.runs.length} runs (${ids})`}? This removes ${one ? 'its worktree, branch and run folder' : 'their worktrees, branches and run folders'}.`;
+      el.replaceChildren(warnBar(text, [['Delete', 'pill sm negf', 'yes'], ['Keep', 'pill sm', 'no']]));
     } else if (bar.kind === 'stop') {
-      el.innerHTML = `<div class="bar warnbar"><span class="text">Stop ${one ? `#${esc(one.n)}${one.branch ? ` on ${esc(one.branch)}` : ''}` : `${esc(bar.runs.length)} runs (${esc(ids)})`}? You can resume later.</span><button class="pill sm pri" data-act="yes">Stop</button><button class="pill sm" data-act="no">Keep running</button></div>`;
+      const text = `Stop ${one ? `#${one.n}${one.branch ? ` on ${one.branch}` : ''}` : `${bar.runs.length} runs (${ids})`}? You can resume later.`;
+      el.replaceChildren(warnBar(text, [['Stop', 'pill sm pri', 'yes'], ['Keep running', 'pill sm', 'no']]));
     } else if (bar.kind === 'resume') {
-      el.innerHTML = `<div class="bar warnbar"><span class="text">Resume #${esc(one.n)}${one.branch ? ` on ${esc(one.branch)}` : ''}? The step it stopped at opens again, and its checks run again in full.</span><button class="pill sm pri" data-act="yes">Resume</button><button class="pill sm" data-act="no">Cancel</button></div>`;
+      const text = `Resume #${one.n}${one.branch ? ` on ${one.branch}` : ''}? The step it stopped at opens again, and its checks run again in full.`;
+      el.replaceChildren(warnBar(text, [['Resume', 'pill sm pri', 'yes'], ['Cancel', 'pill sm', 'no']]));
     } else if (bar.kind === 'message') {
       el.innerHTML = `<div class="bar"><label class="prefixed"><textarea id="bar-input" rows="1" placeholder="Message ${esc(ids)}…" aria-label="Message"></textarea></label><button class="pill sm pri" data-act="yes" disabled>Send</button><button class="pill sm" data-act="no">Cancel</button></div>`;
     } else if (bar.kind === 'new') {
