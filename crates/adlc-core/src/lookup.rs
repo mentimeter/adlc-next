@@ -900,10 +900,16 @@ impl StoreLookup<'_> {
             harness: self.harness.to_string(),
             root: repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
-            // Reviewers and the fixer may write any file (contract section 8, "Review
-            // steps"). `done` checks what the round wrote.
+            // Answer-only review phases (reviewer, verifier, dismissal, fix-review) may write
+            // only their own answer files; the fixer keeps its allowed write scope (contract
+            // section 8, "Review steps").
             may_write: if crate::second_opinion_step::review_like(step.id) {
-                vec!["**".into()]
+                adlc_review::step::may_write_kind(
+                    &state_dir,
+                    run.folder(),
+                    adlc_review::step::Kind::for_step(step.id),
+                )
+                .unwrap_or_default()
             } else if step.id == "plan-approval"
                 && let Some(paths) = crate::planning::locked_approval_writes(&ctx)
             {

@@ -88,7 +88,7 @@ fn at_review_handover(
         )
         .unwrap();
         support::git(&path, &["add", "-A"]);
-        support::git(&path, &["commit", "-q", "-m", "Plan"]);
+        support::git(&path, &["commit", "-q", "-m", "chore(plan): plan"]);
     }
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);

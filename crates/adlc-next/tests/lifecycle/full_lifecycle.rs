@@ -24,7 +24,7 @@ fn commit(repo: &Path) {
             "--quiet",
             "--no-gpg-sign",
             "-m",
-            "Synthetic lifecycle change",
+            "chore(plan): synthetic lifecycle change",
         ],
     );
 }

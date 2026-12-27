@@ -3439,6 +3439,18 @@ impl Engine {
             return Err(crate::recommended::final_refusal(id));
         }
         let Some(index) = st.questions.iter().position(|q| q.id == id) else {
+            if leader.is_none()
+                && let Some(choice) = Self::leader_already_answered(st, id)
+            {
+                let mut packet = self.packet(st, repo)?;
+                Self::append_notice(
+                    &mut packet,
+                    &format!(
+                        "Question `{id}` was already answered by the leader chat (`{choice}`). Nothing changed; follow the current packet."
+                    ),
+                );
+                return Ok(packet);
+            }
             return Err(Refusal::new(
                 "unknown-question",
                 format!("There is no open question `{id}`."),
@@ -3509,6 +3521,28 @@ impl Engine {
         recorded
     }
 
+    /// The recorded choice when the latest answer or leader decision for `id` came from a leader
+    /// chat (contract §12, "Leader answers"). Used when the holder chat sends a stale answer to a
+    /// question the leader already answered.
+    fn leader_already_answered(st: &RunState, id: &str) -> Option<String> {
+        if let Some(answer) = st.answers.iter().rev().find(|a| a.question == id) {
+            return (answer.by == AnswerBy::Leader).then(|| answer.text.clone());
+        }
+        st.leader_decisions
+            .iter()
+            .rev()
+            .find(|decision| decision.wait == id)
+            .map(|decision| decision.choice.clone())
+    }
+
+    fn append_notice(packet: &mut Value, text: &str) {
+        let notice = match packet["notice"].as_str() {
+            Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
+            _ => text.to_owned(),
+        };
+        packet["notice"] = json!(notice);
+    }
+
     /// Records the owner's answers to several questions in one call, all or nothing
     /// (contract §7.2, "Several answers in one call"). Each entry follows the rules of a single
     /// `answer`. The reply is the packet after the last answer.
@@ -3534,6 +3568,8 @@ impl Engine {
             .filter(|entries| !entries.is_empty())
             .ok_or_else(|| bad_request("answer's `answers` is not a non-empty list.", NEXT))?;
         let mut ids: Vec<&str> = Vec::new();
+        let mut open_entries: Vec<(&str, &Value)> = Vec::new();
+        let mut already_by_leader: Vec<(&str, String)> = Vec::new();
         for entry in entries {
             let fields = entry.as_object().filter(|fields| {
                 fields.iter().all(|(key, value)| {
@@ -3583,6 +3619,11 @@ impl Engine {
                 {
                     return Err(crate::recommended::final_refusal(id));
                 }
+                if let Some(choice) = Self::leader_already_answered(st, id) {
+                    ids.push(id);
+                    already_by_leader.push((id, choice));
+                    continue;
+                }
                 return Err(Refusal::new(
                     "unknown-question",
                     format!("There is no open question `{id}`. Nothing was recorded."),
@@ -3603,42 +3644,61 @@ impl Engine {
                 ));
             }
             ids.push(id);
+            open_entries.push((id, entry));
         }
-        let before = st.clone();
-        let mut packet = Value::Null;
-        for (index, entry) in entries.iter().enumerate() {
-            let mut one = obj.clone();
-            one.remove("answers");
-            one.extend(entry.as_object().cloned().unwrap_or_default());
-            let id = ids[index];
-            match self.answer(st, repo, &one) {
-                Ok(reply) => packet = reply,
-                Err(mut refusal) => {
-                    // The refused reply stays in the run record, as on the single path.
-                    let refused: Vec<_> = st
-                        .refused_replies
-                        .iter()
-                        .filter(|r| r.question == id && !before.refused_replies.contains(r))
-                        .cloned()
-                        .collect();
-                    Self::restore_after_failed_answer(st, repo, before);
-                    for r in refused {
-                        st.refuse_reply(&r.question, &r.reply, &r.code, r.at);
+        let mut packet = if open_entries.is_empty() {
+            self.packet(st, repo)?
+        } else {
+            let before = st.clone();
+            let mut packet = Value::Null;
+            for (index, &(id, entry)) in open_entries.iter().enumerate() {
+                let mut one = obj.clone();
+                one.remove("answers");
+                one.extend(entry.as_object().cloned().unwrap_or_default());
+                match self.answer(st, repo, &one) {
+                    Ok(reply) => packet = reply,
+                    Err(mut refusal) => {
+                        // The refused reply stays in the run record, as on the single path.
+                        let refused: Vec<_> = st
+                            .refused_replies
+                            .iter()
+                            .filter(|r| r.question == id && !before.refused_replies.contains(r))
+                            .cloned()
+                            .collect();
+                        Self::restore_after_failed_answer(st, repo, before);
+                        for r in refused {
+                            st.refuse_reply(&r.question, &r.reply, &r.code, r.at);
+                        }
+                        refusal.message =
+                            format!("{id}: {} Nothing was recorded.", refusal.message);
+                        refusal.next = format!("{} Then send the whole batch again.", refusal.next);
+                        return Err(refusal);
                     }
-                    refusal.message = format!("{id}: {} Nothing was recorded.", refusal.message);
-                    refusal.next = format!("{} Then send the whole batch again.", refusal.next);
-                    return Err(refusal);
+                }
+                if st.status != RunStatus::Open && index + 1 < open_entries.len() {
+                    Self::restore_after_failed_answer(st, repo, before);
+                    return Err(bad_request(
+                        &format!(
+                            "The answer to `{id}` ends the run, so the rest of the batch cannot be recorded. Nothing was recorded."
+                        ),
+                        "Send that answer in its own answer call.",
+                    ));
                 }
             }
-            if st.status != RunStatus::Open && index + 1 < entries.len() {
-                Self::restore_after_failed_answer(st, repo, before);
-                return Err(bad_request(
-                    &format!(
-                        "The answer to `{id}` ends the run, so the rest of the batch cannot be recorded. Nothing was recorded."
-                    ),
-                    "Send that answer in its own answer call.",
-                ));
-            }
+            packet
+        };
+        if !already_by_leader.is_empty() {
+            let items: Vec<String> = already_by_leader
+                .iter()
+                .map(|(id, choice)| format!("`{id}` (`{choice}`)"))
+                .collect();
+            Self::append_notice(
+                &mut packet,
+                &format!(
+                    "Already answered by the leader chat: {}. Follow the current packet.",
+                    items.join(", ")
+                ),
+            );
         }
         Ok(packet)
     }
@@ -5665,6 +5725,158 @@ mod tests {
     }
 
     #[test]
+    fn stale_holder_answer_after_leader_answer_continues_with_a_plain_notice() {
+        let top = temp_repo("stale-holder-after-leader");
+        let engine = Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        let started =
+            engine.handle(&json!({"op":"start","session":"holder","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let run = started["run"].as_str().unwrap().to_string();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mark = crate::leader_answer::LeaderMark {
+            session: "lead".into(),
+            reason: "The build can retry cleanly.".into(),
+        };
+        let setup = |open: usize, questions: Vec<Question>, answers: Vec<state::Answer>| {
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            st.open = open;
+            st.questions = questions;
+            st.answers = answers;
+            st.leader_decisions.clear();
+            st.waiting_for = if st.questions.is_empty() {
+                WaitingFor::Agent
+            } else {
+                WaitingFor::Owner
+            };
+            state::save_atomic(&dir, &st).unwrap();
+        };
+        let handover_q = || Question {
+            id: "handover-build".into(),
+            text: "Build handed over.".into(),
+            options: vec!["retry".into(), "stop".into()],
+            recommended: None,
+            reason: None,
+            ..Default::default()
+        };
+        let planner_q = |id: &str| Question {
+            id: id.into(),
+            text: "Format?".into(),
+            options: vec!["CSV".into(), "JSON".into()],
+            recommended: Some("CSV".into()),
+            reason: Some("Portable.".into()),
+            ..Default::default()
+        };
+
+        // 1. Leader answers handover-build with retry, then holder sends stale retry.
+        setup(1, vec![handover_q()], vec![]);
+        {
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            let obj = json!({"op":"answer","session":"holder","question":"handover-build","text":"retry"});
+            let res = engine.answer_as(&mut st, &repo, obj.as_object().unwrap(), Some(&mark));
+            assert!(res.is_ok(), "{res:?}");
+            state::save_atomic(&dir, &st).unwrap();
+        }
+        let reply = engine.handle(
+            &json!({"op":"answer","session":"holder","question":"handover-build","text":"retry"}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(
+            reply["notice"]
+                .as_str()
+                .is_some_and(|n| n.contains("handover-build")
+                    && n.contains("retry")
+                    && n.contains("already answered")),
+            "{reply}"
+        );
+        // Duplicate answer from leader still refuses unknown-question.
+        {
+            let mut st = state::load(&repo.common_dir, &run).unwrap();
+            let obj = json!({"op":"answer","session":"holder","question":"handover-build","text":"retry"});
+            let err = engine
+                .answer_as(&mut st, &repo, obj.as_object().unwrap(), Some(&mark))
+                .unwrap_err();
+            assert_eq!(err.code, "unknown-question");
+        }
+
+        // 2. Table rows for stale holder answers vs genuine unknown-question and reopened questions.
+        struct Row<'a> {
+            name: &'a str,
+            open: usize,
+            questions: Vec<Question>,
+            answers: Vec<state::Answer>,
+            request: serde_json::Value,
+            expect_ok: bool,
+            notice_contains: &'a [&'a str],
+        }
+        let ans = |q: &str, text: &str, by: AnswerBy| state::Answer {
+            question: q.into(),
+            text: text.into(),
+            reply: None,
+            by,
+            at: 100,
+        };
+        let rows = [
+            Row {
+                name: "leader answered planner D1 -> stale holder single answer continues",
+                open: 0,
+                questions: vec![],
+                answers: vec![ans("D1", "CSV", AnswerBy::Leader)],
+                request: json!({"op":"answer","session":"holder","question":"D1","text":"CSV"}),
+                expect_ok: true,
+                notice_contains: &["D1", "CSV", "already answered"],
+            },
+            Row {
+                name: "leader answered D1 -> stale holder batch with D1 + open D2 records D2 and notices D1",
+                open: 0,
+                questions: vec![planner_q("D2")],
+                answers: vec![ans("D1", "CSV", AnswerBy::Leader)],
+                request: json!({"op":"answer","session":"holder","answers":[{"question":"D1","text":"CSV"},{"question":"D2","text":"JSON"}]}),
+                expect_ok: true,
+                notice_contains: &["D1", "CSV", "leader"],
+            },
+            Row {
+                name: "owner answered D1 -> stale holder answer still refuses unknown-question",
+                open: 0,
+                questions: vec![],
+                answers: vec![ans("D1", "CSV", AnswerBy::Owner)],
+                request: json!({"op":"answer","session":"holder","question":"D1","text":"CSV"}),
+                expect_ok: false,
+                notice_contains: &[],
+            },
+            Row {
+                name: "leader answered handover earlier, then same handover reopened -> holder answers open question",
+                open: 1,
+                questions: vec![handover_q()],
+                answers: vec![ans("handover-build", "retry", AnswerBy::Leader)],
+                request: json!({"op":"answer","session":"holder","question":"handover-build","text":"retry"}),
+                expect_ok: true,
+                notice_contains: &[],
+            },
+        ];
+        for row in rows {
+            setup(row.open, row.questions, row.answers);
+            let reply = engine.handle(&row.request);
+            assert_eq!(reply["ok"], row.expect_ok, "{}: {reply}", row.name);
+            if row.expect_ok {
+                for wanted in row.notice_contains {
+                    assert!(
+                        reply["notice"].as_str().is_some_and(|n| n.contains(wanted)),
+                        "{}: missing `{wanted}` in {reply}",
+                        row.name
+                    );
+                }
+            } else {
+                assert_eq!(
+                    reply["refusal"]["code"], "unknown-question",
+                    "{}: {reply}",
+                    row.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
         let margin = Duration::from_secs(60);
         // The default budget, and the bounds of `test.budgetSeconds`.
@@ -6901,7 +7113,7 @@ mod tests {
                     "--quiet",
                     "--no-gpg-sign",
                     "-m",
-                    "Synthetic ticket",
+                    "chore(plan): synthetic ticket",
                 ],
             )
             .unwrap();
@@ -7203,7 +7415,7 @@ mod tests {
                     "--quiet",
                     "--no-gpg-sign",
                     "-m",
-                    "Synthetic ticket",
+                    "chore(plan): synthetic ticket",
                 ],
             )
             .unwrap();

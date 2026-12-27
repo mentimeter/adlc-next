@@ -135,7 +135,14 @@ fn run_folder_vectors_execute_through_plan_done() {
             }
             if source == "committed" {
                 repo.git(&["add", "--", &folder]);
-                repo.git(&["commit", "--no-gpg-sign", "-m", "Plan files", "--", &folder]);
+                repo.git(&[
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(plan): update plan files",
+                    "--",
+                    &folder,
+                ]);
             }
         }
         let reply = ask(&mut serve, "done");
@@ -201,7 +208,14 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
                 case.at()
             );
             repo.git(&["add", "--", &folder]);
-            repo.git(&["commit", "--no-gpg-sign", "-m", "Plan files", "--", &folder]);
+            repo.git(&[
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "chore(plan): update plan files",
+                "--",
+                &folder,
+            ]);
             let questions = ask(&mut serve, "done");
             assert_eq!(questions["step"], "questions", "{}: {questions}", case.at());
         }

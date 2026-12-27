@@ -346,7 +346,7 @@ impl Run {
                 "--quiet",
                 "--no-gpg-sign",
                 "-m",
-                "Synthetic step changes",
+                "chore(plan): synthetic step changes",
             ],
         );
         assert_eq!(

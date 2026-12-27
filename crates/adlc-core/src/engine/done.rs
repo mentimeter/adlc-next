@@ -1304,12 +1304,17 @@ impl Engine {
         // A commit leaves the machine only after a done: refuse one whose subject breaks the
         // repository's commit.subjectPattern before the check and the push (contract §6,
         // "`pull-request`: the title and commit subjects").
-        crate::commit_subjects::check(&repo.top, &dir, st)?;
+        crate::commit_subjects::check(&repo.top, &dir, st, open.id)?;
+        // Fold consecutive unpushed, unstated `chore(adlc): record review answers` commits into
+        // one commit with the same tree before recording checks or statements.
+        if crate::second_opinion_step::review_like(open.id) {
+            crate::review_step::fold_answer_commits(&repo.top, &dir, st);
+        }
         // At `complex` and `most`, the judge answers whether the change wants an architecture
         // tour when the rules cannot decide. It goes through the harness at the done before the
-        // first review step, so the tour can be written while review runs, and again at the
-        // first done of `pull-request` when review changed the code. It answers once per change
-        // key. Without the harness, or without a usable answer, the run wants no tour
+        // first review step, so the tour can be written while review runs, and again at
+        // `pull-request` only if not yet judged or if the change grew past the level it judged.
+        // Without the harness, or without a usable answer, the run wants no tour
         // (contract §6, "`pull-request`: architecture tour").
         let review_like = crate::second_opinion_step::review_like;
         let before_review = !review_like(open.id)

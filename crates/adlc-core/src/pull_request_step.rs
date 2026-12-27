@@ -2128,7 +2128,7 @@ mod tests {
             pull_request_title_rule: "{type}({scope}): {title-50} {emoji}".into(),
             ..Settings::default()
         };
-        let placeholder_line = "\nTitle rule: {type}({scope}): {title-50} {emoji}. Fill the placeholders best effort: {type} is the commit type, such as feat or fix; {scope} is the commit scope, such as dashboard; {emoji} is a random emoji for the change; {ticket-id} is the ticket id, such as REB-1234; {title-N} is a short title of at most N characters.";
+        let placeholder_line = "\nTitle rule: {type}({scope}): {title-50} {emoji}. Fill the placeholders best effort: {type} is the commit type, such as feat or fix; {scope} is the commit scope, such as dashboard; {emoji} is one emoji that fits the change, picked once per run and reused in the title and every commit, never a negative or hostile emoji; {ticket-id} is the ticket id, such as REB-1234; {title-N} is a short title of at most N characters.";
         let rows: &[(&str, &str, &Settings, &str)] = &[
             (
                 "both rules",

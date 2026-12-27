@@ -182,9 +182,14 @@ impl Repo {
     pub fn commit(&self, file: &str, text: &str) -> String {
         std::fs::write(self.0.join(file), text).unwrap();
         git(&self.0, &["add", "--", file]);
+        let message = if file.starts_with(".adlc/changes/") {
+            "chore(plan): test change"
+        } else {
+            "test change"
+        };
         git(
             &self.0,
-            &["commit", "--quiet", "--no-gpg-sign", "-m", "test change"],
+            &["commit", "--quiet", "--no-gpg-sign", "-m", message],
         );
         self.head()
     }

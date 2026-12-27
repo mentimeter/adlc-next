@@ -22,7 +22,12 @@ fn git(top: &Path, args: &[&str]) {
 
 fn commit(top: &Path, path: &str) {
     git(top, &["add", "--", path]);
-    git(top, &["commit", "-qm", "Synthetic fixture", "--", path]);
+    let subject = if path.starts_with(".adlc/changes/") {
+        "chore(plan): synthetic fixture"
+    } else {
+        "Synthetic fixture"
+    };
+    git(top, &["commit", "-qm", subject, "--", path]);
 }
 
 fn ask(engine: &Engine, op: &str) -> Value {

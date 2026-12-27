@@ -627,7 +627,13 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     run_git(
         &model.repo,
         &[],
-        &["commit", "-q", "--no-gpg-sign", "-am", "Plan files"],
+        &[
+            "commit",
+            "-q",
+            "--no-gpg-sign",
+            "-am",
+            "chore(plan): update plan files",
+        ],
     );
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["remote-plan"], "{reply}");

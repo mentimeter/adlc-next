@@ -47,14 +47,14 @@ pub(crate) use core_only;
 
 macro_rules! planner_done {
     () => {
-        "Commit .adlc/changes/{folder}, call done, fix refusals."
+        "Commit .adlc/changes/{folder} (`chore(plan): …`), call done, fix refusals."
     };
 }
 pub(crate) use planner_done;
 
 /// The packet of the planner that holds the run at a plan step (contract §7.2, "Running
 /// planners and builders").
-pub(crate) const PLANNER_CONTINUE: &str = "Continue as the planner in this session; do not dispatch. Fix the plan files, commit only the run folder, then call done. When told to return, return in one line.";
+pub(crate) const PLANNER_CONTINUE: &str = "Continue as the planner in this session; do not dispatch. Fix the plan files, commit only the run folder with a `chore(plan): …` subject, then call done. When told to return, return in one line.";
 
 macro_rules! predict_test_edits {
     () => {
@@ -297,7 +297,7 @@ Keep one distinct Check N, runnable from repo root, under ### Checks per Done-wh
     spec_order!(),
     r#"
 "#,
-    "Commit changed plan files; if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
+    "Commit plan files (`chore(plan): …`); if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
     " ",
     core_only!()
 );
@@ -314,7 +314,7 @@ One distinct Check N, runnable from repo root, per Done-when line under ### Chec
     spec_order!(),
     r#"
 "#,
-    "Commit changed plan files; if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
+    "Commit plan files (`chore(plan): …`); if locked, scope git add and git commit to spec.md and practices.json, not the run folder. Call done, fix refusals.",
     " ",
     core_only!()
 );

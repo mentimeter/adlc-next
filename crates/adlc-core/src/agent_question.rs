@@ -1210,7 +1210,18 @@ mod tests {
         }
         let folder = format!(".adlc/changes/{}", state::folder_at(top, run));
         crate::testutil::git(top, &["add", "--", &folder]).unwrap();
-        crate::testutil::git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]).unwrap();
+        crate::testutil::git(
+            top,
+            &[
+                "commit",
+                "-q",
+                "-m",
+                "chore(plan): update plan files",
+                "--",
+                &folder,
+            ],
+        )
+        .unwrap();
         engine.handle(&done)
     }
 

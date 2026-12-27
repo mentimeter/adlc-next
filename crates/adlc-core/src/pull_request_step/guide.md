@@ -126,6 +126,7 @@ These rules refuse the description:
 | `template-headings` | A template heading is missing or out of order. Emoji and case do not count. |
 | `spec-link` | No link to the run's spec at a commit. |
 | `spec-line` | No `- See [spec](url).` list item in the first section. |
+| `closing-keyword` | The run names a GitHub issue, and no visible closing keyword such as `Closes #N` closes it. |
 | `lead` | The first line that is not a heading is not prose. |
 | `relative-link` | A visible link that is not `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block that never closes. |

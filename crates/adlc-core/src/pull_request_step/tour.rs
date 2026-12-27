@@ -332,12 +332,32 @@ fn refused(dir: &Path, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The judge's chance of "yes" for the change `key`: `Some(None)` when the judge gave no usable
-/// answer, and `None` when the run did not ask it for this change.
+/// Whether the run's current size level has grown past the level that the judge saw.
+fn grew_past(judged: Option<&str>, current: Option<&str>) -> bool {
+    match (judged, current) {
+        (Some(judged), Some(current)) => {
+            adlc_signals::steps::size_rank(current) > adlc_signals::steps::size_rank(judged)
+        }
+        (None, Some(_)) => true,
+        (_, None) => false,
+    }
+}
+
+/// The judge's chance of "yes" for this run: `Some(None)` when the judge gave no usable
+/// answer, and `None` when the run has not asked it yet or the change grew past the level it
+/// judged.
 fn verdict(dir: &Path, key: &str) -> Option<Option<f64>> {
-    read_json(&dir.join(VERDICT_FILE))
-        .filter(|kept| kept["key"] == key)
-        .map(|kept| kept["yes"].as_f64())
+    verdict_for(dir, key, super::run_report::current_size(dir))
+}
+
+fn verdict_for(dir: &Path, key: &str, current: Option<&str>) -> Option<Option<f64>> {
+    let kept = read_json(&dir.join(VERDICT_FILE))?;
+    let still_valid = if let Some(size) = kept.get("size") {
+        !grew_past(size.as_str(), current)
+    } else {
+        kept["key"] == key
+    };
+    still_valid.then(|| kept["yes"].as_f64())
 }
 
 /// The artifacts level of the run in `dir`.
@@ -397,6 +417,7 @@ fn pending(ctx: &CheckCtx) -> Option<Target> {
 pub(crate) struct JudgeQuestion {
     key: String,
     level: ArtifactsLevel,
+    size: Option<&'static str>,
     /// The packet text that the judge reads.
     pub(crate) packet: String,
 }
@@ -438,6 +459,7 @@ pub(crate) fn judge_question(
     Some(JudgeQuestion {
         key: target.key,
         level,
+        size: super::run_report::current_size(dir),
         packet,
     })
 }
@@ -484,7 +506,7 @@ pub(crate) fn record_verdict(dir: &Path, question: &JudgeQuestion, reply: Option
     let _ = std::fs::create_dir_all(dir.join(super::artifacts::DIR));
     let _ = std::fs::write(
         dir.join(VERDICT_FILE),
-        json!({"key": question.key, "yes": yes}).to_string(),
+        json!({"key": question.key, "yes": yes, "size": question.size}).to_string(),
     );
     let wants = yes
         .zip(threshold(question.level))
@@ -1612,6 +1634,82 @@ mod tests {
         assert!(
             threshold(ArtifactsLevel::Off).is_none() && threshold(ArtifactsLevel::Every).is_none()
         );
+        // The judge runs once per run, or again only when the change grows past the level it judged.
+        let dir = crate::testutil::temp_dir("tour-verdict-level");
+        for (name, judged_size, current_size, key_now, kept_yes) in [
+            (
+                "same level, new tree keeps verdict",
+                Some("light"),
+                Some("light"),
+                "key-2",
+                Some(Some(0.2)),
+            ),
+            (
+                "no size recorded, new tree keeps verdict",
+                None,
+                None,
+                "key-2",
+                Some(Some(0.2)),
+            ),
+            (
+                "level stays at full keeps verdict",
+                Some("full"),
+                Some("full"),
+                "key-2",
+                Some(Some(0.2)),
+            ),
+            (
+                "level grows light -> full asks again",
+                Some("light"),
+                Some("full"),
+                "key-2",
+                None,
+            ),
+            (
+                "level grows full -> deep asks again",
+                Some("full"),
+                Some("deep"),
+                "key-1",
+                None,
+            ),
+            (
+                "level grows None -> light asks again",
+                None,
+                Some("light"),
+                "key-1",
+                None,
+            ),
+            (
+                "level drops full -> light keeps verdict",
+                Some("full"),
+                Some("light"),
+                "key-2",
+                Some(Some(0.2)),
+            ),
+        ] {
+            let question = JudgeQuestion {
+                key: "key-1".into(),
+                level: ArtifactsLevel::Complex,
+                size: judged_size,
+                packet: String::new(),
+            };
+            record_verdict(&dir, &question, Some(r#"{"answer":"no","confidence":0.8}"#));
+            let got = verdict_for(&dir, key_now, current_size);
+            let matches = match (got, kept_yes) {
+                (Some(Some(a)), Some(Some(b))) => (a - b).abs() < 1e-9,
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(matches, "{name}: got {got:?}, expected {kept_yes:?}");
+        }
+        // Legacy verdict file without `size` stays keyed by change key.
+        std::fs::write(
+            dir.join(VERDICT_FILE),
+            json!({"key": "key-1", "yes": 0.2}).to_string(),
+        )
+        .unwrap();
+        assert!(verdict_for(&dir, "key-1", Some("light")).is_some());
+        assert!(verdict_for(&dir, "key-2", Some("light")).is_none());
     }
 
     #[test]

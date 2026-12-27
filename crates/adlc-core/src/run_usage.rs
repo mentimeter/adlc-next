@@ -653,7 +653,18 @@ pub(crate) fn summary_from(
         let reply = &entry["reply"];
         if !matches!(
             entry["request"]["op"].as_str(),
-            Some("start" | "next" | "done" | "answer" | "turn-ended")
+            Some(
+                "start"
+                    | "next"
+                    | "done"
+                    | "answer"
+                    | "turn-ended"
+                    | "approve"
+                    | "reopen"
+                    | "resume"
+                    | "confirm"
+                    | "leader-answer"
+            )
         ) {
             continue;
         }
@@ -665,22 +676,42 @@ pub(crate) fn summary_from(
         };
         let named = std::iter::once(&reply["dispatch"])
             .chain(reply["dispatches"].as_array().into_iter().flatten())
-            .chain(std::iter::once(&reply["refusal"]["dispatch"]));
+            .chain(std::iter::once(&reply["refusal"]["dispatch"]))
+            .chain(
+                reply["refusal"]["dispatches"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            );
         for dispatch in named {
             if let (Some(brief), Some(role)) =
                 (dispatch["brief"].as_str(), dispatch["role"].as_str())
             {
-                let model = dispatch["model"].as_str().unwrap_or_default();
+                let sha = adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes()));
                 // A reviewer that `mutation` issues is a pre-reviewer of the later `review`:
                 // its usage counts under `review` (contract §6, "`mutation`: pre-review").
                 let pre_review = step == "mutation" && role.starts_with("reviewer.");
+                let charged_step = if pre_review { "review" } else { step };
+                let model = dispatch["model"].as_str().unwrap_or_default();
                 unique.insert((
-                    if pre_review { "review" } else { step }.to_owned(),
-                    adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())),
+                    charged_step.to_owned(),
+                    sha.clone(),
                     role.to_owned(),
                     model.to_owned(),
                     pre_review,
                 ));
+                if let Some(gateway) = dispatch["gatewayModel"]
+                    .as_str()
+                    .filter(|g| !g.is_empty() && *g != model)
+                {
+                    unique.insert((
+                        charged_step.to_owned(),
+                        sha,
+                        role.to_owned(),
+                        gateway.to_owned(),
+                        pre_review,
+                    ));
+                }
             }
         }
     }
