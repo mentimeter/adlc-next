@@ -334,11 +334,31 @@ fn text_path_signals<'a>(
     words: impl Iterator<Item = &'a str>,
     repo: &RepoRules,
     ignore: impl Fn(&str) -> bool,
+    exempt: &[String],
 ) -> Vec<Signal> {
     text_paths(words, ignore)
         .iter()
-        .flat_map(|path| path_rules(path, repo, true, false))
+        .flat_map(|path| {
+            let mut signals = path_rules(path, repo, true, false);
+            drop_exempt_trust_root(path, exempt, &mut signals);
+            signals
+        })
         .collect()
+}
+
+/// Remove `trust-root-change` from the signals of `path` when `path` is in `exempt`: the paths
+/// that the diff of a retroactive run already classifies as `instruction-change`.
+fn drop_exempt_trust_root(path: &str, exempt: &[String], signals: &mut Vec<Signal>) {
+    if exempt.iter().any(|known| known == path) {
+        signals.retain(|signal| signal.id != SignalId::TrustRootChange);
+    }
+}
+
+/// The paths that the diff from the run base to the recorded head of a retroactive run classifies as
+/// `instruction-change`: an additive instruction document (contract §5, "Instruction documents").
+/// The spec and scope scans of that run leave these paths out of `trust-root-change`.
+pub fn retroactive_instruction_paths(recorded: &Diff, repo: &RepoRules) -> Vec<String> {
+    paths_raising(recorded, repo, SignalId::InstructionChange)
 }
 
 /// The path signals that a sentence raises only with a change word (contract §5, "Rules for the
@@ -376,10 +396,11 @@ fn sentence_path_signals(
     text: &str,
     repo: &RepoRules,
     ignore: impl Fn(&str) -> bool,
+    exempt: &[String],
 ) -> Vec<Signal> {
     let mut out = vec![];
     for sentence in text.lines().flat_map(sentences) {
-        let mut signals = text_path_signals(sentence.split_whitespace(), repo, &ignore);
+        let mut signals = text_path_signals(sentence.split_whitespace(), repo, &ignore, exempt);
         if !ownership::change_word(sentence) {
             signals.retain(|signal| !EDIT_SIGNALS.contains(&signal.id));
         }
@@ -461,9 +482,19 @@ pub(crate) fn under_run_folder(path: &str) -> bool {
 /// parses gives only its covered text, without the body of `## Out of scope`. Any other spec
 /// gives all of its text.
 pub fn spec_path_signals(spec: &str, repo: &RepoRules) -> Vec<Signal> {
+    spec_path_signals_except(spec, repo, &[])
+}
+
+/// [`spec_path_signals`] for a retroactive run. A path in `instruction_paths` raises no `trust-root-change`
+/// (see [`retroactive_instruction_paths`]).
+pub fn spec_path_signals_except(
+    spec: &str,
+    repo: &RepoRules,
+    instruction_paths: &[String],
+) -> Vec<Signal> {
     let scanned = adlc_ticket::spec::covered_in_scope(spec);
     let text = scanned.as_deref().unwrap_or(spec);
-    sentence_path_signals(text, repo, under_run_folder)
+    sentence_path_signals(text, repo, under_run_folder, instruction_paths)
 }
 
 /// Apply path rules to the entries of the plan's `scope` (contract §5, "Rules for the scope scan"). Each result holds the
@@ -482,9 +513,22 @@ pub fn scope_path_signals(
     tracked: &[String],
     repo: &RepoRules,
 ) -> Vec<(String, Signal)> {
+    scope_path_signals_except(entries, tracked, repo, &[])
+}
+
+/// [`scope_path_signals`] for a retroactive run. A path in `instruction_paths` raises no `trust-root-change`
+/// (see [`retroactive_instruction_paths`]). The diff scan still decides for a later commit.
+pub fn scope_path_signals_except(
+    entries: &[String],
+    tracked: &[String],
+    repo: &RepoRules,
+    instruction_paths: &[String],
+) -> Vec<(String, Signal)> {
     let mut out: Vec<(String, Signal)> = vec![];
     for path in scope_files(entries, tracked, repo) {
-        for signal in path_rules(&path, repo, true, false) {
+        let mut signals = path_rules(&path, repo, true, false);
+        drop_exempt_trust_root(&path, instruction_paths, &mut signals);
+        for signal in signals {
             if !out.iter().any(|(p, s)| *p == path && s.id == signal.id) {
                 out.push((path.clone(), signal));
             }
@@ -629,7 +673,7 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
         return RuleOutcome::default();
     }
     let in_scope = in_scope_text(text);
-    let raised = sentence_path_signals(&in_scope, repo, |_| false);
+    let raised = sentence_path_signals(&in_scope, repo, |_| false, &[]);
     let mut outcome = RuleOutcome {
         raised,
         undecided: vec![

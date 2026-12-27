@@ -2948,6 +2948,10 @@ place of `trust-root-change` only when it adds lines without changing or removin
   built-in root or repository setting protects.
 - The request, spec and scope scans keep their path rules. They can raise `trust-root-change` before the diff exists.
   A repository settings request is the exception (§5, "Repository settings requests").
+- In a retroactive run, the diff from the run base to the recorded head already exists. When it makes a path an
+  additive instruction document, the spec and scope scans raise no `trust-root-change` for that path. The diff scan
+  still decides for a later commit: if that commit changes or removes a line of the document, the diff scan raises
+  `trust-root-change`. A run with new work keeps the rule above.
 - `instruction-change` adds a person's `plan-approval`, not `second-opinion`. It is not deep by itself. A late
   `instruction-change` keeps the approval of the same plan (§5, "Signals after approval").
 - An additive `REVIEW.md` change also raises `team-rule-change`. That signal adds review to record the review eval that

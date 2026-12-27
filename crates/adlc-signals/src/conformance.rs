@@ -151,6 +151,34 @@ pub fn rules_reply(v: &Value) -> Value {
                 .collect(),
             undecided: vec![],
         },
+        // The scans of one run: the diff from the run base to the head, and the spec and scope
+        // scans. A `recorded` list is the diff from the run base to the recorded head of a
+        // retroactive run (contract §5, "Instruction documents").
+        Some("scan") => {
+            let instruction_paths = v
+                .get("recorded")
+                .map(|recorded| {
+                    retroactive_instruction_paths(&diff_of(&json!({ "files": recorded })), &repo)
+                })
+                .unwrap_or_default();
+            let mut outcome = diff_rules(&diff, &repo);
+            if let Some(spec) = v["spec"].as_str() {
+                outcome
+                    .raised
+                    .extend(spec_path_signals_except(spec, &repo, &instruction_paths));
+            }
+            outcome.raised.extend(
+                scope_path_signals_except(
+                    &strings(&v["scope"]),
+                    &strings(&v["tracked"]),
+                    &repo,
+                    &instruction_paths,
+                )
+                .into_iter()
+                .map(|(_, signal)| signal),
+            );
+            outcome
+        }
         Some("wide") => {
             let tests = strings(&v["tests"]);
             let paths = strings(&v["manifests"]);

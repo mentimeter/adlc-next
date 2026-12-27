@@ -38,7 +38,8 @@ pub use rules::{
     ScopeFacts, WideCounts, config_unavailable, dependency_only, diff_rules, done_when_list,
     ignored, in_scope_text, legacy_wide_change, manifest_dirs, paths_raising, plan_rules,
     planner_signals, production_path, request_paths, request_rules, request_scan_paths,
-    scope_files, scope_path_signals, scope_paths, spec_path_signals, spec_scan_paths, wide_change,
+    retroactive_instruction_paths, scope_files, scope_path_signals, scope_path_signals_except,
+    scope_paths, spec_path_signals, spec_path_signals_except, spec_scan_paths, wide_change,
     wide_counts, wide_signals, without_judge,
 };
 use serde::{Deserialize, Serialize};
