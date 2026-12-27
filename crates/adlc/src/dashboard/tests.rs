@@ -293,3 +293,104 @@ fn the_run_fills_by_the_typical_time_of_its_steps() {
         );
     }
 }
+
+#[test]
+fn repository_base_problems_name_the_real_reason() {
+    let patch = json!({"rounds": {"perCause": 3}});
+    let not_clone = crate::testutil::temp_dir("dashboard-base-probe");
+    let error = adlc_evidence::default_base(&not_clone).unwrap_err();
+    let git_problem = format!("{} {}", error.message.trim(), error.next.trim());
+    for (name, state) in [
+        ("a folder that is not a clone", "not-clone"),
+        ("main and master without HEAD", "ambiguous"),
+        ("no origin ref", "missing"),
+        ("a broken git link", "broken-link"),
+    ] {
+        let repo = match state {
+            "not-clone" => crate::testutil::temp_dir("dashboard-base-not-clone"),
+            _ => {
+                let repo = crate::testutil::temp_repo("dashboard-base-origin");
+                std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+                std::fs::write(
+                    repo.join(".adlc/config.json"),
+                    r#"{"gate":{"mode":"enforce"}}"#,
+                )
+                .unwrap();
+                crate::testutil::git(&repo, &["add", "-A"]).unwrap();
+                crate::testutil::git(&repo, &["commit", "-q", "-m", "Config"]).unwrap();
+                if state == "ambiguous" {
+                    for reference in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+                        crate::testutil::git(&repo, &["update-ref", reference, "HEAD"]).unwrap();
+                    }
+                }
+                if state == "broken-link" {
+                    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+                    std::fs::write(repo.join(".git"), "gitdir: missing\n").unwrap();
+                }
+                repo
+            }
+        };
+        let top = repo.path.as_path();
+        let preview = repo_settings::preview(top, "repo", &patch);
+        let view = repo_settings::view(top, "repo");
+        assert_eq!(preview["ok"], false, "{name}: {preview}");
+        assert_eq!(preview["base"]["ref"], Value::Null, "{name}: {preview}");
+        assert_eq!(preview["base"]["commit"], Value::Null, "{name}: {preview}");
+        assert_eq!(view["base"], Value::Null, "{name}: {view}");
+        let problems: Vec<&str> = preview["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let problem = view["problem"].as_str();
+        match state {
+            "not-clone" => {
+                assert!(
+                    problems.contains(&git_problem.as_str()),
+                    "{name}: {preview}"
+                );
+                assert_eq!(problem, Some(git_problem.as_str()), "{name}: {view}");
+            }
+            "ambiguous" => {
+                let line = problems
+                    .iter()
+                    .find(|line| line.contains("origin/HEAD"))
+                    .unwrap_or_else(|| panic!("{name}: {preview}"));
+                for part in [
+                    "origin/main",
+                    "origin/master",
+                    "origin/HEAD",
+                    "git remote set-head origin --auto",
+                ] {
+                    assert!(line.contains(part), "{name}: {line}");
+                }
+                assert_eq!(problem, Some(*line), "{name}: {view}");
+            }
+            "missing" => {
+                assert!(
+                    problems.iter().any(|line| {
+                        line.contains("no local ref of origin's default branch")
+                            && line.contains("git fetch origin")
+                    }),
+                    "{name}: {preview}"
+                );
+                assert_eq!(problem, None, "{name}: {view}");
+                let gate = view["settings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|setting| setting["key"] == "gate.mode")
+                    .unwrap();
+                assert_eq!(gate["value"], "enforce", "{name}: {view}");
+            }
+            "broken-link" => {
+                let error = adlc_evidence::default_base(top).unwrap_err();
+                let line = format!("{} {}", error.message.trim(), error.next.trim());
+                assert!(problems.contains(&line.as_str()), "{name}: {preview}");
+                assert_eq!(problem, Some(line.as_str()), "{name}: {view}");
+            }
+            _ => {}
+        }
+    }
+}

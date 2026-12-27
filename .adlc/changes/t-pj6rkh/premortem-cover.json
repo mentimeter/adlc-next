@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "Existing tests git_resolution_skips_checkout_and_relative_path_entries, nested_clone_skips_git_in_outer_clone and repository_changes_preview_against_origin cover the inside-clone lookup and trust exclusion; the approved plan keeps today's inside-clone lookup unchanged, so the item needs no change."
+    }
+  ]
+}

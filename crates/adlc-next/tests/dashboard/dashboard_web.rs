@@ -2061,6 +2061,131 @@ fn feedback_reads_a_registered_repository_when_the_server_starts_outside_a_clone
     assert_eq!(body["refusal"]["code"], "no-pull-request", "{body}");
 }
 
+/// The dashboard server can start outside every clone (the OpenChamber service starts it in
+/// the home folder). The Repository tab and its preview still read origin's default branch
+/// from the registered repository's checkout.
+#[test]
+fn repository_settings_read_origin_when_the_server_starts_outside_a_clone() {
+    let path = support::scratch_repo("dashboard-web-repo-outside");
+    std::fs::create_dir_all(path.join(".adlc")).unwrap();
+    std::fs::write(
+        path.join(".adlc/config.json"),
+        r#"{"gate":{"mode":"warn"}}"#,
+    )
+    .unwrap();
+    support::git(&path, &["add", ".adlc/config.json"]);
+    support::git(&path, &["commit", "-q", "-m", "Config"]);
+    support::git(&path, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let common = common_dir(&path);
+    let list = path.join("repos.json");
+    adlc::dashboard::repos::add_named(&list, &common).unwrap();
+    let outside = support::tool_dir("dashboard-web-repo-outside-cwd");
+
+    let mut command = Dashboard::command(&path, &["--serve", "--port", "0"]);
+    command
+        .current_dir(&outside.path)
+        .env("ADLC_NEXT_REPOS", &list)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let info: Value = serde_json::from_str(line.trim())
+        .unwrap_or_else(|_| panic!("serve mode prints one JSON line, got {line:?}"));
+    let url = info["url"].as_str().expect("a url");
+    let port: u16 = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("a loopback url, got {url}"));
+    let token = info["token"].as_str().expect("a token").to_owned();
+    let bearer = format!("Bearer {token}");
+    let wanted = common.to_string_lossy().into_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = send(
+            port,
+            "GET",
+            "/api/snapshot",
+            &[("Authorization", &bearer)],
+            None,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        let view = reply.json();
+        if view["ok"] == true
+            && view["repos"].as_array().is_some_and(|repos| {
+                repos
+                    .iter()
+                    .any(|repo| repo["commonDir"].as_str() == Some(wanted.as_str()))
+            })
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the snapshot never listed the repository: {view}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let page = send(
+        port,
+        "GET",
+        &format!(
+            "/api/settings/repository?repo={}",
+            wanted.replace('/', "%2F")
+        ),
+        &[("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(page.status, 200, "{}", page.text());
+    let view = page.json();
+    assert_eq!(view["base"]["label"], "origin/main", "{view}");
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    let gate = view["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == "gate.mode")
+        .unwrap();
+    assert_eq!(gate["value"], "warn", "{view}");
+
+    let origin = format!("http://127.0.0.1:{port}");
+    let reply = send(
+        port,
+        "POST",
+        "/api/settings/repository/preview",
+        &[("Authorization", &bearer), ("Origin", &origin)],
+        Some(&json!({
+            "repo": wanted,
+            "patch": {"rounds": {"perCause": 3}},
+        })),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let preview = reply.json();
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["base"]["label"], "origin/main", "{preview}");
+    assert_eq!(
+        preview["base"]["ref"], "refs/remotes/origin/main",
+        "{preview}"
+    );
+
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "serve mode kept running after its input closed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
+}
+
 /// Each run row names its chats and its recorded pull request, and `/api/replay` gives the
 /// run's timeline: the start, the step visits in order, the plan approval, the pull request.
 #[test]

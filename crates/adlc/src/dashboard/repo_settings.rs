@@ -1329,12 +1329,31 @@ fn group_of(path: &str) -> &'static str {
 
 /// The view of the repository whose main checkout is `top`.
 /// The config that runs read: `.adlc/config.json` at the tip of origin's default branch. Gives
-/// the tracking ref, its commit, and the file's text when the commit has one. Without such a ref
-/// all three are `None`.
-fn origin_config(top: &Path) -> (Option<&'static str>, Option<String>, Option<String>) {
-    let reference = match adlc_evidence::default_base(top) {
-        Ok(adlc_evidence::DefaultBase::Found(reference)) => Some(reference),
-        _ => None,
+/// the tracking ref, its commit, the file's text when the commit has one, and the problem when
+/// origin's default branch cannot be read. Without such a ref the first three are `None`, and
+/// the problem is `None` only when origin has no ref of its default branch.
+fn origin_config(
+    top: &Path,
+) -> (
+    Option<&'static str>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let (reference, problem) = match adlc_evidence::default_base(top) {
+        Ok(adlc_evidence::DefaultBase::Found(reference)) => (Some(reference), None),
+        Ok(adlc_evidence::DefaultBase::Ambiguous) => (
+            None,
+            Some(format!(
+                "This clone has both origin/main and origin/master but no origin/HEAD, so origin's default branch is unclear. {}, then try again.",
+                adlc_evidence::SET_HEAD
+            )),
+        ),
+        Ok(adlc_evidence::DefaultBase::Missing) => (None, None),
+        Err(error) => (
+            None,
+            Some(format!("{} {}", error.message.trim(), error.next.trim())),
+        ),
     };
     let commit = reference.and_then(|reference| {
         crate::git::git_read(
@@ -1352,7 +1371,7 @@ fn origin_config(top: &Path) -> (Option<&'static str>, Option<String>, Option<St
     let text = commit.as_ref().and_then(|commit| {
         crate::git::git_read(top, &["show", &format!("{commit}:.adlc/config.json")]).ok()
     });
-    (reference, commit, text)
+    (reference, commit, text, problem)
 }
 
 /// The short label of a tracking ref, such as `origin/main` of `refs/remotes/origin/main`.
@@ -1366,7 +1385,7 @@ fn ref_label(reference: &str) -> String {
 /// The view of the repository whose main checkout is `top`. Its values come from the config that
 /// runs read, at the tip of origin's default branch; without such a ref, from the checkout.
 pub fn view(top: &Path, name: &str) -> Value {
-    let (reference, commit, origin_text) = origin_config(top);
+    let (reference, commit, origin_text, base_problem) = origin_config(top);
     let file = top.join(".adlc").join("config.json");
     let worktree_text = std::fs::read_to_string(&file).ok();
     let parse = |text: &str| {
@@ -1410,7 +1429,7 @@ pub fn view(top: &Path, name: &str) -> Value {
             Some(format!("Cannot read {}: {error}.", file.display())),
         ),
     };
-    let mut value = view_of(top, name, &config, problem);
+    let mut value = view_of(top, name, &config, base_problem.or(problem));
     value["base"] = Value::Null;
     value["worktreeDiffers"] = json!(false);
     value
@@ -1737,7 +1756,7 @@ pub fn preview(top: &Path, name: &str, patch: &Value) -> Value {
     if !patch.is_object() || patch.as_object().is_some_and(serde_json::Map::is_empty) {
         return json!({"ok": false, "problems": ["The change is empty."]});
     }
-    let (base, commit, base_text) = origin_config(top);
+    let (base, commit, base_text, base_problem) = origin_config(top);
     let before: Value = base_text
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok())
@@ -1785,7 +1804,9 @@ pub fn preview(top: &Path, name: &str, patch: &Value) -> Value {
         .map(|(op, text)| json!({"op": op.to_string(), "text": text}))
         .collect();
     let mut problems = problems(&after);
-    if base.is_none() {
+    if let Some(problem) = base_problem {
+        problems.push(problem);
+    } else if base.is_none() {
         problems.push("This clone has no local ref of origin's default branch. Run git fetch origin, then try again.".into());
     }
     json!({

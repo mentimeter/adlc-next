@@ -667,13 +667,15 @@ fn v1_stats(runs: &[&V1Run], from: u64, to: u64) -> Value {
 }
 
 /// The Stats reply for the selected repositories. `v1` is v1's baseline: the 28 days that end
-/// at v1's latest run in the selected repositories.
+/// at v1's latest run in the selected repositories. When `outside_clone` is true, each
+/// repository's git reads use its checkout as the trusted-program working folder.
 pub fn compute(
     repos: &[(String, PathBuf)],
     days: u64,
     me: bool,
     emails: &BTreeMap<String, String>,
     now_ms: u64,
+    outside_clone: bool,
 ) -> Value {
     let days = if days == 30 { 30 } else { 7 };
     let cutoff = now_ms.saturating_sub(days * 24 * 60 * 60 * 1000);
@@ -687,7 +689,8 @@ pub fn compute(
     let mut v1_main_count = 0usize;
     for (name, top) in repos {
         let common = top.join(".git");
-        let data = repo_data(top, &common);
+        let data =
+            super::web::with_repository_lookup(outside_clone, top, || repo_data(top, &common));
         let email = emails.get(name.as_str()).map(String::as_str);
         for run in data.next {
             let mine = email.is_some_and(|email| run.author == *email);

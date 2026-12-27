@@ -68,6 +68,8 @@ struct Shared {
     codes: Mutex<Vec<String>>,
     port: u16,
     options: Options,
+    /// Whether the server started outside every git clone, from its start folder.
+    outside_clone: bool,
     live: Mutex<Live>,
     changed: Condvar,
     /// A folder to read the page files from on each request, for work on the page itself.
@@ -82,6 +84,20 @@ struct Shared {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Run `f` with `top` as the trusted-program working folder when the server started outside
+/// every clone. When it started inside a clone, keep its start folder as the lookup.
+pub(crate) fn with_repository_lookup<T>(
+    outside_clone: bool,
+    top: &Path,
+    f: impl FnOnce() -> T,
+) -> T {
+    if outside_clone {
+        adlc_base::program::with_working_directory(top, f)
+    } else {
+        f()
+    }
 }
 
 fn now() -> u64 {
@@ -188,10 +204,13 @@ pub fn run(options: Options) -> io::Result<()> {
     } else {
         session_token()?
     };
+    // Only positive evidence counts: a failed discovery inside a clone keeps its start folder.
+    let outside_clone = crate::git::outside_any_checkout(&options.cwd);
     let shared = Arc::new(Shared {
         token,
         codes: Mutex::new(Vec::new()),
         port,
+        outside_clone,
         live: Mutex::new(Live {
             all: options.all,
             version: 0,
@@ -908,7 +927,10 @@ fn stats_reply(shared: &Shared, query: &BTreeMap<String, String>) -> Value {
             continue;
         };
         let name = repo["name"].as_str().unwrap_or_default().to_owned();
-        if let Ok(email) = crate::git::git_read(&top, &["config", "--get", "user.email"]) {
+        let email = with_repository_lookup(shared.outside_clone, &top, || {
+            crate::git::git_read(&top, &["config", "--get", "user.email"])
+        });
+        if let Ok(email) = email {
             let email = email.trim().to_ascii_lowercase();
             if !email.is_empty() {
                 emails.insert(name.clone(), email);
@@ -916,7 +938,7 @@ fn stats_reply(shared: &Shared, query: &BTreeMap<String, String>) -> Value {
         }
         repos.push((name, top));
     }
-    let value = super::stats::compute(&repos, days, me, &emails, now());
+    let value = super::stats::compute(&repos, days, me, &emails, now(), shared.outside_clone);
     lock(&shared.stats_cache).insert(key, (adlc_base::clock::now(), value.clone()));
     value
 }
@@ -1236,7 +1258,10 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 );
             };
             let name = repo["name"].as_str().unwrap_or_default();
-            respond_json(&mut stream, 200, &super::repo_settings::view(&top, name))
+            let view = with_repository_lookup(shared.outside_clone, &top, || {
+                super::repo_settings::view(&top, name)
+            });
+            respond_json(&mut stream, 200, &view)
         }
         ("POST", "/api/settings/repository/preview") => {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
@@ -1264,11 +1289,10 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 );
             };
             let name = repo["name"].as_str().unwrap_or_default();
-            respond_json(
-                &mut stream,
-                200,
-                &super::repo_settings::preview(&top, name, &body["patch"]),
-            )
+            let preview = with_repository_lookup(shared.outside_clone, &top, || {
+                super::repo_settings::preview(&top, name, &body["patch"])
+            });
+            respond_json(&mut stream, 200, &preview)
         }
         ("GET", "/api/stats") => {
             let reply = stats_reply(shared, &request.query);

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "D1",
+    "text": "The request lists several fixes. Which of them must this run ship? The fixes are: git reads for the Repository tab and its preview, git reads for the stats page, error lines that name the real failure, and the tests.",
+    "options": [
+      {
+        "label": "All listed fixes",
+        "effect": "The Repository tab, its preview and the stats page read git from outside a clone. The tab and the preview name a failed read. Both tests ship."
+      },
+      {
+        "label": "Repository tab only",
+        "effect": "Only the Repository tab and its preview read git from outside a clone and name failures. The stats page waits for a later run."
+      },
+      {
+        "label": "Reads now, errors later",
+        "effect": "The git reads work from outside a clone. The tab and the preview keep today's error lines until a later run."
+      }
+    ],
+    "recommended": "All listed fixes",
+    "reason": "One small per-repository wrapper fixes every read, and the error lines touch only the Repository tab code."
+  },
+  {
+    "id": "D2",
+    "text": "Which folder should the dashboard use for its trusted-git lookup when it reads a registered repository? Today it uses the folder that it started in. Example: it starts in clone A and reads repository B. Today, git programs inside A and inside B are both skipped.",
+    "options": [
+      {
+        "label": "Only outside a clone",
+        "effect": "Started outside every clone, it uses the checkout of the repository that it reads. Started inside a clone, nothing changes, so git programs in both clones stay skipped."
+      },
+      {
+        "label": "Always the repository checkout",
+        "effect": "Each read uses the checkout of the repository that it reads, as feedback reads do now. Git programs inside the start clone are no longer skipped for other repositories."
+      }
+    ],
+    "recommended": "Only outside a clone",
+    "reason": "It fixes the reported case and keeps every protection that a dashboard started inside a clone has today."
+  },
+  {
+    "id": "D3",
+    "text": "The Repository tab also shows the wrong reason when origin has both main and master but no HEAD ref. Today it says that the clone has no local ref. Should the tab name this case too?",
+    "options": [
+      {
+        "label": "Name it too",
+        "effect": "The tab and the preview say that origin has both main and master, and tell the owner to run git remote set-head origin --auto."
+      },
+      {
+        "label": "Leave it as is",
+        "effect": "This case keeps today's line about a missing local ref. Only a failed git read gets its own line."
+      }
+    ],
+    "recommended": "Name it too",
+    "reason": "It is the same wrong reason, in the same code, and start already gives this next action for this case."
+  }
+]
