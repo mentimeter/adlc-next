@@ -1,0 +1,455 @@
+{
+  "decisions": [
+    {
+      "answer": "Lines only",
+      "answeredAt": 1798365395689,
+      "askedAt": 1798363924271,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Lines only",
+        "Lines, file and module"
+      ],
+      "question": "A Rust file can change only inside its inline test module. Today such a file counts its changed lines, one file and its module. The request takes out the lines. Example: a light run changes 40 lines in crate A, and only the test module of one file in crate B. Should that file in crate B still count as a file and as a module?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798365620521,
+      "id": "approval-b1a90b61da5c",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check that this count reads the test data of the run base, the same as the plan and gate counts.",
+      "group": "disputed",
+      "id": "R5",
+      "impact": "A data file listed only in the working config could be left out here but counted elsewhere, giving different levels.",
+      "line": 970,
+      "path": "crates/adlc/src/round_scope.rs",
+      "problem": "The round count may read test data from a different config than the run base that the other counts use.",
+      "reason": "round_scope::compute calls TestData::of_run, which reads the run directory's base object ID and calls TestData::at_base. That reads .adlc/config.json from the base Git tree, not the checkout; an unreadable base gives empty test data, not a working-config fallback. The proposed base-source fix is already present. The test of the same of_run loader passed with a glob added only after the run base, and the counted-diff table passed with working-config-only data still counted.",
+      "reviewer": "spec-diff",
+      "risk": "config-source-mismatch",
+      "severity": "medium",
+      "step": "review",
+      "text": "Done when 1 requires that only `test.dataFiles` of the run base drop a file, and that a data file only the working config lists still counts. The other count sites use `TestData::at_base(top, base)` (signals.rs `test_data_at`, fix_delta.rs) or `policy.test_data` in the gate, but the round scope count in `compute` uses `TestData::of_run(top, dir)`. If `of_run` reads the working config rather than the config at the run base, a data file added to the working config only is dropped here, and the round count differs from the plan, done and gate counts. Check what `of_run` reads; the Appendix names the run base as the source for every count."
+    },
+    {
+      "fix": "Refuse parent-folder, empty and backslash path parts in the gate scope check and test it, or show that an earlier step already does.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "The gate may accept a plan scope that a stricter check would refuse, which can keep a risky change at the light level.",
+      "line": 401,
+      "path": "crates/adlc-gate/src/checks.rs",
+      "problem": "The gate scope check no longer refuses odd paths such as `..` when their parent folder is missing.",
+      "reviewer": "security",
+      "risk": "path-traversal",
+      "severity": "low",
+      "step": "review",
+      "text": "The removed guard `parent && before.is_none() && after.is_none() => false` was the only refusal in scope_tree_file for a path whose parent is absent in both trees. The same path forms (`..`, empty, `\\`) are now accepted by the gate as well as by ADLC. The gate reads git trees, where such parts match nothing, so they pass as missing. The spec names the new-folder case, not these forms. The only new refusal row is for a parent that is a file. Add a row for a path with dot segments to the gate test, or confirm that bounded_ticket_scope rejects such paths earlier. I did not see that code."
+    },
+    {
+      "fix": "Check whether a scope entry ending in a slash is refused before counts are recorded.",
+      "group": "followUps",
+      "id": "R3",
+      "impact": "The level change could record file and module counts for a folder entry, which the spec says should record none.",
+      "line": 246,
+      "path": "crates/adlc/src/signals.rs",
+      "problem": "A scope entry naming a folder that does not exist yet, written with a trailing slash, may pass as a file.",
+      "reviewer": "spec-diff",
+      "risk": "folder-entry-counts",
+      "severity": "low",
+      "step": "review",
+      "text": "Behavior choice: a glob or a folder entry records no counts. The new `valid_path` closure returns true as soon as a part is not found. A folder entry that does not exist yet and ends in a slash, such as `src/new/`, splits into [\"src\",\"new\",\"\"]; `src/new` is NotFound, so the path passes as if it were a concrete file and its counts can be recorded in the `plan scope` level change. The old check refused it because the parent had to be a folder. Unless `adlc_signals::steps::bounded_scope` refuses a trailing slash, a folder entry now records counts. Not verified in steps.rs."
+    },
+    {
+      "fix": "Consider refusing here too, the same way the other counts do, when the base config cannot be read.",
+      "group": "followUps",
+      "id": "R4",
+      "impact": "Small: only a broken config at the run base shows the difference, and then the count is only larger.",
+      "line": 77,
+      "path": "crates/adlc/src/fix_delta.rs",
+      "problem": "One count quietly ignores a broken test data config while the others stop with an error.",
+      "reviewer": "spec-diff",
+      "risk": "inconsistent-error-handling",
+      "severity": "low",
+      "step": "review",
+      "text": "The fix-delta size reads `TestData::at_base(top, base).unwrap_or_default()`, so a base config whose test data cannot be read silently counts with no test data, while `light_fit_at`, `loosened_limit` and `wide_signal` refuse with the config error through `test_data_at`. The spec asks for the same count everywhere (Behavior choices: same count for wide-change, wide-change-deep and the run record). The difference only shows with a broken base config."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 8,
+      "lightLines": 150,
+      "lines": 267,
+      "modules": 4
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MAVD3NR42HWXGQFENEYKRWNT",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc-packs/tests/it/test_modules.rs::counted_diff_leaves_out_inline_test_module_lines covers unparsed old and new sides and requires every changed line to count",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "item": 2,
+          "reason": "The built-in Rust pack testModules rule covers all **/*.rs production files, so no production Rust file lacks the rule. Files under tests/** are whole test files and do not count.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The behavior choices say that if either side fails to parse, every changed line in the file counts. The implementation choice instead keeps only the unparsed side whole, which could still exclude test-module lines from the other side. Which fallback applies?"
+        },
+        {
+          "kind": "ambiguity",
+          "text": "The done-when check applies to a Rust file with an inline test-only change, but the implementation strips inline modules only when a testModules rule covers the file. Should uncovered Rust files also have inline test-module lines excluded?"
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The file adds no lines but still counts as a file and a module. The example has two modules and becomes full.",
+            "label": "Lines only"
+          },
+          {
+            "effect": "A file whose every change is inside its test modules counts for nothing. The example has one module and stays light.",
+            "label": "Lines, file and module"
+          }
+        ],
+        "reason": "The request names only lines; the file and module counts keep today's rule.",
+        "recommended": "Lines only",
+        "text": "A Rust file can change only inside its inline test module. Today such a file counts its changed lines, one file and its module. The request takes out the lines. Example: a light run changes 40 lines in crate A, and only the test module of one file in crate B. Should that file in crate B still count as a file and as a module?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check the planned path against both the run base and the working tree.",
+          "impact": "A run can stay light at planning but later fail the gate for the same planned scope.",
+          "line": 244,
+          "path": "crates/adlc/src/signals.rs",
+          "problem": "A planned path can pass the scope check even though an existing part was a file at the run base.",
+          "risk": "scope-mismatch",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "If the run base contains a file at `src/old`, remove it in the working tree and plan `src/old/new/child.rs`. The new `NotFound` branch accepts the path immediately, whereas the gate checks the path at both base and head and refuses the base file as a parent. Previously the missing working-tree parent was refused, so the new allowance creates a plan/gate mismatch. Check the base as well when accepting a missing working-tree component."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-spec-diff-1",
+          "reason": "The diff calls TestData::of_run, which the verifier traced to the run base's Git tree with no checkout fallback. The reported regression test confirms that a glob added only to the working config does not exclude the file.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Reject paths with parent-folder, empty, absolute or backslash parts before the folder walk, and add a test row.",
+          "impact": "A plan could stay at the light level while naming files outside the repository folder, so less review applies.",
+          "line": 244,
+          "path": "crates/adlc/src/signals.rs",
+          "problem": "A planned path with `..` segments may now pass the scope check when its first folder is missing.",
+          "risk": "path-traversal",
+          "severity": "low",
+          "tag": null,
+          "text": "valid_path returns true at the first NotFound part and never looks at the later parts. On the base, a scope path whose parent did not exist was refused, which also refused entries like `new/../../x`, absolute paths and `\\` or CR/LF segments. Now such an entry is accepted whenever its first missing part is absent. Nothing in the visible diff rejects `..`, empty or `\\` segments before the entry reaches the scope count. The spec allows a missing folder only when each existing part is a folder, not a path that leaves the repository. Reject `..`, empty, absolute and backslash segments before the walk. I could not see the steps.rs code that consumes these paths, so I cannot say whether it already normalizes them."
+        },
+        {
+          "fix": "Refuse parent-folder, empty and backslash path parts in the gate scope check and test it, or show that an earlier step already does.",
+          "impact": "The gate may accept a plan scope that a stricter check would refuse, which can keep a risky change at the light level.",
+          "line": 401,
+          "path": "crates/adlc-gate/src/checks.rs",
+          "problem": "The gate scope check no longer refuses odd paths such as `..` when their parent folder is missing.",
+          "risk": "path-traversal",
+          "severity": "low",
+          "tag": null,
+          "text": "The removed guard `parent && before.is_none() && after.is_none() => false` was the only refusal in scope_tree_file for a path whose parent is absent in both trees. The same path forms (`..`, empty, `\\`) are now accepted by the gate as well as by ADLC. The gate reads git trees, where such parts match nothing, so they pass as missing. The spec names the new-folder case, not these forms. The only new refusal row is for a parent that is a file. Add a row for a path with dot segments to the gate test, or confirm that bounded_ticket_scope rejects such paths earlier. I did not see that code."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that this count reads the test data of the run base, the same as the plan and gate counts.",
+          "impact": "A data file listed only in the working config could be left out here but counted elsewhere, giving different levels.",
+          "line": 970,
+          "path": "crates/adlc/src/round_scope.rs",
+          "problem": "The round count may read test data from a different config than the run base that the other counts use.",
+          "risk": "config-source-mismatch",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 1 requires that only `test.dataFiles` of the run base drop a file, and that a data file only the working config lists still counts. The other count sites use `TestData::at_base(top, base)` (signals.rs `test_data_at`, fix_delta.rs) or `policy.test_data` in the gate, but the round scope count in `compute` uses `TestData::of_run(top, dir)`. If `of_run` reads the working config rather than the config at the run base, a data file added to the working config only is dropped here, and the round count differs from the plan, done and gate counts. Check what `of_run` reads; the Appendix names the run base as the source for every count."
+        },
+        {
+          "fix": "Check whether a scope entry ending in a slash is refused before counts are recorded.",
+          "impact": "The level change could record file and module counts for a folder entry, which the spec says should record none.",
+          "line": 246,
+          "path": "crates/adlc/src/signals.rs",
+          "problem": "A scope entry naming a folder that does not exist yet, written with a trailing slash, may pass as a file.",
+          "risk": "folder-entry-counts",
+          "severity": "low",
+          "tag": null,
+          "text": "Behavior choice: a glob or a folder entry records no counts. The new `valid_path` closure returns true as soon as a part is not found. A folder entry that does not exist yet and ends in a slash, such as `src/new/`, splits into [\"src\",\"new\",\"\"]; `src/new` is NotFound, so the path passes as if it were a concrete file and its counts can be recorded in the `plan scope` level change. The old check refused it because the parent had to be a folder. Unless `adlc_signals::steps::bounded_scope` refuses a trailing slash, a folder entry now records counts. Not verified in steps.rs."
+        },
+        {
+          "fix": "Consider refusing here too, the same way the other counts do, when the base config cannot be read.",
+          "impact": "Small: only a broken config at the run base shows the difference, and then the count is only larger.",
+          "line": 77,
+          "path": "crates/adlc/src/fix_delta.rs",
+          "problem": "One count quietly ignores a broken test data config while the others stop with an error.",
+          "risk": "inconsistent-error-handling",
+          "severity": "low",
+          "tag": null,
+          "text": "The fix-delta size reads `TestData::at_base(top, base).unwrap_or_default()`, so a base config whose test data cannot be read silently counts with no test data, while `light_fit_at`, `loosened_limit` and `wide_signal` refuse with the config error through `test_data_at`. The spec asks for the same count everywhere (Behavior choices: same count for wide-change, wide-change-deep and the run record). The difference only shows with a broken base config."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add a test case for a moved file whose only edit is inside its inline test block.",
+          "impact": "A regression could treat a moved file with test edits as a pure move and undercount changed files.",
+          "line": 126,
+          "path": "crates/adlc-packs/tests/it/test_modules.rs",
+          "problem": "No test checks a moved file whose only edit is inside its inline test block.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "In `crates/adlc-packs/src/test_data.rs:430-432`, `counted_diff` sets `file.mode_changed = true` when `before_changed && file.old == file.new && file.status.renamed_from().is_some()` so `wide_counts` still counts a renamed file whose only edit is inside its inline test module as 1 file instead of a pure move. `counted_diff_leaves_out_inline_test_module_lines` in `crates/adlc-packs/tests/it/test_modules.rs:125-134` only tests `Status::Modified` rows, leaving the rename branch untested. Add a table row with `Status::Renamed` and a module-only edit asserting `lines: 0, files: 1, modules: Some(1)`."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch && git show -s --format='%h %s' HEAD",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2918'",
+                "exit": 3
+              },
+              {
+                "command": "git diff 8237dd6189a51186958a9531c2737b0c08f71c2d HEAD -- crates/adlc/src/signals.rs",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate required_statements_follow_signals_and_the_ticket",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test signals a_new_file_in_a_new_folder_keeps_the_plan_light",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate --test it the_gate_counts_only_production_code_for_the_light_level",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2918-ykrwnt/spec.md",
+              "docs/contract.md",
+              "crates/adlc/src/signals.rs",
+              "crates/adlc-signals/src/steps.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-next/tests/signals/signals.rs",
+              "crates/adlc-gate/tests/it/gate.rs"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The baseline diff shows that planning used to require the immediate working-tree parent to be a directory. Now planning accepts the first missing prefix, and the later base lookup is for the leaf only and is used to infer moves, not to reject an invalid parent. For a deleted working-tree file at src/old, a one-module scope under src/old can therefore stay light while the gate rejects its 100644 base prefix. The gate test passed and covers a committed file used as a parent even after removing its checkout directory; the planning test passed for a genuinely absent parent. Checking each base prefix as well as the checkout in the plan validation callback works: the base is available before the callback, and absent prefixes in both views can still pass.",
+          "tagVerdict": {
+            "reason": "The mismatch changes publicly documented light-level eligibility and can cause the gate to reject the recorded level.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-packs --test it test_data_comes_only_from_the_base_config",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-packs --test it counted_diff_leaves_out",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2918-ykrwnt/spec.md",
+              "crates/adlc/src/round_scope.rs",
+              "crates/adlc-packs/src/test_data.rs",
+              "crates/adlc-packs/src/changes.rs",
+              "crates/adlc-packs/src/team_rules.rs",
+              "crates/adlc-packs/src/steps.rs",
+              "crates/adlc-packs/tests/it/steps.rs",
+              "crates/adlc-packs/tests/it/test_data.rs"
+            ]
+          },
+          "id": "R1-spec-diff-1",
+          "reason": "round_scope::compute calls TestData::of_run, which reads the run directory's base object ID and calls TestData::at_base. That reads .adlc/config.json from the base Git tree, not the checkout; an unreadable base gives empty test data, not a working-config fallback. The proposed base-source fix is already present. The test of the same of_run loader passed with a glob added only after the run base, and the counted-diff table passed with working-config-only data still counted.",
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-packs --test it counted_diff_leaves_out",
+                "exit": 0
+              },
+              {
+                "command": "git grep -n -E 'counted_diff\\(|test_.*(move|rename)|(move|rename).*test module' -- crates/adlc-packs/tests crates/adlc-gate/tests crates/adlc-next/tests/signals",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2918-ykrwnt/spec.md",
+              "docs/contract.md",
+              "crates/adlc-packs/tests/it/test_modules.rs",
+              "crates/adlc-packs/src/test_data.rs",
+              "crates/adlc-signals/src/rules/wide.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-packs/tests/it/test_data.rs",
+              "crates/adlc-packs/tests/it/steps.rs"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The existing inline-module count test passed, but every row constructs Status::Modified, so none checks that stripping a module-only edit preserves the distinction from a pure move. The gate's inline-module row also changes a file in place, and the coverage search found no test for this rename branch. A rename row can exercise it, but the proposed 0 lines/1 file/1 module assertion cannot pass for this fixture with two production paths under wide_counts: the flag prevents the pure-move skip, then wide_counts counts two file sides and charges the surviving production text as a deletion and an addition. For a move within src that means nonzero lines, 2 files and 1 module. A focused assertion that the stripped rename is not treated as a pure move would cover the missing branch without assuming those proposed totals.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-gate/tests/it/gate.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      },
+      {
+        "reason": "The change has 4 modules (limit 3)",
+        "signal": "wide-change"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+commit.8237dd6189a51186958a9531c2737b0c08f71c2d",
+        "commitTime": 1798362870,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.39f53b04d9d9fe926c76e043dc71a306fd628d1b",
+        "commitTime": 1798366508,
+        "step": "build",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "dismissed": 1,
+            "disputed": 1,
+            "followUps": 2,
+            "id": "spec-diff",
+            "raised": 3
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 26
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":21897,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798363538148,"step":"plan","testMs":0,"usage":[{"costUsd":2.56181512,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":5868185,"cacheWrite":153012,"input":3184,"output":17216,"reasoning":17088}}],"wallMs":386166},
+      {"adlcMs":20982,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"ownerWaitMs":1483947,"phase":1,"startedAt":1798363924314,"step":"questions","testMs":0,"usage":[{"costUsd":1.2246276199999997,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1817564,"cacheWrite":168683,"input":8508,"output":6696,"reasoning":685}}],"wallMs":1533256},
+      {"adlcMs":936,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"ownerWaitMs":164916,"phase":1,"startedAt":1798365457570,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.07338451000000001,"role":"main","tokens":{"cacheRead":352358,"cacheWrite":4682,"input":4677,"output":3370}}],"wallMs":164916},
+      {"adlcMs":3145,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798365622486,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0046811199999999996,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":8319,"tokens":1016},"tokens":{"cacheRead":545024,"input":3340,"output":1121}},{"costUsd":0.02692375,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7947,"tokens":445},"tokens":{"cacheRead":32520,"cacheWrite":18371,"input":9,"output":465}}],"wallMs":21492},
+      {"adlcMs":105161,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":3,"refusals":{"static-failed":2},"startedAt":1798365643978,"step":"test-first","testMs":0,"usage":[{"costUsd":0.17870232000000003,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":9284864,"input":305236,"output":55969}}],"wallMs":866933},
+      {"adlcMs":318702,"buildMs":18888,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798366510911,"wallMs":499410},{"startedAt":1798368350297,"wallMs":93109}],"step":"build","testMs":249564,"usage":[{"costUsd":0.07971376999999999,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":26,"ms":269743,"tokens":33381},"tokens":{"cacheRead":7048704,"input":44185,"output":33424}}],"wallMs":592519},
+      {"adlcMs":205748,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.9,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"static-check-failed":1},"rounds":[{"startedAt":1798367010321,"wallMs":173785},{"startedAt":1798368443406,"wallMs":52378}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.010164600000000001,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":5,"ms":147729,"tokens":877},"tokens":{"cacheRead":1720320,"input":2556,"output":924}}],"wallMs":226163},
+      {"adlcMs":53003,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798367184106,"wallMs":100795},{"startedAt":1798368495784,"wallMs":129788}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.014698649999999999,"role":"main","tokens":{"cacheRead":1575680,"input":14637,"output":3161}}],"wallMs":230583},
+      {"adlcMs":254705,"buildMs":38920,"phase":5,"refusals":{"reviewer-not-answered":2},"startedAt":1798367284901,"step":"review","testMs":162605,"usage":[{"costUsd":0.32144566999999996,"role":"main","tokens":{"cacheRead":6501418,"cacheWrite":56262,"input":67865,"output":46478}},{"costUsd":0.06666115,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":7,"ms":42369,"tokens":2656},"tokens":{"cacheRead":145518,"cacheWrite":36773,"input":24,"output":2679}},{"costUsd":0.0094109,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":3665,"tokens":204},"tokens":{"cacheRead":40029,"cacheWrite":1252,"input":9,"output":226}},{"costUsd":0.0214458,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":88880,"tokens":20187},"tokens":{"cacheRead":66560,"input":3616,"output":20209}},{"costUsd":0.17870039999999998,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":7,"ms":41578,"tokens":5001},"tokens":{"cacheRead":205344,"cacheWrite":43108,"input":18,"output":2432,"reasoning":2604}},{"costUsd":0.41815220000000003,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":6,"ms":52531,"tokens":5142},"tokens":{"cacheRead":179166,"cacheWrite":55747,"input":16,"output":2089,"reasoning":3087}},{"costUsd":0.6636904,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":13,"ms":390017,"tokens":13412},"tokens":{"cacheRead":470932,"input":75316,"output":13412}}],"wallMs":1065396}
+    ]
+  }
+}
