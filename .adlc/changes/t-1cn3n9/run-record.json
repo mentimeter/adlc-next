@@ -1,0 +1,214 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798369464687,
+      "id": "approval-d7bb02e17d86",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Describe draft title preferences as best effort and note the exception for runs without planning.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "Readers may expect a preference to apply when no planning step runs or the agent misses it.",
+      "line": 655,
+      "path": "docs/configuration.md",
+      "problem": "The guide promises that every draft title follows the personal rule.",
+      "reviewer": "correctness",
+      "risk": "incorrect-documentation",
+      "severity": "low",
+      "step": "review",
+      "text": "The new sentence says the draft title follows the personal rule, but the spec explicitly excludes runs without planning and does not guarantee that the planner follows the rule. The new statement in docs/contract.md at line 9360 makes the same unconditional claim. Describe both as best effort and preserve the no-planning exception."
+    },
+    {
+      "fix": "Check that the new brief builder keeps the old limits and trust handling for issue text, or name this change in the spec.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "If issue text from outsiders is now handled differently, untrusted text could reach the planning agent with fewer limits.",
+      "line": 977,
+      "path": "crates/adlc/src/engine/packet.rs",
+      "problem": "An unexplained change to how issue text enters the planner brief is outside the approved spec and cannot be checked here.",
+      "reviewer": "security",
+      "risk": "unverified-trust-boundary-change",
+      "severity": "low",
+      "step": "review",
+      "text": "The diff replaces `d.brief_with_context(` with `crate::planning::brief_with_issue_context(d, ...)` in the planner brief path. The approved spec does not name this change. The packet does not show the new function or the rest of the call, so I could not check that issue text from outsiders is still handled as data and still cut the same way. Check that the new function keeps the base's handling of issue context (trust labels, size limits) and that the call passes the same arguments."
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 2,
+      "lightLines": 150,
+      "lines": 71,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MAVJH1HSH2HMGAY48A1CN3N9",
+  "runFiles": {
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Describe draft title preferences as best effort and note the exception for runs without planning.",
+          "impact": "Readers may expect a preference to apply when no planning step runs or the agent misses it.",
+          "line": 655,
+          "path": "docs/configuration.md",
+          "problem": "The guide promises that every draft title follows the personal rule.",
+          "risk": "incorrect-documentation",
+          "severity": "low",
+          "text": "The new sentence says the draft title follows the personal rule, but the spec explicitly excludes runs without planning and does not guarantee that the planner follows the rule. The new statement in docs/contract.md at line 9360 makes the same unconditional claim. Describe both as best effort and preserve the no-planning exception."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the new brief builder keeps the old limits and trust handling for issue text, or name this change in the spec.",
+          "impact": "If issue text from outsiders is now handled differently, untrusted text could reach the planning agent with fewer limits.",
+          "line": 977,
+          "path": "crates/adlc/src/engine/packet.rs",
+          "problem": "An unexplained change to how issue text enters the planner brief is outside the approved spec and cannot be checked here.",
+          "risk": "unverified-trust-boundary-change",
+          "severity": "low",
+          "tag": null,
+          "text": "The diff replaces `d.brief_with_context(` with `crate::planning::brief_with_issue_context(d, ...)` in the planner brief path. The approved spec does not name this change. The packet does not show the new function or the rest of the call, so I could not check that issue text from outsiders is still handled as data and still cut the same way. Check that the new function keeps the base's handling of issue context (trust labels, size limits) and that the call passes the same arguments."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add a test case with a title rule over fifty words and check that the brief shortens it and stays within the limit.",
+          "impact": "A bug in rule shortening could let a long title rule push the planning brief past its word limit.",
+          "line": 4308,
+          "path": "crates/adlc-next/tests/planning/planning.rs",
+          "problem": "No test checks that a long pull request title rule is shortened to keep the planning brief within its word limit.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "Done-when item 2 requires that a long title rule keeps the planning brief within its word limit, and `crates/adlc/src/pull_request_step.rs:88-94` (`shorten_rule`) truncates rules over `PLANNER_TITLE_RULE_WORDS` (50 words, or 25 each when both repository and personal rules are set) with `…`. Every row in `planner_brief_carries_the_pull_request_title_rules` at `crates/adlc-next/tests/planning/planning.rs:4308-4323` uses a 3-to-4-word rule, leaving the truncation branch and word-limit guarantee for long rules untested. Add a table row with a rule exceeding 50 words (or both rules exceeding 25 words) and assert that the shortened rule with `…` appears in the brief while `adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS` holds."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning planner_brief_carries_the_pull_request_title_rules",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning personal_question_levels_change_only_the_planner_brief",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-1cn3n9/spec.md",
+              "crates/adlc-next/tests/planning/planning.rs",
+              "crates/adlc/src/pull_request_step.rs",
+              "crates/adlc/src/engine/packet.rs",
+              "crates/adlc/src/planning.rs",
+              "crates/adlc/src/settings.rs",
+              "crates/adlc/src/steps.rs",
+              "crates/adlc-paths/src/config.rs"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "Done-when item 2 requires the brief to stay within its word limit with a long title rule. Both targeted tests passed. The cited table uses only short rules. The adjacent personal-settings test already supplies a 100-word rule at both planning phases and checks the word count, so the long-rule word-limit check is not missing. What is missing is an assertion that the brief actually contains the shortened rule: the existing count check alone would also pass if the rule were omitted. The planner adds the rule before rendering the brief, and shorten_rule keeps 50 words (25 per rule when both apply) before appending an ellipsis. The proposed row works if it asserts the shortened text rather than using the table's existing full-rule assertion. Adding the same assertion to the existing 100-word case is narrower and covers both phases.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+binary.1d51ad56b4b704bf3beee980b0d50aa7858cafc35b9c9dbb5d43012a38505367",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "followUps": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 15
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":5888,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798369218637,"step":"plan","testMs":0,"usage":[{"costUsd":1.2504747200000002,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":2235754,"cacheWrite":101223,"input":3302,"output":11407,"reasoning":7394}}],"wallMs":186118},
+      {"adlcMs":1354,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":62950,"phase":1,"startedAt":1798369404755,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.05857543000000001,"role":"main","tokens":{"cacheRead":404839,"cacheWrite":4645,"input":4245,"output":2343,"reasoning":49}}],"wallMs":62950},
+      {"adlcMs":387411,"buildMs":36390,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798369467705,"wallMs":676038},{"startedAt":1798370607622,"wallMs":118630},{"startedAt":1798370816426,"wallMs":121683}],"step":"build","testMs":266697,"usage":[{"costUsd":0.10988257999999998,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":5974016,"input":102210,"output":54460}}],"wallMs":916351},
+      {"adlcMs":122573,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.3,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"static-check-failed":1},"rounds":[{"startedAt":1798370143743,"wallMs":49959},{"startedAt":1798370726252,"wallMs":90174},{"startedAt":1798370938109,"wallMs":11313}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.008610880000000001,"role":"main","tokens":{"cacheRead":1195776,"input":3948,"output":1645}}],"wallMs":151446},
+      {"adlcMs":22976,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798370193702,"wallMs":27096},{"startedAt":1798370949422,"wallMs":10085}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00582149,"role":"main","tokens":{"cacheRead":846848,"input":3449,"output":725}},{"costUsd":0.0019879949999999998,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3112,"tokens":200},"tokens":{"cacheRead":13027,"cacheWrite":14057,"input":6,"output":200}}],"wallMs":37181},
+      {"adlcMs":159494,"buildMs":12069,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"test-failed":1},"rounds":[{"startedAt":1798370220798,"wallMs":386824},{"startedAt":1798370959507,"wallMs":97324}],"step":"review","testMs":92530,"usage":[{"costUsd":0.024223899999999996,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":20,"ms":67134,"tokens":11157},"tokens":{"cacheRead":833280,"input":35602,"output":11157}},{"costUsd":0.03886346000000001,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":31,"ms":73536,"tokens":7300},"tokens":{"cacheRead":4705792,"input":30478,"output":7715}},{"costUsd":0.0369003,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":10286,"tokens":676},"tokens":{"cacheRead":37701,"cacheWrite":25209,"input":9,"output":699}},{"costUsd":0.00224852,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":8602,"tokens":1278},"tokens":{"cacheRead":47104,"input":2844,"output":1302}},{"costUsd":0.1357121,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":15662,"tokens":2102},"tokens":{"cacheRead":101646,"cacheWrite":41619,"input":10,"output":1260,"reasoning":888}},{"costUsd":0.273136,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":4,"ms":57171,"tokens":3985},"tokens":{"cacheRead":90020,"input":43538,"output":4049}},{"costUsd":0.1265972,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":10,"ms":37549,"tokens":2140},"tokens":{"cacheRead":250537,"cacheWrite":31903,"input":33,"output":2172}}],"wallMs":484148}
+    ]
+  }
+}
