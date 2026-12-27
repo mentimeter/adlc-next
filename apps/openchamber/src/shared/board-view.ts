@@ -121,3 +121,46 @@ export function connectorPath(ghost: RectLike, card: RectLike, direction: 'left'
   const c2 = x2 + (left ? bend : -bend);
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1.toFixed(1)} ${y1.toFixed(1)}, ${c2.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 }
+
+/** Interactive board items pause live redraws while the pointer rests on them. */
+export const INTERACTIVE_BOARD_SELECTOR = '.ct-card, .adlc-ghost, .adlc-shelf-seen';
+
+export function isInteractiveBoardTarget(target: { closest?: (selector: string) => unknown } | null | undefined): boolean {
+  return Boolean(target?.closest?.(INTERACTIVE_BOARD_SELECTOR));
+}
+
+export type FlipCardState = { left: number; top: number; column: string; inShelf: boolean };
+export type FlipMovePlan = {
+  dx: number;
+  dy: number;
+  movedColumn: boolean;
+  folded: boolean;
+  translate: boolean;
+  fade: boolean;
+  landed: boolean;
+  raise: boolean;
+};
+
+/** Decide the FLIP motion for one card: any moved sibling/reorder glides; progress ticks stay still. */
+export function planFlipMove(before: FlipCardState, after: FlipCardState, reducedMotion: boolean): FlipMovePlan | null {
+  const dx = before.left - after.left;
+  const dy = before.top - after.top;
+  const movedColumn = before.column !== after.column && !!before.column && !!after.column;
+  const folded = !movedColumn && before.inShelf !== after.inShelf;
+  const moved = Math.abs(dx) > 1 || Math.abs(dy) > 1;
+  if (reducedMotion) {
+    if (!movedColumn && !folded) return null;
+    return { dx, dy, movedColumn, folded, translate: false, fade: true, landed: false, raise: false };
+  }
+  if (!moved && !movedColumn) return null;
+  return {
+    dx,
+    dy,
+    movedColumn,
+    folded,
+    translate: moved,
+    fade: false,
+    landed: movedColumn,
+    raise: movedColumn && moved,
+  };
+}

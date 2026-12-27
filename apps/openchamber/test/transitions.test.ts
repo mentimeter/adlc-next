@@ -10,7 +10,7 @@ import {
   markSeen,
   updateTransitions,
 } from '../src/shared/transitions.ts';
-import { connectorPath, renderBoardColumns, renderGhost } from '../src/shared/board-view.ts';
+import { INTERACTIVE_BOARD_SELECTOR, connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns, renderGhost } from '../src/shared/board-view.ts';
 
 const NOW = 1_800_000_000_000;
 const base = { run: 'r', title: 'A run', request: 'Do the thing', repo: 'billing-api', commonDir: '/repos/billing-api', branch: 'feat/x', state: 'working', label: 'Working', percent: 50, session: { open: 'ses_open' } } as AdlcRun;
@@ -84,6 +84,67 @@ describe('transition tracking', () => {
     const gone = updateTransitions(moved, cards([['b', 'working']]), NOW + 2000);
     expect(gone.arrivals.a).toBeUndefined();
     expect(gone.ghosts).toEqual([]);
+  });
+
+  test('All-chat project batches seed new ids without arrivals, then track their moves', () => {
+    let state = updateTransitions(emptyTransitionState(), [{ id: 'chat:a', title: 'Chat A', column: 'working' }], NOW);
+    // A second project's first onSessions batch adds a new chat: no previous column, so no arrival.
+    state = updateTransitions(state, [
+      { id: 'chat:a', title: 'Chat A', column: 'working' },
+      { id: 'chat:b', title: 'Chat B', column: 'done' },
+    ], NOW + 100);
+    expect(state.arrivals).toEqual({});
+    expect(state.ghosts).toEqual([]);
+    // Once both are known, moving them between columns creates arrivals and ghosts.
+    state = updateTransitions(state, [
+      { id: 'chat:a', title: 'Chat A', column: 'done' },
+      { id: 'chat:b', title: 'Chat B', column: 'working' },
+    ], NOW + 200);
+    expect(state.arrivals['chat:a']).toMatchObject({ column: 'done', from: 'working', direction: 'right' });
+    expect(state.arrivals['chat:b']).toMatchObject({ column: 'working', from: 'done', direction: 'left' });
+    expect(state.ghosts.map((ghost) => ghost.id).sort()).toEqual(['chat:a', 'chat:b']);
+  });
+});
+
+describe('card motion planning', () => {
+  const state = (left: number, top: number, column: string, inShelf = false) => ({ left, top, column, inShelf });
+
+  test('sibling shifts and vertical reorders animate; unchanged progress ticks do not', () => {
+    const shift = planFlipMove(state(100, 200, 'done'), state(100, 240, 'done'), false);
+    expect(shift).toMatchObject({ dx: 0, dy: -40, movedColumn: false, translate: true, landed: false, raise: false });
+    const reorder = planFlipMove(state(100, 100, 'needs'), state(100, 160, 'needs'), false);
+    expect(reorder).toMatchObject({ translate: true, movedColumn: false, landed: false });
+    expect(planFlipMove(state(100, 200, 'working'), state(100, 200, 'working'), false)).toBeNull();
+    expect(planFlipMove(state(100, 200, 'done'), state(100, 200.5, 'done'), false)).toBeNull();
+  });
+
+  test('column movers glide with landed pulse and raised z-index; shelf folding translates without pulse', () => {
+    const leftMove = planFlipMove(state(400, 100, 'working'), state(100, 140, 'needs'), false);
+    expect(leftMove).toMatchObject({ movedColumn: true, translate: true, landed: true, raise: true });
+    const fold = planFlipMove(state(100, 100, 'done', true), state(100, 260, 'done', false), false);
+    expect(fold).toMatchObject({ movedColumn: false, folded: true, translate: true, landed: false, raise: false });
+  });
+
+  test('reduced motion fades only column movers and shelf folds, never siblings', () => {
+    const changed = planFlipMove(state(400, 100, 'working'), state(100, 140, 'needs'), true);
+    expect(changed).toMatchObject({ translate: false, fade: true, landed: false, raise: false });
+    const folded = planFlipMove(state(100, 100, 'done', true), state(100, 260, 'done', false), true);
+    expect(folded).toMatchObject({ translate: false, fade: true, landed: false, raise: false });
+    expect(planFlipMove(state(100, 200, 'done'), state(100, 240, 'done'), true)).toBeNull();
+  });
+});
+
+describe('interactive hover pause targets', () => {
+  const matching = (classes: string[]) => ({
+    closest: (selector: string) => (classes.some((name) => selector.includes(`.${name}`)) ? {} : null),
+  });
+  test('only cards, ghosts and the Mark seen button pause the board, not the empty column background', () => {
+    expect(INTERACTIVE_BOARD_SELECTOR).toBe('.ct-card, .adlc-ghost, .adlc-shelf-seen');
+    expect(isInteractiveBoardTarget(matching(['ct-card']))).toBe(true);
+    expect(isInteractiveBoardTarget(matching(['adlc-ghost']))).toBe(true);
+    expect(isInteractiveBoardTarget(matching(['adlc-shelf-seen']))).toBe(true);
+    expect(isInteractiveBoardTarget(matching(['ct-cols', 'ct-col-body']))).toBe(false);
+    expect(isInteractiveBoardTarget(null)).toBe(false);
   });
 });
 

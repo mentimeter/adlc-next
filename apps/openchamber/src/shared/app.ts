@@ -8,7 +8,7 @@ import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
 import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from './model.ts';
 import type { ColumnId } from './model.ts';
-import { connectorPath, renderBoardColumns } from './board-view.ts';
+import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { emptyTransitionState, extendGhost, expireGhosts, ghostFor, markColumnSeen, markSeen, updateTransitions } from './transitions.ts';
 import type { BoardCardRef, TransitionState } from './transitions.ts';
 
@@ -892,6 +892,7 @@ function syncChatSubscriptions(): void {
       .onSessions(id, (snapshot) => {
         const before = boardScope === 'chats' || chatNeedsYou();
         chatSessions.set(id, snapshot.sessions);
+        if (boardScope === 'chats') syncTransitions();
         // In ADLC runs, a chat change redraws only when the All switch's needs-you mark changes.
         if (boardScope === 'chats' || before !== chatNeedsYou()) backgroundRender();
       })
@@ -1309,30 +1310,39 @@ function prefersReducedMotion(): boolean {
 function animateCardMoves(placements: Map<string, CardPlacement>): void {
   if (!root || !placements.size) return;
   const reduce = prefersReducedMotion();
-  const moves: Array<{ el: HTMLElement; dx: number; dy: number; landed: boolean }> = [];
+  const moves: Array<{ el: HTMLElement; plan: NonNullable<ReturnType<typeof planFlipMove>> }> = [];
   for (const el of root.querySelectorAll<HTMLElement>('[data-card-id]')) {
     const id = el.dataset.cardId;
     const before = id ? placements.get(id) : null;
     if (!id || !before) continue;
-    const column = el.closest<HTMLElement>('[data-col]')?.dataset.col ?? '';
-    const inShelf = !!el.closest('.adlc-shelf');
-    const movedColumn = before.column !== column && !!before.column && !!column;
-    const folded = !movedColumn && before.inShelf !== inShelf;
-    if (!movedColumn && !folded) continue;
     const after = el.getBoundingClientRect();
-    moves.push({ el, dx: before.rect.left - after.left, dy: before.rect.top - after.top, landed: movedColumn });
+    const plan = planFlipMove(
+      { left: before.rect.left, top: before.rect.top, column: before.column, inShelf: before.inShelf },
+      { left: after.left, top: after.top, column: el.closest<HTMLElement>('[data-col]')?.dataset.col ?? '', inShelf: !!el.closest('.adlc-shelf') },
+      reduce,
+    );
+    if (plan) moves.push({ el, plan });
   }
-  if (!moves.length) return;
-  for (const move of moves) {
-    if (move.landed && !reduce) move.el.classList.add('adlc-landed');
-    if (typeof move.el.animate !== 'function') continue;
-    if (reduce) {
-      move.el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
-    } else if (Math.abs(move.dx) > 0.5 || Math.abs(move.dy) > 0.5) {
-      move.el.animate(
-        [{ transform: `translate(${move.dx}px, ${move.dy}px)` }, { transform: 'translate(0, 0)' }],
-        { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-      );
+  for (const { el, plan } of moves) {
+    if (plan.landed) el.classList.add('adlc-landed');
+    if (typeof el.animate !== 'function') continue;
+    if (plan.fade) {
+      el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+      continue;
+    }
+    if (!plan.translate) continue;
+    const previousZ = el.style.zIndex;
+    if (plan.raise) el.style.zIndex = '20';
+    const animation = el.animate(
+      [{ transform: `translate(${plan.dx}px, ${plan.dy}px)` }, { transform: 'translate(0, 0)' }],
+      { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+    if (plan.raise) {
+      const clear = (): void => {
+        if (el.style.zIndex === '20') el.style.zIndex = previousZ;
+      };
+      animation.onfinish = clear;
+      animation.oncancel = clear;
     }
   }
 }
@@ -1418,6 +1428,7 @@ function setBoardHovered(next: boolean): void {
   if (!next && hoverUpdateQueued) {
     hoverUpdateQueued = false;
     syncQueueIndicator();
+    syncTransitions();
     render();
   } else {
     syncQueueIndicator();
@@ -1531,7 +1542,7 @@ function scheduleGhostExpiry(): void {
 function onHoverOver(event: MouseEvent): void {
   const target = event.target as Element | null;
   if (!target) return;
-  if (target.closest('.ct-cols')) setBoardHovered(true);
+  if (isInteractiveBoardTarget(target)) setBoardHovered(true);
   const ghost = target.closest<HTMLElement>('[data-ghost-id]');
   if (ghost?.dataset.ghostId) startGhostHover(ghost.dataset.ghostId);
   else endGhostHover();
@@ -1544,7 +1555,7 @@ function onHoverOut(event: MouseEvent): void {
   const target = event.target as Element | null;
   if (!target) return;
   const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
-  if (target.closest('.ct-cols') && !(next && next.closest('.ct-cols'))) setBoardHovered(false);
+  if (isInteractiveBoardTarget(target) && !isInteractiveBoardTarget(next)) setBoardHovered(false);
   const ghost = target.closest<HTMLElement>('[data-ghost-id]');
   if (ghost && !(next && next.closest('[data-ghost-id]') === ghost)) endGhostHover();
   const spotEl = closestSpot(target);
@@ -1695,6 +1706,10 @@ function transitionModels(): BoardCardRef[] {
 
 /** Compare the latest snapshot's columns with the previous one. First load only seeds the tracker. */
 function syncTransitions(): void {
+  if (boardHoverActive()) {
+    queueHoverUpdate();
+    return;
+  }
   const now = Date.now();
   const next = updateTransitions(transitions, transitionModels(), now);
   if (next === transitions) return;
