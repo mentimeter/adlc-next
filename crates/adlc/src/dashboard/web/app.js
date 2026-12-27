@@ -2264,7 +2264,7 @@
         ${problems ? `<div class="rv-sec"><div class="rv-bad"><b>Fix these before you send the request:</b><ul>${problems}</ul></div></div>` : ''}
         <div class="rv-sec"><div class="rv-lab">Changes</div>${changes || '<div class="muted">No setting changes.</div>'}</div>
         <div class="rv-sec">
-          <div class="rv-warn">⚠️ This changes <code>.adlc/config.json</code>, a trust root. The run raises <b>trust-root-change</b>, so a person approves its plan. Express approval cannot skip it.</div>
+          <div class="rv-warn">⚠️ This changes <code>.adlc/config.json</code>, a trust root. The request changes only this file, so the run takes the minimal path and a person reviews the pull request.</div>
           <div class="rv-info">ℹ️ The new values apply to runs after the pull request merges and each clone fetches it. Open runs pick them up at their next step.</div>
           ${d.worktreeDiffers ? '<div class="rv-info">ℹ️ Your checkout\'s .adlc/config.json differs from origin. The request changes the file on origin\'s default branch.</div>' : ''}
         </div>

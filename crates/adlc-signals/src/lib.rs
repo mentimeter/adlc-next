@@ -4,6 +4,7 @@ mod config_only;
 mod config_only_git_tests;
 #[cfg(test)]
 mod config_only_tests;
+pub mod config_request;
 pub mod conformance;
 mod diff;
 pub mod gates;

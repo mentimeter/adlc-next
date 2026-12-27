@@ -1741,12 +1741,10 @@ fn problems(config: &Value) -> Vec<String> {
 }
 
 /// The text of the `/adlc-next` request that applies `patch` to the repository `name`. The
-/// dashboard adds the command itself.
+/// dashboard adds the command itself. ADLC recognizes this exact text as a repository
+/// settings request and keeps it on the minimal path.
 pub(crate) fn request_text(name: &str, patch: &Value) -> String {
-    format!(
-        "Update .adlc/config.json in {name} by merging exactly this change, as a JSON merge patch: a null removes the key. Change nothing else.\n\n```json\n{}\n```",
-        serde_json::to_string_pretty(patch).unwrap_or_else(|_| patch.to_string())
-    )
+    adlc_signals::config_request::text(name, patch)
 }
 
 /// What a change to the repository config would do: the config at the tip of origin's default

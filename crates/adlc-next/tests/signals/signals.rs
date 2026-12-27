@@ -4261,6 +4261,36 @@ fn minimal_plain_commit_reaches_certificate() {
 }
 
 #[test]
+fn dashboard_repository_settings_request_takes_the_minimal_path() {
+    if signing_fixture::isolated(
+        "signals::dashboard_repository_settings_request_takes_the_minimal_path",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-settings-request");
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    let before = r#"{"humanGates":{"level":"strict"},"test":{"command":"git status --short"}}"#;
+    let after = r#"{"humanGates":{"level":"standard"},"test":{"command":"git status --short"}}"#;
+    std::fs::write(r.repo.join(".adlc/config.json"), before).unwrap();
+    r.commit_all();
+    let request =
+        adlc_signals::config_request::text("demo", &json!({"humanGates": {"level": "standard"}}));
+    let started = r.call(&["start", &request]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    let id = started["run"].as_str().unwrap();
+    assert_eq!(r.saved(id)["signals"], json!([]));
+    assert_eq!(r.saved(id)["size"], "quick");
+    assert_eq!(r.saved(id)["steps"], json!(["minimal"]));
+    std::fs::write(r.repo.join(".adlc/config.json"), after).unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
+    assert_eq!(r.judge.borrow().signal_packets(), 0);
+}
+
+#[test]
 fn minimal_chained_commit_reaches_certificate_without_running_hooks() {
     if signing_fixture::isolated(
         "signals::minimal_chained_commit_reaches_certificate_without_running_hooks",

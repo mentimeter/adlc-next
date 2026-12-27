@@ -2627,7 +2627,11 @@ pub(crate) fn start(
         None
     };
     let mut request = adlc_signals::request_rules(&st.request, &rules);
-    let practice_request = practice::at_request(&practice_rules, &st.request);
+    let practice_request = if adlc_signals::config_request::is_request(&st.request) {
+        practice::Outcome::default()
+    } else {
+        practice::at_request(&practice_rules, &st.request)
+    };
     // The judge reads the agent's context of the chat with the owner's request (contract §7.2,
     // "The start context"). It also reads the named issue, but only when its author is inside the
     // repository: an outside author could otherwise steer the judge into dropping a signal.
@@ -3224,6 +3228,14 @@ pub(crate) fn after_judgment(
     crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)?;
     if let Some(base) = base {
         adlc_signals::mark_generated(&repo.top, base, &mut diff);
+    }
+    if adlc_signals::config_request::is_request(&st.request)
+        && adlc_signals::config_request::changes_only_config(&diff, st.folder())
+    {
+        return Ok(Added {
+            signals: added,
+            practices: Default::default(),
+        });
     }
     let mut outcome = adlc_signals::diff_rules(&diff, &rules);
     outcome
