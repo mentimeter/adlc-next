@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-spec-diff-1","upheld":true,"reason":"The diff calls TestData::of_run, which the verifier traced to the run base's Git tree with no checkout fallback. The reported regression test confirms that a glob added only to the working config does not exclude the file."}]}
