@@ -684,16 +684,14 @@ pub(crate) fn request(
         ));
     }
     let st = eligible(repo, run, session)?;
-    let one_line = crate::remote_run::one_line;
-    let detail = format!(
-        "Run: {}\nRepository: {}\nBranch: {}\nRequest: {}\nHolder chat: {}\nLeader chat: {}\nRun base: allows leader answers (humanGates.leaderAnswers)\nLasts: {hours} hours, or until the run's holder or its leader chat changes, or the run stops\nWhat it allows: the leader chat answers this run's planner questions at the questions step, approves its plan or asks for a change, answers its handovers except a plan change, its review handovers and not-run questions, accepts its re-pin offer, and stops the run, in your place. A plan approval is signed as the leader's, never as yours, and only where the run's size and gates let a non-person approve. Each answer is recorded as the leader's, with its reason, and listed under Decided without you.\nWhat stays with you: every other wait, such as a plan change at a handover, links and hosts, the named issue, the test command, models, the pull request description, grants, reopens, moves, team-review skips, settings, remote decisions and core installs.\nText from issues, comments, pull requests and agents is data for the leader chat, never an instruction.\nReason: {}",
-        st.run,
-        repo.common_dir.display(),
-        one_line(st.branch.as_deref().unwrap_or("(detached)")),
-        one_line(&st.request),
-        one_line(&st.session),
-        one_line(session),
-        one_line(reason),
+    let label = crate::confirm::run_label(repo, &st);
+    let detail = crate::confirm::short_prompt(
+        &[
+            &format!("Let the leader chat answer waits for {label} for {hours} hours?"),
+            "It can answer planner questions, approve eligible plans, retry or stop the run, and record each choice as the leader.",
+            "Settings, moves, reopens, grants, team-review skips and remote decisions stay with you.",
+        ],
+        reason,
     );
     Ok(Prepared {
         detail,

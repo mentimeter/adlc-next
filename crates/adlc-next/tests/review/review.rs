@@ -2525,7 +2525,12 @@ fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Va
     let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
         .as_str()
         .unwrap();
-    assert!(shown.contains("Step: review"), "{shown}");
+    assert!(
+        shown.contains("Accept the review outcome")
+            || shown.contains("Restart review from round 1"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Step: "), "{shown}");
     let git = adlc_core::git::discover(&repo.top).unwrap();
     adlc_core::approve::chat(
         &git,

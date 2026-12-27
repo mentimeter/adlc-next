@@ -619,16 +619,44 @@ impl Engine {
                         owner_ask::open_question_refusal(st, &mut reply, false);
                     }
                     if reply.get("ask").is_none() {
+                        let code = reply["refusal"]["code"].as_str().unwrap_or_default();
+                        let needs_stopped = matches!(code, "run-stopped" | "stopped-run-folder");
+                        let matches_status = |st: &RunState| {
+                            !st.eval
+                                && if needs_stopped {
+                                    st.status == RunStatus::Stopped
+                                } else {
+                                    st.status == RunStatus::Open
+                                }
+                        };
+                        let refusal_concerns = |st: &RunState| {
+                            req["op"].as_str() != Some("start")
+                                || st.branch == repo.branch
+                                || reply["refusal"]["message"]
+                                    .as_str()
+                                    .is_some_and(|msg| msg.contains(&st.run))
+                                || reply["refusal"]["next"]
+                                    .as_str()
+                                    .is_some_and(|next| next.contains(&st.run))
+                        };
                         let run_id = target
-                            .map(str::to_owned)
+                            .filter(|id| ids::is_ticket_id(id))
+                            .and_then(|id| state::load(&repo.common_dir, id).ok())
+                            .filter(|st| matches_status(st) && refusal_concerns(st))
+                            .map(|st| st.run)
                             .or_else(|| match runs.as_slice() {
-                                [st] if !st.eval => Some(st.run.clone()),
+                                [st] if matches_status(st) && refusal_concerns(st) => {
+                                    Some(st.run.clone())
+                                }
                                 _ => None,
                             })
                             .or_else(|| {
+                                if needs_stopped {
+                                    return None;
+                                }
                                 let open: Vec<_> = state::open_runs(&repo.common_dir)
                                     .into_iter()
-                                    .filter(|st| !st.eval && st.branch == repo.branch)
+                                    .filter(|st| matches_status(st) && st.branch == repo.branch)
                                     .collect();
                                 match open.as_slice() {
                                     [st] => Some(st.run.clone()),

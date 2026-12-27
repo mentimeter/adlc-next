@@ -849,7 +849,7 @@ fn opencode_confirmation_survives_a_question_guard_refusal() {
                     prompt["question"]
                         .as_str()
                         .unwrap()
-                        .contains("Stopping clears pending questions"),
+                        .contains("Your commits stay. You can resume it later."),
                     "{owner}: {reply}"
                 );
                 assert_eq!(reply["asked"]["ok"], native, "{owner}: {reply}");

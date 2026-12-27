@@ -890,10 +890,37 @@ impl Engine {
                     WaitingFor::Ci => ("waiting-for-ci", "CI"),
                     _ => ("waiting-for-engineer", "an engineer"),
                 };
+                let marked_question = (other == WaitingFor::Owner)
+                    .then(|| {
+                        st.questions
+                            .iter()
+                            .find(|q| q.id.starts_with(super::HANDOVER_PREFIX))
+                            .or_else(|| st.questions.first())
+                            .filter(|q| crate::agent_question::marked(st, q))
+                    })
+                    .flatten();
                 let next = if Self::is_subagent_holder(st) {
-                    crate::build_steps::HAND_BACK
+                    crate::build_steps::HAND_BACK.to_owned()
+                } else if let Some(q) = marked_question {
+                    match crate::next_step::ConfirmRoute::for_run(st) {
+                        crate::next_step::ConfirmRoute::Prompt => format!(
+                            "Call confirm with kind agent-question, params.question set to `{}` and a short reason, then call the question tool with confirmPrompt.args unchanged. Do not call answer.",
+                            q.id
+                        ),
+                        crate::next_step::ConfirmRoute::Page => format!(
+                            "Call confirm with kind agent-question, params.question set to `{}` and a short reason, then show confirmPage unchanged. Do not call answer.",
+                            q.id
+                        ),
+                        crate::next_step::ConfirmRoute::None => {
+                            if super::no_approve_action(st) {
+                                crate::agent_question::NATIVE_UNAVAILABLE.to_owned()
+                            } else {
+                                "No confirmation tool or page is available for this marked question. Wait for the owner; do not call answer.".to_owned()
+                            }
+                        }
+                    }
                 } else {
-                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>."
+                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>.".to_owned()
                 };
                 return Err(Refusal::new(
                     code,
