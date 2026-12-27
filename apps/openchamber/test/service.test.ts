@@ -129,7 +129,6 @@ beforeAll(async () => {
       if (body.method === 'settings.read') {
         return Response.json({ result: { settings: { 'adlc-path': join(dir, 'adlc-next'), 'alerts-primary': 'true', 'alerts-failed': 'true' } } });
       }
-      if (body.method === 'marks.set') return Response.json({ result: { saved: true } });
       if (body.method === 'notifications.send') return Response.json({ result: { delivered: true } });
       if (body.method === 'panels.emit') return Response.json({ result: { delivered: true } });
       if (body.method === 'needsConfiguration') return Response.json({ result: { saved: true } });
@@ -247,11 +246,8 @@ beforeAll(async () => {
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  // Wait until the fake adlc-next was started, the snapshot is in, and the marks were set.
-  await waitFor(() => {
-    const marks = hostCalls.filter((c) => c.method === 'marks.set');
-    return marks.some((c) => c.input?.target?.sessionId === 'ses_run1');
-  }, 10000);
+  // Wait until the fake adlc-next was started, the snapshot is in, and the branch note was set.
+  await waitFor(() => hostCalls.some((c) => c.method === 'instructions.set' && c.input?.directory === '/wt/rate-limit'), 10000);
 });
 
 afterAll(() => {
@@ -270,16 +266,12 @@ describe('ADLC extension service', () => {
     expect((await api('GET', '/health')).body).toEqual({ ok: true });
   });
 
-  test('the service spawns the dashboard, polls its snapshot and sets marks', async () => {
+  test('the service spawns the dashboard and polls its snapshot without sidebar marks', async () => {
     const snap = await api('GET', '/snapshot');
     expect(snap.body.connected).toBe(true);
     // Claude Code runs are outside this extension: their chats cannot open in OpenChamber.
     expect(snap.body.snapshot.runs.map((r: any) => r.run)).toEqual(['run1', 'run2']);
-    const marks = hostCalls.filter((c) => c.method === 'marks.set').map((c) => c.input);
-    // A session mark on the run's chat, and a branch-wide mark on the run's branch.
-    expect(marks).toContainEqual({ target: { sessionId: 'ses_run1' }, mark: { icon: 'loader-4-line', tone: 'info', text: 'Working · P4 Build' } });
-    expect(marks).toContainEqual({ target: { sessionId: 'ses_run2' }, mark: { icon: 'question-line', tone: 'warning', text: 'Needs you · P1 Plan' } });
-    expect(marks.some((m) => JSON.stringify(m.target) === JSON.stringify({ directory: '/repos/billing-api', branch: 'feat/rate-limit' }))).toBe(true);
+    expect(hostCalls.some((c) => c.method === 'marks.set')).toBe(false);
     // ADLC calls carry the token and the Origin header its POST rules require.
     expect(adlcCalls.some((c) => c.path === '/api/snapshot' && c.auth === `Bearer ${ADLC_TOKEN}`)).toBe(true);
   });

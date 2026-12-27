@@ -42,7 +42,6 @@
           ]
         }
       },
-      "marks": true,
       "sessionEvents": {
         "events": [
           "question-asked"

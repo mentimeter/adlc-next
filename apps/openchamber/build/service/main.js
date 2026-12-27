@@ -409,7 +409,6 @@ var state = {
   version: 0,
   snapshotText: "",
   questions: {},
-  marks: new Map,
   instructions: new Map,
   alerted: new Set,
   lastFrameAt: 0,
@@ -721,74 +720,6 @@ async function markChatRead(sessionId) {
   const viewed = await opencodeRequest("POST", `${path}/view`, { idle });
   return !!viewed && viewed.status >= 200 && viewed.status < 300;
 }
-var RUN_ICON = {
-  waiting: { icon: "question-line", tone: "warning", label: "Needs you" },
-  failed: { icon: "error-warning-line", tone: "error", label: "Failed" },
-  stalled: { icon: "time-line", tone: "warning", label: "Stalled" },
-  starting: { icon: "loader-4-line", tone: "info", label: "Starting" },
-  working: { icon: "loader-4-line", tone: "info", label: "Working" },
-  stopped: { icon: "stop-circle-line", tone: "neutral", label: "Stopped" },
-  done: { icon: "checkbox-circle-line", tone: "success", label: "Done" },
-  abandoned: { icon: "archive-line", tone: "neutral", label: "Abandoned" }
-};
-function runTargets(run) {
-  const targets = [];
-  const plain = (id) => !!id && /^[A-Za-z0-9_-]{6,128}$/.test(id);
-  const seen = new Set;
-  if (plain(run.session?.open)) {
-    targets.push({ sessionId: run.session.open });
-    seen.add(run.session.open);
-  }
-  const watch = run.sessions;
-  if (Array.isArray(watch)) {
-    for (const id of watch)
-      if (plain(id) && !seen.has(id)) {
-        targets.push({ sessionId: id });
-        seen.add(id);
-      }
-  }
-  if (run.commonDir && run.branch && (run.status === "open" || !run.status)) {
-    targets.push({ directory: run.commonDir, branch: run.branch });
-  }
-  return targets;
-}
-async function updateMarks(runs) {
-  const next = new Map;
-  for (const run of runs) {
-    if (run.harness && run.harness !== "opencode" && run.harness !== "openchamber")
-      continue;
-    const info = RUN_ICON[run.state] ?? RUN_ICON.working;
-    if (!info)
-      continue;
-    if (run.status === "finished" && run.state === "done" && next.size > 120)
-      continue;
-    const phase = run.phaseName || run.label || info.label;
-    const mark = { icon: info.icon, tone: info.tone, text: `${info.label} · ${phase}` };
-    for (const target of runTargets(run)) {
-      const key = "sessionId" in target ? `s:${target.sessionId}` : `b:${target.directory}|${target.branch ?? ""}`;
-      next.set(key, { target, mark, json: JSON.stringify(mark) });
-    }
-    if (next.size >= 190)
-      break;
-  }
-  for (const [key, previous] of state.marks) {
-    if (!next.has(key)) {
-      try {
-        await host.setMark(previous.target, null);
-      } catch {}
-      state.marks.delete(key);
-    }
-  }
-  for (const [key, entry] of next) {
-    const previous = state.marks.get(key);
-    if (previous && previous.json === entry.json)
-      continue;
-    try {
-      await host.setMark(entry.target, entry.mark);
-      state.marks.set(key, entry);
-    } catch {}
-  }
-}
 async function syncInstructions(runs) {
   const next = new Map;
   for (const run of runs) {
@@ -901,7 +832,6 @@ async function pollOnce() {
   state.snapshotText = text;
   state.snapshot = res.body;
   state.version += 1;
-  await updateMarks(state.snapshot.runs ?? []);
   await syncInstructions(state.snapshot.runs ?? []);
   await checkAlerts(state.snapshot.runs ?? []);
   emitChanged();
