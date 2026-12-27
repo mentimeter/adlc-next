@@ -749,7 +749,7 @@ fn stop_requires_a_terminal_and_keeps_state() {
         assert_eq!(reply["refusal"]["code"], "person-stop-required");
         assert_eq!(
             reply["refusal"]["next"],
-            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner runs adlc-next stop in a terminal."
+            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner types adlc-next stop in their own terminal app. A command button in a chat app does not count."
         );
         assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
     }

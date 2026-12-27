@@ -99,9 +99,10 @@ fn bad(message: impl Into<String>) -> Refusal {
 fn stale() -> Refusal {
     refused(
         "confirmation-stale",
-        "The run, its question or its worktree changed after the confirmation was shown.",
-        "List the runs again with `adlc-next runs`, then request a new confirmation with kind remote-run.",
+        "The run, its question or its worktree changed after the confirmation was shown, so the owner's click did not act.",
+        "From this chat, request a new confirmation with `confirm` kind remote-run, the same params, and show its page to the owner. Do not call `next` for this: it moves the run.",
     )
+    .explained_in_chat()
 }
 
 /// Mirrors the question kinds whose `stop` answer ends the run in `record_answer`.
@@ -902,9 +903,13 @@ fn recheck(
     }
     require_open(st)?;
     let parsed = parse(&pending["params"]).map_err(|_| stale())?;
+    // A stop is safe in any open state, so the run's other changes do not make it stale: the
+    // child keeps working while the owner reads the page. The holder, branch and worktree stay
+    // bound below.
     if st.run != parsed.run
         || pending["run"].as_str() != Some(parsed.run)
-        || pending["snapshot"].as_str() != Some(state_digest(st).as_str())
+        || (parsed.action != Action::Stop
+            && pending["snapshot"].as_str() != Some(state_digest(st).as_str()))
     {
         return Err(stale());
     }

@@ -14442,7 +14442,7 @@ A refusal exits one. The refusals are:
 | `no-run` | The branch has no run. |
 | `stop-cancelled` | The owner cancelled the confirmation. |
 | `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
-| `person-stop-required` | The call did not come from a terminal. |
+| `person-stop-required` | The call did not come from a terminal. The next action says that the owner types the command in their own terminal app. A command button in a chat app does not count. |
 | `eval-confirm` | `confirm` with kind `stop` named an eval run (§7.5). |
 
 Stopping writes no certificate. `start` begins a new run from its first step. The owner can instead resume the run
@@ -15995,6 +15995,12 @@ holder are as the page showed. It also looks for the worktree again. Any differe
 - An eval process refuses the click, as well as the request.
 - The reply is a summary, not a step packet. It has `run`, `action`, `question`, `answer`, `status`, `waitingFor`,
   `openQuestions` and `holder`: `{session, scheduledWake}`.
+
+A `stop` does not bind the rest of the run's state. The run can change after the page opens, because the child keeps
+working. The stop still acts while the run is open. A finished or stopped run refuses `run-finished` or `run-stopped`.
+
+A `confirmation-stale` refusal of this kind shows the chat a text with the cause and the next action. The text tells
+the chat to request a new `remote-run` confirmation and not to call `next`.
 
 **The holder continues.** ADLC cannot send a message to another chat. `scheduledWake` is true when the holder
 chat has a wake that its adapter set. The holder may continue at that wake; ADLC does not promise it. For a
