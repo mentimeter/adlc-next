@@ -4304,22 +4304,32 @@ fn personal_question_levels_change_only_the_planner_brief() {
 
 #[test]
 fn planner_brief_carries_the_pull_request_title_rules() {
-    // (name, repository rule, owner rule)
-    let rows: &[(&str, Option<&str>, Option<&str>)] = &[
-        ("owner-rule-only", None, Some("Use imperative verbs")),
-        ("repository-rule-only", Some("Name the area"), None),
+    let long_rule = vec!["word"; 60].join(" ");
+    let long_rule_shown = format!("{}…", vec!["word"; 50].join(" "));
+    // (name, repository rule, owner rule, owner rule shown in the brief)
+    let rows: &[(&str, Option<&str>, Option<&str>, Option<&str>)] = &[
+        ("owner-rule-only", None, Some("Use imperative verbs"), None),
+        ("repository-rule-only", Some("Name the area"), None, None),
         (
             "both-rules",
             Some("Name the area"),
             Some("Use imperative verbs"),
+            None,
         ),
         (
             "placeholders",
             None,
             Some("{type}({scope}): {title-50} {emoji}"),
+            None,
+        ),
+        (
+            "long-rule",
+            None,
+            Some(long_rule.as_str()),
+            Some(long_rule_shown.as_str()),
         ),
     ];
-    for (name, repository, owner) in rows {
+    for (name, repository, owner, shown_owner) in rows {
         let mut model =
             Model::builtin(&format!("planning-title-rules-{name}")).with_personal_settings();
         if let Some(rule) = repository {
@@ -4364,8 +4374,9 @@ fn planner_brief_carries_the_pull_request_title_rules() {
         }
         match owner {
             Some(rule) => {
+                let shown = (*shown_owner).unwrap_or(rule);
                 assert!(
-                    brief.contains(&format!("Title rule: {rule}")),
+                    brief.contains(&format!("Title rule: {shown}")),
                     "{name}: {brief}"
                 );
                 let expected_legend = rule.contains('{');
