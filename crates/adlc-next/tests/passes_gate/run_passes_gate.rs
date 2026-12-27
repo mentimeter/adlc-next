@@ -628,8 +628,7 @@ impl Run {
             );
         }
         if args.first() == Some(&"done")
-            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || crate::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+            && crate::review_harness::answer(&self.repo.0, &reply, &self.models.url())
         {
             return self.call_with_envs(args, extra);
         }
@@ -722,8 +721,7 @@ impl Run {
             .map(|(name, value)| (*name, std::ffi::OsStr::new(value.as_str())))
             .collect();
         if args.first() == Some(&"done")
-            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || crate::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+            && crate::review_harness::answer(&self.repo.0, &reply, &self.models.url())
         {
             return self.judged(args, &extra);
         }

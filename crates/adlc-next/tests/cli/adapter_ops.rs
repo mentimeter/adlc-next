@@ -2918,11 +2918,6 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     );
     assert_eq!(answer["ok"], true, "{answer}");
     support::planning::write_plan(&repo, r["run"].as_str().unwrap());
-    let first = ask(&e, "s-1", "done", json!({}));
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     let advanced = ask(&e, "s-1", "done", json!({}));
     assert_eq!(advanced["ok"], true, "{advanced}");
     assert_eq!(advanced["step"], "questions", "{advanced}");
@@ -3164,6 +3159,7 @@ fn turn_ended_keeps_count_after_uncommitted_changes() {
         );
     }
     support::planning::write_plan(&repo, run["run"].as_str().unwrap());
+    support::planning::block_core_commits(&repo);
     let refused = ask(&e, "s-1", "done", json!({}));
     support::model::assert_refusal(&refused, "uncommitted-changes");
     let reply = turn(&e, "s-1");
@@ -3595,6 +3591,7 @@ fn handover_names_a_done_refused_before_a_try() {
         let id = run["run"].as_str().unwrap();
         if planned {
             support::planning::write_plan(&repo, id);
+            support::planning::block_core_commits(&repo);
         }
         let mut message = String::new();
         for call in calls {
@@ -3602,6 +3599,8 @@ fn handover_names_a_done_refused_before_a_try() {
             support::model::assert_refusal(&refused, code);
             message = refused["refusal"]["message"].as_str().unwrap().to_owned();
         }
+        // The owner fixes the cause of the refusal, so ADLC can commit again.
+        support::git(&repo, &["config", "commit.gpgsign", "false"]);
         if retried {
             spend_nudges(&e);
             assert!(
@@ -3647,11 +3646,6 @@ fn handover_names_a_done_refused_before_a_try() {
         );
         assert_eq!(answer["ok"], true, "{name}: {answer}");
         support::planning::write_plan(&repo, id);
-        let first = ask(&e, "s-1", "done", json!({}));
-        assert!(
-            support::planning::commit_after_refusal(&repo, &first),
-            "{name}: {first}"
-        );
         let advanced = ask(&e, "s-1", "done", json!({}));
         assert_eq!(advanced["ok"], true, "{name}: {advanced}");
         assert!(

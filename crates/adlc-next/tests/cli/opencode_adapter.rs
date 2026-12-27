@@ -922,19 +922,10 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     };
     assert_eq!(r[0]["result"]["refusal"]["code"], "not-ready", "{r:?}");
     assert_eq!(r[1][0]["decision"], "allow", "{r:?}");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &r[1][1]["result"]),
-        "{r:?}"
-    );
-    let r = drive(
-        "done-committed",
-        Path::new(BIN),
-        &repo,
-        &[json!({"args":{"action":"done"}})],
-    )
-    .unwrap();
-    assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
-    assert_eq!(r[0]["result"]["step"], "questions", "{r:?}");
+    // The wait ends after the write, so this done sees the spec: it passes and ADLC commits the
+    // plan files.
+    assert_eq!(r[1][1]["result"]["ok"], true, "{r:?}");
+    assert_eq!(r[1][1]["result"]["step"], "questions", "{r:?}");
 }
 /// A core that exits, crashes, refuses at start, prints junk, replies with an unknown or a
 /// null id, or stays silent lets writes pass and names its cause in the notice.

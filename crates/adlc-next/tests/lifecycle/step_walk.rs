@@ -1,7 +1,7 @@
 //! One stub agent walks each step table, one row per table sequence. ADLC commits to the run
-//! branch while the agent works: it records the run after a step that left a foldable run file,
-//! and it updates the run fields in `ticket.json`. The walk fails when a step refuses because of
-//! a path or a commit that ADLC wrote.
+//! branch while the agent works: it commits the plan files at each planning step, and it records
+//! the run once, at the finish. The walk fails when a step refuses because of a path or a commit
+//! that ADLC wrote, or when the run holds another record commit than the row names.
 
 use crate::support;
 use serde_json::{Value, json};
@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The commit subjects that ADLC writes during a run.
-const ADLC_SUBJECTS: [&str; 4] = [
+const ADLC_SUBJECTS: [&str; 5] = [
     adlc_core::run_record::COMMIT_MESSAGE,
     adlc_core::run_record::RESTORE_MESSAGE,
+    "chore(plan): update plan files",
     "chore(plan): update run fields",
     "chore(adlc): record review answers",
 ];
@@ -28,9 +29,9 @@ struct Row {
     name: &'static str,
     /// The steps that the walk must see open, in order. The walk ends after `done` of the last.
     steps: &'static [&'static str],
-    /// The steps that must open after a record commit of ADLC: the log of the run holds a
-    /// written `run-record` for the step before each of them. The walk is not empty without it.
-    recorded_before: &'static [&'static str],
+    /// The record commits of ADLC on the branch when the walk ends. ADLC records the run at the
+    /// finish and at a stop, never after a step that passes.
+    record_commits: usize,
     /// Sends one more `done` after the last step: a finished run must not refuse it because of
     /// what ADLC wrote at the finish.
     after_finish: bool,
@@ -42,14 +43,14 @@ const ROWS: &[Row] = &[
     Row {
         name: "stubs",
         steps: &["stub-one", "stub-two", "stub-three"],
-        recorded_before: &[],
+        record_commits: 0,
         after_finish: false,
         run: walk_stubs,
     },
     Row {
         name: "build-steps",
         steps: &["test-first", "build", "static-checks", "mutation"],
-        recorded_before: &["build", "static-checks", "mutation"],
+        record_commits: 1,
         after_finish: false,
         run: |row| walk_build_steps(row, None),
     },
@@ -64,7 +65,7 @@ const ROWS: &[Row] = &[
             "static-checks",
             "mutation",
         ],
-        recorded_before: &["test-first", "build", "static-checks", "mutation"],
+        record_commits: 1,
         after_finish: false,
         run: |row| walk_planning(row, None),
     },
@@ -79,35 +80,35 @@ const ROWS: &[Row] = &[
             "static-checks",
             "mutation",
         ],
-        recorded_before: &["test-first", "build", "static-checks", "mutation"],
+        record_commits: 1,
         after_finish: false,
         run: |row| walk_planning(row, Some(SUBJECT_PATTERN)),
     },
     Row {
         name: "signals-fixture",
         steps: &["minimal"],
-        recorded_before: &[],
+        record_commits: 1,
         after_finish: true,
         run: |row| walk_docs(row, "signals-fixture", None),
     },
     Row {
         name: "builtin, quick docs change",
         steps: &["minimal", "static-checks"],
-        recorded_before: &["static-checks"],
+        record_commits: 1,
         after_finish: true,
         run: |row| walk_docs(row, "builtin", None),
     },
     Row {
         name: "builtin, quick docs change, subject pattern",
         steps: &["minimal", "static-checks"],
-        recorded_before: &["static-checks"],
+        record_commits: 1,
         after_finish: true,
         run: |row| walk_docs(row, "builtin", Some(SUBJECT_PATTERN)),
     },
     Row {
         name: "build-steps, subject pattern",
         steps: &["test-first", "build", "static-checks", "mutation"],
-        recorded_before: &["build", "static-checks", "mutation"],
+        record_commits: 1,
         after_finish: false,
         run: |row| walk_build_steps(row, Some(SUBJECT_PATTERN)),
     },
@@ -123,6 +124,8 @@ struct Walk<'a> {
     run: String,
     ask: Ask<'a>,
     head: String,
+    /// The commit at the start of the walk.
+    base: String,
     /// Full commit ids, short ids and paths of the commits that ADLC wrote.
     wrote: BTreeSet<String>,
     seen: Vec<String>,
@@ -142,6 +145,7 @@ impl<'a> Walk<'a> {
             run: run.into(),
             ask: Box::new(ask),
             head: support::git(top, &["rev-parse", "HEAD"]),
+            base: support::git(top, &["rev-parse", "HEAD"]),
             wrote: BTreeSet::new(),
             seen: vec![first.into()],
         };
@@ -208,7 +212,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Does the work of each step of the row with `act`, then sends `done`. The failures are
-    /// the first refusal, a sequence that is not the row's, or a missing record commit.
+    /// the first refusal, a sequence that is not the row's, or a wrong number of record commits.
     fn walk(mut self, mut act: impl FnMut(&Walk, &str)) -> Vec<String> {
         for &step in self.row.steps {
             if self.seen.last().map(String::as_str) != Some(step) {
@@ -225,44 +229,33 @@ impl<'a> Walk<'a> {
         if seen[..expected.len()] != expected[..] {
             failures.push(self.fail(format!("expected the steps {expected:?}, saw {seen:?}")));
         }
-        failures.extend(self.recorded());
         if self.row.after_finish
             && failures.is_empty()
             && let Err(failure) = self.done()
         {
             failures.push(failure);
         }
+        failures.extend(self.record_commits());
         failures
     }
 
-    /// Each step of `recorded_before` opened after a record commit of ADLC for the step before.
-    fn recorded(&self) -> Vec<String> {
-        let log = std::fs::read_to_string(
-            self.top
-                .join(".git/adlc-next/runs")
-                .join(&self.run)
-                .join("log.jsonl"),
-        )
-        .unwrap();
-        let events: Vec<Value> = log
+    /// The record commits of ADLC on the branch since the start of the walk.
+    fn record_commits(&self) -> Vec<String> {
+        let subjects = support::git(
+            &self.top,
+            &["log", "--format=%s", &format!("{}..HEAD", self.base)],
+        );
+        let found = subjects
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let mut failures = Vec::new();
-        for step in self.row.recorded_before {
-            let at = self.row.steps.iter().position(|s| s == step).unwrap();
-            let before = self.row.steps[at - 1];
-            if !events.iter().any(|event| {
-                event["event"] == "run-record"
-                    && event["step"] == before
-                    && event["outcome"] == "written"
-            }) {
-                failures.push(self.fail(format!(
-                    "no record commit of ADLC under {step}: the log holds no written run-record for {before}"
-                )));
-            }
+            .filter(|subject| *subject == adlc_core::run_record::COMMIT_MESSAGE)
+            .count();
+        if found == self.row.record_commits {
+            return Vec::new();
         }
-        failures
+        vec![self.fail(format!(
+            "expected {} record commits, found {found}",
+            self.row.record_commits
+        ))]
     }
 }
 
@@ -299,8 +292,8 @@ fn commit_all(top: &Path) {
     );
 }
 
-/// A run file that ADLC folds into the run record. Its text differs at each step, so each
-/// commit changes the file and ADLC has something to record.
+/// A run file that ADLC folds into the run record at the finish. Its text differs at each step,
+/// so each commit changes the file and ADLC has something to record.
 fn foldable(walk: &Walk, step: &str) -> (String, String) {
     let folder = adlc_evidence::run_folder::name(&walk.run, None);
     let at = walk.row.steps.iter().position(|s| *s == step).unwrap();
@@ -348,7 +341,7 @@ fn walk_stubs(row: &Row) -> Vec<String> {
 /// The work of the steps `test-first`, `build` and `mutation` on the rust fixture, and a run
 /// file that ADLC folds at each step but the last. `spec` also writes the spec of the run.
 fn rust_act(walk: &Walk, step: &str, spec: bool) {
-    // The last step adds no run file: ADLC would have no later step to record it under.
+    // The last step adds no run file, as the earlier steps do.
     let mut files = Vec::new();
     if walk.row.steps.last() != Some(&step) && !PLANNING_STEPS.contains(&step) {
         files.push(foldable(walk, step));
@@ -456,7 +449,7 @@ fn walk_docs(row: &Row, table: &'static str, pattern: Option<&str>) -> Vec<Strin
     })
 }
 
-/// The steps whose `done` folds nothing, or that hold the plan.
+/// The steps that hold the plan, where the planner edits its files.
 const PLANNING_STEPS: [&str; 2] = ["plan", "questions"];
 
 fn walk_build_steps(row: &Row, pattern: Option<&str>) -> Vec<String> {
@@ -479,8 +472,8 @@ fn walk_build_steps(row: &Row, pattern: Option<&str>) -> Vec<String> {
         .walk(|walk, step| rust_act(walk, step, true))
 }
 
-/// The planning table on the rust fixture: the agent writes the plan, the person approves it,
-/// and the build steps follow.
+/// The planning table on the rust fixture: the agent writes the plan and commits nothing, the
+/// person approves it, and the build steps follow.
 fn walk_planning(row: &Row, pattern: Option<&str>) -> Vec<String> {
     let top = support::scratch_repo(&format!("walk-planning-{}", pattern.map_or(0, |_| 1)));
     let source =
@@ -564,13 +557,14 @@ fn walk_planning(row: &Row, pattern: Option<&str>) -> Vec<String> {
                     ),
             )
             .unwrap();
-            commit_all(&walk.top);
+            // The agent commits nothing: ADLC commits the plan files when `done` passes.
         }
         "questions" => {}
         "plan-approval" => {
             support::signing::approve_signal_plan(&walk.top, &walk.run);
-            let files = [foldable(walk, step)];
-            commit(&walk.top, &files);
+            // A run file that the planner left uncommitted goes into ADLC's plan files commit.
+            let (path, text) = foldable(walk, step);
+            std::fs::write(walk.top.join(path), text).unwrap();
         }
         _ => rust_act(walk, step, false),
     })

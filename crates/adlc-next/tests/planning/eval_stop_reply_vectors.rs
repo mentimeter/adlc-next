@@ -47,11 +47,6 @@ fn settle(label: &str, policy: Value, broken_models: bool) -> (Value, state::Run
         .to_string(),
     )
     .unwrap();
-    let first = ask(&engine, "done");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     if broken_models {
         std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
     }

@@ -1423,7 +1423,7 @@ agent hands the question to ADLC instead:
   `multiple: true`. On a free-text question it holds the words the agent reports. When the owner gave their own words
   on a question with options, the planner adds them as an option with its effect.
 - ADLC does not verify the earlier answer.
-- It commits the file with the plan files and calls `done`.
+- It leaves the file with the plan files and calls `done`. ADLC commits them (§7.2, "Plan files commit").
 
 ADLC records a decision that the start context lists in the agreed form itself (§7.2, "Agreed decisions"). Any
 other decision that the start context lists with the owner's answer takes the route above. A remark in the chat that
@@ -3032,9 +3032,9 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | Step | The agent does | ADLC checks | When |
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
-| `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder clean after core updates | Any signal |
-| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `owner-decision` |
-| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
+| `plan` | Writes the ticket and the spec; ADLC commits them | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder committed and clean after core updates | Any signal |
+| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
+| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder committed and clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when ADLC names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; ADLC keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then ADLC locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
@@ -3224,7 +3224,7 @@ agent to read the file as data before it changes anything.
 
 #### The test command question at `plan`
 
-ADLC resolves the test command in `done plan`, after the plan files are committed. It does this only when the
+ADLC resolves the test command in `done plan`, after it commits the plan files. It does this only when the
 derived run includes `test-first` or `base-proof`. It resolves the command against the ticket's scope.
 
 When no command resolves, ADLC keeps `plan` open and asks `test-command`:
@@ -9826,11 +9826,18 @@ line when one is set, and a `Commit subject template:` line when the personal te
 Before the check of each `done`, ADLC reads the commits from the run base to HEAD. It leaves out merge commits and
 the commits that already left the machine or that a statement covers: the subject commit of each statement, the pushed
 run branch, the early draft and origin's remote-tracking refs. It also leaves out each commit that ADLC wrote
-itself, one commit at a time: a commit with the subject `chore(adlc): record the run` or
-`chore(adlc): restore the run record` and the shape of a record commit (§7.2, "Folded run files"), and a commit with
-the subject `chore(plan): update run fields` that changes only the run's `ticket.json`. It never leaves out the commits
-under such a commit. A commit with one of these subjects and any other change still counts. When the subject of a
-commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. ADLC then
+itself, one commit at a time:
+
+- a commit with the subject `chore(adlc): record the run` or `chore(adlc): restore the run record` and the shape of a
+  record commit (§7.2, "Folded run files");
+- a commit with the subject `chore(plan): update plan files` that has one parent and changes only regular files inside
+  the run's folder (§7.2, "Plan files commit");
+- a commit with the subject `chore(plan): update run fields` that changes only the run's `ticket.json`.
+
+It never leaves out the commits under such a commit. A commit with one of these subjects and any other change still
+counts.
+
+When the subject of a commit left does not match the pattern, `done` refuses `commit-subject` and names each such commit. ADLC then
 pushes nothing. The agent rewords the commits, for example with `git commit --amend`, and calls `done` again.
 `done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
 [`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pins the rule.
@@ -17079,8 +17086,8 @@ Level in the record:
 Folded run files:
 
 A record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
-`ticket.json`, `spec.md` and `run-record.json` in the run folder. ADLC makes one at each `done` that accepts a
-run file, so the branch has this shape from the start (see "When ADLC writes the record").
+`ticket.json`, `spec.md` and `run-record.json` in the run folder. ADLC makes one at the finish and at a stop, not
+after a step that passes (see "When ADLC writes the record").
 
 - The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
   these three. Each must be a regular file.
@@ -17090,12 +17097,13 @@ run file, so the branch has this shape from the start (see "When ADLC writes the
 - It deletes each of those files in the same commit, also an empty one.
 - `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
 - Subagents still write and commit the files, and ADLC reads them from commits until the step passes.
-- At `plan` and `questions`, a passing `done` folds nothing: the planner edits `questions.json` until plan approval.
-  From `plan-approval` on, each passing `done` folds the files at the branch tip. The [run-record
-  vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps, and
-  `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
+- A passing `done` folds nothing. The run files stay on the branch, as the agents committed them, until the finish or a
+  stop. The finish folds all of them in the one record commit before the certificate. The [run-record
+  vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps that commit at
+  `done`, and `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
   [`run_record.rs`](../crates/adlc-core/src/run_record.rs) pins the commit.
-- So a run that stops or is abandoned after any step leaves no other run file on the branch.
+- A stop folds them too, so a run that stops after any step leaves only the three files in the run folder. A run that
+  the agent abandons with no stop keeps its run files on the branch.
 - A later check never counts the record commit as a change of the run's step. `mutation` applies it to `built.json`
   before it compares (§5, "Mutation"). `mutation_never_counts_the_record_commit_and_still_counts_the_agent` in
   [mutation_step.rs](../crates/adlc-next/tests/build/mutation_step.rs) pins the sequence from `static-checks` through the
@@ -17394,10 +17402,10 @@ When ADLC writes the record:
 |---|---|
 | The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, ADLC takes the run's `stats` and commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
 | The owner or the policy stops the run | After ADLC saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
-| A `done` accepts a run file | After a passing `done` that does not close the run, when the branch tip holds a run file to fold (see "Folded run files"), ADLC commits the record with the folded files and saves the state. It skips a certified tip, as a stop does. A failed or skipped write never changes the step's result: the log keeps the reason, and the next passing `done` folds the files. A refusal later in the same `done` keeps the commit, and run state keeps naming it. |
 
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
-- The record that a passing `done` writes holds the decisions so far. The finish writes it again with the rest.
+- A `done` that passes and does not close the run writes no record. The run files stay on the branch until the finish or
+  a stop. So a run that passes from `plan-approval` to the finish has one record commit, the certificate's subject.
 - A record with no decision and no finding holds `stats` only. ADLC writes it only when the run branch already holds
   a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
   finish: the log gets a `run-record` event with `outcome: failed` or `skipped` and the reason, and the run has
@@ -20185,9 +20193,8 @@ In `plan`, `questions` and `plan-approval`, `done` does these in order:
 1. It runs the step check.
 2. It updates and seals the ticket's run fields.
 3. It saves signals.
-4. It requires `.adlc/changes/<run>/` to be clean. At `plan` and `questions`, when the folder was clean before step 2
-   and ADLC's run-field write left only `ticket.json` changed, ADLC first commits that file. See "Run fields
-   commit" below.
+4. It commits the changes under `.adlc/changes/<run>/` in one commit and requires the folder to be clean. See "Plan
+   files commit" below.
 
 The step check refuses once with all the problems it finds: `ticket.json` problems, `spec.md` structure problems, then
 readability problems. ADLC runs the other `spec.md` checks only when the structure is valid.
@@ -20196,8 +20203,21 @@ readability problems. ADLC runs the other `spec.md` checks only when the structu
 - The refusal lists at most 20 problems and counts the rest.
 - A problem about an unknown `ticket.json` field names the fields allowed at that place.
 
-A dirty folder refuses `uncommitted-changes` and leaves the step open. A folder that only ADLC's own run-field
-write made dirty is not refused: see "Run fields commit" below.
+A refusal of the step check commits nothing. The planner or the main agent fixes the plan files and calls `done` again.
+
+A planning `done` accepts uncommitted changes in the run folder, and only there. ADLC never commits a path outside the
+run folder at this step. The plan packet, the planner brief and the refusals do not tell the agent to commit plan files.
+An agent that commits them itself, in the same folder, does no harm: ADLC then finds the folder clean.
+
+A dirty folder after the commit refuses `uncommitted-changes` and leaves the step open. This happens in these cases:
+
+- Git refuses ADLC's commit, for example because signing needs a prompt. The next action asks the agent to make
+  `git commit` work in this checkout and to call `done` again.
+- Index flags hide a tracked path under the run folder. The next action names `git update-index --no-skip-worktree`
+  and `--no-assume-unchanged`.
+- The ticket is locked at `plan-approval`. Then ADLC commits nothing, and the next action says "The ticket is locked".
+  It asks the owner to commit only changed `spec.md` and `practices.json` files and to restore any other changed
+  files.
 
 - The first such refusal at a step adds no try.
 - A repeat with the same message adds a try and hands over at the normal limit. This holds even if HEAD moved, or an
@@ -20213,18 +20233,6 @@ These clear the saved dirty message:
 
 Refusals that leave run state unchanged do not clear it. An example is unreadable signals.
 
-The next action names one command for the changed paths that the refusal lists: `git add -- <paths> && git commit -m
-"chore(plan): update plan files" -- <paths>`. It names each path in full, also when the message shortens the list. The
-commit message follows Conventional Commits. The agent runs the command from the repository root, then calls `done`
-again. When the ticket is locked at approval, the next action instead says "The ticket is locked" and asks the owner to
-commit only changed `spec.md` and `practices.json` files and restore any other changed files.
-
-The `plan` packet names the same command for the run folder up front:
-`git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
-knows the command before the first refusal. The pinning tests are `plan_packet_names_the_refusal_commit_command` in
-[`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs) and `plan_packet_commit_command_contract` in
-[`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
-
 Ticket bytes:
 
 - Repeating `done` produces the same ticket and signals bytes.
@@ -20232,34 +20240,32 @@ Ticket bytes:
 - Equal values keep the planner's bytes, and ADLC seals those bytes.
 - The brief's ticket shape holds ADLC's current run fields.
 
-The commit flow for a new plan, and for the planner's answer links at `questions`:
+The flow for a new plan, and for the planner's answer links at `questions`:
 
-1. The planner commits the run folder and calls `done` itself. The planner brief says so. A refusal goes to the
-   planner, which fixes the plan files in its own session, commits them and calls `done` again. So a refusal costs the
-   main agent no turn.
+1. The planner writes the plan files and calls `done` itself. The planner brief says so. A refusal goes to the
+   planner, which fixes the plan files in its own session and calls `done` again. So a refusal costs the main agent no
+   turn.
 2. When the planner returns, the main agent calls `next`. If the step has passed, the packet shows the owner's
    question or the next step.
 3. If the step is still `plan` or `questions`, the planner stopped before a passing `done`. The main agent does not
-   dispatch again. It commits the plan files with the command that the step instruction names, and calls `done`.
-4. A draft that keeps the run fields of the brief's ticket shape passes on the first `done`.
-5. If ADLC updated run fields, it commits `ticket.json` itself, and `done` passes on this first call too. If that
-   commit fails, `done` refuses `uncommitted-changes`. The caller commits the listed files and calls `done` again.
+   dispatch again. It calls `done`.
+4. A passing `done` commits the plan files once. A draft that keeps the run fields of the brief's ticket shape passes on
+   the first `done`.
+5. A new approval request after the owner's change request commits the planner's change too, so team review reads the
+   plan from HEAD. When the ticket is locked, the planner commits `spec.md` and `practices.json` itself, scoped to those
+   files.
 
-The caller commits before `done` because `done` accepts only committed plan files. ADLC verifies the committed
-content. The one file that ADLC commits is `ticket.json`, and only for its own run-field write. An uncommitted or
-unchecked file never counts.
+ADLC verifies the plan files in the working tree before it commits them. An unchecked file never counts.
 
-- After a refusal of the step check, the caller fixes the plan files, commits them and calls `done` again.
 - The workflow never amends a pushed or unrelated commit.
-- A later owner decision or plan revision may need its own commit.
-- An agent that calls `done` before it commits gets the `uncommitted-changes` refusal above, with no try spent.
+- A later owner decision or plan revision gets its own commit at its `done`.
 
-The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
-`coordinator_commits_before_each_plan_done` in
+The pinning tests are `a_planning_done_commits_the_plan_files_once` and
+`adlc_commits_planning_files_before_test_first` in
 [`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs), and `planner_commits_and_calls_done_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
-The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
+The pinning tests for the refusals are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
 `planning_dirty_counted_try_resets_marker`, `planning_dirty_early_refusal_keeps_marker`,
 `planning_dirty_pass_clears_marker`, `planning_dirty_questions_and_approval_count_repeats`,
 `planning_dirty_review_clean_before_test_command_question` and `planning_dirty_review_skip_worktree_repeat_counts` in
@@ -20267,24 +20273,31 @@ The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dir
 `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
-#### Run fields commit
+#### Plan files commit
 
-ADLC writes run fields into `ticket.json` after the step check. This write must not refuse a plan that was clean.
+After the step check, ADLC commits the changes under the run folder in one commit. This holds the planner's edits and
+ADLC's own run-field write. A plan needs no commit of the agent and no second `done`.
 
-- The condition: the step is `plan` or `questions`, and the run folder was clean before the write. At
-  `plan-approval` the ticket is locked for the owner, so ADLC commits nothing there.
-- ADLC commits when `ticket.json` is the only changed path under the run folder. A hidden path, or any other
-  changed path, keeps the `uncommitted-changes` refusal above.
-- The commit holds `ticket.json` only. Its message is `chore(plan): update run fields`.
+- The condition: the step is `plan`, `questions` or `plan-approval`, and the ticket is not locked at `plan-approval`.
+  The ticket is locked for the owner there, so ADLC commits nothing.
+- The commit holds the changes under `.adlc/changes/<run>/` only: it adds, changes and deletes files there. It
+  changes nothing outside the folder, and it leaves other staged changes as they are.
+- Its message is `chore(plan): update plan files`. When the folder was clean before the run-field write and
+  `ticket.json` is the only changed path, the message is `chore(plan): update run fields` instead.
 - ADLC commits with the repository's own Git configuration, as for the test command. So the commit is signed when
-  Git is set to sign. ADLC never changes Git settings.
-- When Git refuses the commit, ADLC leaves the file as it is. `done` then refuses `uncommitted-changes`, and the
-  log cause is `run-fields-updated`.
+  Git is set to sign. ADLC never changes Git settings. It skips Git hooks, so a hook cannot refuse the commit.
+- The repository's `commit.subjectPattern` does not apply to either commit (§6, "`pull-request`: the title and commit
+  subjects").
+- When Git refuses the commit, ADLC leaves the files as they are. `done` then refuses `uncommitted-changes`. When
+  the folder was clean before the run-field write, the log cause is `run-fields-updated`.
 - Run fields and HEAD are not in the approval digest, so the commit voids no approval.
 
-The pinning tests are `draft_with_other_run_fields_passes_done_first` and
-`run_field_rewrite_refusal_has_cause_run_fields_updated` in
-[`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs).
+The pinning tests are `draft_with_other_run_fields_passes_done_first`,
+`run_field_rewrite_refusal_has_cause_run_fields_updated` and `uncommitted_plan_files_keep_the_uncommitted_changes_cause`
+in [`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs). The `done_refuses_only_unpushed_run_commits_that_break_the_pattern`
+rows in [`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pin the shape that the commit-subject check
+reads. The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps
+that commit at `done`.
 
 #### Rules for `done`: extra plan files
 
@@ -20293,8 +20306,8 @@ for:
 
 - files not in [`run_data::listed`](../crates/adlc-base/src/run_data.rs);
 - `run-record.json`, which only ADLC writes (see "The run record"), unless it holds the bytes of the record that
-  ADLC last committed (run state `runRecord`). A passing `done` from `plan-approval` on commits that record (see
-  "Folded run files"), and a planning step can run again after it;
+  ADLC last committed (run state `runRecord`). The finish and a stop commit that record (see "Folded run files"),
+  and a planning step can run again after a stop;
 - symlinks and other non-regular artifacts.
 
 Rules:
@@ -20306,8 +20319,8 @@ Rules:
 
 Who commits:
 
-- The agent commits the planning files.
-- ADLC commits `ticket.json` when only its own run-field write changed it. See "Run fields commit".
+- ADLC commits the planning files, with `ticket.json`, at each passing planning `done`. See "Plan files commit". When
+  the ticket is locked at `plan-approval`, the owner commits.
 - ADLC commits the test command, when it asked the owner for it.
 - ADLC commits a safe start ignore repair.
 

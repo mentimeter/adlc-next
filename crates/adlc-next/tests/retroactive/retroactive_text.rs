@@ -145,10 +145,7 @@ impl Fixture {
         std::fs::write(path, ticket.to_string()).unwrap();
         support::planning::commit(&self.repo, &format!(".adlc/changes/{run_folder}"));
         for expected in ["questions", "plan-approval"] {
-            let mut reply = self.ask("done", json!({}));
-            if support::planning::commit_after_refusal(&self.repo, &reply) {
-                reply = self.ask("done", json!({}));
-            }
+            let reply = self.ask("done", json!({}));
             assert_eq!(reply["step"], expected, "{reply}");
             if expected == "plan-approval" {
                 return (run, reply);
@@ -188,10 +185,7 @@ fn retroactive_plan_names_changed_tests_before_approval() {
     );
     std::fs::write(&spec, &gaps).unwrap();
     support::planning::commit(&f.repo, &folder);
-    let mut checked = f.ask("done", json!({}));
-    if support::planning::commit_after_refusal(&f.repo, &checked) {
-        checked = f.ask("done", json!({}));
-    }
+    let checked = f.ask("done", json!({}));
     assert_eq!(
         checked["refusal"]["code"], "existing-test-change",
         "{checked}"
@@ -203,10 +197,7 @@ fn retroactive_plan_names_changed_tests_before_approval() {
     );
     std::fs::write(&spec, gaps.replace("\n---", "\n## Changed tests\n- `expected.test.js`: The existing check now expects two results.\n\n---")).unwrap();
     support::planning::commit(&f.repo, &folder);
-    let mut checked = f.ask("done", json!({}));
-    if support::planning::commit_after_refusal(&f.repo, &checked) {
-        checked = f.ask("done", json!({}));
-    }
+    let checked = f.ask("done", json!({}));
     assert_eq!(checked["step"], "questions", "{checked}");
 }
 

@@ -2223,6 +2223,12 @@ impl Engine {
                     ));
                 }
                 self.apply_questions(st, repo, questions);
+                // A new approval request covers the planner's change, so the plan is
+                // committed before team review reads it from HEAD.
+                if open.id == "plan-approval" && !crate::planning::locked_at_approval(open.id, &dir)
+                {
+                    crate::planning::commit_run_folder(repo, open.id, st.folder(), false);
+                }
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
@@ -2492,23 +2498,11 @@ impl Engine {
                             })
                         })
                 };
-                let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
+                let plan_prefix = crate::planning::commits_plan_files_at_done(open.id)
                     .then(|| format!(".adlc/changes/{}", st.folder()));
-                // The refusal gives one command that commits exactly the paths it lists, unless
-                // the ticket is locked and only the owner may commit the plan files.
-                let run_id = st.folder().to_string();
-                let state_dir = ctx.state_dir.to_path_buf();
-                let commit_next = |paths: &[String]| {
-                    if open.id == "plan-approval" && state_dir.join("ticket-lock.json").exists() {
-                        crate::planning::approval_commit_next(&run_id, &state_dir, paths)
-                    } else {
-                        crate::planning::commit_paths_next(&run_id, paths)
-                    }
-                };
                 // Label only a refusal caused by ADLC's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
-                    crate::statements::require_clean_under_with(repo, open.id, prefix, commit_next)
-                        .is_ok()
+                    crate::statements::require_clean_under(repo, open.id, prefix, "").is_ok()
                 });
                 let late_practice = timing::phase("signals", || {
                     crate::signals::after_with_eval(
@@ -2521,28 +2515,34 @@ impl Engine {
                         self.eval.as_ref(),
                     )
                 })?;
-                if matches!(open.id, "plan" | "questions" | "plan-approval") {
+                if crate::planning::commits_plan_files_at_done(open.id) {
                     let prefix = format!(".adlc/changes/{}", st.folder());
-                    // ADLC's own run-field write must not refuse a plan that was clean
-                    // before. ADLC commits `ticket.json` itself; a plan-approval ticket
-                    // is locked for the owner and is never committed here.
-                    if plan_clean_before
-                        && open.id != "plan-approval"
-                        && crate::statements::require_clean_under_with(
+                    // The planner's edits and ADLC's own run-field write go into one commit,
+                    // so a plan needs no commit of the agent and no second `done`. A change
+                    // outside the run folder is no concern of this step.
+                    // A locked ticket at `plan-approval` is the exception: only the owner
+                    // commits there.
+                    let locked = crate::planning::locked_at_approval(open.id, &dir);
+                    if !locked {
+                        crate::planning::commit_run_folder(
                             repo,
                             open.id,
-                            &prefix,
-                            commit_next,
-                        )
-                        .is_err()
-                    {
-                        crate::planning::commit_run_fields(repo, open.id, st.folder());
+                            st.folder(),
+                            plan_clean_before,
+                        );
                     }
+                    let run_id = st.folder().to_string();
                     if let Err(refusal) = crate::statements::require_clean_under_with(
                         repo,
                         open.id,
                         &prefix,
-                        commit_next,
+                        |paths| {
+                            if locked {
+                                crate::planning::locked_commit_next(&run_id, paths)
+                            } else {
+                                crate::planning::commit_failed_next()
+                            }
+                        },
                     ) {
                         if refusal.code == "uncommitted-changes" {
                             if plan_clean_before {
@@ -2682,11 +2682,6 @@ impl Engine {
                 };
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
-                // The accepted run files leave the branch now (contract §7.2, "Folded run
-                // files"). The closing step folds them with the record of the finish.
-                if !last && st.waiting_for != WaitingFor::Owner {
-                    crate::run_record::after_done(&repo.top, &dir, st, open.id);
-                }
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }

@@ -220,14 +220,8 @@ impl Run {
             .env("AI_GATEWAY_API_KEY", &self.key)
             .output()
             .unwrap();
-        let reply = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
-        if args.first() == Some(&"done")
-            && support::planning::commit_after_refusal(&self.repo, &reply)
-        {
-            return self.call(args);
-        }
-        reply
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
     }
     /// `start` or `done` through `serve`, so the harness judge can answer its dispatches.
     fn judged(&self, args: &[&str], path: Option<&std::ffi::OsStr>) -> Value {
@@ -299,11 +293,6 @@ impl Run {
         // The CLI reply has no request id.
         if let Some(reply) = reply.as_object_mut() {
             reply.remove("id");
-        }
-        if args.first() == Some(&"done")
-            && support::planning::commit_after_refusal(&self.repo, &reply)
-        {
-            return self.judged(args, None);
         }
         reply
     }

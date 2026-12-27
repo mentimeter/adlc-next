@@ -139,11 +139,6 @@ fn build_at_plan_approval(
     )
     .unwrap();
     let done = || engine.handle(&json!({"session":"owner", "op":"done"}));
-    let first = done();
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     assert_eq!(done()["step"], "questions");
     let packet = done();
     assert_eq!(packet["step"], "plan-approval", "{packet}");
