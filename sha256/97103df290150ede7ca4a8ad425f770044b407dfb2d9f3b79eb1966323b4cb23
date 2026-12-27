@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-correctness-1","tag":"sensitive","reason":"The startup check treats every discovery error as proof that the server is outside a clone."}]}
