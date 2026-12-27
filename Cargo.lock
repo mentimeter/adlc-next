@@ -201,6 +201,7 @@ dependencies = [
 name = "adlc-review"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
  "adlc-evidence",
  "adlc-models",

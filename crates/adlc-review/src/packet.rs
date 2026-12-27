@@ -40,6 +40,15 @@ pub struct Earlier {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
 }
+/// The byte breakdown of one prepared reviewer packet (contract §6, "Review: the later-round
+/// packet").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacketBytes {
+    pub total: usize,
+    pub diff: usize,
+    pub context: usize,
+    pub instructions: usize,
+}
 /// One flaky pass of the run's tests (contract §6): failed, then passed on the single
 /// rerun of only the failed test files.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1257,10 +1266,58 @@ impl Packet {
         round: u8,
         documents_from: &str,
     ) -> Result<Self> {
+        Self::between_impl(
+            top,
+            base,
+            from,
+            to,
+            (run, folder),
+            round,
+            documents_from,
+            false,
+        )
+    }
+    /// Like [`Packet::between`], but leaves out every path under `.adlc/` except a living
+    /// spec (§5, "Living specs"). Reopened rounds and the fix review use this so run data,
+    /// earlier verdicts, review answers and review fixes never reach a fresh reviewer.
+    pub fn between_without_core(
+        top: &Path,
+        base: &str,
+        from: &str,
+        to: &str,
+        (run, folder): (&str, &str),
+        round: u8,
+        documents_from: &str,
+    ) -> Result<Self> {
+        Self::between_impl(
+            top,
+            base,
+            from,
+            to,
+            (run, folder),
+            round,
+            documents_from,
+            true,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn between_impl(
+        top: &Path,
+        base: &str,
+        from: &str,
+        to: &str,
+        (run, folder): (&str, &str),
+        round: u8,
+        documents_from: &str,
+        without_core: bool,
+    ) -> Result<Self> {
         let mut files = vec![];
         let mut lint_files = vec![];
         let mut guide_paths = vec![];
-        let paths = snapshot::paths(top, from, to)?;
+        let mut paths = snapshot::paths(top, from, to)?;
+        if without_core {
+            paths.retain(|path| !core_file(path));
+        }
         let generated = adlc_signals::generated_paths(top, base, &paths);
         let plain = snapshot::Plain::open(top)?;
         let builtin = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;

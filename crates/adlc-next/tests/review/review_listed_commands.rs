@@ -139,6 +139,10 @@ impl Fixture {
                     final_fix: false,
                     fixes: vec![],
                     fix_review_from: None,
+                    reviewer_deadlines: Default::default(),
+                    reviewer_fallbacks: Default::default(),
+                    active_fallbacks: Default::default(),
+                    scoped_reviewers: false,
                 },
                 Kind::for_step(step),
             )

@@ -378,6 +378,7 @@ mod tests {
             design_change: false,
             fixed_in: None,
             kept_in_round: None,
+            found_in_final_round: false,
         }
     }
 

@@ -8172,9 +8172,22 @@ test rerun after a fix") and its fix review (§6, "Review: the fix review"). A f
 that still fails its checks after the last try is reverted (see "Review: a fix that fails its checks"). These rules
 hold for `review` and `second-opinion`.
 
-There is no rounds limit and no owner question at the end of a round. `review.rounds` stays a valid key in
+There is no try rounds limit and no owner question at the end of a round. `review.rounds` stays a valid key in
 `.adlc/config.json`, but it does not change a run. An answer of `another round` refuses `not-an-answer`, because no
 review question offers it.
+
+The **reopen cap** is `review.maxReopens` in the run base's `.adlc/config.json` (§12, "Repository `review.reviewers`
+settings"). Its default is 2. A review-like step may reopen at most that many times after its first round. The
+fix-review loop may run at most that many fix-review passes in one round. After the cap, `review` and
+`second-opinion` stop reopening each other and the fix-review loop stops. Open findings of the final round, at every
+severity including high, become follow-ups. Each has `foundInFinalRound: true` in the run record and the review
+views, and its pull request entry says `Found in the final round; no reviewer checked a fix.` An open finding in the
+final round goes to no verifier and no fixer. The cap is a team setting: each repository sets its own number, and the
+run reads it from its base. The pinning tests are
+`the_reopen_cap_stops_review_rounds_and_turns_final_findings_into_follow_ups` and
+`the_fix_review_loop_stops_at_the_reopen_cap_and_keeps_final_findings_as_follow_ups` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs). The `reopen.cap-*` and `reopen.team-setting-*` vectors are in
+[`reopen.jsonl`](../conformance/vectors/review/reopen.jsonl).
 
 A handover, such as a failed review eval (§11.2), offers only `stop`. The owner can also end the wait without a stop:
 
@@ -8287,8 +8300,9 @@ has `reason` `stopped: the run stopped before a review round checked this findin
 `adlc-next stop`"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
 `design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
 with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. An entry whose
-finding has a risk kind also has `risk` (see "Review: duplicate findings"). In each group, `review` comes first, then
-`second-opinion`, each in id order.
+finding has a risk kind also has `risk` (see "Review: duplicate findings"). A follow-up that the reopen cap left in the
+final round also has `foundInFinalRound: true`; its follow-ups list entry says `Found in the final round; no reviewer
+checked a fix.` In each group, `review` comes first, then `second-opinion`, each in id order.
 
 | Where | What it shows |
 | --- | --- |
@@ -8534,21 +8548,22 @@ ADLC also includes the `tests` reviewer when the current approved retroactive pl
 route. The choice and the `why` preview name `preserved-behaviour` as a reason.
 
 No reviewer round runs on a fix. A reopened round reviews the code that changed after the step passed, such as the
-diff of a feedback round (§6, "Review: fixes"). It runs the reviewers chosen at start, and adds:
+diff of a feedback round (§6, "Review: fixes"). It runs only the reviewers whose area the new diff touches:
 
 - each reviewer of a signal that the diff rules (§5) raise on the new diff, or cannot decide without a judgment;
 - each reviewer that a path rule chooses for the new diff;
-- the `tests` reviewer, when the new diff changes a listed test or a possible moved destination.
+- the `tests` reviewer, when the new diff changes a test, a listed test or a possible moved destination.
 
-The signal rules and the base reviewer rules come from the run's base, so a change cannot turn them off. A diff that
-changes only run data adds no reviewer.
+ADLC does not run the other reviewers chosen at start. The signal rules and the base reviewer rules come from the
+run's base, so a change cannot turn them off. A diff that changes only run data adds no reviewer.
 
 In a feedback round, the reviewers of the round's change and the reviewers of its carried risks are the whole reviewer
 set of the reopened round (§6, "Round scope"). ADLC does not keep the reviewers chosen for the first run when that
 set is not empty. When the set is empty, the round uses one `correctness` reviewer. The statement still lists every
 reviewer that ran in any round.
 
-The pinning test is `a_reopened_round_adds_the_reviewers_that_its_diff_chooses` in
+The pinning tests are `a_reopened_round_adds_the_reviewers_that_its_diff_chooses` and
+`a_reopened_round_chooses_only_the_reviewers_of_its_new_diff` in
 [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs).
 
 #### Review: the later-round packet
@@ -8564,7 +8579,19 @@ diff does not fit keeps only its path, and later entries still get their diff wh
 exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the packet's system
 prompt. ADLC omits `earlier` when it is empty.
 
-The same packet, family rule, verifier and fixer rules apply to every reviewer.
+The diff of a reopened round leaves out every path under `.adlc/` except a living spec (§5, "Living specs"). So run
+data (§5), earlier verdicts, dismissal reasons and review answers never reach a fresh reviewer. A role that needs a
+verdict or a dismissal reason reads it separately: the verifier reads `review-findings.json`, and the dismissal check
+reads its packet.
+
+Each prepared reviewer packet adds one `review-packet` event to the step's timing log: `{ts, event: "review-packet",
+step, round, reviewer, bytes: {total, diff, context, instructions}}`. `diff` is the sum of the reviewed file diffs,
+`context` is the rest of the packet data, and `instructions` is the packet text before the data header. The three
+parts add up to `total`. A timeout adds a `reviewer-timeout` event with `step`, `round`, `reviewer` and `fallback`.
+
+The same packet, family rule, verifier and fixer rules apply to every reviewer. The pinning test is
+`a_reopened_round_leaves_out_run_data_and_earlier_verdicts_but_the_verifier_keeps_its_work` in
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### Review: binary files
 
@@ -8855,6 +8882,16 @@ verifier"). The first 10 waits at a step add no tries and move nothing toward a 
 `The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
 unproven answer is not a wait: it spends a try.
 
+A reviewer role of `review` or `second-opinion` gets a time limit only when its object in `models.roles` names an
+explicit fallback model (§12, "Models"). The limit is `review.timeoutSeconds` in the run base's `.adlc/config.json`, default 600 seconds. When the
+first reviewer has not answered within the limit, ADLC switches that reviewer to its fallback model and dispatches it
+with the same packet. The fallback has no time limit. A role without an explicit fallback model has no time limit and
+keeps waiting as before. The review state records the deadline, the configured fallback and the active fallback; the
+step log gets one `reviewer-timeout` event for each switch. The pinning test is
+`a_reviewer_role_with_a_fallback_has_a_time_limit_and_the_fallback_does_not` in
+[`reviewer_fallback.rs`](../crates/adlc-review/tests/it/reviewer_fallback.rs). The `reopen.fallback-*` and
+`reopen.no-fallback-*` vectors are in [`reopen.jsonl`](../conformance/vectors/review/reopen.jsonl).
+
 `second-opinion` is a reviewer on the same route, as `reviewer.second-opinion`. Its dispatch names the model that
 §9.2 chooses: a third family, apart from the builder and the reviewers. It needs a harness that reports `subagents`
 (§7.4). Without them, `second-opinion` does not run. Its `not-run` statement gives the reason, and the run asks the
@@ -9105,9 +9142,10 @@ each fix that changes code:
   fix review. The fixer brief says this. A confirmed Low finding whose path that fix did not change becomes a
   follow-up, and a dismissed Low finding in this final pass is a follow-up too.
 - The first fixer brief tells the fixer to plan the whole fix first, so the loop does not repeat.
-- The loop has no round limit. The final Low pass, or a clean pass, ends it. A pass number that would exceed 255
-  cannot be named in run data, so the fix review does not run, the statement keeps the `fix-review` mark, and the step
-  passes.
+- The loop stops at `review.maxReopens` fix-review passes in one round (§6, "Review: rounds"). The final Low pass,
+  a clean pass or the cap ends it. A capped pass turns every finding still open, at every severity, into a follow-up
+  marked `foundInFinalRound: true`. A pass number that would exceed 255 cannot be named in run data, so the fix
+  review does not run, the statement keeps the `fix-review` mark, and the step passes.
 
 ADLC records one `FixRecord` for each fix of the step: `size`, `carried`, `full` when it is not `None`,
 `review` (`skipped`, `ran`, `unavailable` or `final-low`), and `tier` (`cheap` or `mid`) when the fix review ran. An
@@ -33464,6 +33502,12 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
   "Repository defaults and organisation locks"). An unknown `review` key refuses with the key and its next action.
 - `review.largeFileLines` is the limit of the large-file note: an integer from 1 to 1000000 (§6, "Review: large files
   that grow"). ADLC reads it from the run base only.
+- `review.maxReopens` is the reopen cap: an integer from 0 to 20, default 2 (§6, "Review: rounds"). It caps reopened
+  rounds of `review` and `second-opinion` and fix-review passes. ADLC reads it from the run base only.
+- `review.timeoutSeconds` is the time limit in seconds of a reviewer role of `review` or `second-opinion` with an explicit fallback
+  model: an integer
+  from 1 to 86400, default 600 (§6, "Review: routes for reviewers"). `review.reviewerTimeoutSeconds` is accepted as an
+  alias. ADLC reads it from the run base only.
 
 #### Repository `pullRequest.skipTokens`
 
@@ -34824,8 +34868,11 @@ ADLC names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `s
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
 - `fallback` is `false`, `true` or a model id. Only `reviewer`, `reviewer.<id>` and `second-opinion` take it. A pinned
   role takes only a model id as its explicit fallback.
-- A model id is the only value that has an effect. A pinned reviewer in the builder's family uses it when it is from
-  another family. A pinned `second-opinion` adds it as the next candidate (§7.4, "Rules for every handoff").
+- An explicit fallback model is the fallback reviewer of that role (§6, "Review: routes for reviewers"). Only a role
+  with an explicit fallback model has a `review.timeoutSeconds` time limit; the fallback has no time limit. A role
+  without one has no time limit.
+- A pinned reviewer in the builder's family uses its fallback model when it is from another family. A pinned
+  `second-opinion` adds it as the next candidate (§7.4, "Rules for every handoff").
 - The policy maps each strength to a model per provider. It may set an effort level.
 - `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
   white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
@@ -35608,6 +35655,13 @@ A `done` line has these fields:
 - `testSelection`: `{mode, reason, ms}` of a check that resolved `"auto"` (§11.1, "Automatic test selection").
   `mode` is `related` or `configured`; `reason` is the reason id of a `configured` mode, or `null`. `ms` is the time
   from the start of the resolution to the decision. The field is absent otherwise and on lines other than `done`.
+
+A review step also writes these events to the run log:
+
+- `review-packet`: one per prepared reviewer packet, with `step`, `round`, `reviewer` and
+  `bytes: {total, diff, context, instructions}` (§6, "Review: the later-round packet").
+- `reviewer-timeout`: one for each reviewer that reaches its time limit, with `step`, `round`, `reviewer` and
+  `fallback` (§6, "Review: routes for reviewers").
 
 A refused line has `cause`, a stable short id. It has `causes` when there are several. The reply does not carry them.
 

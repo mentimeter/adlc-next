@@ -323,6 +323,55 @@ pub struct Harness {
     pub subagents: bool,
 }
 type CheckTests<'a> = dyn Fn(u8, &[String]) -> Result<()> + 'a;
+/// The `review.maxReopens` of the run base, default 2.
+fn max_reopens(ctx: &StepContext) -> Result<u8> {
+    Ok(crate::config::at_tree(ctx.top, ctx.base, "base")?.max_reopens)
+}
+/// The `review.timeoutSeconds` of the run base, default 600.
+fn timeout_seconds(ctx: &StepContext) -> Result<u64> {
+    Ok(crate::config::at_tree(ctx.top, ctx.base, "base")?.timeout_seconds)
+}
+/// The packet of a round: a reopened round leaves out every path under `.adlc/` except a
+/// living spec, so run data and earlier verdicts never reach a fresh reviewer.
+fn packet_from(ctx: &StepContext, state: &State, from: &str) -> Result<Packet> {
+    if state.round > 1 {
+        Packet::between_without_core(
+            ctx.top,
+            ctx.base,
+            from,
+            &state.to,
+            (ctx.run, ctx.folder),
+            state.round,
+            &state.documents_from,
+        )
+    } else {
+        Packet::between(
+            ctx.top,
+            ctx.base,
+            from,
+            &state.to,
+            (ctx.run, ctx.folder),
+            state.round,
+            &state.documents_from,
+        )
+    }
+}
+fn round_packet(ctx: &StepContext, state: &State, from: &str) -> Result<Packet> {
+    packet_from(ctx, state, from)
+}
+/// Whether any changed path is a test file of a built-in pack or a common test folder.
+fn changes_test(paths: &[String]) -> bool {
+    let packs = adlc_pack_model::manifest::builtin();
+    paths.iter().any(|path| {
+        packs
+            .as_ref()
+            .is_ok_and(|packs| packs.iter().any(|pack| pack.is_test(path)))
+            || path == "tests"
+            || path.starts_with("tests/")
+            || path == "__tests__"
+            || path.starts_with("__tests__/")
+    })
+}
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
     type Target = Context<'b>;
     fn deref(&self) -> &Self::Target {
@@ -423,10 +472,13 @@ pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
     dispatch_kind(dir, Kind::Review)
 }
 pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
-    let Some(state) = state::load_kind(dir, kind)? else {
+    let Some(mut state) = state::load_kind(dir, kind)? else {
         return Ok(None);
     };
     if state.phase == Phase::Answering {
+        if !expire_timeouts(&mut state, dir, kind, adlc_base::clock::now_ms()).is_empty() {
+            state::save_kind(dir, &state, kind)?;
+        }
         return Ok(reviewer_handoffs(dir, &state).into_iter().next());
     }
     if evaluates(&state)
@@ -544,7 +596,12 @@ fn eval_handoffs(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
 /// reviewer order. The main agent dispatches them in parallel. Empty in any other phase.
 pub fn reviewer_dispatches_kind(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
     Ok(match state::load_kind(dir, kind)? {
-        Some(state) if state.phase == Phase::Answering => reviewer_handoffs(dir, &state),
+        Some(mut state) if state.phase == Phase::Answering => {
+            if !expire_timeouts(&mut state, dir, kind, adlc_base::clock::now_ms()).is_empty() {
+                state::save_kind(dir, &state, kind)?;
+            }
+            reviewer_handoffs(dir, &state)
+        }
         Some(state) if evaluates(&state) => eval_handoffs(dir, kind)?,
         Some(_) => vec![],
         None => vec![],
@@ -563,9 +620,11 @@ fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
                     .replace("{round}", &state.round.to_string())
                     .replace("{id}", &id),
                 file,
-                model: (id == "second-opinion")
-                    .then(|| state.harness_model.clone())
-                    .flatten(),
+                model: state.active_fallbacks.get(&id).cloned().or_else(|| {
+                    (id == "second-opinion")
+                        .then(|| state.harness_model.clone())
+                        .flatten()
+                }),
                 effort: None,
             }
         })
@@ -1126,6 +1185,10 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         final_fix: false,
         fixes: vec![],
         fix_review_from: None,
+        reviewer_deadlines: Default::default(),
+        reviewer_fallbacks: Default::default(),
+        active_fallbacks: Default::default(),
+        scoped_reviewers: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -1150,6 +1213,25 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx.kind.id()
         ));
     }
+    // After the reopen cap the step never opens another round: the other review-like step and
+    // this one stop reopening each other (contract §6, "Review: rounds").
+    if state.round.saturating_sub(1) >= max_reopens(ctx)? {
+        state.confirmed.clear();
+        pin_snapshot(ctx, state, &tree)?;
+        state.to = tree;
+        state.restate = false;
+        let _ = state::log(
+            ctx.run_dir,
+            &json!({
+                "ts": adlc_base::clock::now_ms(),
+                "event": "review-reopen-capped",
+                "step": ctx.kind.id(),
+                "round": state.round,
+                "reason": "maxReopens",
+            }),
+        );
+        return Ok(Action::Pass);
+    }
     // A reopened round checks a new change once, not the previously confirmed findings.
     state.confirmed.clear();
     // A round that needs no second opinion records its pass on the new tree without a
@@ -1171,6 +1253,9 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.staged.clear();
         state.pending_fix = None;
         state.round_scoped = true;
+        state.reviewer_deadlines.clear();
+        state.reviewer_fallbacks.clear();
+        state.active_fallbacks.clear();
         return Ok(Action::Pass);
     }
     reopen_round(state, ctx.kind, tree);
@@ -1188,15 +1273,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx.kind.id()
         ));
     }
-    let mut packet = Packet::between(
-        ctx.top,
-        ctx.base,
-        &state.from,
-        &state.to,
-        (ctx.run, ctx.folder),
-        state.round,
-        &state.documents_from,
-    )?;
+    let mut packet = round_packet(ctx, state, &state.from)?;
     packet.round_items = state.round_items.clone();
     state.controls = packet.controls.clone();
     packet.changed_checks = ctx.changed_checks.clone();
@@ -1213,17 +1290,20 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     } else {
         None
     };
-    // A fix gets its own reviewer choice: the reviewers of confirmed findings may not fit
-    // the files that the fix changes.
-    if ctx.kind == Kind::Review && state.round > 1 && !state.resolution {
+    // A reopened round runs only the reviewers whose area the new diff touches, plus `tests`
+    // when the new diff changes a test. It never reruns every reviewer chosen at start.
+    if ctx.kind == Kind::Review && state.round > 1 && !state.resolution && !state.scoped_reviewers {
         let fixed = state.to.clone();
         let commit = pin_snapshot(ctx, state, &fixed)?;
-        for id in crate::choose::for_fix(ctx.top, ctx.base, &state.from, &fixed, &commit)? {
-            if !state.reviewers.contains(&id) {
-                state.reviewers.push(id);
-            }
+        let mut reviewers =
+            crate::choose::for_fix(ctx.top, ctx.base, &state.from, &fixed, &commit)?;
+        let paths = crate::snapshot::paths(ctx.top, &state.from, &fixed)?;
+        if changes_test(&paths) && !reviewers.iter().any(|id| id == "tests") {
+            reviewers.push("tests".into());
         }
-        state.reviewers.sort();
+        reviewers.sort();
+        reviewers.dedup();
+        state.reviewers = reviewers;
     }
     // Recheck a listed path or a possible moved destination on a fix.
     if ctx.kind == Kind::Review
@@ -1510,6 +1590,47 @@ fn reviewer_families(ctx: &StepContext, review: Option<&State>) -> Vec<String> {
         })
         .collect()
 }
+/// Move each waiting reviewer whose deadline passed onto its fallback model. The fallback
+/// has no time limit. Returns the reviewers whose fallback became active.
+fn expire_timeouts(state: &mut State, dir: &Path, kind: Kind, now: u64) -> Vec<(String, String)> {
+    let waiting = waiting_reviewers(state);
+    let mut expired = Vec::new();
+    for id in waiting {
+        if state.active_fallbacks.contains_key(&id) {
+            continue;
+        }
+        let Some(deadline) = state.reviewer_deadlines.get(&id).copied() else {
+            continue;
+        };
+        if now < deadline {
+            continue;
+        }
+        let Some(model) = state.reviewer_fallbacks.get(&id).cloned() else {
+            continue;
+        };
+        state.reviewer_deadlines.remove(&id);
+        state.active_fallbacks.insert(id.clone(), model.clone());
+        let _ = std::fs::remove_file(dir.join(issued_file(
+            kind,
+            state.round,
+            &format!("reviewer.{id}"),
+        )));
+        let _ = std::fs::remove_file(dir.join(model_file(state.round, &id)));
+        let _ = state::log(
+            dir,
+            &json!({
+                "ts": now,
+                "event": "reviewer-timeout",
+                "step": kind.id(),
+                "round": state.round,
+                "reviewer": id,
+                "fallback": model,
+            }),
+        );
+        expired.push((id, model));
+    }
+    expired
+}
 fn waiting_reviewers(state: &State) -> Vec<String> {
     state
         .reviewers
@@ -1583,18 +1704,63 @@ fn start_harness(
     let packets = ids
         .iter()
         .map(|id| {
-            run::harness_packet(
+            let (text, bytes) = run::harness_packet_with(
                 ctx.config,
                 packets.for_reviewer(id),
                 id,
                 &answer_path(ctx.folder, state.round, id),
-            )
+                "",
+            )?;
+            Ok((id.clone(), text, bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    for (id, packet) in ids.iter().zip(packets) {
-        std::fs::write(ctx.run_dir.join(packet_file(id)), packet).map_err(|_| {
+    for (id, text, bytes) in &packets {
+        std::fs::write(ctx.run_dir.join(packet_file(id)), text).map_err(|_| {
             "Cannot write reviewer packet. Make the run folder writable and retry done.".to_string()
         })?;
+        state::log(
+            ctx.run_dir,
+            &json!({
+                "ts": adlc_base::clock::now_ms(),
+                "event": "review-packet",
+                "step": ctx.kind.id(),
+                "round": state.round,
+                "reviewer": id,
+                "bytes": {
+                    "total": bytes.total,
+                    "diff": bytes.diff,
+                    "context": bytes.context,
+                    "instructions": bytes.instructions,
+                },
+            }),
+        )?;
+    }
+    // Only a reviewer whose role names a fallback model has a time limit. A role without a
+    // fallback keeps no deadline. The fallback itself never has a deadline.
+    let timeout_ms = timeout_seconds(ctx)?.saturating_mul(1000);
+    let now = adlc_base::clock::now_ms();
+    for id in &ids {
+        let role = if id == "second-opinion" {
+            adlc_models::Role::SecondOpinion
+        } else {
+            adlc_models::Role::Reviewer(id.clone())
+        };
+        if state.active_fallbacks.contains_key(id) {
+            state.reviewer_deadlines.remove(id);
+            continue;
+        }
+        if let Some(fallback) = ctx.config.role_fallback_model(&role) {
+            state
+                .reviewer_fallbacks
+                .insert(id.clone(), fallback.as_str().to_string());
+            state
+                .reviewer_deadlines
+                .entry(id.clone())
+                .or_insert(now.saturating_add(timeout_ms));
+        } else {
+            state.reviewer_fallbacks.remove(id);
+            state.reviewer_deadlines.remove(id);
+        }
     }
     for id in &ids {
         clear_dispatch_issued(ctx, state.round, &format!("reviewer.{id}"))?;
@@ -1697,6 +1863,7 @@ pub(crate) fn restore_for(
 fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    let timed_out = expire_timeouts(state, ctx.run_dir, ctx.kind, adlc_base::clock::now_ms());
     let waiting = waiting_reviewers(state);
     let keep = match waiting.as_slice() {
         [] => {
@@ -1725,15 +1892,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return outside_answers(ctx, state, &outside, &keep);
     }
     clear_restore(ctx.run_dir, ctx.kind)?;
-    let packet = Packet::between(
-        ctx.top,
-        ctx.base,
-        &state.from,
-        &state.to,
-        (ctx.run, ctx.folder),
-        state.round,
-        &state.documents_from,
-    )?;
+    let packet = round_packet(ctx, state, &state.from)?;
     let tests_packet = if waiting.iter().any(|id| id == "tests") {
         let mut variant = packet.clone();
         variant.add_pass_on_base_files(ctx.top, ctx.run);
@@ -1756,12 +1915,23 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     for id in waiting {
         let path = answer_path(ctx.folder, state.round, &id);
         if !changed.contains(&path) {
+            let fell_back = timed_out.iter().find(|(who, _)| *who == id);
             problems.push(Problem {
                 missing: true,
-                reason: format!("reviewer.{id} has not answered in {path}"),
-                error: format!(
-                    "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
-                ),
+                reason: if let Some((_, model)) = fell_back {
+                    format!("reviewer.{id} did not answer in time; its fallback {model} is waiting in {path}")
+                } else {
+                    format!("reviewer.{id} has not answered in {path}")
+                },
+                error: if let Some((_, model)) = fell_back {
+                    format!(
+                        "reviewer.{id} did not answer in time. Dispatch reviewer.{id} with its fallback model {model} as given, commit {path}, then call done."
+                    )
+                } else {
+                    format!(
+                        "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
+                    )
+                },
                 id,
             });
             continue;
@@ -1829,7 +1999,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .transpose()?
         .map(|review| reviewer_families(ctx, review.as_ref()));
     for (id, answer) in answers {
-        let model = harness_model(ctx.run_dir, state.round, &id)?;
+        let model = harness_model(ctx.run_dir, state.round, &id)?
+            .or_else(|| state.active_fallbacks.get(&id).cloned());
         let (same_family, assumed_family) = match &reviewer_families {
             Some(families) => {
                 let same_family = model.as_ref().is_none_or(|model| {
@@ -1859,7 +2030,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         };
         state.results.retain(|r| r.id != id);
         state.results.push(run::ReviewResult {
-            id,
+            id: id.clone(),
             model: model.unwrap_or_else(|| "unknown".into()),
             same_family,
             assumed_family,
@@ -1872,6 +2043,9 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             preserved_behaviours: answer.preserved_behaviours,
             test_weakened: answer.test_weakened,
         });
+        state.reviewer_deadlines.remove(&id);
+        state.reviewer_fallbacks.remove(&id);
+        state.active_fallbacks.remove(&id);
     }
     // Answers from an earlier round state may have changed since they were taken. Bind
     // every result to the final answer files before advancing the reviewed tree.
@@ -2018,6 +2192,44 @@ fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Res
         test_weakened,
     })
 }
+/// Name one finding as a follow-up. In the final round of the reopen cap every finding,
+/// including high ones, becomes a follow-up marked as found in the final round.
+fn follow_up(
+    ctx: &StepContext,
+    state: &mut State,
+    kind: Kind,
+    finding: &Finding,
+    final_round: bool,
+) {
+    let tree = state.to.clone();
+    let fixed = round_fixed(ctx.run_dir);
+    if let Some(entry) = state.unfixed.iter_mut().find(|entry| {
+        entry.group == state::Group::FollowUp
+            && !fixed.contains(&entry.id)
+            && entry.finding.id != finding.id
+            && crate::findings::same_claim(finding, &entry.finding)
+    }) {
+        let earlier = std::mem::replace(&mut entry.finding, finding.clone());
+        entry.tree = Some(tree);
+        entry.fixed_in = None;
+        if final_round {
+            entry.found_in_final_round = true;
+        }
+        state.follow_ups.retain(|f| f.id != earlier.id);
+    }
+    state.name_unfixed(kind, state::Group::FollowUp, finding, None);
+    if final_round
+        && let Some(entry) = state
+            .unfixed
+            .iter_mut()
+            .find(|entry| entry.finding.id == finding.id)
+    {
+        entry.found_in_final_round = true;
+    }
+    if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+        state.follow_ups.push(finding.clone());
+    }
+}
 fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     write_removal_confirmations(ctx, state)?;
     // Persist normalized, scrubbed answers only. Never archive arbitrary reply data
@@ -2064,6 +2276,19 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             entry.fixed_in = None;
         }
     }
+    // After the reopen cap the loop stops here. Every finding still open, at every severity,
+    // becomes a follow-up marked as found in the final round, so no verifier or fixer runs.
+    let cap = max_reopens(ctx)?;
+    let final_round = state.round.saturating_sub(1) >= cap;
+    let final_fix_pass = fix_pass && state.fix_passes >= cap;
+    if (final_round || final_fix_pass) && !findings.is_empty() {
+        for finding in &findings {
+            follow_up(ctx, state, ctx.kind, finding, true);
+        }
+        state.final_fix = false;
+        state.phase = Phase::Passed;
+        return Ok(Action::Pass);
+    }
     // A fix review whose findings are all Low is the final loop of the fix review: the
     // verifier and the fixer get the Low findings, and the next fix ends the loop.
     let final_low = fix_pass && crate::fix_review::low_only(&findings);
@@ -2080,27 +2305,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             .partition(|f| state.autofix.covers(f.severity))
     };
     for finding in below {
-        // A claim that an earlier round left as a follow-up keeps that entry and its id. The
-        // entry takes this round's finding, so its line and tree point at the current text.
-        let tree = state.to.clone();
-        // A finding that a certified feedback round fixed keeps its record: its id stays fixed.
-        let fixed = round_fixed(ctx.run_dir);
-        if let Some(entry) = state.unfixed.iter_mut().find(|entry| {
-            entry.group == state::Group::FollowUp
-                && !fixed.contains(&entry.id)
-                && entry.finding.id != finding.id
-                && crate::findings::same_claim(&finding, &entry.finding)
-        }) {
-            let earlier = std::mem::replace(&mut entry.finding, finding.clone());
-            entry.tree = Some(tree);
-            entry.fixed_in = None;
-            // The list of follow-ups names the entry by its finding, so it takes the new one too.
-            state.follow_ups.retain(|f| f.id != earlier.id);
-        }
-        state.name_unfixed(ctx.kind, state::Group::FollowUp, &finding, None);
-        if !state.follow_ups.iter().any(|f| f.id == finding.id) {
-            state.follow_ups.push(finding);
-        }
+        follow_up(ctx, state, ctx.kind, &finding, false);
     }
     if findings.is_empty() {
         state.phase = Phase::Passed;
@@ -2208,15 +2413,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             .fix_review_from
             .clone()
             .unwrap_or_else(|| state.from.clone());
-        let packet = Packet::between(
-            ctx.top,
-            ctx.base,
-            &from,
-            &state.to,
-            (ctx.run, ctx.folder),
-            state.round,
-            &state.documents_from,
-        )?;
+        let packet = packet_from(ctx, state, &from)?;
         let checks = crate::dismissal::check(
             provider,
             ctx.config,
@@ -2271,15 +2468,7 @@ fn start_dismissal(
         .fix_review_from
         .clone()
         .unwrap_or_else(|| state.from.clone());
-    let packet = Packet::between(
-        ctx.top,
-        ctx.base,
-        &from,
-        &state.to,
-        (ctx.run, ctx.folder),
-        state.round,
-        &state.documents_from,
-    )?;
+    let packet = packet_from(ctx, state, &from)?;
     let text = crate::dismissal::harness_packet(
         &packet,
         &dismissed,
@@ -2721,7 +2910,7 @@ fn fix_review_packet(
     fixed: &[Finding],
 ) -> Result<Packet> {
     let to = state.to.clone();
-    let mut packet = Packet::between(
+    let mut packet = Packet::between_without_core(
         ctx.top,
         ctx.base,
         from,
@@ -2983,24 +3172,28 @@ pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
 }
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
     // A resolution round has one reviewer, which reads only the resolution. A feedback
-    // round takes the reviewer set that ADLC chose from the round's change.
+    // round takes the reviewer set that ADLC chose from the round's change. Any other
+    // reopened round gets the reviewers of the new diff in `review`, not the start set.
     let scope = state.round_scope.take();
+    let mut scoped = false;
     let reviewers = if state.resolution && kind == Kind::Review {
         vec![RESOLUTION_REVIEWER.to_owned()]
     } else if kind == Kind::Review
         && let Some(scope) = scope
     {
+        scoped = true;
         if scope.reviewers.is_empty() {
             vec![RESOLUTION_REVIEWER.to_owned()]
         } else {
             scope.reviewers
         }
-    } else if kind == Kind::Review && !state.chosen.is_empty() {
-        state.chosen.iter().map(|c| c.reviewer.clone()).collect()
+    } else if kind == Kind::Review {
+        Vec::new()
     } else {
         state.reviewers.clone()
     };
     start_round(state, tree, reviewers);
+    state.scoped_reviewers = scoped;
 }
 
 /// Set the items that the owner picked for a feedback round of this step. A design-change
@@ -3050,6 +3243,10 @@ fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
     state.history.append(&mut state.results);
     state.staged.clear();
     state.round_scoped = false;
+    state.reviewer_deadlines.clear();
+    state.reviewer_fallbacks.clear();
+    state.active_fallbacks.clear();
+    state.scoped_reviewers = false;
     state.phase = Phase::Reviewing;
 }
 /// An owner's answer to an owner handover, other than `stop`.

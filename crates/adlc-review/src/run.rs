@@ -192,16 +192,17 @@ pub fn harness_packet(
     id: &str,
     answer: &str,
 ) -> Result<String> {
-    harness_packet_with(config, packet, id, answer, "")
+    harness_packet_with(config, packet, id, answer, "").map(|(text, _)| text)
 }
-/// Like [`harness_packet`], with `extra` added to the reviewer instructions.
+/// Like [`harness_packet`], with `extra` added to the reviewer instructions and the byte
+/// breakdown of the prepared packet.
 pub(crate) fn harness_packet_with(
     config: &ModelsConfig,
     packet: &Packet,
     id: &str,
     answer: &str,
     extra: &str,
-) -> Result<String> {
+) -> Result<(String, crate::packet::PacketBytes)> {
     reviewers::validate()?;
     // `second-opinion` reviews the whole change with its own prompt and role.
     let (resolution, mut instructions) = if id == "second-opinion" {
@@ -230,12 +231,22 @@ pub(crate) fn harness_packet_with(
     }
     let request = prepare_request(&request, &instructions, !packet.earlier.is_empty())
         .map_err(|e| scrub(&e.to_string()))?;
-    Ok(format!(
+    let text = format!(
         "{}\nResponse schema: {}\n{}",
         request.system,
         findings::harness_schema(),
         data
-    ))
+    );
+    let instructions_bytes = text.find(crate::packet::DATA_HEADER).unwrap_or(text.len());
+    let diff = packet.files.iter().map(|file| file.diff.len()).sum();
+    let context = text[instructions_bytes..].len().saturating_sub(diff);
+    let bytes = crate::packet::PacketBytes {
+        total: text.len(),
+        diff,
+        context,
+        instructions: instructions_bytes,
+    };
+    Ok((text, bytes))
 }
 
 fn packet_instructions(found: reviewers::Found<'_>, packet: &Packet) -> String {
@@ -265,6 +276,23 @@ impl Provider for PromptProvider<'_> {
         self.provider.send(&request)
     }
 }
+/// The configured fallback reviewer resolution for a timed-out call: the same role and
+/// packet, with the role's explicit fallback model and no time limit. `None` when the role
+/// has no fallback model.
+fn fallback_resolution(
+    config: &ModelsConfig,
+    resolution: &adlc_models::Resolution,
+) -> Option<adlc_models::Resolution> {
+    let model = config.role_fallback_model(&resolution.role)?;
+    let mut fallback = resolution.clone();
+    fallback.family = config.family(&model);
+    fallback.model = model;
+    fallback.strength = None;
+    fallback.timeout = std::time::Duration::MAX;
+    fallback.same_family = false;
+    fallback.note = None;
+    Some(fallback)
+}
 pub fn run_second_opinion(
     provider: &dyn Provider,
     config: &ModelsConfig,
@@ -284,39 +312,58 @@ pub fn run_second_opinion(
         findings: true,
     };
     let builder = adlc_models::resolve(config, &Role::Builder);
+    let fallback = fallback_resolution(config, resolution);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        adlc_models::call_role(
+        let first = adlc_models::call_role(
             &provider,
             resolution,
             "second-opinion",
             &data,
             findings::schema(),
             Some(&run_dir.join("spend.jsonl")),
-        )
-        .map_err(|e| scrub(&e.to_string()))
-        .and_then(|reply| findings::parse_reply(&reply.answer, packet, "second-opinion"))
+        );
+        let (reply, used) = match first {
+            Err(adlc_models::ProviderError::Timeout { .. }) if fallback.is_some() => {
+                let used = fallback.clone().expect("checked fallback");
+                let reply = adlc_models::call_role(
+                    &provider,
+                    &used,
+                    "second-opinion",
+                    &data,
+                    findings::schema(),
+                    Some(&run_dir.join("spend.jsonl")),
+                );
+                (reply, used)
+            }
+            other => (other, resolution.clone()),
+        };
+        reply
+            .map_err(|e| scrub(&e.to_string()))
+            .and_then(|reply| findings::parse_reply(&reply.answer, packet, "second-opinion"))
+            .map(|findings| (findings, used))
     }))
     .unwrap_or_else(|_| {
         Err("Second-opinion provider panicked. Call done to retry second-opinion.".into())
     });
-    let (status, findings, error) = match result {
-        Ok(findings) => (Status::Passed, findings, None),
+    let (status, findings, error, used) = match result {
+        Ok((findings, used)) => (Status::Passed, findings, None, used),
         Err(error) => (
             Status::Failed,
             vec![],
             Some(crate::scrub::evidence_text(&error)),
+            resolution.clone(),
         ),
     };
     // Second-opinion compares against reviewers, not the builder.
-    let same_family = reviewer_families.contains(&resolution.family);
+    let same_family = reviewer_families.contains(&used.family);
     let assumed_family = !same_family
-        && std::iter::once(&resolution.family)
+        && std::iter::once(&used.family)
             .chain(reviewer_families)
             .chain(std::iter::once(&builder.family))
             .any(|family| config.is_virtual(family));
     Ok(ReviewResult {
         id: "second-opinion".into(),
-        model: resolution.model.as_str().into(),
+        model: used.model.as_str().into(),
         same_family,
         assumed_family,
         status,
@@ -403,10 +450,9 @@ pub(crate) fn run_packet_variants(
             })?;
             let role = Role::Reviewer(id.clone());
             let resolution = adlc_models::resolve_reviewer(config, &role, &builder);
-            let model = resolution.model.as_str().to_string();
-            let same_family = resolution.same_family;
+            let fallback = fallback_resolution(config, &resolution);
             let packet = packets.for_reviewer(id);
-            let handle = scope.spawn(move || -> Result<Vec<Finding>> {
+            let handle = scope.spawn(move || -> Result<(Vec<Finding>, String, bool)> {
                 let data = packet.render_for(id)?;
                 let instructions = packet_instructions(found, packet);
                 let provider = PromptProvider {
@@ -415,31 +461,59 @@ pub(crate) fn run_packet_variants(
                     has_earlier: !packet.earlier.is_empty(),
                     findings: true,
                 };
-                adlc_models::call_role(
+                let first = adlc_models::call_role(
                     &provider,
                     &resolution,
                     "review",
                     &data,
                     findings::schema(),
                     Some(&run_dir.join("spend.jsonl")),
-                )
-                .map_err(|e| scrub(&e.to_string()))
-                .and_then(|reply| findings::parse_reply(&reply.answer, packet, id))
+                );
+                let (reply, used) = match first {
+                    Err(adlc_models::ProviderError::Timeout { .. }) if fallback.is_some() => {
+                        let used = fallback.expect("checked fallback");
+                        let reply = adlc_models::call_role(
+                            &provider,
+                            &used,
+                            "review",
+                            &data,
+                            findings::schema(),
+                            Some(&run_dir.join("spend.jsonl")),
+                        );
+                        (reply, used)
+                    }
+                    other => (other, resolution.clone()),
+                };
+                reply
+                    .map_err(|e| scrub(&e.to_string()))
+                    .and_then(|reply| findings::parse_reply(&reply.answer, packet, id))
+                    .map(|findings| (findings, used.model.as_str().to_string(), used.same_family))
             });
-            jobs.push((id, model, same_family, handle));
+            jobs.push((id, handle));
         }
         let mut results = vec![];
-        for (id, model, same_family, handle) in jobs {
+        for (id, handle) in jobs {
             let result = handle.join().unwrap_or_else(|_| {
                 Err("Reviewer provider panicked. Retry only this failed reviewer.".into())
             });
-            let (status, findings, error) = match result {
-                Ok(findings) => (Status::Passed, findings, None),
-                Err(error) => (
-                    Status::Failed,
-                    vec![],
-                    Some(crate::scrub::evidence_text(&error)),
-                ),
+            let (status, findings, error, model, same_family) = match result {
+                Ok((findings, model, same_family)) => {
+                    (Status::Passed, findings, None, model, same_family)
+                }
+                Err(error) => {
+                    let resolution = adlc_models::resolve_reviewer(
+                        config,
+                        &Role::Reviewer(id.clone()),
+                        &builder,
+                    );
+                    (
+                        Status::Failed,
+                        vec![],
+                        Some(crate::scrub::evidence_text(&error)),
+                        resolution.model.as_str().to_string(),
+                        resolution.same_family,
+                    )
+                }
             };
             let assumed_family = !same_family
                 && (config.is_virtual(&model) || config.is_virtual(builder.model.as_str()));

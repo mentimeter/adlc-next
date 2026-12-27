@@ -537,6 +537,35 @@ model of each strength for them is in `available`, because roles resolve to that
 `adlc-next doctor` prints the allowed families. It also notes a `models` section that equals an earlier copy of the
 built-in defaults. Remove such a section, or replace it with `families`.
 
+### Review caps and fallback reviewer
+
+```json
+{
+  "review": {
+    "maxReopens": 2,
+    "timeoutSeconds": 600
+  },
+  "models": {
+    "roles": {
+      "reviewer.tests": {
+        "model": "acme/tests",
+        "fallback": "acme/reviewer-fallback"
+      }
+    }
+  }
+}
+```
+
+- `review.maxReopens` caps reopened review rounds and fix-review passes in one round. It is an integer from 0 to 20.
+  The default is 2. After the cap, review and second opinion stop reopening each other, and the open findings of
+  the final round become follow-ups marked as found in the final round. Each team sets its own value.
+- `review.timeoutSeconds` is the time limit of a reviewer role of `review` or `second-opinion` that names an explicit
+  fallback model. It is an
+  integer from 1 to 86400. The default is 600. When the first reviewer does not answer in time, ADLC dispatches the
+  fallback with the same packet. The fallback has no time limit. A role without a fallback model has no time limit.
+  `review.reviewerTimeoutSeconds` is accepted as an alias.
+- ADLC reads both review settings from the run base only.
+
 ### Other repository settings
 
 | Key | What it does |
@@ -547,6 +576,8 @@ built-in defaults. Remove such a section, or replace it with `families`.
 | `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. The owner replies `retry` or `continue`; mutation never ends the run. After `retry`, a run that takes this long beyond its estimate pauses again. After `continue`, the run does not pause again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. ADLC reads this setting from the run's [config commit](contract.md#the-runs-config). |
 | `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by ADLC's checks. |
 | `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. ADLC reads it from the run base. |
+| `review.maxReopens` | The reopen cap for review rounds and fix-review passes, from 0 to 20. The default is 2. ADLC reads it from the run base. See [review caps and fallback reviewer](#review-caps-and-fallback-reviewer). |
+| `review.timeoutSeconds` | The time limit of a reviewer role with an explicit fallback model, from 1 to 86400 seconds. The default is 600. ADLC reads it from the run base. See [review caps and fallback reviewer](#review-caps-and-fallback-reviewer). |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 10. See [a feedback round](contract.md#pull-request-a-feedback-round). |

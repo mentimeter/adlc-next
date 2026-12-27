@@ -14,6 +14,7 @@ mod hostile_config;
 mod pack_policy;
 mod pre_review;
 mod provenance;
+mod reopen;
 mod review_eval;
 mod reviewer_fallback;
 mod round;

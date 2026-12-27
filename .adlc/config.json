@@ -27,7 +27,10 @@
       "reviewer": "vmc/adlc-mid",
       "reviewer.correctness": "vmc/adlc-prosecutor-correctness",
       "reviewer.contract": "vmc/adlc-prosecutor-contract",
-      "reviewer.tests": "vmc/adlc-prosecutor-tests",
+      "reviewer.tests": {
+        "model": "vmc/adlc-prosecutor-tests",
+        "fallback": "vmc/adlc-mid"
+      },
       "reviewer.security": "vmc/adlc-prosecutor-security",
       "reviewer.spec-diff": "vmc/adlc-prosecutor-diff",
       "reviewer.accessibility": "vmc/adlc-prosecutor-diff",
@@ -172,7 +175,7 @@
       },
       {
         "paths": ["conformance/vectors/review/**"],
-        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-packs -p adlc-review -- --exact choice::reviewer_choice_vectors_pass duplicates::calibration_vectors_pass harness::harness_answer_vectors_pass round::design_change_vectors_pass round::fixer_reply_vectors_pass round::large_file_vectors_pass round::tag_verdict_vectors_pass steps::team_lint_vectors_pass team_rules::rule_control_vectors_pass team_rules::team_rule_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
+        "command": "cargo nextest run --offline -p adlc-conformance -p adlc-packs -p adlc-review -- --exact choice::reviewer_choice_vectors_pass duplicates::calibration_vectors_pass harness::harness_answer_vectors_pass round::design_change_vectors_pass round::fixer_reply_vectors_pass round::large_file_vectors_pass reopen::reopen_vectors_pass round::tag_verdict_vectors_pass steps::team_lint_vectors_pass team_rules::rule_control_vectors_pass team_rules::team_rule_vectors_pass vectors::cited_sections_exist_in_the_contract vectors::every_vector_file_has_a_schema vectors::every_vector_matches_its_schema vectors::ids_are_unique_across_the_suite"
       },
       {
         "paths": ["conformance/vectors/run-state/**"],

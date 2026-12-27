@@ -1,6 +1,6 @@
 use crate::{Result, findings::Finding, fix_review::FixTier, run::ReviewResult, verify::Decision};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,6 +165,20 @@ pub struct State {
     /// The tree before the fix of the fix review whose findings the verifier judges now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_review_from: Option<String>,
+    /// Absolute deadlines (Unix milliseconds) of the waiting reviewers whose role has a
+    /// fallback model. A role without a fallback has no deadline.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewer_deadlines: BTreeMap<String, u64>,
+    /// The fallback model configured for each waiting reviewer of this round.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewer_fallbacks: BTreeMap<String, String>,
+    /// The waiting reviewers that timed out and now wait for their fallback, which has no
+    /// time limit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_fallbacks: BTreeMap<String, String>,
+    /// The current round took the reviewer set that ADLC chose for a feedback round scope.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scoped_reviewers: bool,
 }
 /// The fix review that waits for an answer: the tree before the fix, the findings that the
 /// fix is for, and the pass number.
@@ -304,6 +318,10 @@ pub struct Unfixed {
     /// revert of that fix, clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_in: Option<String>,
+    /// The reopen cap stopped the review loop in the round that found this follow-up, so no
+    /// reviewer checked a fix for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub found_in_final_round: bool,
 }
 impl Unfixed {
     /// The finding is a design change: a feedback round never fixes it (contract §6, "Review:
@@ -336,6 +354,7 @@ impl State {
             design_change: false,
             kept_in_round: None,
             fixed_in: None,
+            found_in_final_round: false,
         });
     }
     /// Name a design change as not fixed. A checked `witness` makes it a decision for the owner.
@@ -425,6 +444,24 @@ pub fn load_kind(dir: &Path, kind: crate::step::Kind) -> Result<Option<State>> {
             "Cannot read {name}. Make the run folder readable and retry done."
         )),
     }
+}
+/// Append one event line to the run's `log.jsonl`, as the step timing log records it.
+pub fn log(dir: &Path, entry: &serde_json::Value) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("log.jsonl"))
+        .map_err(|_| {
+            "Cannot write the run log. Make the run folder writable and retry done.".to_string()
+        })?;
+    let mut line = entry.to_string();
+    line.push('\n');
+    file.write_all(line.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|_| {
+            "Cannot write the run log. Make the run folder writable and retry done.".to_string()
+        })
 }
 pub fn write(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| {
