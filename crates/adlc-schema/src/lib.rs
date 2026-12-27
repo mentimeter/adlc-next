@@ -36,6 +36,8 @@ pub enum Ty {
     CountOrNull,
     /// A nonempty string, or `null`.
     NonEmptyStrOrNull,
+    /// A boolean, or `null`.
+    BoolOrNull,
 }
 
 /// One field of an object.
@@ -2925,6 +2927,8 @@ pub const SPECS: &[Spec] = &[
                     opt("state", Ty::NonEmptyStr),
                     opt("merged", Ty::Bool),
                     opt("draft", Ty::Bool),
+                    opt("conflict", Ty::BoolOrNull),
+                    opt("pending", Ty::Bool),
                     opt("incomplete", Ty::StrList),
                     opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
@@ -7278,6 +7282,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
             .is_some_and(|a| a.iter().all(Value::is_string)),
         Ty::Null => value.is_null(),
         Ty::NonEmptyStrOrNull => value.is_null() || value.as_str().is_some_and(|s| !s.is_empty()),
+        Ty::BoolOrNull => value.is_null() || value.is_boolean(),
         Ty::OneOf(options) => {
             return match value.as_str() {
                 Some(s) if options.contains(&s) => Ok(()),
