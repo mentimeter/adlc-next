@@ -22,6 +22,10 @@ A run can finish while its pull request is still a draft, even when nothing hold
 - Turning a ready pull request back into a draft because of the owner's draft setting. The owner may mark it ready by hand.
 - Changing how the run opens the early draft.
 
+## Changed tests
+
+- `crates/adlc-next/tests/build/pull_request_step.rs`: new tests of the final check and of the passed-description reply join this file.
+
 ---
 
 ## Appendix

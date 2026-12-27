@@ -1,5 +1,22 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Only drafts the run opened",
+      "by": "owner",
+      "id": "D1",
+      "noChange": true,
+      "question": "Today the final check accepts any draft pull request. Example: in a run on an existing branch, the author's own draft passes. Which drafts should the new check refuse when nothing holds a draft?",
+      "specSection": null
+    },
+    {
+      "answer": "Keep accepting it",
+      "by": "owner",
+      "id": "D2",
+      "noChange": true,
+      "question": "With the owner's draft setting on, today the final check accepts a ready pull request. Example: the owner marks the pull request ready by hand before the run ends. Should the check refuse it?",
+      "specSection": null
+    }
+  ],
   "id": "T-01MAVN7RK0T1Y20CPC8CVDNWPE",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/2944",
