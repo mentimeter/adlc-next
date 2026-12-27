@@ -597,8 +597,7 @@ impl Run {
             );
         }
         if args == ["done"]
-            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || crate::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+            && crate::review_harness::answer(&self.repo.0, &reply, &self.models.url())
         {
             return self.call(args);
         }

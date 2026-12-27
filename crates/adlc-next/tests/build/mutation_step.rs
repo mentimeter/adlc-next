@@ -912,12 +912,11 @@ fn commit_files(top: &std::path::Path, message: &str, files: &[(String, &str)]) 
     }
 }
 
-/// After `static-checks` passes, ADLC folds the committed run files into the run record
-/// and deletes them in its own commit. Mutation reads that commit as ADLC's, not as a
-/// change of the step, also under a later commit of the agent, such as a test for a survivor.
-/// A folded file that the agent brings back still counts (contract §7.2, "Folded run files").
+/// A passing `done` makes no record commit: the run files stay on the branch until the finish
+/// or a stop (contract §7.2, "Folded run files"). Mutation counts a change of the agent to such a
+/// file, also under a later commit of the agent, such as a test for a survivor.
 #[test]
-fn mutation_never_counts_the_record_commit_and_still_counts_the_agent() {
+fn mutation_runs_after_a_run_file_commit_and_still_counts_the_agent() {
     // A row: what the agent commits during `mutation`, before `done`, and whether mutation
     // runs (`None`) or refuses `not-ready` with a reply that names the path (`Some`).
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
@@ -926,14 +925,14 @@ fn mutation_never_counts_the_record_commit_and_still_counts_the_agent() {
     let changed = r#"{"risks":[{"text":"Another synthetic risk."}]}"#;
     let more_tests = "use shipping::shipping_fee;\n\n#[test]\nfn one_kg_costs() {\n    assert!(shipping_fee(1, false) > 0);\n}\n";
     let rows: &[Row] = &[
-        ("record commit at the top", &[], None),
+        ("the run file stays committed", &[], None),
         (
-            "a test commit on top of the record commit",
+            "a test commit on top of the run file",
             &[("tests/more.rs", more_tests)],
             None,
         ),
         (
-            "the folded file comes back",
+            "the agent changes the run file",
             &[("{folder}/premortem.json", changed)],
             Some("premortem.json"),
         ),
@@ -957,15 +956,17 @@ fn mutation_never_counts_the_record_commit_and_still_counts_the_agent() {
             &[(format!("{folder}/premortem.json"), premortem)],
         );
         assert_eq!(s.done()["step"], "mutation", "{name}");
-        let log = std::fs::read_to_string(s.state().join("log.jsonl")).unwrap();
+        // No record commit sits on the branch, and the committed run file is still in place.
+        let subjects = support::git(&s.top, &["log", "--format=%s"]);
         assert!(
-            log.lines().any(|line| {
-                let event: Value = serde_json::from_str(line).unwrap();
-                event["event"] == "run-record"
-                    && event["step"] == "static-checks"
-                    && event["outcome"] == "written"
-            }),
-            "{name}: {log}"
+            !subjects
+                .lines()
+                .any(|subject| subject == adlc_core::run_record::COMMIT_MESSAGE),
+            "{name}: {subjects}"
+        );
+        assert!(
+            s.top.join(&folder).join("premortem.json").is_file(),
+            "{name}"
         );
         let files: Vec<(String, &str)> = files
             .iter()

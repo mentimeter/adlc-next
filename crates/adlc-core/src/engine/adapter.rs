@@ -480,10 +480,10 @@ pub fn hook_order_step(step: &str) -> bool {
 pub fn hook_commit_rule(step: &str) -> Option<&'static str> {
     Some(match step {
         "plan" | "questions" => {
-            "In this step, commit only the plan files in the run folder when the planner returns, as the instruction says, then call done."
+            "In this step, commit nothing: ADLC commits the plan files when done passes. Call done."
         }
         "plan-approval" => {
-            "In this step, commit only the changed plan files after the owner asks for changes, as the instruction says."
+            "In this step, commit nothing, unless the packet says the ticket is locked: ADLC commits the changed plan files when done passes."
         }
         "premortem" => {
             "In this step, commit only premortem.json, after the premortem dispatch writes it."

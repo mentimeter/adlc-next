@@ -257,14 +257,9 @@ fn scenario_with_usage(
     )
     .unwrap();
     if unclear {
-        let first = ask(&mut serve, &mut judge, "done");
-        assert!(
-            support::planning::commit_after_refusal(&repo.0, &first),
-            "{first}"
-        );
         let questioned = if owner_model {
             // Play the eval owner's subagent, then repeat done with its reply.
-            let dispatched = ask_with(&mut serve, "done", json!({}));
+            let dispatched = ask(&mut serve, &mut judge, "done");
             assert_eq!(
                 dispatched["refusal"]["code"], "judge-dispatch",
                 "{dispatched}"
@@ -296,11 +291,6 @@ fn scenario_with_usage(
         assert_eq!(ticket["decisions"][0]["answer"], "Yes");
         ticket["decisions"][0]["noChange"] = json!(true);
         std::fs::write(ticket_path, ticket.to_string()).unwrap();
-        let first = ask(&mut serve, &mut judge, "done");
-        assert!(
-            support::planning::commit_after_refusal(&repo.0, &first),
-            "{first}"
-        );
         let approved = ask(&mut serve, &mut judge, "done");
         assert_eq!(approved["step"], "plan-approval", "{approved}");
         assert_eq!(approved["waitingFor"], "agent", "{approved}");
@@ -311,20 +301,12 @@ fn scenario_with_usage(
         first
     } else if eval {
         // The eval policy settles plan approval even without an approval signal.
-        assert!(
-            support::planning::commit_after_refusal(&repo.0, &first),
-            "{first}"
-        );
-        let approved = ask(&mut serve, &mut judge, "done");
+        let approved = first;
         assert_eq!(approved["step"], "plan-approval", "{approved}");
         assert!(approved["questions"].is_null(), "{approved}");
         ask(&mut serve, &mut judge, "done")
     } else {
-        assert!(
-            support::planning::commit_after_refusal(&repo.0, &first),
-            "{first}"
-        );
-        let approval = ask(&mut serve, &mut judge, "done");
+        let approval = first;
         assert_eq!(approval["step"], "plan-approval", "{approval}");
         support::signing::approve_signal_plan(&repo.0, run);
         ask(&mut serve, &mut judge, "done")

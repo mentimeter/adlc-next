@@ -474,9 +474,7 @@ fn reach_approval(
         if reply["step"] == target {
             break;
         }
-        if !support::planning::commit_after_refusal(repo, &reply) {
-            assert!(reply["refusal"].is_null(), "{at}: {reply}");
-        }
+        assert!(reply["refusal"].is_null(), "{at}: {reply}");
         reply = done();
     }
     assert_eq!(reply["step"], target, "{at}: {reply}");

@@ -2009,14 +2009,15 @@ pub const SPECS: &[Spec] = &[
             opt("certifiedCommits", Ty::StrList),
             // Whether a stop may commit the record on the run branch. Needs the two fields above.
             opt("stopCommits", Ty::Bool),
-            // The step of a passing `done` (§7.2, "Folded run files").
+            // The step of a passing `done` (§7.2, "Rules for `done`: planning steps").
             opt("doneStep", Ty::NonEmptyStr),
-            // Whether that `done` folds the run files at the branch tip. Needs `doneStep`.
-            opt("foldsAfterDone", Ty::Bool),
+            // Whether that `done` commits the changes in the run folder as plan files. Needs
+            // `doneStep`.
+            opt("commitsPlanFilesAtDone", Ty::Bool),
         ],
         check: |v| {
-            if v.get("doneStep").is_some() != v.get("foldsAfterDone").is_some() {
-                return Err("`doneStep` and `foldsAfterDone` come together.".into());
+            if v.get("doneStep").is_some() != v.get("commitsPlanFilesAtDone").is_some() {
+                return Err("`doneStep` and `commitsPlanFilesAtDone` come together.".into());
             }
             let stop_fields = ["branchTip", "certifiedCommits", "stopCommits"]
                 .iter()

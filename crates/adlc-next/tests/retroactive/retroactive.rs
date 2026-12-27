@@ -132,11 +132,7 @@ impl Fixture {
         .unwrap();
     }
     fn done_plan(&mut self) -> Value {
-        let mut reply = self.ask("done", json!({}));
-        if support::planning::commit_after_refusal(&self.repo, &reply) {
-            reply = self.ask("done", json!({}));
-        }
-        reply
+        self.ask("done", json!({}))
     }
     fn write_plan(&mut self, run: &str) {
         let run_folder = adlc_evidence::run_folder::name(run, None);

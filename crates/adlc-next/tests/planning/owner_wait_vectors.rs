@@ -54,11 +54,6 @@ fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value, Engine, Scrat
         .to_string(),
     )
     .unwrap();
-    let first = ask(&engine, "done");
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     let reply = ask(&engine, "done");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "questions", "{reply}");

@@ -102,11 +102,6 @@ impl Fixture {
             )
             .unwrap();
         }
-        let first = f.ask("done", json!({}));
-        assert!(
-            support::planning::commit_after_refusal(&f.repo, &first),
-            "{first}"
-        );
         let approval = f.ask("done", json!({}));
         assert_eq!(approval["step"], "plan-approval", "{approval}");
         support::signing::approve_signal_plan(&f.repo, &f.run);
@@ -543,11 +538,6 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
     assert!(status.success());
 
     support::planning::write_plan(&repo, &run);
-    let first = ask("done", json!({"run": run}));
-    assert!(
-        support::planning::commit_after_refusal(&repo, &first),
-        "{first}"
-    );
     let approval = ask("done", json!({"run": run}));
     assert_eq!(approval["step"], "plan-approval", "{approval}");
     support::signing::approve_signal_plan(&repo, &run);

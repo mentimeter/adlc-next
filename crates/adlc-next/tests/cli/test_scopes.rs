@@ -123,11 +123,7 @@ impl MonorepoRun {
     }
 
     fn done(&self) -> Value {
-        let reply = self.ask("done", json!({}));
-        if support::planning::commit_after_refusal(&self.top, &reply) {
-            return self.ask("done", json!({}));
-        }
-        reply
+        self.ask("done", json!({}))
     }
 
     #[cfg(unix)]

@@ -279,8 +279,9 @@ esac
             SPEC.replace("cargo test`", "test -d .`"),
         )
         .unwrap();
+        // ADLC commits the plan files itself, and it writes the source and links of the ticket first.
         let reply = fx.ask("done", "");
-        assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+        assert!(reply["refusal"].is_null(), "{reply}");
         let check_source = |ticket: &Path| {
             let ticket: Value = serde_json::from_slice(&fs::read(ticket).unwrap()).unwrap();
             assert_eq!(
@@ -4390,8 +4391,9 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     let reply = model.one(Call::send("done"));
     assert!(reply["dispatch"].is_null(), "{reply}");
     approve(&mut model, &reply);
+    // The signed plan goes on to the builder. The planner is not asked again.
     let reply = model.one(Call::send("next"));
-    assert!(reply["dispatch"].is_null(), "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
 }
 
 #[test]
