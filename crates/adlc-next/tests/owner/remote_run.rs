@@ -1114,6 +1114,20 @@ fn remote_stop_stops_the_run_and_keeps_the_holder() {
         html.contains("does not end an agent that is already running"),
         "{html}"
     );
+    // The child keeps working while the owner reads the page: its turns change the run state.
+    let before = std::fs::read(state_path(&model.repo, &run)).unwrap();
+    for _ in 0..2 {
+        model.one(Call::send_with("turn-ended", json!({"session":"holder"})));
+        model.one(Call::send_with("next", json!({"session":"holder"})));
+    }
+    edit_state(&model.repo, &run, |st| {
+        st["request"] = json!("Add a longer note")
+    });
+    assert_ne!(
+        before,
+        std::fs::read(state_path(&model.repo, &run)).unwrap(),
+        "the run state must change between the page and the click"
+    );
     let reply = click(&model, "remote", &prompt, STOP);
     assert_eq!(reply["ok"], true, "{reply}");
     let saved = state(&model.repo, &run);
@@ -1289,6 +1303,14 @@ fn stale_pages_refuse_and_change_nothing() {
     });
     let reply = click(&model, "remote", &prompt, ANSWER);
     assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
+    // The chat text names the cause and the route from this chat, and no `next` call.
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.contains("changed after the confirmation was shown")
+            && text.contains("kind remote-run")
+            && !text.contains("Call adlc_next"),
+        "{reply}"
+    );
     // The holder answered first, in a simultaneous action.
     edit_state(&model.repo, &run, |st| {
         st["questions"][0]["text"] = json!("Question D1?");
@@ -1329,6 +1351,14 @@ fn stale_pages_refuse_and_change_nothing() {
             .len(),
         1
     );
+    // A stop stays bound to the holder: another holder makes its page stale.
+    let stop = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
+    edit_state(&model.repo, &run, |st| {
+        st["session"] = json!("other-holder")
+    });
+    let late = click(&model, "remote", &stop, STOP);
+    assert_eq!(late["refusal"]["code"], "confirmation-stale", "{late}");
+    assert_eq!(state(&model.repo, &run)["status"], "open");
 }
 
 #[test]
