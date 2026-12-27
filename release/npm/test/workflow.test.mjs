@@ -119,7 +119,7 @@ for (const [event, ref, full] of [
 }
 
 test('build takes its targets from plan', () => {
-  assert.match(job('build'), /^    needs: plan$/m);
+  assert.match(job('build'), /^    needs: \[codeql-alerts, plan\]$/m);
   assert.match(job('build'), /^        include: \$\{\{ fromJSON\(needs\.plan\.outputs\.targets\) \}\}$/m);
 });
 
@@ -148,14 +148,15 @@ for (const [label, options, ok] of [
 test('npm packing and everything after it need a full run', () => {
   assert.ok(job('npm-pack').includes("\n    if: needs.plan.outputs.full == 'true'\n"));
   assert.match(job('npm-pack'), /test "\$\(find tarballs -name '\*\.tgz' \| wc -l\)" -eq 4/);
-  assert.match(job('npm-install'), /needs: \[plan, npm-pack\]/);
-  assert.match(job('release'), /needs: \[plan, npm-install, checksums, archives\]/);
-  assert.match(job('checksums'), /needs: \[plan, build\]/);
+  assert.match(job('npm-pack'), /needs: \[codeql-alerts, plan, checksums, node-tests\]/);
+  assert.match(job('npm-install'), /needs: \[codeql-alerts, plan, npm-pack\]/);
+  assert.match(job('release'), /needs: \[codeql-alerts, plan, npm-install, checksums, archives\]/);
+  assert.match(job('checksums'), /needs: \[codeql-alerts, plan, build\]/);
 });
 
 test('archive job runs independently after checksums on full runs and checks the extracted binary', () => {
   const text = job('archives');
-  assert.match(text, /^    needs: \[plan, checksums\]$/m);
+  assert.match(text, /^    needs: \[codeql-alerts, plan, checksums\]$/m);
   assert.match(text, /^    if: needs\.plan\.outputs\.full == 'true'$/m);
   assert.match(text, /^    runs-on: macos-15$/m);
   assert.match(text, /    permissions:\n      contents: read\n/);
@@ -181,7 +182,7 @@ test('release stages only verified archives after the raw checksum gate', () => 
   assert.match(sums, /cat \.\/\*\.sha256 > SHA256SUMS/);
   assert.match(sums, /sha256sum -c --strict SHA256SUMS/);
   assert.doesNotMatch(sums, /SHA256SUMS\.archives|\.tar\.gz/);
-  assert.match(job('archives'), /needs: \[plan, checksums\]/);
+  assert.match(job('archives'), /needs: \[codeql-alerts, plan, checksums\]/);
   assert.match(readFileSync(join(root, 'release/archive.sh'), 'utf8'), /shasum -a 256 --check --strict SHA256SUMS/);
 });
 
@@ -276,7 +277,7 @@ function steps(name) {
 
 test('one job holds the release environment and every write permission', () => {
   const names = jobNames();
-  assert.deepEqual(names, ['full-ci', 'plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
+  assert.deepEqual(names, ['codeql-alerts', 'full-ci', 'plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
   assert.equal(workflow.match(/^\s*environment:/gm).length, 1);
   assert.match(workflow, /^permissions: \{\}$/m);
   for (const name of names) {
@@ -290,22 +291,31 @@ test('one job holds the release environment and every write permission', () => {
       // The release gate reads the CI runs of the tagged commit, so it needs actions: read. It writes nothing.
       assert.doesNotMatch(text, /environment:/);
       assert.equal(permissions, '      actions: read\n      contents: read\n', 'job full-ci must be read-only');
+    } else if (name === 'codeql-alerts') {
+      // The CodeQL gate reads the open alerts on main, so it needs security-events: read. It writes nothing.
+      assert.doesNotMatch(text, /environment:/);
+      assert.equal(permissions, '      contents: read\n      security-events: read\n', 'job codeql-alerts must be read-only');
     } else {
       assert.doesNotMatch(text, /environment:/);
       assert.equal(permissions, '      contents: read\n', `job ${name} must be read-only`);
     }
   }
-  // Only the release job passes a write token to a step. The release gate passes its read-only token to the
-  // gate script, and nothing else.
-  for (const name of names.filter((name) => !['release', 'full-ci'].includes(name))) {
+  // Only the release job passes a write token to a step. The release and CodeQL gates pass their read-only
+  // token to their scripts, and nothing else.
+  for (const name of names.filter((name) => !['release', 'full-ci', 'codeql-alerts'].includes(name))) {
     assert.doesNotMatch(job(name), /github\.token|GH_TOKEN|secrets\./);
   }
   assert.equal(job('full-ci').match(/github\.token|GH_TOKEN|secrets\./g)?.length, 1);
   assert.match(job('full-ci'), /^ {10}GITHUB_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node \.github\/scripts\/release-gate\.ts$/m);
-  // Nothing builds or publishes before the gate: plan needs it, and every other job but node-tests needs plan.
-  assert.match(job('plan'), /^    needs: full-ci$/m);
-  for (const name of names.filter((name) => !['full-ci', 'plan', 'node-tests'].includes(name))) {
-    assert.match(job(name), /^    needs: (?:plan|\[plan, .+\])$/m, `job ${name} must need plan`);
+  assert.equal(job('codeql-alerts').match(/github\.token|GH_TOKEN|secrets\./g)?.length, 1);
+  assert.match(job('codeql-alerts'), /^ {10}GITHUB_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node \.github\/scripts\/codeql-gate\.ts$/m);
+  // Nothing builds or publishes before the gates: every other job needs codeql-alerts, and plan needs full-ci too.
+  assert.doesNotMatch(job('codeql-alerts'), /^    needs:/m);
+  assert.match(job('full-ci'), /^    needs: codeql-alerts$/m);
+  assert.match(job('plan'), /^    needs: \[codeql-alerts, full-ci\]$/m);
+  assert.match(job('node-tests'), /^    needs: codeql-alerts$/m);
+  for (const name of names.filter((name) => !['codeql-alerts', 'full-ci', 'plan', 'node-tests'].includes(name))) {
+    assert.match(job(name), /^    needs: \[codeql-alerts, plan(?:, .+)?\]$/m, `job ${name} must need codeql-alerts and plan`);
   }
   // npm publishing uses trusted publishing, never a stored token.
   assert.doesNotMatch(workflow, /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|^\s+registry-url:/m);
@@ -313,7 +323,7 @@ test('one job holds the release environment and every write permission', () => {
 
 test('the release job runs only for a planned tag push on main', () => {
   const text = job('release');
-  assert.match(text, /^    needs: \[plan, npm-install, checksums, archives\]$/m);
+  assert.match(text, /^    needs: \[codeql-alerts, plan, npm-install, checksums, archives\]$/m);
   const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
   assert.ok(text.includes(`\n    if: ${condition}\n`));
   assert.match(job('plan'), /fetch-depth: 0/);

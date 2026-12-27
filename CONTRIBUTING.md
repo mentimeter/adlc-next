@@ -167,6 +167,9 @@ Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contri
   `apps/`, `docs/`, the pnpm workspace files, lint rule data or a schema. It is not a required check.
 - The required checks are `rust (ubuntu-latest)` and `secret-scan`. They run on every event and always report. When
   the Rust jobs skip, `rust (ubuntu-latest)` passes and says why.
+- [CodeQL](.github/workflows/codeql.yml) scans every language on `main`, the weekly schedule and a manual run, and
+  leaves Rust out on a pull request. On `main`, it opens one issue for each open alert.
+- A release fails while an open CodeQL alert remains on `main`. Fix or dismiss the alert first.
 - Some tests need `ssh-keygen`, some need file permissions that hold, and some need a newer git. Root (uid 0)
   ignores file permissions. Without these, such a test skips and prints why. CI sets
   `ADLC_TEST_REQUIRE_SSH_KEYGEN=1`, `ADLC_TEST_REQUIRE_PERMISSIONS=1` and `ADLC_TEST_REQUIRE_GIT_FEATURES=1`, so
@@ -215,7 +218,7 @@ Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contri
 
 A failure of one of these on `main` makes `main` red and blocks merges:
 
-- An Ubuntu job, the secret scan, the scripts job or a broken workflow file.
+- An Ubuntu job, the secret scan, the scripts job, a CodeQL scan or a broken workflow file.
 - A macOS job: `python (macos-latest)` in CI, and the macOS suite when it runs on request.
 - An unknown failed job. Treat it as required until you understand it.
 
@@ -223,7 +226,7 @@ A Windows-only failure gets the `main-windows` label instead. It is a signal, no
 
 ### The watch
 
-[Main watch](.github/workflows/main-watch.yml) reads CI runs on `main`.
+[Main watch](.github/workflows/main-watch.yml) reads CI and CodeQL runs on `main`.
 
 - On a failure, it opens or updates one marked issue.
 - On a success, it comments on the issue and closes it.

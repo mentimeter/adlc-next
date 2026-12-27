@@ -11,11 +11,14 @@ const sha = "a".repeat(40);
 const token = ["synthetic", "test", "value"].join("-");
 const bot = { login: "github-actions[bot]" };
 const marker = (id = 10, attempt = 1) => `<!-- main-watch:v1 run=${id}:${attempt} -->`;
+const ciPath = ".github/workflows/ci.yml";
+const codeqlPath = ".github/workflows/codeql.yml";
 type Input = Parameters<typeof decide>[0];
 function run(overrides: Partial<Input["runs"][number]> = {}) {
   return {
     id: 10, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
-    status: "completed", conclusion: "failure", head_repository: { full_name: repository }, ...overrides,
+    status: "completed", conclusion: "failure", head_repository: { full_name: repository },
+    path: ciPath, ...overrides,
   };
 }
 function job(name = "rust (ubuntu-latest)", conclusion = "failure", id = 20) {
@@ -212,11 +215,33 @@ test("reject malformed SHA and non-integer identifiers before building URLs", ()
   assert.throws(() => decide(input({ jobs: [job("scripts", "failure", 1.5)] })), /retry|check/i);
 });
 
+test("watch CodeQL runs beside CI runs without masking one workflow with the other", () => {
+  const ciGreen = run({ id: 50, conclusion: "success" });
+  const codeqlRed = run({ id: 49, path: codeqlPath, conclusion: "failure" });
+  const action = created({ runs: [ciGreen, codeqlRed], jobs: [job("analyze (rust)")] });
+  assert.equal(action.title, "main: analyze (rust) failed at aaaaaaa");
+  assert.deepEqual(action.labels, ["main-red"]);
+  // A newer green CI run does not close the issue while the latest CodeQL run failed.
+  const open = issue({ body: marker(49), labels: [{ name: "main-red" }] });
+  assert.deepEqual(decide(input({ runs: [run({ id: 51, conclusion: "success" }), codeqlRed], issue: open })).actions, []);
+  // A green CodeQL run closes the issue only after it passes the recorded failed job.
+  const codeqlGreen = run({ id: 52, path: codeqlPath, conclusion: "success" });
+  const closed = decide(input({
+    runs: [run({ id: 51, conclusion: "success" }), codeqlGreen],
+    jobs: [job("analyze (rust)", "success")],
+    recorded: [job("analyze (rust)")],
+    issue: open,
+  })).actions;
+  assert.deepEqual(closed.map((item) => item.type), ["createComment", "close"]);
+  // Weekly scheduled CodeQL scans also decide main.
+  assert.match(created({ runs: [run({ id: 60, event: "schedule", path: codeqlPath })] }).title, /failed at aaaaaaa/);
+});
+
 function fixture(options: {
   labelStatus?: number; createStatus?: number; errorStatus?: number; runJobs?: Record<string, Input["jobs"]>;
 } = {}) {
-  let runs = [run()];
-  const seen = new Set(runs.map((run) => `${run.id}:${run.run_attempt}`));
+  let runsByWorkflow: Record<string, Input["runs"]> = { "ci.yml": [run()], "codeql.yml": [] };
+  const seen = new Set(Object.values(runsByWorkflow).flat().map((run) => `${run.id}:${run.run_attempt}`));
   let jobs = [job()];
   let openIssue: Input["issue"] = null;
   const comments: Input["comments"] = [];
@@ -239,14 +264,16 @@ function fixture(options: {
       return Response.json({}, { status: options.labelStatus ?? 200 });
     }
     if (method === "POST" && path === "/labels") return Response.json({}, { status: options.createStatus ?? 201 });
-    if (method === "GET" && path.startsWith("/actions/workflows/ci.yml/runs?")) {
+    const workflow = path.match(/^\/actions\/workflows\/(ci|codeql)\.yml\/runs\?/);
+    if (method === "GET" && workflow) {
       const url = new URL(String(resource));
       assert.equal(url.searchParams.get("branch"), "main");
       assert.equal(url.searchParams.get("per_page"), "30");
+      assert.equal(url.searchParams.get("status"), null);
       const status = url.searchParams.get("status");
       const event = url.searchParams.get("event");
       // GitHub returns at most per_page runs, newest first.
-      const listed = runs
+      const listed = (runsByWorkflow[`${workflow[1]}.yml`] ?? [])
         .filter((run) => (!status || run.status === status) && (!event || run.event === event))
         .slice(0, 30);
       return Response.json({ workflow_runs: listed });
@@ -277,7 +304,14 @@ function fixture(options: {
   };
   return {
     run: () => runWatch({ repository, token, fetch: fetcher }), writes, requests,
-    setRuns: (value: typeof runs) => { runs = value; for (const run of value) seen.add(`${run.id}:${run.run_attempt}`); },
+    setRuns: (value: Input["runs"]) => {
+      runsByWorkflow["ci.yml"] = value;
+      for (const run of value) seen.add(`${run.id}:${run.run_attempt}`);
+    },
+    setCodeqlRuns: (value: Input["runs"]) => {
+      runsByWorkflow["codeql.yml"] = value;
+      for (const run of value) seen.add(`${run.id}:${run.run_attempt}`);
+    },
     setJobs: (value: typeof jobs) => { jobs = value; },
   };
 }
@@ -285,10 +319,13 @@ function fixture(options: {
 test("runWatch lists runs without a status parameter so in-progress re-runs remain visible", async () => {
   const api = fixture();
   await api.run();
-  const paths = api.requests.filter((path) => path.startsWith("/actions/workflows/ci.yml/runs?"));
+  const paths = api.requests.filter((path) => path.startsWith("/actions/workflows/"));
   assert.deepEqual(paths, [
     "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30",
     "/actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=30",
+    "/actions/workflows/codeql.yml/runs?branch=main&event=push&per_page=30",
+    "/actions/workflows/codeql.yml/runs?branch=main&event=workflow_dispatch&per_page=30",
+    "/actions/workflows/codeql.yml/runs?branch=main&event=schedule&per_page=30",
   ]);
 });
 
@@ -332,6 +369,31 @@ for (const conclusion of ["failure", "success"]) {
     assert.deepEqual(api.writes, before);
   });
 }
+
+test("runWatch opens an issue for a failed CodeQL scan on main and closes it when the scan passes", async () => {
+  const api = fixture({ runJobs: { "70:1": [job("analyze (rust)", "failure", 20)] } });
+  api.setRuns([run({ id: 50, conclusion: "success" })]);
+  await api.run();
+  assert.equal(api.writes.length, 0);
+  api.setCodeqlRuns([run({ id: 70, path: codeqlPath, conclusion: "failure" })]);
+  api.setJobs([job("analyze (rust)", "failure", 20)]);
+  await api.run();
+  assert.deepEqual(api.writes.map(({ method, path }) => `${method} ${path}`), ["POST /issues"]);
+  assert.equal(api.writes[0].body.title, "main: analyze (rust) failed at aaaaaaa");
+  // A newer green CI run does not close the CodeQL failure.
+  api.setRuns([run({ id: 71, conclusion: "success" })]);
+  api.setJobs([job("rust (ubuntu-latest)", "success", 21)]);
+  await api.run();
+  assert.equal(api.writes.length, 1);
+  // The green CodeQL run passes the recorded failed job and closes the issue.
+  api.setCodeqlRuns([run({ id: 72, path: codeqlPath, conclusion: "success" })]);
+  api.setJobs([job("analyze (rust)", "success", 22), job("rust (ubuntu-latest)", "success", 21)]);
+  await api.run();
+  assert.deepEqual(api.writes.slice(1).map(({ method, path }) => `${method} ${path}`), [
+    "POST /issues/30/comments",
+    "PATCH /issues/30",
+  ]);
+});
 
 test("fake API cycle opens, deduplicates, comments on a rerun, then closes one issue", async () => {
   const api = fixture();
