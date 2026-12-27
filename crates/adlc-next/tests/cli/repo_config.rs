@@ -108,7 +108,7 @@ fn repository_config_is_accepted_by_every_reader() {
     assert_eq!(
         shared.len(),
         1,
-        "expected exactly one scope for adlc-core, adlc-conformance, adlc-next and adlc-schema"
+        "expected exactly one scope for adlc, adlc-conformance, adlc-next and adlc-schema"
     );
     assert_eq!(shared[0]["command"], CORE_AND_CONFORMANCE_COMMAND);
     let docs: Vec<_> = scopes
@@ -118,7 +118,7 @@ fn repository_config_is_accepted_by_every_reader() {
     assert_eq!(docs.len(), 1, "expected exactly one scope for docs");
     assert_eq!(docs[0]["command"], DOCS_COMMAND);
     assert!(
-        adlc_core::doctor::non_code_scope_lines(&root).is_empty(),
+        adlc::doctor::non_code_scope_lines(&root).is_empty(),
         "doctor must not warn about this repository's test.scopes"
     );
     let checks = adlc_packs::config::repository_checks_from(&text).unwrap();
@@ -193,7 +193,7 @@ fn repository_config_is_accepted_by_every_reader() {
         );
         if matches!(
             package,
-            "adlc-core" | "adlc-conformance" | "adlc-next" | "adlc-schema"
+            "adlc" | "adlc-conformance" | "adlc-next" | "adlc-schema"
         ) {
             continue;
         }
@@ -290,7 +290,7 @@ fn repository_config_is_accepted_by_every_reader() {
 
 const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "crates/adlc-conformance/**",
-    "crates/adlc-core/**",
+    "crates/adlc/**",
     "crates/adlc-next/**",
     "crates/adlc-schema/**",
     "adapters/claude-code/**",
@@ -300,7 +300,7 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "conformance/vectors/learn/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str =
-    "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema";
+    "cargo nextest run --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema";
 const DOCS_PATHS: &[&str] = &["docs/*"];
 const DOCS_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact rule_pack_vectors::contract_lists_every_built_in_rule_pack vectors::cited_sections_exist_in_the_contract";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
@@ -502,10 +502,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
         },
         SelectionCase {
             name: "opencode file and a core file",
-            files: &[
-                "adapters/opencode/undo.mjs",
-                "crates/adlc-core/src/worktree.rs",
-            ],
+            files: &["adapters/opencode/undo.mjs", "crates/adlc/src/worktree.rs"],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
             more: OPENCODE_MORE,
@@ -583,7 +580,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             name: "claude code adapter and core file",
             files: &[
                 "adapters/claude-code/hook.mjs",
-                "crates/adlc-core/src/worktree.rs",
+                "crates/adlc/src/worktree.rs",
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
@@ -608,7 +605,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
             files: &[
                 "docs/contract.md",
                 "conformance/vectors/x.jsonl",
-                "crates/adlc-core/src/x.rs",
+                "crates/adlc/src/x.rs",
             ],
             command: CORE_AND_CONFORMANCE_COMMAND,
             paths: Some(CORE_AND_CONFORMANCE_PATHS),
@@ -706,7 +703,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
     // A change to an inline test module in the library and a shared test file that an
     // integration test includes by path narrows to both targets without a whole suite.
     let changed = [
-        "crates/adlc-core/src/session_title.rs".to_string(),
+        "crates/adlc/src/session_title.rs".to_string(),
         "crates/adlc-next/tests/support/builder_session.rs".to_string(),
     ];
     let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
@@ -715,7 +712,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
     let narrowed = adlc_packs::test_targets::for_changed_tests(&root, &selected, &changed);
     assert_eq!(
         narrowed.command,
-        "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-core) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^full_lifecycle::/))'",
+        "cargo nextest run --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema -E 'package(=adlc) & (kind(=lib) | kind(=proc-macro)) & (test(/^session_title::/)) | package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^full_lifecycle::/))'",
         "inline module and shared file"
     );
     // A shared test file that the library includes under `#[cfg(test)]` runs in the library
@@ -744,7 +741,7 @@ fn repository_changed_files_select_the_expected_test_commands() {
     assert_eq!(
         narrowed.command,
         format!(
-            "cargo nextest run --offline -p adlc-conformance -p adlc-core -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^{module}::/))'"
+            "cargo nextest run --offline -p adlc-conformance -p adlc -p adlc-next -p adlc-schema -E 'package(=adlc-next) & kind(=test) & binary(=lifecycle) & (test(/^{module}::/))'"
         ),
         "narrowed adlc-next integration test"
     );

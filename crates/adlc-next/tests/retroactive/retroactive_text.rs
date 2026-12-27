@@ -269,7 +269,7 @@ fn request_intent_asks_no_question() {
     ] {
         assert!(brief.contains(expected), "{brief}");
     }
-    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+    assert!(brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS);
     let intent = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
     assert!(!intent.contains("More please"), "{intent}");
     assert!(intent.starts_with("> Title context\n"), "{intent}");
@@ -508,7 +508,7 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
             assert!(brief.contains(&spec), "{prove}");
             assert!(brief.contains("git commit -m"), "{brief}");
             assert!(
-                brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
                 "{brief}"
             );
         }
@@ -568,8 +568,8 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
             adlc_packs::head_failures::summary(&run.dir()).is_none(),
             "the record is cleared after the repair is recorded"
         );
-        let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-        let record = adlc_core::run_record::build(&state);
+        let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+        let record = adlc::run_record::build(&state);
         let repaired = record["headFailures"]
             .as_array()
             .cloned()
@@ -632,7 +632,7 @@ fn long_request_brief_names_request_file_not_author_context() {
     let reply = f.ask("done", json!({}));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     assert!(!brief.contains("cut at"), "{brief}");

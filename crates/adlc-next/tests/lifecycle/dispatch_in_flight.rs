@@ -1,6 +1,6 @@
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     git, state,
     steps::{CheckCtx, Dispatch, Outcome, Step, StepTable},
@@ -46,7 +46,7 @@ fn check(ctx: &CheckCtx) -> Outcome {
     } else if ctx.top.join("ready").exists() {
         Outcome::Pass
     } else if ctx.top.join("config").exists() {
-        Outcome::Refused(adlc_core::refusal::Refusal::new(
+        Outcome::Refused(adlc::refusal::Refusal::new(
             "config",
             "Synthetic config problem.",
             "Fix the synthetic config.",

@@ -11,7 +11,7 @@ fn run(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, Value) {
     let mut command = support::command();
     command
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
-        .env(adlc_core::routes::TEST_PIN_ENV, "1")
+        .env(adlc::routes::TEST_PIN_ENV, "1")
         .args(args)
         .current_dir(repo);
     for (name, value) in env {
@@ -241,7 +241,7 @@ fn serve(repo: &Path, request: Value, env: &[(&str, &str)]) -> Value {
     let mut command = support::command();
     command
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
-        .env(adlc_core::routes::TEST_PIN_ENV, "1")
+        .env(adlc::routes::TEST_PIN_ENV, "1")
         .arg("serve")
         .current_dir(repo)
         .stdin(std::process::Stdio::piped())
@@ -301,7 +301,7 @@ fn borrow<'a>(owned: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str
 /// The re-pin question id that a `route-changed` refusal names, if any.
 fn offered(reply: &Value) -> Option<String> {
     let next = reply["refusal"]["next"].as_str()?;
-    let at = next.find(adlc_core::routes::REPIN_PREFIX)?;
+    let at = next.find(adlc::routes::REPIN_PREFIX)?;
     Some(next[at..at + 19].to_string())
 }
 
@@ -513,8 +513,8 @@ fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
                 &moved,
             );
             assert_eq!(page["ok"], true, "{label}: {page}");
-            let git = adlc_core::git::discover(&repo.path).unwrap();
-            let on = adlc_core::approve::chat(
+            let git = adlc::git::discover(&repo.path).unwrap();
+            let on = adlc::approve::chat(
                 &git,
                 &serde_json::json!({"session":"leader","tool":"openchamber_render","input":page["confirmPage"],"data":{"button":"Yes, let the leader chat answer"},"nonces":[page["forward"]]}),
             );

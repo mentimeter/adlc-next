@@ -428,7 +428,7 @@ fn direct_and_harness_only_combine_cost() {
         &direct,
         summarize(vec![message("holder", "m", json!({}))], &[]),
     );
-    assert_eq!(v["core"]["run"]["tokens_in"], 20);
+    assert_eq!(v["adlc"]["run"]["tokens_in"], 20);
     assert_eq!(v["harness"]["run"]["input"]["value"], 10);
     assert_eq!(v["costUsd"], json!({"value":2.0,"complete":false}));
     assert_eq!(v.as_object().unwrap().len(), 3);

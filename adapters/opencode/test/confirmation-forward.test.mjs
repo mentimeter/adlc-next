@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 import "./session-capabilities.test.mjs";
 
-const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
 test("forwards the captured render result envelope to ADLC", async t => {
@@ -68,7 +68,7 @@ test("a slow confirmation waits for ADLC instead of inviting a retry", async t =
   const realSetTimeout = globalThis.setTimeout;
   // The first request waits for ADLC's first answer under a separate limit, so ADLC has started before
   // the shortened 10 s limit applies. When that limit passes, the fake core may answer the confirmation (see
-  // `hold` in fake-core.mjs), so the reply always comes after the limit and well before its 3 s fallback.
+  // `hold` in fake-adlc.mjs), so the reply always comes after the limit and well before its 3 s fallback.
   const release = () => writeFileSync(join(dir, "release-confirm-0"), "");
   const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) =>
     ms === 10000 ? realSetTimeout((...a) => { fn(...a); release(); }, 200, ...args) : realSetTimeout(fn, ms, ...args));

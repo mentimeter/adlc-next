@@ -215,8 +215,8 @@ test("a test module that commits through the product git helper is found", () =>
     "    }",
     "}",
   ].join("\n");
-  assert.deepEqual(findProduct({ "crates/adlc-core/src/reopen.rs": source }), [
-    { path: "crates/adlc-core/src/reopen.rs", line: 9 },
+  assert.deepEqual(findProduct({ "crates/adlc/src/reopen.rs": source }), [
+    { path: "crates/adlc/src/reopen.rs", line: 9 },
   ]);
 });
 
@@ -233,20 +233,20 @@ test("every spelling of the product git helper in test code is found", () => {
     "}",
   ].join("\n");
   assert.deepEqual(
-    findProduct({ "crates/adlc-core/src/x.rs": source }).map((finding) => finding.line),
+    findProduct({ "crates/adlc/src/x.rs": source }).map((finding) => finding.line),
     [3, 4, 5, 6, 7],
   );
 });
 
 test("an integration test and a cfg(test) module file that name the product helper are found", () => {
   const files = {
-    "crates/adlc-core/tests/repo.rs": 'fn f() { adlc_core::git::git(top, &["init"]); }\n',
-    "crates/adlc-core/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
-    "crates/adlc-core/src/testutil.rs": 'fn f() { crate::git::git(top, &["init"]); }\n',
+    "crates/adlc/tests/repo.rs": 'fn f() { adlc::git::git(top, &["init"]); }\n',
+    "crates/adlc/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
+    "crates/adlc/src/testutil.rs": 'fn f() { crate::git::git(top, &["init"]); }\n',
   };
   assert.deepEqual(findProduct(files), [
-    { path: "crates/adlc-core/src/testutil.rs", line: 1 },
-    { path: "crates/adlc-core/tests/repo.rs", line: 1 },
+    { path: "crates/adlc/src/testutil.rs", line: 1 },
+    { path: "crates/adlc/tests/repo.rs", line: 1 },
   ]);
 });
 
@@ -261,7 +261,7 @@ test("product code may use the product git helper", () => {
     "#[cfg(not(test))]",
     'fn g(top: &Path) { crate::git::git(top, &["remote"]); }',
   ].join("\n");
-  assert.deepEqual(findProduct({ "crates/adlc-core/src/base_tests.rs": source }), []);
+  assert.deepEqual(findProduct({ "crates/adlc/src/base_tests.rs": source }), []);
 });
 
 test("the fixture helpers, strings, and comments are not the product git helper", () => {
@@ -279,7 +279,7 @@ test("the fixture helpers, strings, and comments are not the product git helper"
     "    fn g() { adlc_conformance::test_env::git(); git_quiet::git_status(); }",
     "}",
   ].join("\n");
-  assert.deepEqual(findProduct({ "crates/adlc-core/src/x.rs": source }), []);
+  assert.deepEqual(findProduct({ "crates/adlc/src/x.rs": source }), []);
 });
 
 test("the sibling product helpers for input and read are found in test code", () => {
@@ -292,7 +292,7 @@ test("the sibling product helpers for input and read are found in test code", ()
     "}",
   ].join("\n");
   assert.deepEqual(
-    findProduct({ "crates/adlc-core/src/x.rs": source }).map((finding) => finding.line),
+    findProduct({ "crates/adlc/src/x.rs": source }).map((finding) => finding.line),
     [3, 4, 5],
   );
 });
@@ -306,8 +306,8 @@ test("a product helper through a renamed module import is found", () => {
     '    fn b(top: &Path) { g::discover(top).unwrap(); }',
     "}",
   ].join("\n");
-  assert.deepEqual(findProduct({ "crates/adlc-core/src/x.rs": source }), [
-    { path: "crates/adlc-core/src/x.rs", line: 4 },
+  assert.deepEqual(findProduct({ "crates/adlc/src/x.rs": source }), [
+    { path: "crates/adlc/src/x.rs", line: 4 },
   ]);
 });
 
@@ -332,20 +332,20 @@ test("a bare call of a product helper that a test module takes from its parent i
     "mod file_tests;",
   ].join("\n");
   const files = {
-    "crates/adlc-core/src/step.rs": parent,
-    "crates/adlc-core/src/step/file_tests.rs": 'use super::*;\nfn t() { git(top, &["init"]).unwrap(); }\n',
-    "crates/adlc-core/src/other.rs": 'use crate::git::Repo;\n#[cfg(test)]\nmod tests { use super::*; fn t() { git(top, &["init"]); } }\n',
+    "crates/adlc/src/step.rs": parent,
+    "crates/adlc/src/step/file_tests.rs": 'use super::*;\nfn t() { git(top, &["init"]).unwrap(); }\n',
+    "crates/adlc/src/other.rs": 'use crate::git::Repo;\n#[cfg(test)]\nmod tests { use super::*; fn t() { git(top, &["init"]); } }\n',
   };
   assert.deepEqual(findProduct(files), [
-    { path: "crates/adlc-core/src/step.rs", line: 7 },
-    { path: "crates/adlc-core/src/step/file_tests.rs", line: 2 },
+    { path: "crates/adlc/src/step.rs", line: 7 },
+    { path: "crates/adlc/src/step/file_tests.rs", line: 2 },
   ]);
 });
 
 test("an allowed file may name the product git helper", () => {
-  const files = { "crates/adlc-core/tests/git_helper.rs": 'fn f() { crate::git::git(top, &["init"]); }\n' };
+  const files = { "crates/adlc/tests/git_helper.rs": 'fn f() { crate::git::git(top, &["init"]); }\n' };
   assert.equal(findProduct(files).length, 1);
-  assert.deepEqual(findProduct(files, ["crates/adlc-core/tests/git_helper.rs"]), []);
+  assert.deepEqual(findProduct(files, ["crates/adlc/tests/git_helper.rs"]), []);
 });
 
 test("no test file may name the product git helper today", () => {
@@ -450,8 +450,8 @@ test("integration tests, the shared helpers, product code, strings and comments 
     "crates/a/tests/repo.rs": helper,
     "crates/a/tests/support/mod.rs": helper,
     "crates/adlc-conformance/src/test_env.rs": `#[cfg(test)]\nmod t { ${helper} }\n`,
-    "crates/adlc-core/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
-    "crates/adlc-core/src/testutil.rs": helper,
+    "crates/adlc/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
+    "crates/adlc/src/testutil.rs": helper,
     "crates/a/src/product.rs": helper,
     "crates/a/src/unit.rs": unit,
   };

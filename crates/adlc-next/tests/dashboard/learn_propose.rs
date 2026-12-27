@@ -2,11 +2,11 @@
 //! ledger and the pull request, against a fake host. No test reads this repository's history.
 use crate::support;
 
+use adlc::learn::propose::{self, ApprovedRun, Draft, Host, Learning, Options};
+use adlc::learn::sanitize::{self, Profile};
+use adlc::learn::{self, Fingerprint, RunInput, Window};
+use adlc::refusal::Refusal;
 use adlc_conformance::vectors;
-use adlc_core::learn::propose::{self, ApprovedRun, Draft, Host, Learning, Options};
-use adlc_core::learn::sanitize::{self, Profile};
-use adlc_core::learn::{self, Fingerprint, RunInput, Window};
-use adlc_core::refusal::Refusal;
 use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -892,10 +892,7 @@ fn the_statement_binds_what_the_job_read_and_is_written_outside_the_checkout() {
     let statement: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(statement, reply["statement"]);
     assert_eq!(statement["_type"], adlc_evidence::STATEMENT_TYPE);
-    assert_eq!(
-        statement["predicateType"],
-        adlc_core::learn::ci::PREDICATE_TYPE
-    );
+    assert_eq!(statement["predicateType"], adlc::learn::ci::PREDICATE_TYPE);
     let digest = reply["inputDigest"].as_str().unwrap();
     assert_eq!(
         statement["subject"],

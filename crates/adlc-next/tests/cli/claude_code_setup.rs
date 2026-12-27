@@ -219,7 +219,7 @@ fn doctor_refreshes_the_recorded_harnesses_and_disable_keeps_them_off() {
     assert!(skill.is_file());
     assert_eq!(
         fs::read_to_string(&next_skill).unwrap(),
-        adlc_core::doctor::NEXT_SKILL
+        adlc::doctor::NEXT_SKILL
     );
     assert!(!old_command.exists());
     assert!(doctor(&bed, &[]).contains("claude-code-adapter: up to date"));
@@ -693,14 +693,14 @@ fn under_claude_code_the_project_must_be_the_one_the_hook_recorded() {
     let output = bed.run_in(&bed.repo, &["start", "Export rows"], &claude_env(&bed.repo));
     let started = reply(&output);
     assert_eq!(started["ok"], true, "{output:?}");
-    let common = adlc_core::git::discover(&bed.repo).unwrap().common_dir;
-    let run = adlc_core::state::run_dir(&common, started["run"].as_str().unwrap());
+    let common = adlc::git::discover(&bed.repo).unwrap().common_dir;
+    let run = adlc::state::run_dir(&common, started["run"].as_str().unwrap());
     let saved: Value =
         serde_json::from_str(&fs::read_to_string(run.join("state.json")).unwrap()).unwrap();
     assert_eq!(saved["harness_name"], "claude-code", "{saved}");
     // The stop hook stamps the turn end that the dashboard reads.
     assert_eq!(
-        adlc_core::claude_code::activity::busy(&common, "s-project", 0),
+        adlc::claude_code::activity::busy(&common, "s-project", 0),
         None
     );
     let mut hook = Command::new(support::BIN)
@@ -723,7 +723,7 @@ fn under_claude_code_the_project_must_be_the_one_the_hook_recorded() {
         .unwrap();
     hook.wait_with_output().unwrap();
     assert_eq!(
-        adlc_core::claude_code::activity::busy(&common, "s-project", u64::MAX),
+        adlc::claude_code::activity::busy(&common, "s-project", u64::MAX),
         Some(false)
     );
 }
@@ -843,7 +843,7 @@ fn assert_no_icon_entries(folder: &Path) {
 
 #[test]
 fn iterm_icon_install() {
-    use adlc_core::iterm_icon::install;
+    use adlc::iterm_icon::install;
     // No file: install the two entries and a 64x64 PNG. A second install changes nothing.
     {
         let scratch = adlc_conformance::target_scratch!("iterm-icon-install-empty");
@@ -1136,7 +1136,7 @@ fn iterm_icon_install() {
 
 #[test]
 fn iterm_icon_uninstall() {
-    use adlc_core::iterm_icon::{install, remove};
+    use adlc::iterm_icon::{install, remove};
     // Remove what install added.
     {
         let scratch = adlc_conformance::target_scratch!("iterm-icon-uninstall-only");

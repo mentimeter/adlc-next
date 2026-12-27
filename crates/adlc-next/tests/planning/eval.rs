@@ -1,11 +1,11 @@
 use crate::support;
-use adlc_conformance::fixture::Scratch;
-use adlc_core::{
+use adlc::{
     engine::Engine,
     eval::EvalMode,
     git, state,
     steps::{self, CheckCtx, Outcome, Step, StepTable},
 };
+use adlc_conformance::fixture::Scratch;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -224,7 +224,7 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
     let engine =
-        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+        Engine::new(repo.path.clone(), adlc::planning::table()).with_eval(Some(mode.clone()));
     let started = start(&engine);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -233,8 +233,8 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     let long = format!("{}.", vec!["word"; 34].join(" "));
     let spec = support::planning::SPEC.replace("Keep exported rows readable.", &long);
     std::fs::write(&path, &spec).unwrap();
-    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
-    let mut statement = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo, run).unwrap();
+    let mut statement = adlc::planning::approval_statement(&repo, run, &covered).unwrap();
     statement.predicate.eval = true;
     adlc_evidence::append(
         &repo,
@@ -254,7 +254,7 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     .unwrap();
     let check = || {
         let ctx_folder = adlc_evidence::run_folder::name(run, None);
-        adlc_core::planning::check_approval(&CheckCtx {
+        adlc::planning::check_approval(&CheckCtx {
             eval: Some(&mode),
             top: &repo,
             run,
@@ -302,13 +302,12 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     )
     .unwrap();
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let e =
-        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+    let e = Engine::new(repo.path.clone(), adlc::planning::table()).with_eval(Some(mode.clone()));
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
-    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
-    let st = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo, run).unwrap();
+    let st = adlc::planning::approval_statement(&repo, run, &covered).unwrap();
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
@@ -328,7 +327,7 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     let reply = ask(&e, "next", json!({}));
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     let ctx_folder = adlc_evidence::run_folder::name(run, None);
-    let outcome = adlc_core::planning::check_approval(&CheckCtx {
+    let outcome = adlc::planning::check_approval(&CheckCtx {
         eval: Some(&mode),
         top: &repo,
         run,
@@ -351,7 +350,7 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
             &repo,
             &["update-ref", "-d", &format!("refs/adlc/cert/{run}")],
         );
-        let approval = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+        let approval = adlc::planning::approval_statement(&repo, run, &covered).unwrap();
         adlc_evidence::append(
             &repo,
             run,
@@ -398,12 +397,12 @@ fn stop_policy_wins_even_when_an_eval_approval_exists() {
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}),
     );
-    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc::planning::table()).with_eval(Some(mode));
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
-    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
-    let st = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo, run).unwrap();
+    let st = adlc::planning::approval_statement(&repo, run, &covered).unwrap();
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
     for _ in 0..8 {
         let reply = ask(&e, "done", json!({}));
@@ -420,7 +419,7 @@ fn stop_policy_wins_even_when_an_eval_approval_exists() {
 #[test]
 fn real_process_person_approval_refuses_an_eval_run() {
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             panic!("eval approval must refuse before asking a person")
         }
@@ -429,8 +428,8 @@ fn real_process_person_approval_refuses_an_eval_run() {
     let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     let reply = start(&e);
     let discovered = git::discover(&repo).unwrap();
-    let error = adlc_core::approve::approve(&discovered, reply["run"].as_str().unwrap(), &mut Yes)
-        .unwrap_err();
+    let error =
+        adlc::approve::approve(&discovered, reply["run"].as_str().unwrap(), &mut Yes).unwrap_err();
     assert_eq!(error.code, "eval-approval");
     let output = support::command().current_dir(&repo).args(["approve","--chat"])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().and_then(|mut child| {
@@ -556,7 +555,7 @@ fn start_records_eval_and_it_never_changes() {
         let path = PathBuf::from(std::env::var_os("ADLC_TEST_EVAL_RESUME_CONFIG").unwrap());
         let output = PathBuf::from(std::env::var_os("ADLC_TEST_EVAL_RESUME_OUTPUT").unwrap());
         let mode = EvalMode::load(&repo, &path).unwrap();
-        let table = StepTable::new(vec![adlc_core::premortem_step::step()]).unwrap();
+        let table = StepTable::new(vec![adlc::premortem_step::step()]).unwrap();
         let engine = Engine::new(repo, table).with_eval(Some(mode));
         let extra = if op == "start" {
             json!({"request":"Synthetic change", "capabilities":{"subagents":true}})
@@ -997,7 +996,7 @@ fn settings_and_repository_config_have_no_eval_key() {
     std::fs::write(repo.join(".adlc/config.json"), r#"{"eval":true}"#).unwrap();
     let e = Engine::new(repo.path.clone(), steps::stubs());
     assert!(start(&e).get("eval").is_none());
-    let r = adlc_core::settings::set(&repo, "eval", "true").unwrap_err();
+    let r = adlc::settings::set(&repo, "eval", "true").unwrap_err();
     assert_eq!(r.code, "setting-unknown");
     let personal = repo.join(".git/personal-settings.json");
     std::fs::write(&personal, r#"{"eval":true}"#).unwrap();
@@ -1222,7 +1221,7 @@ fn eval_plan_approval_is_signed_as_eval() {
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"},"signing":{"key":key}});
     std::fs::write(&path, value.to_string()).unwrap();
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc::planning::table()).with_eval(Some(mode));
     let r = start(&e);
     let run = r["run"].as_str().unwrap();
     git_text(
@@ -1268,7 +1267,7 @@ fn eval_plan_approval_is_signed_as_eval() {
         "{identity}"
     );
     assert!(identity.contains("Adlc-Signer: eval"), "{identity}");
-    assert!(!adlc_core::planning::has_approval(&repo, run).unwrap());
+    assert!(!adlc::planning::has_approval(&repo, run).unwrap());
     for allow in [false, true] {
         let mut command = support::command();
         command
@@ -1312,10 +1311,10 @@ fn real_run_refuses_a_forged_eval_approval() {
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
-    let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
-    let st = adlc_core::planning::approval_statement(&repo, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo, run).unwrap();
+    let st = adlc::planning::approval_statement(&repo, run, &covered).unwrap();
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
-    assert!(!adlc_core::planning::has_approval(&repo, run).unwrap());
+    assert!(!adlc::planning::has_approval(&repo, run).unwrap());
     assert_eq!(
         ask(&e, "next", json!({}))["refusal"]["code"],
         "eval-mismatch"
@@ -1479,7 +1478,7 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             support::planning::asking_first(json!({}))
         };
         std::fs::write(&asking, settings).unwrap();
-        let engine = Engine::new(repo.path.clone(), adlc_core::planning::table())
+        let engine = Engine::new(repo.path.clone(), adlc::planning::table())
             .with_eval(mode)
             .with_settings(Some(asking));
         let started = ask(
@@ -1647,7 +1646,7 @@ fn handover_retries_n_times_then_stops() {
             // Retry counts are answers in saved state, so a restart cannot reset them.
             e = Engine::new(repo.path.clone(), steps::stubs())
                 .with_eval(Some(EvalMode::load(&repo, &path).unwrap()));
-            for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+            for _ in 0..adlc::engine::FLAIL_LIMIT {
                 ask(&e, "done", json!({}));
             }
             let reply = ask(&e, "status", json!({}));
@@ -2139,7 +2138,7 @@ fn pull_request_open_overrides_the_personal_setting() {
         "{signals}"
     );
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let outcome = adlc_core::pull_request_step::check_with(
+    let outcome = adlc::pull_request_step::check_with(
         &CheckCtx {
             eval: Some(&mode),
             top: &repo,
@@ -2150,7 +2149,7 @@ fn pull_request_open_overrides_the_personal_setting() {
             on_done: true,
         },
         &NoPullRequests,
-        &adlc_core::settings::Settings {
+        &adlc::settings::Settings {
             pull_request_hold: true,
             ..Default::default()
         },
@@ -2159,11 +2158,11 @@ fn pull_request_open_overrides_the_personal_setting() {
 }
 
 struct NoPullRequests;
-impl adlc_core::pull_request_step::PullRequests for NoPullRequests {
+impl adlc::pull_request_step::PullRequests for NoPullRequests {
     fn for_commit(
         &self,
         _: &str,
-    ) -> Result<Vec<adlc_core::pull_request_step::PullRequest>, adlc_core::refusal::Refusal> {
+    ) -> Result<Vec<adlc::pull_request_step::PullRequest>, adlc::refusal::Refusal> {
         panic!("a certificate is required before contacting the host")
     }
 }
@@ -2253,7 +2252,7 @@ fn handover_settlement_keeps_the_refusal_and_logs_the_true_reply() {
     let started = start(&e);
     spend_the_automatic_retry(&e, &repo, started["run"].as_str().unwrap());
     let mut reply = Value::Null;
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..adlc::engine::FLAIL_LIMIT {
         reply = ask(&e, "done", json!({}));
     }
     assert_eq!(reply["ok"], false, "{reply}");
@@ -2509,7 +2508,7 @@ fn status_rebuilds_settled_handover_flail_and_stop_fields() {
         let dir = state::run_dir(&discovered.common_dir, run);
         let mut st = saved(&repo, run);
         st.flail
-            .insert("stub-one".into(), adlc_core::engine::FLAIL_LIMIT);
+            .insert("stub-one".into(), adlc::engine::FLAIL_LIMIT);
         state::save_atomic(&dir, &st).unwrap();
         let reply = ask(&e, "status", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
@@ -2579,7 +2578,7 @@ fn eval_plan_approval_packet_after_approval_only_asks_for_done() {
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
-    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc::planning::table()).with_eval(Some(mode));
     let r = ask(
         &e,
         "start",

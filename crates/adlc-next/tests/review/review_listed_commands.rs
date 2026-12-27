@@ -1,6 +1,6 @@
 use crate::review_support as support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{Outcome, Step, StepTable},
 };

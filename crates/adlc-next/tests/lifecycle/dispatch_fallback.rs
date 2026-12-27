@@ -13,11 +13,11 @@ fn reviewer_prefers_other_family_and_records_its_model() {
         }})
         .to_string(),
     );
-    let engine = adlc_core::engine::Engine::new(
+    let engine = adlc::engine::Engine::new(
         repo.top.clone(),
-        adlc_core::steps::StepTable::new(vec![adlc_core::steps::Step {
-            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
-            ..adlc_core::review_step::step()
+        adlc::steps::StepTable::new(vec![adlc::steps::Step {
+            check: |ctx| adlc::review_step::check_with_provider(ctx, None),
+            ..adlc::review_step::step()
         }])
         .unwrap(),
     );

@@ -63,7 +63,7 @@ fn assert_base_rules(dispatch: &Value, role: &str) {
     assert_eq!(dispatch["role"], role, "{dispatch}");
     let brief = dispatch["brief"].as_str().unwrap();
     assert!(
-        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     let rules = rules_of(brief);

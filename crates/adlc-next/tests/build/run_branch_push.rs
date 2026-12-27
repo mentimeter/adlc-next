@@ -2,7 +2,7 @@
 //! fast-forward push of the run branch, never forced, and never a change to the step's result.
 use crate::fixture;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{Outcome, Step, StepTable},
 };

@@ -64,17 +64,12 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     assert_eq!(model.one(Call::send("done"))["step"], "plan-approval");
     struct Yes;
-    impl adlc_core::approve::Confirm for Yes {
+    impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    adlc_core::approve::approve(
-        &adlc_core::git::discover(&model.repo).unwrap(),
-        &run,
-        &mut Yes,
-    )
-    .unwrap();
+    adlc::approve::approve(&adlc::git::discover(&model.repo).unwrap(), &run, &mut Yes).unwrap();
     let test_first = model.one(Call::send("done"));
     assert_eq!(test_first["step"], "test-first", "{test_first}");
     let allowed = model.one(Call::send_with(

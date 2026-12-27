@@ -3,13 +3,15 @@ use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// A step as ADLC wrote it before it left out defaults, or `slim`, with them left out.
-fn step(slim: bool, name: &str, phase: u8, wall: u64, entries: Value) -> Value {
+/// A step as ADLC wrote it before it left out defaults, `slim` with them left out, or
+/// `legacy` with the field name that older run records hold.
+fn step(slim: bool, legacy: bool, name: &str, phase: u8, wall: u64, entries: Value) -> Value {
+    let adlc = if legacy { "coreMs" } else { "adlcMs" };
     if slim {
         return json!({"step": name, "phase": phase, "startedAt": 1, "wallMs": wall, "ownerWaitMs": 100,
-            "coreMs": 50, "refusals": {"plan-rules": 1}, "usage": entries});
+            adlc: 50, "refusals": {"plan-rules": 1}, "usage": entries});
     }
-    json!({"step": name, "phase": phase, "wallMs": wall, "ownerWaitMs": 100, "agentMs": 0, "coreMs": 50,
+    json!({"step": name, "phase": phase, "wallMs": wall, "ownerWaitMs": 100, "agentMs": 0, adlc: 50,
         "refusals": {"plan-rules": 1}, "rounds": [{"startedAt": 1, "wallMs": wall}], "usage": entries})
 }
 
@@ -81,15 +83,17 @@ fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn stats_over_two_commits_groups_by_step_model_and_month() {
-    // Records with every field and slim records give the same totals.
-    let full = records_by_step_model_and_month(false);
-    let slim = records_by_step_model_and_month(true);
+    // Records with every field, slim records and records from before the rename give the same totals.
+    let full = records_by_step_model_and_month(false, false);
+    let slim = records_by_step_model_and_month(true, false);
+    let legacy = records_by_step_model_and_month(false, true);
     assert_eq!(full, slim);
+    assert_eq!(full, legacy);
 }
 
 /// The `--by step`, `--by model`, `--by month` and `--by version` replies over the same runs,
 /// in one form.
-fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
+fn records_by_step_model_and_month(slim: bool, legacy: bool) -> [Value; 4] {
     let dir = scratch_repo("record-stats");
     let dir = &dir.path;
     std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
@@ -100,6 +104,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
         let steps = json!([
             step(
                 slim,
+                legacy,
                 "plan",
                 1,
                 1000,
@@ -107,17 +112,19 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
             ),
             step(
                 slim,
+                legacy,
                 "build",
                 4,
                 build_wall,
                 json!([usage(slim, "team/mid", 100, cost)])
             ),
         ]);
-        let cores = json!([{"version": version, "build": format!("{version}+commit.0")}]);
+        let builds = json!([{"version": version, "build": format!("{version}+commit.0")}]);
+        let builds_key = if legacy { "cores" } else { "adlcBuilds" };
         if slim {
-            json!({"steps": steps, "cores": cores})
+            json!({"steps": steps, builds_key: builds})
         } else {
-            json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": steps, "cores": cores})
+            json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": steps, builds_key: builds})
         }
     };
     commit_record(
@@ -285,7 +292,7 @@ fn stats_records_add_build_and_test_sums_without_changing_usage_or_cost() {
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "--quiet", "-m", "Base"]);
         let mut build = json!({
-            "step":"build","phase":4,"wallMs":2000,"coreMs":5,
+            "step":"build","phase":4,"wallMs":2000,"adlcMs":5,
             "usage":[{"role":"builder","model":"team/mid","costUsd":0.5,
                 "tokens":{"input":100,"output":10}}]
         });
@@ -341,7 +348,7 @@ fn stats_records_add_build_and_test_sums_without_changing_usage_or_cost() {
     git(dir, &["commit", "--quiet", "-m", "Base"]);
     let stats = json!({
         "steps":[{
-            "step":"build","phase":4,"wallMs":2000,"coreMs":5,
+            "step":"build","phase":4,"wallMs":2000,"adlcMs":5,
             "usage":[{"role":"builder","model":"team/mid","costUsd":0.5,
                 "tokens":{"input":100,"output":10}}]
         }],

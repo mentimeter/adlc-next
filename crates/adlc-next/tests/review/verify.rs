@@ -56,8 +56,8 @@ mod usage_local_check {
     }
 
     fn report(repo: &Repo) -> Vec<u8> {
-        let repo = adlc_core::git::discover(&repo.0).unwrap();
-        let report = adlc_core::signing::chain_report(&repo, TICKET, &Verify::Unsigned).unwrap();
+        let repo = adlc::git::discover(&repo.0).unwrap();
+        let report = adlc::signing::chain_report(&repo, TICKET, &Verify::Unsigned).unwrap();
         format!("{}\n", serde_json::to_string(&report.signatures).unwrap()).into_bytes()
     }
 
@@ -412,8 +412,7 @@ mod usage_local_check {
         let statement = read_chain(&repo.0, TICKET).unwrap();
         let input = serde_json::json!({"id":"missing", "ticket":TICKET, "statements":[std::str::from_utf8(&statement[0].1).unwrap().trim_end()], "usageRepo":repo.0});
         let mut out = Vec::new();
-        adlc_core::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out)
-            .unwrap();
+        adlc::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out).unwrap();
         let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(reply["usageOutcome"], "usage-missing", "{reply}");
     }
@@ -427,7 +426,7 @@ mod usage_local_check {
         let input = serde_json::json!({"id":"check", "ticket":TICKET, "statements":[std::str::from_utf8(&statement[0].1).unwrap().trim_end()], "usageRepo":repo.0});
         let run = || {
             let mut out = Vec::new();
-            adlc_core::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out)
+            adlc::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out)
                 .unwrap();
             serde_json::from_slice::<serde_json::Value>(&out).unwrap()
         };
@@ -771,8 +770,8 @@ fn check_express_policy(config: Option<bool>, policy: Option<bool>, allowed: boo
         .as_str()
         .unwrap_or_else(|| panic!("{started}"));
     support::planning::write_plan(&repo.0, run);
-    let covered = adlc_core::planning::covered_plan(&repo.0, run).unwrap();
-    let statement = adlc_core::planning::approval_statement(&repo.0, run, &covered).unwrap();
+    let covered = adlc::planning::covered_plan(&repo.0, run).unwrap();
+    let statement = adlc::planning::approval_statement(&repo.0, run, &covered).unwrap();
     append_express(&repo.0, run, statement, &Signer::Unsigned).unwrap();
     repo.commit(
         ".adlc/config.json",
@@ -785,8 +784,8 @@ fn check_express_policy(config: Option<bool>, policy: Option<bool>, allowed: boo
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let local = adlc_core::signing::chain_report(
-        &adlc_core::git::discover(&repo.0).unwrap(),
+    let local = adlc::signing::chain_report(
+        &adlc::git::discover(&repo.0).unwrap(),
         run,
         &Verify::Unsigned,
     )
@@ -815,8 +814,8 @@ fn eval_chain(
     let ticket = "T-00000000000000000000000001";
     support::planning::write_plan(&repo.0, ticket);
     if approval {
-        let covered = adlc_core::planning::covered_plan(&repo.0, ticket).unwrap();
-        let st = adlc_core::planning::approval_statement(&repo.0, ticket, &covered).unwrap();
+        let covered = adlc::planning::covered_plan(&repo.0, ticket).unwrap();
+        let st = adlc::planning::approval_statement(&repo.0, ticket, &covered).unwrap();
         append(&repo.0, ticket, st, &Signer::Eval { key: None }).unwrap();
     }
     let st = Statement {

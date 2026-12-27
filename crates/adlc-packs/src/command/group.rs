@@ -179,8 +179,8 @@ fn write_record(dir: &Path, child: &Child, token: &str, started: u64) -> Option<
         "pgid": child.id(),
         "token": token,
         "started": started,
-        "core": core,
-        "coreStart": process_start(core),
+        "adlc": core,
+        "adlcStart": process_start(core),
     });
     std::fs::write(&path, format!("{record}\n")).ok()?;
     Some(path)
@@ -223,7 +223,7 @@ pub fn end_recorded(dir: &Path) -> Vec<u32> {
             let _ = std::fs::remove_file(&path);
             continue;
         };
-        if core_lives(&record) {
+        if adlc_lives(&record) {
             continue;
         }
         if is_recorded_group(&record) && end(record.pgid) {
@@ -251,7 +251,7 @@ pub fn stale_recorded(dir: &Path) -> Vec<u32> {
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
         match record.as_ref().and_then(Parsed::read) {
-            Some(record) if core_lives(&record) => {}
+            Some(record) if adlc_lives(&record) => {}
             Some(record) => stale.push(record.pgid),
             None => stale.push(0),
         }
@@ -281,15 +281,18 @@ impl<'a> Parsed<'a> {
             pgid: id("pgid")?,
             token: value["token"].as_str().filter(|t| !t.is_empty())?,
             started: value["started"].as_u64()?,
-            core: id("core")?,
-            core_start: value["coreStart"].as_u64(),
+            core: id("adlc").or_else(|| id("core"))?,
+            core_start: value
+                .get("adlcStart")
+                .or_else(|| value.get("coreStart"))
+                .and_then(Value::as_u64),
         })
     }
 }
 
 /// A recorded core that still runs, or a process that reuses its id: in both
 /// cases the group stays.
-fn core_lives(record: &Parsed) -> bool {
+fn adlc_lives(record: &Parsed) -> bool {
     record.core == std::process::id() || process_lives(record.core, record.core_start)
 }
 

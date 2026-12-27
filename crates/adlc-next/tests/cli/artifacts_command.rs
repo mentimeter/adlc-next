@@ -3,7 +3,7 @@
 use crate::feedback::{command, fixture, record, reply};
 use crate::pull_server;
 
-use adlc_core::{git, state};
+use adlc::{git, state};
 use serde_json::{Value, json};
 
 const REPOSITORY: &str = "example/project";

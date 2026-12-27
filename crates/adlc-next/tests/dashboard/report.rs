@@ -1,6 +1,6 @@
 use crate::support;
 
-use adlc_core::{engine::Engine, git, ids, state, steps};
+use adlc::{engine::Engine, git, ids, state, steps};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -67,7 +67,7 @@ fn reports_no_run_in_or_outside_git() {
         assert_lines(
             &text,
             &[
-                &format!("adlc-next: adlc-next {}", adlc_core::version()),
+                &format!("adlc-next: adlc-next {}", adlc::version()),
                 &format!("os: {} {}", std::env::consts::OS, std::env::consts::ARCH),
                 "harness: unknown",
                 "run: none",
@@ -442,8 +442,8 @@ fn reports_run_conditions_as_numbers_only_for_open_and_stopped_runs() {
             json!({"ts":t0 + 1000,"op":"next","step":hostile,"load1":1.0,"cpus":1,"label":hostile}),
         ];
         let text: String = host.iter().map(|line| format!("{line}\n")).collect();
-        fs::write(dir.join(adlc_core::host_load::FILE), text).unwrap();
-        adlc_core::run_usage::record(&dir, &json!({
+        fs::write(dir.join(adlc::host_load::FILE), text).unwrap();
+        adlc::run_usage::record(&dir, &json!({
             "op":"usage","session":"fixture","parentSession":null,"source":"opencode","semantics":"opencode-v2","dispatch":null,
             "messages":[{"id":"m1","model":{"providerID":"team","id":alias},"agent":"agent","time":{"created":t0 + 1100,"completed":t0 + 1600},"finish":"stop","error":false,"tokens":{"input":10,"output":300,"reasoning":100,"cache":{"read":0,"write":0}},"cost":0.01}]
         }))

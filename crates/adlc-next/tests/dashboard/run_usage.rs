@@ -1,4 +1,4 @@
-use adlc_core::{run_usage, state::RunState};
+use adlc::{run_usage, state::RunState};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -198,7 +198,7 @@ fn summaries_keep_sources_separate_attribute_and_union_time() {
     )
     .unwrap();
     let result = run_usage::summary(&dir.0, &log(), &state(), 350);
-    assert_eq!(result["core"]["run"]["calls"], 1);
+    assert_eq!(result["adlc"]["run"]["calls"], 1);
     assert_eq!(result["harness"]["run"]["messages"], 4);
     assert_eq!(result["costUsd"], json!({"value":3.0,"complete":true}));
     assert_eq!(result["harness"]["outsideRun"], 1);

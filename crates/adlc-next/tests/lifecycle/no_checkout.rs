@@ -3,7 +3,7 @@
 
 use crate::review_support as support;
 
-use adlc_core::{engine::Engine, steps};
+use adlc::{engine::Engine, steps};
 use serde_json::json;
 use std::path::Path;
 

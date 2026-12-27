@@ -1,7 +1,7 @@
 //! A turn end while a dispatched subagent still works is no reminder (contract §7.2).
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     git, state,
     steps::{CheckCtx, Dispatch, Outcome, Step, StepTable},

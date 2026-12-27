@@ -1,5 +1,5 @@
 use crate::fixture::{Repo, git};
-use adlc_core::{
+use adlc::{
     engine::Engine,
     retroactive::{entry, intent, owner, repairs},
     steps::signals_fixture,
@@ -174,7 +174,7 @@ fn quality_repairs_vectors_pass() {
 }
 
 struct NoConfirm;
-impl adlc_core::base_move::Confirm for NoConfirm {
+impl adlc::base_move::Confirm for NoConfirm {
     fn confirm(&mut self, _: &str) -> bool {
         panic!("a retroactive move refuses before it asks the owner")
     }
@@ -216,7 +216,7 @@ fn refusal_vectors_pass() {
         match v["case"].as_str().unwrap() {
             "move" => {
                 let (repo, _engine, run) = retroactive_run();
-                let reply = adlc_core::base_move::run(&repo.0, Some(&run), &mut NoConfirm)
+                let reply = adlc::base_move::run(&repo.0, Some(&run), &mut NoConfirm)
                     .unwrap_or_else(|refusal| refusal.to_json());
                 assert_eq!(
                     reply["refusal"]["code"], v["expect"]["code"],

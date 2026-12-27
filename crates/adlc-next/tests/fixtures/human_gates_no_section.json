@@ -616,7 +616,7 @@
       "run": "<run>",
       "session": "cli",
       "sessionTitle": "P1 · Export rows",
-      "startCoreMs": "<ms>",
+      "startAdlcMs": "<ms>",
       "status": "open",
       "step": "plan-approval",
       "stepPhase": {
@@ -626,27 +626,27 @@
       },
       "timing": {
         "minimal": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "coreMs": "<ms>",
           "done": 1,
           "machineWaitMs": "<ms>",
           "refused": 0,
           "wallMs": "<ms>"
         },
         "plan": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "coreMs": "<ms>",
           "done": 1,
           "machineWaitMs": "<ms>",
           "refused": 0,
           "wallMs": "<ms>"
         },
         "plan-approval": {
+          "adlcMs": "<ms>",
           "causes": {},
           "commands": {},
-          "coreMs": "<ms>",
           "done": 0,
           "machineWaitMs": "<ms>",
           "refused": 0,
@@ -654,7 +654,7 @@
         }
       },
       "usage": {
-        "core": {
+        "adlc": {
           "byStep": {},
           "run": {
             "calls": 0,

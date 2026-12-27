@@ -787,7 +787,7 @@ fn start_ignore_vectors_execute_through_serve() {
 
 #[test]
 fn listener_vectors_name_only_processes_in_the_worktree() {
-    use adlc_core::listeners::{Listener, inside};
+    use adlc::listeners::{Listener, inside};
     for case in cases("run-state/listeners.jsonl") {
         let table = case.get("listeners").as_array().unwrap();
         let listeners = table
@@ -838,7 +838,7 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
                 .unwrap(),
         );
         let listeners = |root: &Path| {
-            let mut pids: Vec<u32> = adlc_core::listeners::in_worktree(root)
+            let mut pids: Vec<u32> = adlc::listeners::in_worktree(root)
                 .iter()
                 .filter(|l| l.port == port)
                 .map(|l| l.pid)

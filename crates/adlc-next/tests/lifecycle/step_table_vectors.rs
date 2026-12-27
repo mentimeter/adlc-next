@@ -1,7 +1,7 @@
 //! The run's `step-table.json` binding, checked against the conformance vectors.
 
+use adlc::steps::{self, StepTable};
 use adlc_conformance::{schema, vectors};
-use adlc_core::steps::{self, StepTable};
 use serde_json::{Value, json};
 use sha2::Digest;
 

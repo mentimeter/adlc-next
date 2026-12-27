@@ -182,7 +182,7 @@ Do not set `RUSTC_WRAPPER` in [`.cargo/config.toml`](.cargo/config.toml). Contri
   spelling, and a shell that runs git. It also rejects a test start of a program that is not a string literal,
   unless the program is the test binary, a cargo-built binary, or an entry in its `PROGRAM_ALLOWED` list.
 - A core test builds its fixture repository with `crate::testutil::git` in
-  [testutil.rs](crates/adlc-core/src/testutil.rs), not with the product helper `crate::git::git`. The product helper
+  [testutil.rs](crates/adlc/src/testutil.rs), not with the product helper `crate::git::git`. The product helper
   runs git with the person's config. The same script rejects the product helper and its siblings `git_input`,
   `git_read` and `git_read_raw` in test code, also through `use super::*` from a parent that imports them.
 - A unit test in another crate builds its fixture with `test_env::git_in`, or `test_env::git_in_with_input` when git

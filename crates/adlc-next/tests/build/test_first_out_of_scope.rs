@@ -1,7 +1,7 @@
 use crate::support;
+use adlc::engine::FLAIL_LIMIT;
 use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_conformance::model_stub::Stub;
-use adlc_core::engine::FLAIL_LIMIT;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -558,7 +558,7 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
     assert_eq!(tested["ok"], true, "{tested}");
     assert_eq!(tested["step"], "build", "{tested}");
 
-    let saved = adlc_core::state::load(&repo.join(".git"), &run).unwrap();
+    let saved = adlc::state::load(&repo.join(".git"), &run).unwrap();
     assert_eq!(saved.branch.as_deref(), Some("feat/renamed-task"));
 
     // A second rename is also followed without passing `run`.
@@ -572,6 +572,6 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
     assert_eq!(next["ok"], true, "{next}");
     assert_eq!(next["run"], run, "{next}");
     assert_eq!(next["step"], "build", "{next}");
-    let saved = adlc_core::state::load(&repo.join(".git"), &run).unwrap();
+    let saved = adlc::state::load(&repo.join(".git"), &run).unwrap();
     assert_eq!(saved.branch.as_deref(), Some("feat/second-rename"));
 }

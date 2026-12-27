@@ -107,7 +107,7 @@ fn a_direct_state_save_removes_a_stored_model_base() {
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
 
     // Signals reads the file directly, bypassing state::load.
-    let state: adlc_core::state::RunState =
+    let state: adlc::state::RunState =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(
         state
@@ -117,7 +117,7 @@ fn a_direct_state_save_removes_a_stored_model_base() {
             .get("modelBaseURL")
             .is_some()
     );
-    adlc_core::state::save_atomic(path.parent().unwrap(), &state).unwrap();
+    adlc::state::save_atomic(path.parent().unwrap(), &state).unwrap();
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(!saved.contains(&base));
     assert!(!saved.contains(&segment));

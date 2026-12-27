@@ -1,5 +1,5 @@
 use crate::fixture;
-use adlc_core::settings::Settings;
+use adlc::settings::Settings;
 use serde_json::{Value, json};
 
 fn command(repo: &fixture::Repo, args: &[&str]) -> (i32, Value) {
@@ -568,7 +568,7 @@ fn approval_settings_read_repository_team_but_only_personal_express() {
 }
 
 fn policy_path(repo: &fixture::Repo) -> std::path::PathBuf {
-    adlc_core::git::discover(&repo.0)
+    adlc::git::discover(&repo.0)
         .unwrap()
         .top
         .join(".adlc/policy.json")
@@ -863,8 +863,8 @@ fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
     let packet: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(packet["step"], "plan", "{packet}");
     assert_eq!(packet["eval"], true);
-    let git = adlc_core::git::discover(&repo.0).unwrap();
-    let run = adlc_core::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
+    let git = adlc::git::discover(&repo.0).unwrap();
+    let run = adlc::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
     assert_eq!(run.review_autofix, Some(adlc_review::config::Autofix::Low));
 }
 
@@ -920,9 +920,8 @@ fn team_review_combines_personal_choice_and_only_the_run_base() {
             &repo,
             json!({"planReview":{"team":!base_team,"reviewers":["other-reader"]}}),
         );
-        let git = adlc_core::git::discover(&repo.0).unwrap();
-        let mut run =
-            adlc_core::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
+        let git = adlc::git::discover(&repo.0).unwrap();
+        let mut run = adlc::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
         for personal_team in [false, true] {
             let settings = Settings {
                 plan_review_team: personal_team,
@@ -1039,10 +1038,10 @@ fn review_autofix_prefers_personal_over_repository_and_stays_fixed_for_a_run() {
         );
         let (code, packet) = command(&repo, &["start", "Export rows"]);
         assert_eq!(code, 0, "{name}: {packet}");
-        let git = adlc_core::git::discover(&repo.0).unwrap();
+        let git = adlc::git::discover(&repo.0).unwrap();
         let run = packet["run"].as_str().unwrap();
         let level = || {
-            adlc_core::state::load(&git.common_dir, run)
+            adlc::state::load(&git.common_dir, run)
                 .unwrap()
                 .review_autofix
                 .map(|level| level.as_str())
@@ -1122,7 +1121,7 @@ fn owner_away_is_a_personal_setting() {
 
 #[test]
 fn open_run_may_change_owner_away() {
-    use adlc_core::{engine::Engine, steps};
+    use adlc::{engine::Engine, steps};
     let repo = fixture::Repo::new();
     let engine = Engine::new(repo.0.clone(), steps::stubs());
     assert_eq!(
@@ -1247,7 +1246,7 @@ fn missing_file_uses_defaults() {
         Settings::read(std::path::Path::new("/nonexistent/adlc-settings.json"))
             .unwrap()
             .worktree_mode,
-        adlc_core::settings::WorktreeMode::Reuse
+        adlc::settings::WorktreeMode::Reuse
     );
     assert!(
         !Settings::read(std::path::Path::new("/nonexistent/adlc-settings.json"))
@@ -1262,7 +1261,7 @@ fn agents_may_change_approval_settings_in_and_outside_a_run() {
     let exe = exe.display().to_string().replace('\\', "/");
     for open in [false, true] {
         let repo = fixture::Repo::new();
-        let engine = adlc_core::engine::Engine::new(repo.0.clone(), adlc_core::steps::stubs());
+        let engine = adlc::engine::Engine::new(repo.0.clone(), adlc::steps::stubs());
         if open {
             assert_eq!(
                 engine.handle(&json!({"op":"start","session":"cli","request":"Export rows"}))["ok"],

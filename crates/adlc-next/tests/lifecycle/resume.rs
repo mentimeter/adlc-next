@@ -2,7 +2,7 @@
 //! no longer matches the stop (contract §7.1, "Resume a stopped run: `adlc-next resume`").
 use crate::support;
 
-use adlc_core::{
+use adlc::{
     engine::Engine,
     git, resume, run_record,
     state::{self, Question, RunStatus, WaitingFor},
@@ -238,7 +238,7 @@ fn chat_resume(repo: &git::Repo, engine: &Engine, run: &str, yes: bool) -> Value
     } else {
         "Keep the run stopped"
     };
-    adlc_core::approve::chat(
+    adlc::approve::chat(
         repo,
         &json!({"session":"holder","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
     )

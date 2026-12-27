@@ -1,5 +1,5 @@
 use crate::review_support as support;
-use adlc_core::{
+use adlc::{
     engine::Engine,
     steps::{self, CheckCtx, Outcome, Step, StepTable},
 };
@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use support::{Repo, StandIn};
 
 fn clean(ctx: &CheckCtx) -> Outcome {
-    adlc_core::second_opinion_step::check_with_provider(ctx, Some(&StandIn::default()))
+    adlc::second_opinion_step::check_with_provider(ctx, Some(&StandIn::default()))
 }
 fn unavailable(ctx: &CheckCtx) -> Outcome {
-    adlc_core::second_opinion_step::check_with_provider(ctx, None)
+    adlc::second_opinion_step::check_with_provider(ctx, None)
 }
 /// The last value keeps the eval folder, if any, until the caller drops it.
 fn run(
@@ -74,13 +74,13 @@ fn run_from(
             json!({"schema":"adlc.eval/1","notRun":{"policy":"continue"}}).to_string(),
         )
         .unwrap();
-        adlc_core::eval::EvalMode::load(&repo.top, &path).unwrap()
+        adlc::eval::EvalMode::load(&repo.top, &path).unwrap()
     });
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
             check,
-            ..adlc_core::second_opinion_step::step()
+            ..adlc::second_opinion_step::step()
         }])
         .unwrap(),
     )
@@ -102,12 +102,12 @@ fn run_from(
     )
     .unwrap();
     let common = repo.top.join(".git");
-    let mut state = adlc_core::state::load(&common, &run).unwrap();
-    state.signal_base = Some(adlc_core::state::SignalBase {
+    let mut state = adlc::state::load(&common, &run).unwrap();
+    state.signal_base = Some(adlc::state::SignalBase {
         base: Some(repo.base.clone()),
         start_head: None,
     });
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     std::fs::write(dir.join("signals.json"), json!({"base":repo.base,"signals":[{"id":signal,"from":"diff","reason":"Synthetic policy"}],"steps":["second-opinion"],"notRun":[],"reviewers":[],"size":"deep"}).to_string()).unwrap();
     repo.write("src/a.rs", "Synthetic change\n");
     support::git(&repo.top, &["add", "."]);
@@ -143,7 +143,7 @@ fn until_good(ctx: &CheckCtx) -> Outcome {
     } else {
         json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
     };
-    adlc_core::second_opinion_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+    adlc::second_opinion_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
 fn commit(repo: &Repo) {
     support::git(&repo.top, &["add", "."]);
@@ -223,7 +223,7 @@ fn second_opinion_fixes_once_and_passes_without_an_owner_question() {
             .any(|reviewer| reviewer.id == adlc_review::fix_review::ROLE)
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state = adlc_core::second_opinion_step::load(&dir, "second-opinion")
+    let state = adlc::second_opinion_step::load(&dir, "second-opinion")
         .unwrap()
         .unwrap();
     assert_eq!(state.round, 1);
@@ -321,7 +321,7 @@ fn sensitive_schedule_has_second_opinion_after_review_but_behavior_only_does_not
         .unwrap();
         let derived = adlc_signals::steps::derive(&signals, &steps::builtin().ids());
         std::fs::write(repo.dir.join("signals.json"), json!({"base":repo.base,"signals":signals,"steps":derived.steps,"notRun":derived.not_run,"reviewers":derived.reviewers,"size":derived.size}).to_string()).unwrap();
-        let ids = adlc_core::signals::ids(&repo.dir, &steps::builtin()).unwrap();
+        let ids = adlc::signals::ids(&repo.dir, &steps::builtin()).unwrap();
         assert_eq!(ids.iter().any(|id| id == "second-opinion"), expected);
         if expected {
             assert!(

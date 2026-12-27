@@ -1,7 +1,7 @@
 //! The run stats section and its description block, checked against the conformance vectors.
 
+use adlc::{record_stats, run_stats, run_usage, state::RunState};
 use adlc_conformance::{fixture::Scratch, schema, vectors};
-use adlc_core::{record_stats, run_stats, run_usage, state::RunState};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -38,7 +38,7 @@ fn run_stats_vectors_pass() {
         }
         if let Some(lines) = case.value["host"].as_array() {
             let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-            fs::write(dir.join(adlc_core::host_load::FILE), text).unwrap();
+            fs::write(dir.join(adlc::host_load::FILE), text).unwrap();
         }
         if let Some(lines) = case.value["telemetry"].as_array() {
             fs::create_dir_all(dir.join("mutation")).unwrap();
@@ -127,8 +127,7 @@ fn status_cost_vectors_pass() {
         }
         let log = case.value["log"].as_array().unwrap();
         let now = case.value["now"].as_u64().unwrap();
-        let usage =
-            adlc_core::lower_bound::with_cost_text(run_usage::summary(&dir, log, &state(), now));
+        let usage = adlc::lower_bound::with_cost_text(run_usage::summary(&dir, log, &state(), now));
         let got = json!({"costUsd": usage["costUsd"], "costText": usage["costText"]});
         assert_eq!(got, case.value["expect"], "{}", case.at());
     }

@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
-const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
 async function exercise(t, mode, scenario, config) {
@@ -105,7 +105,7 @@ async function exercise(t, mode, scenario, config) {
   });
   syncBuiltinESMExports();
   const fake = fakeContext(dir, { config });
-  // Ends the next slow reply of that name now (see `hold` in fake-core.mjs), instead of at its fixed time. Each
+  // Ends the next slow reply of that name now (see `hold` in fake-adlc.mjs), instead of at its fixed time. Each
   // test holds a name in one core only, so the test and ADLC count the same waits.
   const released = new Map();
   fake.release = name => {

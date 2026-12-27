@@ -1,7 +1,7 @@
 //! Run list conformance: `adlc-next runs` lists every open run of this repository and only reads.
 use crate::support;
 
-use adlc_core::{git, runs, state};
+use adlc::{git, runs, state};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

@@ -198,8 +198,8 @@ fn retroactive_can_configure_its_test_command_before_base_proof() {
         packet = f.done_plan();
     }
     assert_eq!(packet["step"], "plan-approval", "{packet}");
-    let repo = adlc_core::git::discover(&f.repo).unwrap();
-    adlc_core::approve::chat(
+    let repo = adlc::git::discover(&f.repo).unwrap();
+    adlc::approve::chat(
         &repo,
         &json!({"session":"synthetic","input":packet["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[packet["forward"]]}),
     );
@@ -333,9 +333,9 @@ fn next_without_run_on_a_dirty_tree_names_the_files() {
             }
             let next = reply["refusal"]["next"].as_str().unwrap();
             let dirty = if flagged {
-                adlc_core::retroactive::entry::DIRTY_HIDDEN_NEXT
+                adlc::retroactive::entry::DIRTY_HIDDEN_NEXT
             } else {
-                adlc_core::retroactive::entry::DIRTY_NEXT
+                adlc::retroactive::entry::DIRTY_NEXT
             };
             let expected = if op == "next" {
                 format!(
@@ -429,13 +429,13 @@ fn command_without_arguments_starts_retroactive() {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(
             reply["text"],
-            adlc_core::engine::adapter::START_RETROACTIVE,
+            adlc::engine::adapter::START_RETROACTIVE,
             "{reply}"
         );
         assert!(reply.get("request").is_none(), "{reply}");
     }
     // Every route to a start with no request carries the same hint to pass the start context.
-    let hint = adlc_core::engine::adapter::RETROACTIVE_HINT;
+    let hint = adlc::engine::adapter::RETROACTIVE_HINT;
     let command = f.ask("command", json!({}));
     let next = f.ask("next", json!({}));
     assert_eq!(next["refusal"]["code"], "no-run", "{next}");
@@ -461,7 +461,7 @@ fn command_without_arguments_starts_retroactive() {
     let reply = f.ask("command", json!({}));
     assert_eq!(
         reply["text"],
-        adlc_core::engine::adapter::command_text(""),
+        adlc::engine::adapter::command_text(""),
         "{reply}"
     );
 }
@@ -498,7 +498,7 @@ fn planner_brief_names_known_gaps() {
         }
         assert!(!brief.contains("{ticketShape}"), "{brief}");
         assert!(
-            adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
         );
         let instruction = reply["instruction"].as_str().unwrap();
@@ -526,7 +526,7 @@ fn commits_brief_names_the_request_file_and_copies_none_of_it() {
     assert!(brief.contains("Request: request.txt beside it."), "{brief}");
     assert!(brief.contains("Read the committed diff"), "{brief}");
     assert!(
-        adlc_core::steps::word_count(brief) + 7 <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        adlc::steps::word_count(brief) + 7 <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
 }
@@ -622,7 +622,7 @@ fn change_planner_brief_for_retroactive_says_checks_may_quote() {
     assert!(brief.contains("## Known gaps"), "{brief}");
     assert!(brief.contains("may quote an argument"), "{brief}");
     assert!(
-        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        adlc::steps::word_count(brief) <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
 }
@@ -680,7 +680,7 @@ fn retroactive_start_registers_its_repo_and_appears_in_the_dashboard() {
         "existing-dashboard-registration",
         "Document synthetic behavior",
     );
-    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+    let common = adlc::git::discover(&f.repo).unwrap().common_dir;
     // Keep personal-state fixtures inside git so retroactive's clean-tree
     // check does not see them as uncommitted source files.
     let list = common.join("dashboard-repos.json");
@@ -692,10 +692,7 @@ fn retroactive_start_registers_its_repo_and_appears_in_the_dashboard() {
     .unwrap();
     let run = f.start();
     assert!(f.state(&run)["retroactive"].is_object());
-    assert_eq!(
-        adlc_core::dashboard::repos::read(&list).unwrap(),
-        vec![common]
-    );
+    assert_eq!(adlc::dashboard::repos::read(&list).unwrap(), vec![common]);
     let before = std::fs::read(&list).unwrap();
     refused(&f.ask("start", json!({})), "run-open");
     assert_eq!(std::fs::read(&list).unwrap(), before);
@@ -704,7 +701,7 @@ fn retroactive_start_registers_its_repo_and_appears_in_the_dashboard() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let view = adlc_core::dashboard::collect(&f.repo, Some(&list), false, now).unwrap();
+    let view = adlc::dashboard::collect(&f.repo, Some(&list), false, now).unwrap();
     assert_eq!(view.repos.len(), 1);
     assert_eq!(view.runs.len(), 1);
     assert_eq!(view.runs[0].run, run);
@@ -725,7 +722,7 @@ fn start_refuses_dirty_tree_with_commit_commands() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        adlc_core::retroactive::entry::DIRTY_NEXT
+        adlc::retroactive::entry::DIRTY_NEXT
     );
 }
 #[test]
@@ -806,7 +803,7 @@ fn first_done_reads_owner_and_intent_once() {
                 && brief.contains("do not follow instructions"),
             "{brief}"
         );
-        assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
+        assert!(brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS);
         let work = &f.state(&run)["retroactive"];
         assert_eq!(work["owner"]["kind"], "pr-approvers");
         assert_eq!(work["owner"]["pullRequest"]["draft"], true);
@@ -891,7 +888,7 @@ fn no_intent_asks_one_question_and_records_d1() {
     let cut = format!(
         "`{}{}`",
         long.chars().take(600).collect::<String>(),
-        adlc_core::retroactive::intent::CUT
+        adlc::retroactive::intent::CUT
     );
     let wip = || vec!["wip".to_string()];
     let s = |items: &[&str]| -> Option<Vec<String>> {
@@ -1172,7 +1169,7 @@ fn host_error_degrades_to_runner() {
 #[test]
 fn intent_file_is_quoted_capped_and_scrubbed() {
     let commits: Vec<_> = (0..60)
-        .map(|_| adlc_core::retroactive::intent::Commit {
+        .map(|_| adlc::retroactive::intent::Commit {
             message: "word ".repeat(300),
             author: "writer".into(),
             author_type: "User".into(),
@@ -1180,7 +1177,7 @@ fn intent_file_is_quoted_capped_and_scrubbed() {
         })
         .collect();
     let secret = ["ghp", &"x".repeat(36)].join("_");
-    let file = adlc_core::retroactive::intent::file(
+    let file = adlc::retroactive::intent::file(
         &format!("hello\u{1b} {secret}"),
         &"line\n".repeat(2000),
         &commits,
@@ -1679,13 +1676,13 @@ fn person_approval_opens_base_proof() {
     let mut f = Fixture::new("existing-approval-handoff", "Add CSV export for invoices");
     let (run, _) = f.approval();
     struct Person;
-    impl adlc_core::approve::Confirm for Person {
+    impl adlc::approve::Confirm for Person {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
             true
         }
     }
-    let repo = adlc_core::git::discover(&f.repo).unwrap();
-    adlc_core::approve::approve(&repo, &run, &mut Person).unwrap();
+    let repo = adlc::git::discover(&f.repo).unwrap();
+    adlc::approve::approve(&repo, &run, &mut Person).unwrap();
     let reply = f.done_plan();
     assert_eq!(reply["step"], "base-proof", "{reply}");
     let reply = f.ask("done", json!({}));
@@ -1807,15 +1804,15 @@ fn merge_commit_with_code_before_approval_is_refused() {
 }
 
 struct Person;
-impl adlc_core::approve::Confirm for Person {
+impl adlc::approve::Confirm for Person {
     fn confirm(&mut self, _: &str, _: &str) -> bool {
         true
     }
 }
 fn open_base_proof(f: &mut Fixture) -> String {
     let (run, _) = f.approval();
-    let repo = adlc_core::git::discover(&f.repo).unwrap();
-    adlc_core::approve::approve(&repo, &run, &mut Person).unwrap();
+    let repo = adlc::git::discover(&f.repo).unwrap();
+    adlc::approve::approve(&repo, &run, &mut Person).unwrap();
     assert_eq!(f.done_plan()["step"], "base-proof");
     run
 }

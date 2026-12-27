@@ -1,6 +1,6 @@
 //! The human gate policy settles low-risk gates in a real run (contract §12).
 use crate::support;
-use adlc_core::{engine::Engine, steps};
+use adlc::{engine::Engine, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 use support::model::{Call, Model};
@@ -506,7 +506,7 @@ fn standard_retries_a_handover_once() {
     );
     assert_eq!(started["ok"], true, "{started}");
     spend_the_automatic_retry(&engine, &repo, started["run"].as_str().unwrap());
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..adlc::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
     let status = send(&engine, "status");
@@ -515,7 +515,7 @@ fn standard_retries_a_handover_once() {
     assert_eq!(status["automated"][0]["answer"], "retry", "{status}");
     // After the policy's retry, the run ends without a person (contract §7.2, "Rules for
     // `done`: an unresolved end").
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..adlc::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
     let status = send(&engine, "status");
@@ -533,7 +533,7 @@ fn strict_ends_the_run_after_the_automatic_retry() {
     );
     spend_the_automatic_retry(&engine, &repo, started["run"].as_str().unwrap());
     // No policy decides the handover, so the run ends without a person.
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    for _ in 0..adlc::engine::FLAIL_LIMIT {
         send(&engine, "done");
     }
     let status = send(&engine, "status");
@@ -716,13 +716,13 @@ fn an_approver_dispatch_after_a_planner_done_goes_to_the_main_agent() {
     };
     ask(&mut model, &run, &["sensitive-code"]);
     let common = model.repo.join(".git");
-    let mut st = adlc_core::state::load(&common, &run).unwrap();
+    let mut st = adlc::state::load(&common, &run).unwrap();
     let session = st.session.clone();
     st.planner = Some(session.clone());
     st.root_session = Some("main-agent".into());
     st.capabilities.insert("subagents".into(), true);
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, &run), &st).unwrap();
-    adlc_core::state::record_parent(&common, &session, "main-agent").unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&common, &run), &st).unwrap();
+    adlc::state::record_parent(&common, &session, "main-agent").unwrap();
     let first = link(&mut model, &run);
     assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
     assert!(first["refusal"]["dispatch"].is_null(), "{first}");

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 /// The commit subjects that ADLC writes during a run.
 const ADLC_SUBJECTS: [&str; 5] = [
-    adlc_core::run_record::COMMIT_MESSAGE,
-    adlc_core::run_record::RESTORE_MESSAGE,
+    adlc::run_record::COMMIT_MESSAGE,
+    adlc::run_record::RESTORE_MESSAGE,
     "chore(plan): update plan files",
     "chore(plan): update run fields",
     "chore(adlc): record review answers",
@@ -247,7 +247,7 @@ impl<'a> Walk<'a> {
         );
         let found = subjects
             .lines()
-            .filter(|subject| *subject == adlc_core::run_record::COMMIT_MESSAGE)
+            .filter(|subject| *subject == adlc::run_record::COMMIT_MESSAGE)
             .count();
         if found == self.row.record_commits {
             return Vec::new();

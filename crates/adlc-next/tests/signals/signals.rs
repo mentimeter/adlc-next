@@ -194,10 +194,9 @@ impl Run {
     }
     fn call_with_path(&self, args: &[&str], path: Option<&std::ffi::OsStr>) -> Value {
         if args.first() == Some(&"answer") && args.get(2) == Some(&"approve") {
-            let repo = adlc_core::git::discover(&self.repo).unwrap();
+            let repo = adlc::git::discover(&self.repo).unwrap();
             let state =
-                adlc_core::state::find_run(&repo.common_dir, repo.branch.as_deref().unwrap())
-                    .unwrap();
+                adlc::state::find_run(&repo.common_dir, repo.branch.as_deref().unwrap()).unwrap();
             support::signing::approve_signal_plan(&self.repo, &state.run);
             // `plan-approval` stays open until the next `next` or `done`, so the test's own
             // `done` closes it. A `next` here would close it first (contract §7.1, "After the
@@ -543,11 +542,10 @@ fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
         if dirty {
             std::fs::write(r.repo.join("README.md"), "Uncommitted docs\n").unwrap();
         }
-        let engine =
-            adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::signals_fixture());
+        let engine = adlc::engine::Engine::new(r.repo.clone(), adlc::steps::signals_fixture());
         let mut out = Vec::new();
         {
-            adlc_core::serve::serve(
+            adlc::serve::serve(
                 &engine,
                 &b"{\"id\":1,\"session\":\"signals-test\",\"op\":\"done\",\"replyBudget\":true}\n"
                     [..],
@@ -594,7 +592,7 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
         assert!(message.contains("extra.md"), "{started}");
         assert_eq!(
             started["refusal"]["next"],
-            adlc_core::retroactive::entry::DIRTY_NEXT
+            adlc::retroactive::entry::DIRTY_NEXT
         );
         assert!(!r.repo.join(".git/adlc-next/runs").exists());
         assert!(r.stub.requests().is_empty());
@@ -1059,7 +1057,7 @@ fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
             );
             assert_eq!(
                 started["refusal"]["next"],
-                adlc_core::retroactive::entry::DIRTY_HIDDEN_NEXT
+                adlc::retroactive::entry::DIRTY_HIDDEN_NEXT
             );
             assert!(!r.repo.join(".git/adlc-next/runs").exists());
             assert!(r.stub.requests().is_empty());
@@ -1690,15 +1688,14 @@ fn a_measure_step_proves_a_practice_and_asks_the_owner_when_it_does_not_pass() {
             "stop" => {
                 assert_eq!(answered["status"], "stopped", "{name}: {answered}");
                 struct Yes;
-                impl adlc_core::resume::Confirm for Yes {
+                impl adlc::resume::Confirm for Yes {
                     fn confirm(&mut self, _: &str) -> bool {
                         true
                     }
                 }
-                let repo = adlc_core::git::discover(&r.repo).unwrap();
+                let repo = adlc::git::discover(&r.repo).unwrap();
                 let resumed =
-                    adlc_core::resume::resume(&repo, &adlc_core::steps::builtin(), None, &mut Yes)
-                        .unwrap();
+                    adlc::resume::resume(&repo, &adlc::steps::builtin(), None, &mut Yes).unwrap();
                 assert_eq!(resumed["step"], "measure", "{name}: {resumed}");
                 // The resumed step runs the measurement again, with no new answer.
                 let again = r.call(&["done"]);
@@ -3371,9 +3368,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
                 let practices = format!("{dir}/practices.json");
                 let ticket = format!("{dir}/ticket.json");
                 let ticket_before = std::fs::read(r.repo.join(&ticket)).unwrap();
-                let approved_hash = adlc_core::planning::covered_plan(&r.repo, &id)
-                    .unwrap()
-                    .hash();
+                let approved_hash = adlc::planning::covered_plan(&r.repo, &id).unwrap().hash();
                 assert!(
                     r.repo
                         .join(format!(".git/adlc-next/runs/{id}/ticket-lock.json"))
@@ -3448,7 +3443,7 @@ fn a_build_that_the_approved_records_do_not_cover_is_refused() {
                 let asked = r.call(&["done"]);
                 assert_eq!(asked["step"], "plan-approval", "{name}: {asked}");
                 assert_eq!(asked["waitingFor"], "owner", "{name}: {asked}");
-                let covered = adlc_core::planning::covered_plan(&r.repo, &id).unwrap();
+                let covered = adlc::planning::covered_plan(&r.repo, &id).unwrap();
                 let revised_hash = covered.hash();
                 assert_ne!(approved_hash, revised_hash, "{name}: {asked}");
                 assert!(
@@ -3678,9 +3673,9 @@ fn measurement_surfaces(r: &Run, id: &str, done: &Value) {
     let scratch = adlc_conformance::fixture::Scratch::temp("measure-away");
     let away = scratch.path.join("settings.json");
     std::fs::write(&away, r#"{"owner":{"away":"5m"}}"#).unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
     let session: Value = serde_json::from_slice(&saved).unwrap();
-    adlc_core::state::record_attended(&repo.common_dir, session["session"].as_str().unwrap(), true)
+    adlc::state::record_attended(&repo.common_dir, session["session"].as_str().unwrap(), true)
         .unwrap();
     // (name, capabilities, away on, the packet fields that must be present). Eval mode needs
     // an eval process; the unit tests of the engine cover it.
@@ -4708,11 +4703,11 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     let r = Run::new("signals-missing-digest");
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
     state.signals_sha256 = None;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     std::fs::write(r.repo.join("README.md"), "Synthetic change\n").unwrap();
     r.commit_all();
     let refused = r.call(&["done"]);
@@ -4739,7 +4734,7 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     );
     assert!(r.chain(id).is_empty());
     assert!(
-        adlc_core::state::load(&repo.common_dir, id)
+        adlc::state::load(&repo.common_dir, id)
             .unwrap()
             .signals_sha256
             .is_none()
@@ -4774,15 +4769,15 @@ fn missing_signal_state_refuses_each_signal_reader() {
     let r = Run::new("signals-missing-readers");
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
     std::fs::remove_file(dir.join("signals.json")).unwrap();
-    let table = adlc_core::steps::signals_fixture();
+    let table = adlc::steps::signals_fixture();
     let results = [
-        adlc_core::signals::ids(&dir, &table).map(|_| ()),
-        adlc_core::signals::signal_ids(&dir, &table).map(|_| ()),
-        adlc_core::signals::after(&repo, &mut state, &table, "minimal", true),
+        adlc::signals::ids(&dir, &table).map(|_| ()),
+        adlc::signals::signal_ids(&dir, &table).map(|_| ()),
+        adlc::signals::after(&repo, &mut state, &table, "minimal", true),
     ];
     for result in results {
         let refusal = result.expect_err("missing signal state must not fall back");
@@ -5156,12 +5151,12 @@ fn spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary() {
         )
         .unwrap();
         // `done` rejects an invalid spec before signal routing. Exercise the fallback directly.
-        let repo = adlc_core::git::discover(&r.repo).unwrap();
-        let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
-        adlc_core::signals::after(
+        let repo = adlc::git::discover(&r.repo).unwrap();
+        let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
+        adlc::signals::after(
             &repo,
             &mut state,
-            &adlc_core::steps::signals_fixture(),
+            &adlc::steps::signals_fixture(),
             "plan",
             false,
         )
@@ -5374,12 +5369,12 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
         {"id":"trust-root-change","from":"future-source","reason":"policy","extra":true}
     ]);
     std::fs::write(&path, ticket.to_string()).unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
-    adlc_core::signals::after(
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
+    adlc::signals::after(
         &repo,
         &mut state,
-        &adlc_core::steps::signals_fixture(),
+        &adlc::steps::signals_fixture(),
         "plan",
         false,
     )
@@ -5894,12 +5889,12 @@ fn chain_signal_schedules_its_steps() {
         from: adlc_signals::Source::Request,
         reason: "expected".into(),
     }]);
-    let table = adlc_core::steps::signals_fixture();
+    let table = adlc::steps::signals_fixture();
     let expected = adlc_signals::steps::derive(&set, &table.ids());
     let expected = adlc_signals::steps::reschedule(&["minimal".into()], 0, &expected.steps);
     assert_eq!(saved["steps"], json!(expected));
     assert!(
-        adlc_core::signals::signal_ids(&r.repo.join(format!(".git/adlc-next/runs/{id}")), &table)
+        adlc::signals::signal_ids(&r.repo.join(format!(".git/adlc-next/runs/{id}")), &table)
             .unwrap()
             .contains(&"future-signal".into())
     );
@@ -5917,8 +5912,8 @@ fn broken_chain_refuses_before_deriving_steps() {
         &r.repo,
         &["update-ref", &format!("refs/adlc/cert/{id}"), "HEAD"],
     );
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
     let expected =
         adlc_evidence::check_chain(&r.repo, id, &adlc_evidence::Verify::Unsigned).unwrap_err();
     let path = r
@@ -5934,10 +5929,10 @@ fn broken_chain_refuses_before_deriving_steps() {
             .iter()
             .any(|s| s.id == adlc_signals::SignalId::BehaviorChange)
     );
-    let error = adlc_core::signals::after(
+    let error = adlc::signals::after(
         &repo,
         &mut state,
-        &adlc_core::steps::signals_fixture(),
+        &adlc::steps::signals_fixture(),
         "minimal",
         false,
     )
@@ -5991,12 +5986,12 @@ fn chain_signal_keeps_provenance_after_plan_round_trip() {
     ticket["signals"][0].as_object_mut().unwrap().remove("from");
     std::fs::write(&path, ticket.to_string()).unwrap();
     // Exercise hint recovery directly; the planning check requires ticket provenance.
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
-    adlc_core::signals::after(
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
+    adlc::signals::after(
         &repo,
         &mut state,
-        &adlc_core::steps::signals_fixture(),
+        &adlc::steps::signals_fixture(),
         "questions",
         false,
     )
@@ -6096,11 +6091,10 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     // Real runs without a digest must restart. This tests optional base metadata,
     // not migration or acceptance of a tampered digest.
     use sha2::{Digest, Sha256};
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
     state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
-    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&repo.common_dir, id), &state)
-        .unwrap();
+    adlc::state::save_atomic(&adlc::state::run_dir(&repo.common_dir, id), &state).unwrap();
     assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
     std::fs::write(r.repo.join("README.md"), "Own change\n").unwrap();
     r.commit_all();
@@ -6201,7 +6195,7 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     assert!(brief.contains("## Outside states"), "{brief}");
     assert!(brief.contains("otherwise omit the section"), "{brief}");
     assert!(
-        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        brief.split_whitespace().count() <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
     );
     let why = r.call(&["why", "outside-dependency"]);
@@ -6358,11 +6352,11 @@ fn build_refuses_until_the_builder_records_each_premortem_item() {
     let started = r.call(&["start", "Show a retry while offline"]);
     let run = started["run"].as_str().unwrap().to_string();
     let run_folder = adlc_evidence::run_folder::name(&run, None);
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run);
-    let mut state = adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, &run);
+    let mut state = adlc::state::load(&repo.common_dir, &run).unwrap();
     state.capabilities.insert("subagents".into(), true);
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     support::planning::write_plan(&r.repo, &run);
     let mut planned = r.call(&["done"]);
     if planned["step"] == "questions" {
@@ -6414,7 +6408,7 @@ fn build_refuses_until_the_builder_records_each_premortem_item() {
         refused["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains(adlc_core::premortem_step::COVER_SCHEMA),
+            .contains(adlc::premortem_step::COVER_SCHEMA),
         "{refused}"
     );
     // A record that leaves out an item refuses too.
@@ -6438,7 +6432,7 @@ fn build_refuses_until_the_builder_records_each_premortem_item() {
     let kept: Value =
         serde_json::from_slice(&std::fs::read(dir.join("premortem-cover.json")).unwrap()).unwrap();
     assert_eq!(kept, record);
-    assert_eq!(adlc_core::premortem_step::acted_on(&dir), Ok(1));
+    assert_eq!(adlc::premortem_step::acted_on(&dir), Ok(1));
 }
 
 /// Plan and approve a builtin run, and return the reply of the `done` that passes the
@@ -6474,11 +6468,11 @@ fn past_planning_with(
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap().to_string();
     if subagents {
-        let repo = adlc_core::git::discover(&r.repo).unwrap();
-        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
-        let mut state = adlc_core::state::load(&repo.common_dir, &id).unwrap();
+        let repo = adlc::git::discover(&r.repo).unwrap();
+        let dir = adlc::state::run_dir(&repo.common_dir, &id);
+        let mut state = adlc::state::load(&repo.common_dir, &id).unwrap();
         state.capabilities.insert("subagents".into(), true);
-        adlc_core::state::save_atomic(&dir, &state).unwrap();
+        adlc::state::save_atomic(&dir, &state).unwrap();
     }
     support::planning::write_plan(&r.repo, &id);
     let mut planned = r.call(&["done"]);
@@ -6509,8 +6503,8 @@ fn one_done_after_approval_names_the_premortem_subagent() {
             instruction.contains("A harness subagent runs the premortem"),
             "{opened}"
         );
-        let repo = adlc_core::git::discover(&r.repo).unwrap();
-        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+        let repo = adlc::git::discover(&r.repo).unwrap();
+        let dir = adlc::state::run_dir(&repo.common_dir, &id);
         assert!(dir.join("premortem-packet.txt").is_file());
         // Without premortem.specExamples, the packet asks for no examples.
         let packet = std::fs::read_to_string(dir.join("premortem-packet.txt")).unwrap();
@@ -6541,8 +6535,8 @@ fn one_done_after_approval_names_the_premortem_subagent() {
             Some(config),
         );
         assert_eq!(opened["step"], "premortem", "{opened}");
-        let repo = adlc_core::git::discover(&r.repo).unwrap();
-        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+        let repo = adlc::git::discover(&r.repo).unwrap();
+        let dir = adlc::state::run_dir(&repo.common_dir, &id);
         let packet = std::fs::read_to_string(dir.join("premortem-packet.txt")).unwrap();
         assert!(packet.contains("\"examples\""), "{packet}");
         let folder = opened["folder"].as_str().unwrap();
@@ -6607,8 +6601,8 @@ fn test_first_brief_names_the_core_copy_of_the_premortem_items() {
     let (r, id, opened) = past_planning("premortem-brief-path", false, false);
     assert_eq!(opened["step"], "test-first", "{opened}");
     let brief = opened["dispatch"]["brief"].as_str().unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let kept = adlc_core::state::run_dir(&repo.common_dir, &id).join("premortem.json");
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let kept = adlc::state::run_dir(&repo.common_dir, &id).join("premortem.json");
     // The brief names the file that ADLC keeps, and says that it is ADLC's copy.
     assert!(kept.is_file(), "{}", kept.display());
     // The brief shows the path in its text form (contract section 2): `/` below the repository.
@@ -8038,18 +8032,18 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
         "specSection":null,"noChange":true
     }]);
     std::fs::write(&ticket_path, ticket.to_string()).unwrap();
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, id);
-    let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let repo = adlc::git::discover(&r.repo).unwrap();
+    let dir = adlc::state::run_dir(&repo.common_dir, id);
+    let mut state = adlc::state::load(&repo.common_dir, id).unwrap();
     state.capabilities.insert("modelPerDispatch".into(), true);
-    state.answers.push(adlc_core::state::Answer {
+    state.answers.push(adlc::state::Answer {
         question: "D1".into(),
         text: "CSV".into(),
         reply: None,
-        by: adlc_core::state::AnswerBy::Owner,
+        by: adlc::state::AnswerBy::Owner,
         at: 1,
     });
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     let before = std::fs::read(dir.join("signals.json")).unwrap();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
@@ -8064,7 +8058,7 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
         before,
         "after() must have saved a new signal record before the packet refusal"
     );
-    let rolled_back = adlc_core::state::load(&repo.common_dir, id).unwrap();
+    let rolled_back = adlc::state::load(&repo.common_dir, id).unwrap();
     assert_eq!(rolled_back.open, state.open);
     assert_eq!(rolled_back.session, state.session);
     std::fs::write(r.repo.join(".adlc/config.json"), "{}").unwrap();

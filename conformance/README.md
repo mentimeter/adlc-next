@@ -57,7 +57,7 @@ Some vectors run through a library or ADLC, not through a binary area. This crat
 | Approval record | `cargo test -p adlc-ticket --test it approval::approval_record_vectors_pass` |
 | `stats` rows and refusals | `cargo test -p adlc-next --test it learn::stats_vectors_pass` |
 | Spec examples, shadow mode | `cargo test -p adlc-next --test it learn::spec_examples_vectors_pass` |
-| Done-when table | `cargo test -p adlc-core --lib pull_request_step::evidence_table` |
+| Done-when table | `cargo test -p adlc --lib pull_request_step::evidence_table` |
 | Signals that an approval covers | `cargo test -p adlc-signals --test it vectors::approval_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test it config_only_vectors::config_only_vectors_pass` |
 | Exhaustive globs | `cargo test -p adlc-paths --test it vectors::glob_vectors_pass` |
@@ -202,7 +202,7 @@ These fields change how a runner builds the input. The schema lists every field.
 
 With `baseConfigUnreadable`, rule evaluation refuses `base-config-unreadable` before defaults or judgments
 ([contract 12](../docs/contract.md#12-settings-and-policy)). The vector `signals.config.base-unreadable` pins the code
-and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover ADLC's read and type checks.
+and the empty output. Unit tests in `crates/adlc/src/signals.rs` cover ADLC's read and type checks.
 
 ### `tool-before`
 

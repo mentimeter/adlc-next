@@ -4,8 +4,8 @@
 use crate::planning_hygiene_vectors;
 use crate::support;
 
+use adlc::{engine::Engine, eval::EvalMode, git, state, steps};
 use adlc_conformance::fixture::Scratch;
-use adlc_core::{engine::Engine, eval::EvalMode, git, state, steps};
 use serde_json::{Value, json};
 
 const FILE: &str = "planning/eval-handover-stop.jsonl";

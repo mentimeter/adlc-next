@@ -1,4 +1,4 @@
-use adlc_core::{run_usage, state::RunState};
+use adlc::{run_usage, state::RunState};
 use serde_json::{Value, json};
 use std::fs;
 struct Dir(adlc_conformance::fixture::Scratch);

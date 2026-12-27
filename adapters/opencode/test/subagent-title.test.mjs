@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
 test("the adapter puts ADLC's subagent title in description and leaves other calls alone", { timeout: 5000 }, async t => {
-  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn;
+  const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url)), spawn = childProcess.spawn;
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
     const child = spawn(process.execPath, [fixture, "subagent-title"], opts);

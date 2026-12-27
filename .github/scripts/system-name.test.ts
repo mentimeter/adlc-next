@@ -32,7 +32,7 @@ test("the matcher finds the word and leaves processor cores alone", () => {
     ["half of the cores that the process may use", 0],
     ["ADLC reads the ticket.", 0],
     ["lathe core", 0],
-    ["the `adlc-core` crate", 0],
+    ["the `adlc` crate", 0],
   ];
   for (const [text, count] of cases) {
     assert.equal(coreWordIn("x", text).length, count, text);

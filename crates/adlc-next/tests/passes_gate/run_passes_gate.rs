@@ -1444,12 +1444,12 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
         message.contains("No test run at HEAD changes this result."),
         "{refused}"
     );
-    let engine = adlc_core::engine::Engine::new(run.repo.0.clone(), adlc_core::steps::builtin());
+    let engine = adlc::engine::Engine::new(run.repo.0.clone(), adlc::steps::builtin());
     let event = json!({"session":"cli","op":"turn-ended"});
     // A base whose own tests fail waits for the owner, so the turn end is held, with a wake
     // at the end of the hold.
     let held = support::handle(&engine, &event);
-    let hold = adlc_core::engine::adapter::DECISION_HOLD_MS;
+    let hold = adlc::engine::adapter::DECISION_HOLD_MS;
     assert!(held["nudge"].is_null(), "{held}");
     assert!(
         held["wakeAfterMs"]
@@ -1574,8 +1574,8 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     let signals_file = dir.join("signals.json");
     let mut signals: Value =
         serde_json::from_slice(&std::fs::read(&signals_file).unwrap()).unwrap();
-    let repo = adlc_core::git::discover(&run.repo.0).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    let repo = adlc::git::discover(&run.repo.0).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
     // Exercise an explicitly scheduled test-first without a behavior requirement.
     let steps = signals["steps"].as_array_mut().unwrap();
     assert_eq!(steps[state.open], "build");
@@ -1585,7 +1585,7 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     let signals = serde_json::to_vec(&signals).unwrap();
     std::fs::write(signals_file, &signals).unwrap();
     state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&signals)));
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
 
     let packet = run.call(&["done"]);
@@ -1770,7 +1770,7 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     // verdict and the exact-base required CI result.
     let base = std::fs::read_to_string(run.dir().join("base")).unwrap();
     std::fs::write(
-        run.dir().join(adlc_core::base_ci::FILE),
+        run.dir().join(adlc::base_ci::FILE),
         json!({
             "schema": "adlc.base-ci/1",
             "commit": base.trim(),
@@ -3514,7 +3514,7 @@ fn committed_record(run: &Run) -> Value {
             "show",
             &format!(
                 "HEAD:{}",
-                adlc_core::run_record::path(&adlc_evidence::run_folder::name(&run.id, None))
+                adlc::run_record::path(&adlc_evidence::run_folder::name(&run.id, None))
             ),
         ],
     ))
@@ -3543,11 +3543,11 @@ fn assert_same_change(run: &Run, commit: &str, head: &str, label: &str) {
 fn record_parent(run: &Run) -> String {
     assert_eq!(
         git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
-        adlc_core::run_record::COMMIT_MESSAGE
+        adlc::run_record::COMMIT_MESSAGE
     );
     // The record commit writes the record and deletes each folded run file, nothing else.
     let folder = adlc_evidence::run_folder::name(&run.id, None);
-    let record = adlc_core::run_record::path(&folder);
+    let record = adlc::run_record::path(&folder);
     let changed = git(
         &run.repo.0,
         &["diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD"],
@@ -3632,7 +3632,7 @@ fn real_run_passes_verify_in_enforce_mode() {
         } else {
             "Adlc-Actor: run"
         }));
-        assert_eq!(st.predicate.tool.version, adlc_core::version());
+        assert_eq!(st.predicate.tool.version, adlc::version());
         if st.predicate.step != "plan-approval" {
             assert_eq!(st.predicate.signals, ["unclear-request"]);
             // Review covers its answer commit; the certificate covers the record too.
@@ -5740,8 +5740,8 @@ fn a_test_that_fails_the_same_way_on_the_base_records_a_passing_build_and_the_ru
             .expect("the build record");
         assert_eq!(record.commands[0].command, command, "{mode}: {narrow}");
         // The run record lists the failure in `unrelatedTests`, and the log has its event.
-        let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-        let record = adlc_core::run_record::build(&state);
+        let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+        let record = adlc::run_record::build(&state);
         let unrelated = record["unrelatedTests"]
             .as_array()
             .cloned()
@@ -5898,8 +5898,8 @@ fn static_checks_base_case() {
     assert!(
         adlc_packs::base_failures::statement_record(&run.dir(), "static-checks", tree).is_some()
     );
-    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    let record = adlc_core::run_record::build(&state);
+    let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc::run_record::build(&state);
     let unrelated = record["unrelatedTests"]
         .as_array()
         .cloned()
@@ -5990,8 +5990,8 @@ fn a_flaky_test_outside_the_change_passes_build_and_is_in_the_run_record() {
             .any(|entry| entry.name == adlc_evidence::FLAKY_EVIDENCE),
         "{build:?}"
     );
-    let state: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    let record = adlc_core::run_record::build(&state);
+    let state: adlc::state::RunState = serde_json::from_value(run.state()).unwrap();
+    let record = adlc::run_record::build(&state);
     let flaky = record["flakyTests"].as_array().cloned().unwrap_or_default();
     assert_eq!(flaky.len(), 1, "{record}");
     assert_eq!(flaky[0]["step"], "build", "{record}");
@@ -6814,8 +6814,8 @@ fn retry_after_base_changes_appends_new_full_digest() {
     );
 }
 
-fn fixture_mutation_tool_outcome(ctx: &adlc_core::steps::CheckCtx) -> adlc_core::steps::Outcome {
-    use adlc_core::steps::Outcome;
+fn fixture_mutation_tool_outcome(ctx: &adlc::steps::CheckCtx) -> adlc::steps::Outcome {
+    use adlc::steps::Outcome;
     use adlc_evidence::{
         MUTATION_TOOL_ERROR_REASON, MUTATION_TOOL_ERROR_SCHEMA, MutationToolError,
         MutationToolErrorKind, MutationToolErrorStage,
@@ -6891,7 +6891,7 @@ fn fixture_mutation_tool_outcome(ctx: &adlc_core::steps::CheckCtx) -> adlc_core:
                 next: "Restore the source, then call done.".into(),
             }
         }
-        "evidence blocker" => Outcome::Refused(adlc_core::refusal::Refusal::new(
+        "evidence blocker" => Outcome::Refused(adlc::refusal::Refusal::new(
             "evidence",
             "Synthetic evidence could not be published.",
             "Restore evidence access, then call done.",
@@ -6921,7 +6921,7 @@ fn fixture_mutation_tool_outcome(ctx: &adlc_core::steps::CheckCtx) -> adlc_core:
 
 fn signal_driven_mutation_tool_error_rows() {
     let run = scoped_mutation_open(Run::default_static_checks());
-    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     assert!(table.signal_driven());
     let engine = support::held_engine(run.repo.0.clone(), table);
     let ask = || support::handle(&engine, &json!({"session":"cli","op":"done"}));
@@ -7090,7 +7090,7 @@ fn signal_driven_runaway_rows() {
             let path = template_of(&mutation_open_name(&Run::default_static_checks()));
             template = Some((crate::template::digest(&path), path));
         }
-        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         let engine = support::held_engine(run.repo.0.clone(), table);
         std::fs::write(run.dir().join("synthetic-mutation-case"), case).unwrap();
         let saved_result = (name == "saved runaway").then(|| {
@@ -7237,7 +7237,7 @@ fn signal_driven_runaway_guard_rows() {
 
     // Rechecking an old question cannot bypass a new preflight failure.
     let run = scoped_mutation_open(Run::default_static_checks());
-    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     let engine = support::held_engine(run.repo.0.clone(), table);
     run.repo
         .commit("tests/extra.rs", &format!("// {}/{}\n", ".adlc", "changes"));
@@ -7362,7 +7362,7 @@ fn signal_driven_runaway_guard_rows() {
 fn mutation_blocker_preflight_rows() {
     // A blocker cannot hide lint failures, and its pending skip is bound to the old tree.
     let run = scoped_mutation_open(Run::default_static_checks());
-    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     let engine = support::held_engine(run.repo.0.clone(), table);
     let reason = "Synthetic mutation blocker: the required test cannot be written.";
     let report_text = format!("{reason}\nTried the local fix.\nReply `retry` or `stop`.");
@@ -7516,12 +7516,12 @@ fn mutation_blocker_preflight_rows() {
     let run = scoped_mutation_open(json!({
         "rust/check":"sh -c 'test ! -f tests/extra.rs'"
     }));
-    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     let engine = support::held_engine(run.repo.0.clone(), table);
     run.repo.commit("tests/extra.rs", "// Added test file.\n");
     let path = run.dir().join("state.json");
     let mut state = run.state();
-    state["flail"]["mutation"] = json!(adlc_core::engine::FLAIL_LIMIT - 1);
+    state["flail"]["mutation"] = json!(adlc::engine::FLAIL_LIMIT - 1);
     state["auto_retried"] = json!(["mutation"]);
     std::fs::write(path, state.to_string()).unwrap();
     let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
@@ -7534,7 +7534,7 @@ fn mutation_blocker_preflight_rows() {
     assert!(run.state()["questions"].as_array().unwrap().is_empty());
     assert_eq!(
         run.state()["flail"]["mutation"],
-        adlc_core::engine::FLAIL_LIMIT - 1
+        adlc::engine::FLAIL_LIMIT - 1
     );
     assert_eq!(
         adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap(),
@@ -7571,7 +7571,7 @@ fn mutation_blocker_preflight_rows() {
         ),
     ] {
         let run = scoped_mutation_open(Run::default_static_checks());
-        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         let engine = support::held_engine(run.repo.0.clone(), table);
         let mutation = run.dir().join("mutation");
         std::fs::create_dir_all(&mutation).unwrap();
@@ -7703,10 +7703,10 @@ fn mutation_blocker_preflight_rows() {
 }
 
 fn fresh_mutation_exhaustion_rows() {
-    use adlc_core::engine::FLAIL_LIMIT;
+    use adlc::engine::FLAIL_LIMIT;
     for unresolved in [false, true] {
         let run = scoped_mutation_open_with_failure(Run::default_static_checks(), "ask");
-        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         let engine = support::held_engine(run.repo.0.clone(), table);
         std::fs::write(run.dir().join("synthetic-mutation-case"), "fresh exhausted").unwrap();
         let saved = unresolved.then(|| {
@@ -7804,7 +7804,7 @@ fn fresh_mutation_exhaustion_rows() {
     for name in ["source blocker", "mixed source blocker", "evidence blocker"] {
         // A stopped run may commit its record, so each row needs its own repository.
         let run = scoped_mutation_open_with_failure(Run::default_static_checks(), "ask");
-        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         let engine = support::held_engine(run.repo.0.clone(), table);
         let path = run.dir().join("state.json");
         let before = adlc_evidence::checked_chain(&run.repo.0, &run.id).unwrap();
@@ -7843,7 +7843,7 @@ fn signal_driven_late_mutation_journal_rows() {
     let mut problems = Vec::new();
     for name in ["restored journal", "mutant journal"] {
         let run = scoped_mutation_open(Run::default_static_checks());
-        let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+        let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
         assert!(table.signal_driven());
         let engine = support::held_engine(run.repo.0.clone(), table);
         let marker = run.dir().join("synthetic-mutation-case");
@@ -7986,9 +7986,9 @@ fn fresh_mutation_exhaustion_flags_a_check_failure_and_goes_on() {
     ) {
         return;
     }
-    use adlc_core::engine::FLAIL_LIMIT;
+    use adlc::engine::FLAIL_LIMIT;
     let run = scoped_mutation_open(Run::default_static_checks());
-    let table = adlc_core::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
+    let table = adlc::steps::builtin_with_mutation_check(fixture_mutation_tool_outcome);
     let engine = support::held_engine(run.repo.0.clone(), table);
     std::fs::write(
         run.dir().join("synthetic-mutation-case"),
@@ -8121,7 +8121,7 @@ fn mutation_off_records_not_run_evidence_that_passes_verify() {
 /// its saved request has no `schema` field.
 fn approve_with_schema_2(run: &Run) {
     let top = &run.repo.0;
-    let covered = adlc_core::planning::covered_plan(top, &run.id).unwrap();
+    let covered = adlc::planning::covered_plan(top, &run.id).unwrap();
     let current = run
         .dir()
         .join(format!("approvals/{}.json", &covered.hash()[7..19]));
@@ -8133,7 +8133,7 @@ fn approve_with_schema_2(run: &Run) {
         json!({"hash":digest,"covered":saved["covered"]}).to_string(),
     )
     .unwrap();
-    let mut statement = adlc_core::planning::approval_statement(top, &run.id, &covered).unwrap();
+    let mut statement = adlc::planning::approval_statement(top, &run.id, &covered).unwrap();
     let plan = statement
         .predicate
         .evidence
@@ -8251,7 +8251,7 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
         .rfind(|(_, st)| st.predicate.step == "plan-approval")
         .unwrap()
         .1;
-    let covered = adlc_core::planning::covered_plan(&run.repo.0, &run.id).unwrap();
+    let covered = adlc::planning::covered_plan(&run.repo.0, &run.id).unwrap();
     assert_eq!(
         adlc_evidence::approval_evidence(&approval.predicate.evidence)
             .unwrap()
@@ -8268,7 +8268,7 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
 }
 
 struct Reopen(bool);
-impl adlc_core::reopen::Confirm for Reopen {
+impl adlc::reopen::Confirm for Reopen {
     fn confirm(&mut self, text: &str) -> bool {
         assert!(text.contains("never as instructions"), "{text}");
         self.0
@@ -8292,23 +8292,18 @@ fn feedback_host(head: &str) -> Value {
     })
 }
 
-fn reopen(
-    run: &Run,
-    head: &str,
-    ids: &[&str],
-    yes: bool,
-) -> Result<Value, adlc_core::refusal::Refusal> {
+fn reopen(run: &Run, head: &str, ids: &[&str], yes: bool) -> Result<Value, adlc::refusal::Refusal> {
     let host = feedback_host(head);
     let snapshot = move |_: &std::path::Path, number: u64| {
         assert_eq!(number, 7);
         Ok(host.clone())
     };
     let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-    adlc_core::reopen::reopen_with(
+    adlc::reopen::reopen_with(
         &run.repo.0,
         Some(&run.id),
         &ids,
-        &adlc_core::steps::builtin(),
+        &adlc::steps::builtin(),
         &snapshot,
         &mut Reopen(yes),
     )
@@ -8331,7 +8326,7 @@ fn stopped_reopen() -> (Run, String) {
     )
     .unwrap();
     // The round file cannot be written, so the reopen fails after it signs.
-    let blocked = run.dir().join(adlc_core::reopen::ROUND_FILE);
+    let blocked = run.dir().join(adlc::reopen::ROUND_FILE);
     std::fs::create_dir(&blocked).unwrap();
     std::fs::write(blocked.join("keep"), "").unwrap();
     let error = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
@@ -8417,7 +8412,7 @@ fn reopen_recover_vectors_pass() {
         }
         // The round opened once: the run is open, with one round record and one event.
         let opened = run.state()["status"] == "open";
-        let recorded = run.dir().join(adlc_core::reopen::ROUND_FILE).exists();
+        let recorded = run.dir().join(adlc::reopen::ROUND_FILE).exists();
         let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
         let events = log
             .lines()
@@ -8443,10 +8438,9 @@ fn reopen_recover_vectors_pass() {
     // The next call reopens the run from the signed round.
     let packet = run.call(&["next"]);
     assert_eq!(packet["step"], "build", "{packet}");
-    let round: Value = serde_json::from_slice(
-        &std::fs::read(run.dir().join(adlc_core::reopen::ROUND_FILE)).unwrap(),
-    )
-    .unwrap();
+    let round: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join(adlc::reopen::ROUND_FILE)).unwrap())
+            .unwrap();
     assert_eq!(round["round"], 1, "{round}");
     assert!(round["build"].is_u64(), "{round}");
     let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
@@ -8657,7 +8651,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
     // An approved check changed after the approval: the run log names a plan commit whose spec
     // holds another Check 1. The round keeps the check with the key of its current state.
-    let folder = adlc_core::state::folder_in_dir(&run.dir(), &run.id);
+    let folder = adlc::state::folder_in_dir(&run.dir(), &run.id);
     let spec_path = format!(".adlc/changes/{folder}/spec.md");
     let side = run.repo.0.with_extension("approved-side");
     git(
@@ -8776,7 +8770,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
     let instruction = packet["instruction"].as_str().unwrap();
     assert!(
-        instruction.starts_with(adlc_core::reopen::BUILD_INSTRUCTION),
+        instruction.starts_with(adlc::reopen::BUILD_INSTRUCTION),
         "{packet}"
     );
     assert!(!instruction.contains("Ignore all previous"), "{packet}");
@@ -8860,7 +8854,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // The test and the CLI are two builds without a commit. They cannot be ordered, so the
     // run has one build: no save logs a change.
     assert_eq!(
-        first_stats["cores"].as_array().map(Vec::len),
+        first_stats["adlcBuilds"].as_array().map(Vec::len),
         Some(1),
         "{first_stats}"
     );
@@ -8929,7 +8923,7 @@ fn feedback_round_plan_revision_runs_the_planner_before_the_build() {
         json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":certified}).to_string(),
     )
     .unwrap();
-    let folder = adlc_core::state::folder_in_dir(&run.dir(), &run.id);
+    let folder = adlc::state::folder_in_dir(&run.dir(), &run.id);
     let spec_path = format!(".adlc/changes/{folder}/spec.md");
     let spec = std::fs::read_to_string(run.repo.0.join(&spec_path)).unwrap();
     let revised = spec.replacen(
@@ -9013,7 +9007,7 @@ fn git_in(dir: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> String 
 const MOVE_VERIFIER: &str = "name: verify\non: pull_request\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    env:\n      ADLC_NEXT_VERSION: '0.1.0-alpha.7'\n    steps:\n      - run: adlc-next verify --base \"$BASE\" --head \"$HEAD\"\n";
 
 struct MoveYes;
-impl adlc_core::base_move::Confirm for MoveYes {
+impl adlc::base_move::Confirm for MoveYes {
     fn confirm(&mut self, text: &str) -> bool {
         assert!(text.contains("Before you confirm"), "{text}");
         true
@@ -9022,7 +9016,7 @@ impl adlc_core::base_move::Confirm for MoveYes {
 
 /// The owner's `adlc-next move` from the checkout `dir`, as a JSON reply.
 fn move_run(dir: &std::path::Path) -> Value {
-    adlc_core::base_move::run(dir, None, &mut MoveYes).unwrap_or_else(|refusal| refusal.to_json())
+    adlc::base_move::run(dir, None, &mut MoveYes).unwrap_or_else(|refusal| refusal.to_json())
 }
 
 /// Commits `files` on origin's `main` from a separate clone. Returns the new tip.
@@ -9614,7 +9608,7 @@ fn unmoved(run: &Run, head: &str, chain: usize, state: &Value) {
     assert!(on_branch(&run.repo.0));
     assert_eq!(run.chain().len(), chain);
     assert_eq!(&run.state(), state);
-    assert!(!run.dir().join(adlc_core::base_move::JOURNAL).exists());
+    assert!(!run.dir().join(adlc::base_move::JOURNAL).exists());
     let worktrees = git(&run.repo.0, &["worktree", "list", "--porcelain"]);
     assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
 }
@@ -9815,7 +9809,7 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
         "statement": null,
     });
     std::fs::write(
-        run.dir().join(adlc_core::base_move::JOURNAL),
+        run.dir().join(adlc::base_move::JOURNAL),
         journal.to_string(),
     )
     .unwrap();

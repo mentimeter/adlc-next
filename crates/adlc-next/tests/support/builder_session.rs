@@ -297,7 +297,7 @@ fn continues(packet: &Value, step: &str) {
             .starts_with("Continue as the builder in this session; do not dispatch."),
         "{packet}"
     );
-    assert!(adlc_core::steps::word_count(packet["instruction"].as_str().unwrap()) <= 300);
+    assert!(adlc::steps::word_count(packet["instruction"].as_str().unwrap()) <= 300);
 }
 
 #[test]
@@ -514,7 +514,7 @@ fn main_session_next_after_a_continue_gets_the_dispatch() {
             .starts_with(support::BUILDER_RUNNING),
         "{main}"
     );
-    assert!(adlc_core::steps::word_count(main["instruction"].as_str().unwrap()) <= 300);
+    assert!(adlc::steps::word_count(main["instruction"].as_str().unwrap()) <= 300);
     continues(&f.ask("b", "next", json!({})), "build");
     assert_eq!(f.state()["builder"], "b");
 }
@@ -588,7 +588,7 @@ fn builder_descendant_and_sibling_do_not_replace_the_builder() {
         "{packet}"
     );
     assert!(
-        adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        adlc::steps::word_count(instruction) <= adlc::steps::MAX_INSTRUCTION_WORDS,
         "{instruction}"
     );
     assert_eq!(f.state()["builder"], "b");

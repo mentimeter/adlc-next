@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use adlc_core::{engine::Engine, git, state, steps};
+use adlc::{engine::Engine, git, state, steps};
 use serde_json::{Value, json};
 use std::path::Path;
 use support::model::assert_refusal;
@@ -772,7 +772,7 @@ fn a_chat_stop_is_accepted_after_route_changed() {
     let common = git::discover(&at.repo).unwrap().common_dir;
     let dir = state::run_dir(&common, &at.run);
     let mut st = load(&at.repo, &at.run);
-    let mut pinned = adlc_core::routes::for_run();
+    let mut pinned = adlc::routes::for_run();
     if pinned.remove("ADLC_CURL").is_none() {
         pinned.insert("ADLC_CURL".into(), json!("/synthetic/own-curl"));
     }

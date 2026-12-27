@@ -1,6 +1,6 @@
 use crate::support;
 
-use adlc_core::{approve, engine::Engine, git, planning, steps};
+use adlc::{approve, engine::Engine, git, planning, steps};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -148,7 +148,7 @@ fn committed_answer_is_recovered_after_state_rollback() {
     let run = Run::new(steps::planning(), None);
     assert_eq!(run.done()["questions"][0]["id"], "test-command");
     let repo = git::discover(&run.top).unwrap();
-    let state = adlc_core::state::run_dir(&repo.common_dir, &run.id).join("state.json");
+    let state = adlc::state::run_dir(&repo.common_dir, &run.id).join("state.json");
     let original = fs::read(&state).unwrap();
     assert_eq!(run.answer("test-command", "npm test")["ok"], true);
     let commit = run.git(&["rev-parse", "HEAD"]);
@@ -207,7 +207,7 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
 fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::test_record::accept_planner_ticket(
         &run.top,
         &adlc_evidence::run_folder::name(&run.id, None),
@@ -304,7 +304,7 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
 fn git_c_writes_are_denied_during_test_command_repair() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::test_record::accept_planner_ticket(
         &run.top,
         &adlc_evidence::run_folder::name(&run.id, None),
@@ -334,7 +334,7 @@ fn git_c_writes_are_denied_during_test_command_repair() {
 fn repair_git_reads_are_guarded_and_root_only() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::test_record::accept_planner_ticket(
         &run.top,
         &adlc_evidence::run_folder::name(&run.id, None),
@@ -423,13 +423,13 @@ fn legacy_build_raises_trust_root_and_keeps_the_plan_approval() {
     run.commit(&spec);
     assert_eq!(run.done()["questions"][0]["id"], "test-command");
     let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     // Resume the state an older binary would have left after completing plan.
-    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
     state.questions.clear();
-    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    state.waiting_for = adlc::state::WaitingFor::Agent;
     state.open += 1;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     run.open_approval();
     let approval = run.forwarded_next();
     approve::chat(
@@ -474,13 +474,13 @@ fn dirty_test_config_is_in_scope_during_legacy_repair() {
     run.commit(&spec);
     assert_eq!(run.done()["questions"][0]["id"], "test-command");
     let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     // Resume the state an older binary would have left after completing plan.
-    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    let mut state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
     state.questions.clear();
-    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    state.waiting_for = adlc::state::WaitingFor::Agent;
     state.open += 1;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    adlc::state::save_atomic(&dir, &state).unwrap();
     run.open_approval();
     let approval = run.forwarded_next();
     approve::chat(
@@ -518,7 +518,7 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     assert_eq!(question["questions"].as_array().unwrap().len(), 1);
     let before = run.git(&["rev-parse", "HEAD"]);
     let repo = git::discover(&run.top).unwrap();
-    let original_base = adlc_core::state::load(&repo.common_dir, &run.id)
+    let original_base = adlc::state::load(&repo.common_dir, &run.id)
         .unwrap()
         .signal_base;
     fs::write(run.top.join("unrelated.txt"), "leave staged\n").unwrap();
@@ -539,11 +539,11 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
         run.git(&["diff", "--cached", "--name-only"]),
         "unrelated.txt"
     );
-    let state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    let state = adlc::state::load(&repo.common_dir, &run.id).unwrap();
     let commit = run.git(&["rev-parse", "HEAD"]);
     assert_eq!(state.test_command_commit.as_deref(), Some(commit.as_str()));
     assert_eq!(state.signal_base, original_base);
-    let log = adlc_core::state::run_dir(&repo.common_dir, &run.id).join("log.jsonl");
+    let log = adlc::state::run_dir(&repo.common_dir, &run.id).join("log.jsonl");
     assert!(fs::read_to_string(log).unwrap().lines().any(|line| {
         let event: Value = serde_json::from_str(line).unwrap();
         event["event"] == "test-command-committed" && event["commit"] == commit
@@ -634,7 +634,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
         Engine::new(top.into(), steps::build_steps())
     });
     let repo = git::discover(&run.top).unwrap();
-    let state_dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let state_dir = adlc::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::test_record::accept_planner_ticket(
         &run.top,
         &adlc_evidence::run_folder::name(&run.id, None),

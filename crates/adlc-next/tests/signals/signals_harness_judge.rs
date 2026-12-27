@@ -719,7 +719,7 @@ fn a_builder_hands_the_diff_judge_back_to_the_main_agent() {
     }
     for (case, builder) in [("builder", true), ("other-subagent", false)] {
         let (repo, mut serve, stub) = minimal_run(&format!("harness-judge-hand-back-{case}"));
-        let git = adlc_core::git::discover(&repo).unwrap();
+        let git = adlc::git::discover(&repo).unwrap();
         let run = std::fs::read_dir(repo.join(".git/adlc-next/runs"))
             .unwrap()
             .next()
@@ -728,14 +728,14 @@ fn a_builder_hands_the_diff_judge_back_to_the_main_agent() {
             .file_name()
             .into_string()
             .unwrap();
-        let dir = adlc_core::state::run_dir(&git.common_dir, &run);
-        adlc_core::state::record_parent(&git.common_dir, "harness-judge", "main-agent").unwrap();
+        let dir = adlc::state::run_dir(&git.common_dir, &run);
+        adlc::state::record_parent(&git.common_dir, "harness-judge", "main-agent").unwrap();
         let set = |builder: bool| {
-            let mut st = adlc_core::state::load(&git.common_dir, &run).unwrap();
+            let mut st = adlc::state::load(&git.common_dir, &run).unwrap();
             st.capabilities.insert("subagents".into(), true);
             st.root_session = Some("main-agent".into());
             st.builder = builder.then(|| st.session.clone());
-            adlc_core::state::save_atomic(&dir, &st).unwrap();
+            adlc::state::save_atomic(&dir, &st).unwrap();
         };
         set(builder);
         let returned = done(&mut serve, json!({}));
