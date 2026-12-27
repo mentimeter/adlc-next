@@ -1,0 +1,251 @@
+{
+  "decisions": [
+    {
+      "answer": "Only drafts the run opened",
+      "answeredAt": 1798373896127,
+      "askedAt": 1798372207018,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Only drafts the run opened",
+        "Every draft",
+        "No new check"
+      ],
+      "question": "Today the final check accepts any draft pull request. Example: in a run on an existing branch, the author's own draft passes. Which drafts should the new check refuse when nothing holds a draft?",
+      "source": "owner"
+    },
+    {
+      "answer": "Keep accepting it",
+      "answeredAt": 1798373896617,
+      "askedAt": 1798372207018,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Keep accepting it",
+        "Refuse a ready one"
+      ],
+      "question": "With the owner's draft setting on, today the final check accepts a ready pull request. Example: the owner marks the pull request ready by hand before the run ends. Should the check refuse it?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798374001822,
+      "id": "approval-0cf743ad3861",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "When settings fail to load, leave out the ready step or report the error; also check that a hold is respected here.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A pull request the owner wanted kept as a draft could go to reviewers early, but only when settings fail to load.",
+      "line": 926,
+      "path": "crates/adlc/src/pull_request_step/guide.rs",
+      "problem": "If the owner's settings cannot be read, the reply treats a wanted draft as not wanted and tells the agent to mark it ready.",
+      "reviewer": "security",
+      "risk": "fail-open-default",
+      "severity": "low",
+      "step": "review",
+      "text": "save_description reads the owner's pullRequest.draft with `.unwrap_or(false)`. When Settings::load_for_state fails (unreadable or invalid settings file), the setting is treated as off, so expected_draft returns Some(false) and the reply tells the agent to run `gh pr ready <n>`. An owner who set pullRequest.draft to true then gets a pull request marked ready and reviewers notified. The base reply never named gh pr ready, so this failure mode is new. check_with receives the loaded Settings and does not have this fallback. Fail closed instead: when settings cannot be loaded, do not add the ready step, or surface the load error. The packet does not show how `instruction` reads the setting, so check that both paths agree. The same function also does not read pull_request_hold; confirm that a hold ends the run before this reply, or add it to wants_ready."
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 2,
+      "lightLines": 150,
+      "lines": 70,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MAVN7RK0T1Y20CPC8CVDNWPE",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The check refuses the early draft or team review draft that the run opened. An author's draft, or one opened outside the run, keeps passing.",
+            "label": "Only drafts the run opened"
+          },
+          {
+            "effect": "The check refuses any draft pull request, so the agent marks an author's draft ready too. Runs on existing branches change.",
+            "label": "Every draft"
+          },
+          {
+            "effect": "Only the instruction changes. A run can still finish with a draft when the agent skips the ready command.",
+            "label": "No new check"
+          }
+        ],
+        "reason": "It fixes the gap in the issue and never changes a draft that a person chose.",
+        "recommended": "Only drafts the run opened",
+        "text": "Today the final check accepts any draft pull request. Example: in a run on an existing branch, the author's own draft passes. Which drafts should the new check refuse when nothing holds a draft?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "A ready pull request passes when the setting is on. The owner's own ready mark stays.",
+            "label": "Keep accepting it"
+          },
+          {
+            "effect": "The check tells the agent to turn the pull request back into a draft, also after the owner marked it ready.",
+            "label": "Refuse a ready one"
+          }
+        ],
+        "reason": "The issue asks only for ready pull requests without a hold; refusing would undo the owner's own choice.",
+        "recommended": "Keep accepting it",
+        "text": "With the owner's draft setting on, today the final check accepts a ready pull request. Example: the owner marks the pull request ready by hand before the run ends. Should the check refuse it?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the open draft is the same one the run opened before refusing it.",
+          "impact": "The run can ask to mark the author's draft ready against the owner's choice.",
+          "line": 186,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "A draft opened by someone else can be mistaken for one the run opened.",
+          "risk": "wrong-pull-request",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The check only tests whether an early-draft record exists; it does not compare the recorded pull request number with `number`. If the run-opened pull request is closed and someone opens another draft for the same branch, the new draft is refused and the agent is told to mark it ready, contrary to the choice to leave drafts opened outside the run alone."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "When settings fail to load, leave out the ready step or report the error; also check that a hold is respected here.",
+          "impact": "A pull request the owner wanted kept as a draft could go to reviewers early, but only when settings fail to load.",
+          "line": 926,
+          "path": "crates/adlc/src/pull_request_step/guide.rs",
+          "problem": "If the owner's settings cannot be read, the reply treats a wanted draft as not wanted and tells the agent to mark it ready.",
+          "risk": "fail-open-default",
+          "severity": "low",
+          "text": "save_description reads the owner's pullRequest.draft with `.unwrap_or(false)`. When Settings::load_for_state fails (unreadable or invalid settings file), the setting is treated as off, so expected_draft returns Some(false) and the reply tells the agent to run `gh pr ready <n>`. An owner who set pullRequest.draft to true then gets a pull request marked ready and reviewers notified. The base reply never named gh pr ready, so this failure mode is new. check_with receives the loaded Settings and does not have this fallback. Fail closed instead: when settings cannot be loaded, do not add the ready step, or surface the load error. The packet does not show how `instruction` reads the setting, so check that both paths agree. The same function also does not read pull_request_hold; confirm that a hold ends the run before this reply, or add it to wants_ready."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2944'",
+                "exit": 3
+              },
+              {
+                "command": "cargo test -p adlc-next --test build pull_request_step::the_final_check_follows_the_draft_state_of_the_run -- --exact",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/2944-vdnwpe/spec.md",
+              "crates/adlc/src/pull_request_step.rs",
+              "crates/adlc/src/pull_request_step/early_draft.rs",
+              "crates/adlc/src/pull_request_step/team_host.rs",
+              "crates/adlc-next/tests/build/pull_request_step.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The approved spec requires a draft that the run did not open to pass the final check. check_with skips a closed, unmerged pull request and passes the selected open pull request's number to ready_refusal. With early-draft.json recording #7 and a replacement draft #8 on the certified head, no holds, and the draft setting off, ready_refusal tests only that the record exists and returns `gh pr ready 8`. The focused draft-state test passed, but its outside-draft row omits the record and its run-opened rows use the same number in the record and on the host. The proposed comparison can work here: the stored PlanPull number and the selected number are both available before the refusal, so equality can guard the draft-to-ready branch without new state or a plan change.",
+          "tagVerdict": {
+            "reason": "The refusal changes the public final-check behavior documented for pullRequest.draft by treating a draft the run did not open as a run-opened draft.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+binary.877a15ed504cba75ecdc5f8b8ae5b3675f1de85f6b5c140492da2e7675a7bad8",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 13
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":5065,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798372064179,"step":"plan","testMs":0,"usage":[{"costUsd":0.82056012,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1128311,"cacheWrite":73001,"input":3698,"output":9535,"reasoning":4755}}],"wallMs":142910},
+      {"adlcMs":7578,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"ownerWaitMs":1696436,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798372207089,"step":"questions","testMs":0,"usage":[{"costUsd":0.41585840999999996,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":2134889,"cacheWrite":45544,"input":29767,"output":11001,"reasoning":1186}}],"wallMs":1754027},
+      {"adlcMs":3836,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":0,"otherChecks":0}},"ownerWaitMs":46114,"phase":1,"startedAt":1798373961116,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.03862566,"role":"main","tokens":{"cacheRead":975069,"cacheWrite":3372,"input":8976,"output":2152,"reasoning":91}}],"wallMs":46114},
+      {"adlcMs":340250,"buildMs":38701,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798374007230,"wallMs":647370},{"startedAt":1798375091926,"wallMs":150790}],"step":"build","testMs":181840,"usage":[{"costUsd":0.11599993000000001,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":6414336,"input":151881,"output":45958}}],"wallMs":798160},
+      {"adlcMs":80820,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798374654600,"wallMs":50119},{"startedAt":1798375242716,"wallMs":34699}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00106184,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":50619,"tokens":124},"tokens":{"cacheRead":141568,"input":920,"output":124}}],"wallMs":84818},
+      {"adlcMs":12921,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798374704719,"wallMs":28800},{"startedAt":1798375277415,"wallMs":80266}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00478062,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":7,"ms":25840,"tokens":927},"tokens":{"cacheRead":647424,"input":2330,"output":961}},{"costUsd":0.002014105,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4944,"tokens":231},"tokens":{"cacheRead":13088,"cacheWrite":14137,"input":6,"output":231}}],"wallMs":109066},
+      {"adlcMs":157204,"buildMs":24884,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"unclassified":1},"startedAt":1798374733519,"step":"review","testMs":92553,"usage":[{"costUsd":0.02788918,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":19,"ms":61848,"tokens":6653},"tokens":{"cacheRead":1153536,"input":61874,"output":6653}},{"costUsd":0.19793210999999997,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":2409705,"cacheWrite":41974,"input":11460,"output":6337}},{"costUsd":0.04027385,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":20421,"tokens":709},"tokens":{"cacheRead":40197,"cacheWrite":27676,"input":9,"output":732}},{"costUsd":0.00270986,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":8406,"tokens":1649},"tokens":{"cacheRead":47872,"input":3198,"output":1671}},{"costUsd":0.157978,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":5,"ms":28891,"tokens":2445},"tokens":{"cacheRead":197700,"cacheWrite":45320,"input":14,"output":1661,"reasoning":827}},{"costUsd":0.1779944,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":48880,"tokens":1529},"tokens":{"cacheRead":43652,"input":34501,"output":1563}}],"wallMs":358407}
+    ]
+  }
+}
