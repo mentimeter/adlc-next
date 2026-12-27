@@ -171,8 +171,8 @@ fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) ->
 /// pull request is refused while the run leaves a decision for the owner: a design change, a
 /// changed check, or a failed step whose tests fail the same way on the run base. The owner can
 /// keep the first two as built at a feedback round, never the last (contract §6, "Tests that
-/// fail the same way on the run base"). A draft is refused when the run opened it as a draft
-/// and wants it ready for review.
+/// fail the same way on the run base"). A draft is refused when the run opened this pull
+/// request as a draft and wants it ready for review.
 fn ready_refusal(
     dir: &Path,
     number: u64,
@@ -183,7 +183,7 @@ fn ready_refusal(
     setting: bool,
 ) -> Option<(String, String)> {
     if draft {
-        if opened_draft(dir).is_some()
+        if opened_draft(dir).is_some_and(|opened| opened.number == number)
             && expected_draft(dir, checks, on_base, setting) == Some(false)
         {
             return Some((

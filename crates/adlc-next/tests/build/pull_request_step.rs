@@ -696,7 +696,8 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
     use serde_json::json;
     struct Row {
         name: &'static str,
-        opened: bool,
+        /// The number of the pull request the run opened as a draft, when it opened one.
+        opened: Option<u64>,
         draft: bool,
         setting: bool,
         hold: bool,
@@ -707,7 +708,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
     let rows = [
         Row {
             name: "run-opened draft, setting off",
-            opened: true,
+            opened: Some(7),
             draft: true,
             setting: false,
             hold: false,
@@ -717,7 +718,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened ready, setting off",
-            opened: true,
+            opened: Some(7),
             draft: false,
             setting: false,
             hold: false,
@@ -727,7 +728,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened draft, setting on",
-            opened: true,
+            opened: Some(7),
             draft: true,
             setting: true,
             hold: false,
@@ -737,7 +738,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened ready, setting on",
-            opened: true,
+            opened: Some(7),
             draft: false,
             setting: true,
             hold: false,
@@ -747,7 +748,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened draft, open decision",
-            opened: true,
+            opened: Some(7),
             draft: true,
             setting: false,
             hold: false,
@@ -757,7 +758,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened ready, open decision",
-            opened: true,
+            opened: Some(7),
             draft: false,
             setting: false,
             hold: false,
@@ -767,7 +768,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened draft, decision kept as built",
-            opened: true,
+            opened: Some(7),
             draft: true,
             setting: false,
             hold: false,
@@ -777,7 +778,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened ready, decision kept as built",
-            opened: true,
+            opened: Some(7),
             draft: false,
             setting: false,
             hold: false,
@@ -787,7 +788,17 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "draft the run did not open",
-            opened: false,
+            opened: None,
+            draft: true,
+            setting: false,
+            hold: false,
+            decision: false,
+            kept: false,
+            next: None,
+        },
+        Row {
+            name: "draft with another number than the run-opened one",
+            opened: Some(6),
             draft: true,
             setting: false,
             hold: false,
@@ -797,7 +808,7 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         },
         Row {
             name: "run-opened draft, held",
-            opened: true,
+            opened: Some(7),
             draft: true,
             setting: false,
             hold: true,
@@ -815,13 +826,13 @@ fn the_final_check_follows_the_draft_state_of_the_run() {
         let (repo, mut outcome) = scenario_files_with(&[], settings.clone(), |repo, pulls| {
             pulls[0].draft = row.draft;
             let dir = repo.0.join(".git/run");
-            if row.opened {
+            if let Some(number) = row.opened {
                 std::fs::write(
                     dir.join("early-draft.json"),
                     json!({
                         "schema": "adlc.early-draft/1",
                         "commit": "unused",
-                        "pull": {"number": 7, "url": "https://example.test/pull/7", "author": "owner"}
+                        "pull": {"number": number, "url": format!("https://example.test/pull/{number}"), "author": "owner"}
                     })
                     .to_string(),
                 )
