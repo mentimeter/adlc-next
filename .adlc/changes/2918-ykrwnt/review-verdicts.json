@@ -1,0 +1,48 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "confirmed",
+      "reason": "The baseline diff shows that planning used to require the immediate working-tree parent to be a directory. Now planning accepts the first missing prefix, and the later base lookup is for the leaf only and is used to infer moves, not to reject an invalid parent. For a deleted working-tree file at src/old, a one-module scope under src/old can therefore stay light while the gate rejects its 100644 base prefix. The gate test passed and covers a committed file used as a parent even after removing its checkout directory; the planning test passed for a genuinely absent parent. Checking each base prefix as well as the checkout in the plan validation callback works: the base is available before the callback, and absent prefixes in both views can still pass.",
+      "checked": {
+        "paths": [".adlc/changes/2918-ykrwnt/spec.md", "docs/contract.md", "crates/adlc/src/signals.rs", "crates/adlc-signals/src/steps.rs", "crates/adlc-gate/src/checks.rs", "crates/adlc-next/tests/signals/signals.rs", "crates/adlc-gate/tests/it/gate.rs"],
+        "commands": [
+          {"command": "git status --short --branch && git show -s --format='%h %s' HEAD", "exit": 0},
+          {"command": "~/.config/iterm2/it2 session set-var --peer-name Browser user.browserURL 'https://github.com/mentimeter/adlc-next/issues/2918'", "exit": 3},
+          {"command": "git diff 8237dd6189a51186958a9531c2737b0c08f71c2d HEAD -- crates/adlc/src/signals.rs", "exit": 0},
+          {"command": "cargo test -p adlc-gate required_statements_follow_signals_and_the_ticket", "exit": 0},
+          {"command": "cargo test -p adlc-next --test signals a_new_file_in_a_new_folder_keeps_the_plan_light", "exit": 0},
+          {"command": "cargo test -p adlc-gate --test it the_gate_counts_only_production_code_for_the_light_level", "exit": 0}
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The mismatch changes publicly documented light-level eligibility and can cause the gate to reject the recorded level."
+      }
+    },
+    {
+      "id": "R1-spec-diff-1",
+      "verdict": "dismissed",
+      "reason": "round_scope::compute calls TestData::of_run, which reads the run directory's base object ID and calls TestData::at_base. That reads .adlc/config.json from the base Git tree, not the checkout; an unreadable base gives empty test data, not a working-config fallback. The proposed base-source fix is already present. The test of the same of_run loader passed with a glob added only after the run base, and the counted-diff table passed with working-config-only data still counted.",
+      "checked": {
+        "paths": [".adlc/changes/2918-ykrwnt/spec.md", "crates/adlc/src/round_scope.rs", "crates/adlc-packs/src/test_data.rs", "crates/adlc-packs/src/changes.rs", "crates/adlc-packs/src/team_rules.rs", "crates/adlc-packs/src/steps.rs", "crates/adlc-packs/tests/it/steps.rs", "crates/adlc-packs/tests/it/test_data.rs"],
+        "commands": [
+          {"command": "cargo test -p adlc-packs --test it test_data_comes_only_from_the_base_config", "exit": 0},
+          {"command": "cargo test -p adlc-packs --test it counted_diff_leaves_out", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "The existing inline-module count test passed, but every row constructs Status::Modified, so none checks that stripping a module-only edit preserves the distinction from a pure move. The gate's inline-module row also changes a file in place, and the coverage search found no test for this rename branch. A rename row can exercise it, but the proposed 0 lines/1 file/1 module assertion cannot pass for this fixture with two production paths under wide_counts: the flag prevents the pure-move skip, then wide_counts counts two file sides and charges the surviving production text as a deletion and an addition. For a move within src that means nonzero lines, 2 files and 1 module. A focused assertion that the stripped rename is not treated as a pure move would cover the missing branch without assuming those proposed totals.",
+      "checked": {
+        "paths": [".adlc/changes/2918-ykrwnt/spec.md", "docs/contract.md", "crates/adlc-packs/tests/it/test_modules.rs", "crates/adlc-packs/src/test_data.rs", "crates/adlc-signals/src/rules/wide.rs", "crates/adlc-gate/tests/it/gate.rs", "crates/adlc-packs/tests/it/test_data.rs", "crates/adlc-packs/tests/it/steps.rs"],
+        "commands": [
+          {"command": "cargo test -p adlc-packs --test it counted_diff_leaves_out", "exit": 0},
+          {"command": "git grep -n -E 'counted_diff\\(|test_.*(move|rename)|(move|rename).*test module' -- crates/adlc-packs/tests crates/adlc-gate/tests crates/adlc-next/tests/signals", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
