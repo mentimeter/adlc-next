@@ -14,6 +14,7 @@
 
 use crate::PackError;
 use crate::manifest::Pack;
+use adlc_signals::{Diff, FileChange};
 use serde_json::Value;
 use std::path::Path;
 
@@ -413,4 +414,59 @@ fn refused(path: &str, rules: &adlc_signals::RepoRules) -> Option<&'static str> 
 /// Whether `path` is a pack test file, a test file by `test.files`, or covered test data.
 pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
     packs.iter().any(|pack| pack.is_test(path)) || data.is_test(path) || data.covers(path)
+}
+
+/// The diff with the test data of the run base dropped and the inline test module lines
+/// removed from both sides of each file that a `testModules` rule covers.
+///
+/// A file keeps its path and module. When either side of a file cannot be parsed, the whole
+/// file stays, so every changed line counts.
+pub fn counted_diff(diff: &Diff, data: &TestData) -> Diff {
+    let mut counted = diff.clone();
+    counted.files.retain(|file| !data.covers(&file.path));
+    for file in &mut counted.files {
+        let before_changed = file.old != file.new;
+        strip_test_modules(file);
+        if before_changed && file.old == file.new && file.status.renamed_from().is_some() {
+            file.mode_changed = true;
+        }
+    }
+    counted
+}
+
+/// Remove the test module spans from both sides of `file`. Leave both sides whole when either
+/// side cannot be parsed or a rule does not cover the path.
+fn strip_test_modules(file: &mut FileChange) {
+    if crate::test_modules::rule_for(&file.path).is_none() {
+        return;
+    }
+    let strip = |text: &str| -> Result<String, ()> {
+        match crate::test_modules::find(&file.path, text.as_bytes()) {
+            Some(crate::test_modules::Modules::Parsed { spans, .. }) => {
+                let bytes = text.as_bytes();
+                let mut outside = Vec::with_capacity(bytes.len());
+                let mut at = 0;
+                for span in spans {
+                    outside.extend_from_slice(&bytes[at..span.start]);
+                    at = span.end;
+                }
+                outside.extend_from_slice(&bytes[at..]);
+                String::from_utf8(outside).map_err(|_| ())
+            }
+            Some(crate::test_modules::Modules::Unparsed(_)) => Err(()),
+            None => Ok(text.to_owned()),
+        }
+    };
+    let old = match file.old.as_deref().map(strip) {
+        Some(Ok(text)) => Some(text),
+        Some(Err(())) => return,
+        None => None,
+    };
+    let new = match file.new.as_deref().map(strip) {
+        Some(Ok(text)) => Some(text),
+        Some(Err(())) => return,
+        None => None,
+    };
+    file.old = old;
+    file.new = new;
 }

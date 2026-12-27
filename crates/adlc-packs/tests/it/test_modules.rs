@@ -123,9 +123,9 @@ fn counted_diff_leaves_out_inline_test_module_lines() {
     let unparsed = "pub fn answer() -> u8 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(answer(), 2);\n    }\n"
         .to_string();
     for (name, before, after, expected) in [
-        ("module-only change", old, module_only, Some(0)),
-        ("mixed change", old, mixed, Some(2)),
-        ("unparsed new side", old, unparsed, None),
+        ("module-only change", old.clone(), module_only, Some(0)),
+        ("mixed change", old.clone(), mixed, Some(2)),
+        ("unparsed new side", old.clone(), unparsed.clone(), None),
         ("unparsed old side", unparsed, old, None),
     ] {
         let diff = Diff {

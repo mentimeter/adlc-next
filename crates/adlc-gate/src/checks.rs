@@ -308,8 +308,9 @@ fn diff_signals_for(
             manifests.as_ref(),
         ));
     } else {
+        let counted = adlc_packs::test_data::counted_diff(diff, &policy.test_data);
         signals.merge(adlc_signals::wide_signals(
-            diff,
+            &counted,
             &policy.rules,
             is_test,
             manifests.as_ref(),
@@ -396,9 +397,6 @@ fn scope_tree_file(top: &Path, base: &str, head: &str, path: &str) -> bool {
         if before.as_deref().is_some_and(|mode| !valid(mode))
             || after.as_deref().is_some_and(|mode| !valid(mode))
         {
-            return false;
-        }
-        if parent && before.is_none() && after.is_none() {
             return false;
         }
     }
@@ -490,6 +488,7 @@ fn bounded_ticket_scope(
             )
         },
     )
+    .0
 }
 
 /// Resolve the base of each era from the signed move records, not the final merge base.
@@ -586,12 +585,13 @@ fn bounded_history(
                 return false;
             };
             adlc_signals::mark_generated(top, base, &mut diff);
-            let manifests = adlc_signals::manifests(top, base, &diff);
+            let counted = adlc_packs::test_data::counted_diff(&diff, &policy.test_data);
+            let manifests = adlc_signals::manifests(top, base, &counted);
             let counts =
-                adlc_signals::wide_counts(&diff, &policy.rules, is_test, manifests.as_ref());
+                adlc_signals::wide_counts(&counted, &policy.rules, is_test, manifests.as_ref());
             if counts.lines > policy.rules.light_lines()
                 || counts.modules.is_none_or(|modules| modules > 1)
-                || !adlc_signals::wide_signals(&diff, &policy.rules, is_test, manifests.as_ref())
+                || !adlc_signals::wide_signals(&counted, &policy.rules, is_test, manifests.as_ref())
                     .is_empty()
             {
                 return false;
@@ -687,7 +687,8 @@ fn historical_deep(
             .as_str();
         let mut diff = adlc_signals::diff_between_renames(top, base, commit).ok()?;
         adlc_signals::mark_generated(top, base, &mut diff);
-        let manifests = adlc_signals::manifests(top, base, &diff);
+        let counted = adlc_packs::test_data::counted_diff(&diff, &policy.test_data);
+        let manifests = adlc_signals::manifests(top, base, &counted);
         let outcome = adlc_signals::diff_rules(&diff, &policy.rules);
         let mut signals = SignalSet::default();
         signals.merge(outcome.raised);
@@ -697,7 +698,7 @@ fn historical_deep(
             reason: "Uncertain historical diff".into(),
         }));
         signals.merge(adlc_signals::wide_signals(
-            &diff,
+            &counted,
             &policy.rules,
             is_test,
             manifests.as_ref(),
@@ -1096,9 +1097,14 @@ pub(crate) fn check(
     let manifests = merge
         .as_ref()
         .and_then(|base| adlc_signals::manifests(top, base, diff));
-    let wide_test = |path: &str| packs.iter().any(|p| p.is_test(path));
+    let wide_test = |path: &str| {
+        packs.iter().any(|p| p.is_test(path))
+            || policy.test_data.covers(path)
+            || policy.test_data.is_test(path)
+    };
+    let counted = adlc_packs::test_data::counted_diff(diff, &policy.test_data);
     let diff_bounded =
-        adlc_signals::steps::bounded_diff(diff, &policy.rules, &wide_test, manifests.as_ref());
+        adlc_signals::steps::bounded_diff(&counted, &policy.rules, &wide_test, manifests.as_ref());
     // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head
     let covered = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()

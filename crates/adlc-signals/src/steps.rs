@@ -489,7 +489,7 @@ pub fn bounded_scope(
     manifests: impl FnOnce(&mut crate::Diff) -> Option<std::collections::BTreeSet<String>>,
     valid_path: impl Fn(&str) -> bool,
     exists_at_base: impl Fn(&str) -> bool,
-) -> bool {
+) -> (bool, Option<crate::WideCounts>) {
     if paths.is_empty()
         || paths.iter().any(|path| {
             path.is_empty()
@@ -500,7 +500,7 @@ pub fn bounded_scope(
                 || !valid_path(path)
         })
     {
-        return false;
+        return (false, None);
     }
     let at_base: Vec<bool> = paths.iter().map(|path| exists_at_base(path)).collect();
     fn file_name(path: &str) -> &str {
@@ -560,7 +560,7 @@ pub fn bounded_scope(
     };
     let manifests = manifests(&mut diff);
     let counts = crate::wide_counts(&diff, rules, is_test, manifests.as_ref());
-    one_module(&counts, &diff, rules, is_test)
+    (one_module(&counts, &diff, rules, is_test), Some(counts))
 }
 
 /// One counted module, or none when the diff holds a pure move (contract §5, "Run levels").

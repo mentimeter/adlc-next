@@ -967,7 +967,9 @@ fn compute(
                 .as_ref()
                 .is_some_and(|packs| packs.iter().any(|pack| pack.is_test(path)))
     };
-    let bounded = adlc_signals::steps::bounded_diff(&diff, &rules, &is_test, manifests.as_ref());
+    let data = adlc_packs::test_data::TestData::of_run(top, dir);
+    let counted = adlc_packs::test_data::counted_diff(&diff, &data);
+    let bounded = adlc_signals::steps::bounded_diff(&counted, &rules, &is_test, manifests.as_ref());
 
     let mut carried_kinds: Vec<String> = Vec::new();
     let mut carried_reviewers: Vec<String> = Vec::new();
