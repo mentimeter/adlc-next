@@ -14,7 +14,7 @@ Some runs become `full` only because the level count includes inline Rust test m
 
 ## Behavior choices
 
-- A file whose only change is inside its test modules adds no lines. It still counts as a file and in its module.
+- Lines only: a file whose only change is inside its test modules adds no lines. It still counts as a file and in its module.
 - When either side of a file cannot be parsed, every changed line of that file counts.
 - A `plan scope` raise records counts only when each scope entry is a concrete file. A glob or a folder entry records no counts.
 - The scope check still refuses a path where an existing part is a file or a link.
