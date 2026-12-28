@@ -309,14 +309,18 @@ pub fn derive_for_uncovered(
     }
 }
 
-/// `derived` with explicit package targets for a mixed change, when `test.broadTests` is
-/// `"ci"` (contract §11.1, "Broad tests in CI"). Rule 7 derives nothing for a `test.command`
-/// that limits itself to the change, so rule 8 would run it for the files that no entry
-/// covers, and it would read the whole branch diff again, also the files that `test.scopes`
-/// covers (`some_covered`). When `test.command` runs `turbo run <task>` and each remaining
-/// file that is not inert is in a workspace package with that task, the task of only those
-/// packages replaces it ([`crate::test_targets::turbo_package_targets`]). In any other case
-/// `derived` stays as it is.
+/// `derived` with explicit targets for a mixed change, when `test.broadTests` is `"ci"`
+/// (contract §11.1, "Broad tests in CI"). Rule 7 derives nothing for a `test.command` that
+/// limits itself to the change, so rule 8 would run it for the files that no entry covers,
+/// and it would read the whole branch diff again, also the files that `test.scopes` covers
+/// (`some_covered`). When `test.command` limits itself to the change, these forms replace it
+/// for the remaining files that are not inert:
+/// - `turbo run <task>`: the task of only the workspace packages that hold the files
+///   ([`crate::test_targets::turbo_package_targets`]);
+/// - `vitest run --changed` or a changed Jest form: the related-test form for the files,
+///   when the TypeScript/JavaScript pack owns all of them ([`derive_js_related`]).
+///
+/// In any other case `derived` stays as it is.
 pub(crate) fn with_explicit_targets(
     top: &Path,
     at: crate::config::At<'_>,
@@ -328,18 +332,40 @@ pub(crate) fn with_explicit_targets(
     if !some_covered
         || all_inert(&derived.remaining)
         || !matches!(crate::config::ci_checks(top, at), Ok(Some(_)))
-        || !crate::auto_selection::limits_to_changes(top, base, test_command)
     {
         return derived;
     }
+    let Some(runner) = crate::auto_selection::limits_runner(top, base, test_command) else {
+        return derived;
+    };
     let files: Vec<&str> = derived
         .remaining
         .iter()
         .map(String::as_str)
         .filter(|file| !is_inert(file))
         .collect();
-    let Some(command) = crate::test_targets::turbo_package_targets(top, test_command, &files)
-    else {
+    let command = match runner {
+        "turbo" => crate::test_targets::turbo_package_targets(top, test_command, &files),
+        "vitest-changed" | "jest-changed" => {
+            let changed = if runner == "vitest-changed" {
+                JsRunner::Vitest
+            } else {
+                JsRunner::Jest
+            };
+            let Some(pack) = crate::test_targets::file_test_pack() else {
+                return derived;
+            };
+            if !files
+                .iter()
+                .all(|file| pack.owns(file) || pack.is_test(file))
+            {
+                return derived;
+            }
+            derive_js_related_for(top, base, pack, test_command, &files, Some(changed))
+        }
+        _ => None,
+    };
+    let Some(command) = command else {
         return derived;
     };
     let mut scopes = derived.scopes;
@@ -1086,7 +1112,8 @@ fn is_js_runner_config(file: &str) -> bool {
 /// Derive `vitest related <files...> --run` or `jest --findRelatedTests <files...>`
 /// (without `--bail`, preserving runner prefix) when `test_command` runs Vitest or Jest
 /// directly or through a plain `package.json` script (verified unchanged against `base`
-/// when `base` is given).
+/// when `base` is given). With `changed`, `test_command` runs Vitest or Jest with an option
+/// that limits it to changed tests, and that option is left out of the related command.
 fn derive_js_related(
     top: &Path,
     base: Option<&str>,
@@ -1094,12 +1121,23 @@ fn derive_js_related(
     test_command: &str,
     files: &[&str],
 ) -> Option<String> {
+    derive_js_related_for(top, base, pack, test_command, files, None)
+}
+
+fn derive_js_related_for(
+    top: &Path,
+    base: Option<&str>,
+    pack: &manifest::Pack,
+    test_command: &str,
+    files: &[&str],
+    changed: Option<JsRunner>,
+) -> Option<String> {
     let parsed = words(test_command).ok()?;
     let program = parsed.iter().position(|word| !word.assignment_ok)?;
-    if let Some(cmd) = derive_direct_js_related(pack, &parsed, program, files, &[]) {
+    if let Some(cmd) = derive_direct_js_related(pack, &parsed, program, files, &[], changed) {
         return Some(cmd);
     }
-    derive_script_js_related(top, base, pack, test_command, &parsed, program, files)
+    derive_script_js_related(top, base, pack, test_command, files, changed)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1108,9 +1146,59 @@ enum JsRunner {
     Jest,
 }
 
+/// Whether `text` is an option that limits the runner to changed tests, as
+/// [`crate::auto_selection::limits_runner`] classifies it.
+fn is_changed_option(runner: JsRunner, text: &str) -> bool {
+    match runner {
+        JsRunner::Vitest => text == "--changed" || text.starts_with("--changed="),
+        JsRunner::Jest => {
+            matches!(
+                text,
+                "-o" | "--onlyChanged" | "--changedSince" | "--lastCommit"
+            ) || text.starts_with("--changedSince=")
+        }
+    }
+}
+
+/// The kept options of a runner tail, or `None` when a word is neither a plain runner option
+/// nor, with `changed`, an option that limits the runner to changed tests. A changed option
+/// is left out, with its value when it takes one.
+fn js_tail_options(
+    runner: JsRunner,
+    tail: &[Word],
+    script_options: &[String],
+    changed: Option<JsRunner>,
+) -> Option<Vec<String>> {
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < tail.len() {
+        let text = &tail[index].text;
+        if changed == Some(runner) && is_changed_option(runner, text) {
+            index += 1;
+            if runner == JsRunner::Jest
+                && text == "--changedSince"
+                && let Some(value) = tail.get(index)
+            {
+                if value.text.starts_with('-') {
+                    return None;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if !script_options.iter().any(|option| option == text) {
+            return None;
+        }
+        kept.push(text.clone());
+        index += 1;
+    }
+    Some(kept)
+}
+
 fn match_js_runner<'a>(
     pack: &'a manifest::Pack,
     args: &'a [Word],
+    changed: Option<JsRunner>,
 ) -> Option<(usize, JsRunner, Option<&'a str>, Vec<String>)> {
     for rule in &pack.mutation.related {
         let runner = match rule.ends_with.as_slice() {
@@ -1118,6 +1206,9 @@ fn match_js_runner<'a>(
             [a] if a == "jest" => JsRunner::Jest,
             _ => continue,
         };
+        if changed.is_some_and(|want| want != runner) {
+            continue;
+        }
         let Some(last) = args.len().checked_sub(rule.ends_with.len()) else {
             continue;
         };
@@ -1127,12 +1218,9 @@ fn match_js_runner<'a>(
             if !matches_words(runner_words, &rule.ends_with) {
                 continue;
             }
-            if !tail
-                .iter()
-                .all(|word| rule.script_options.contains(&word.text))
-            {
+            let Some(kept) = js_tail_options(runner, tail, &rule.script_options, changed) else {
                 continue;
-            }
+            };
             let dir = if prefix.is_empty() {
                 None
             } else {
@@ -1146,7 +1234,6 @@ fn match_js_runner<'a>(
                     None => continue,
                 }
             };
-            let kept = tail.iter().map(|word| word.text.clone()).collect();
             return Some((start, runner, dir, kept));
         }
     }
@@ -1159,8 +1246,9 @@ fn derive_direct_js_related(
     program: usize,
     files: &[&str],
     extra_options: &[String],
+    changed: Option<JsRunner>,
 ) -> Option<String> {
-    let (start, runner, dir, mut kept) = match_js_runner(pack, &all_words[program..])?;
+    let (start, runner, dir, mut kept) = match_js_runner(pack, &all_words[program..], changed)?;
     kept.extend(extra_options.iter().cloned());
     let rendered_files = relative_file_args(dir, files)?;
     let mut parts = render_prefix(&all_words[..=program + start], program)?;
@@ -1188,10 +1276,11 @@ fn derive_script_js_related(
     base: Option<&str>,
     pack: &manifest::Pack,
     test_command: &str,
-    all_words: &[Word],
-    program: usize,
     files: &[&str],
+    changed: Option<JsRunner>,
 ) -> Option<String> {
+    let all_words = words(test_command).ok()?;
+    let program = all_words.iter().position(|word| !word.assignment_ok)?;
     let script = test_proof::script_of(test_command)?;
     let separator = script.pass_through()?;
     let (script_text, has_hooks) = read_verified_script(top, base, &script.file, &script.name)?;
@@ -1199,35 +1288,38 @@ fn derive_script_js_related(
         return None;
     }
     let script_words = words(&script_text).ok()?;
-    if script_words.first().is_none_or(|word| word.assignment_ok) {
-        return None;
-    }
+    let script_words = match changed {
+        Some(_) => &script_words[script_words.iter().position(|word| !word.assignment_ok)?..],
+        None => {
+            if script_words.first().is_none_or(|word| word.assignment_ok) {
+                return None;
+            }
+            &script_words[..]
+        }
+    };
     let (runner, rule_ends, script_options) = pack.mutation.related.iter().find_map(|rule| {
         let runner = match rule.ends_with.as_slice() {
             [a, b] if a == "vitest" && b == "run" => JsRunner::Vitest,
             [a] if a == "jest" => JsRunner::Jest,
             _ => return None,
         };
+        if changed.is_some_and(|want| want != runner) {
+            return None;
+        }
         let ends = rule.ends_with.len();
         (script_words.len() >= ends
             && script_words[0].text == rule.ends_with[0]
             && matches_words(&script_words[..ends], &rule.ends_with))
         .then_some((runner, ends, &rule.script_options))
     })?;
-    let options: Vec<String> = script_words[rule_ends..]
-        .iter()
-        .map(|word| word.text.clone())
-        .collect();
-    if !options.iter().all(|opt| script_options.contains(opt)) {
-        return None;
-    }
+    let options = js_tail_options(runner, &script_words[rule_ends..], script_options, changed)?;
     let folder = script
         .file
         .strip_suffix("package.json")?
         .trim_end_matches('/');
     let dir = (!folder.is_empty()).then_some(folder);
     match runner {
-        JsRunner::Jest => {
+        JsRunner::Jest if changed.is_none() => {
             let rendered_files = relative_file_args(dir, files)?;
             let mut command = test_command.trim_end().to_owned();
             for word in separator
@@ -1245,7 +1337,7 @@ fn derive_script_js_related(
             command::parse(&command).ok()?;
             Some(command)
         }
-        JsRunner::Vitest => {
+        JsRunner::Vitest | JsRunner::Jest => {
             if has_hooks {
                 return None;
             }
@@ -1267,7 +1359,7 @@ fn derive_script_js_related(
                 direct.push(literal(word)?);
             }
             let direct_words = words(&direct.join(" ")).ok()?;
-            derive_direct_js_related(pack, &direct_words, program, files, &options)
+            derive_direct_js_related(pack, &direct_words, program, files, &options, None)
         }
     }
 }

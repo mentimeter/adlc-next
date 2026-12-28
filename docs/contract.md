@@ -29924,7 +29924,7 @@ commands from its checked tree:
    When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
 8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
    cover. The selection keeps these uncovered files, also when the config has no `test.scopes`. `build` does not run
-   `test.command` for an inert file (see below). With `test.broadTests: "ci"`, explicit package targets can replace an
+   `test.command` for an inert file (see below). With `test.broadTests: "ci"`, explicit targets can replace an
    affected-style `test.command` for a change that entries cover in part ("Broad tests in CI").
    - An **inert file** is a changed document or image, by its extension, that no built-in pack owns or calls a test
      ([`is_inert`](../crates/adlc-packs/src/scope_derive.rs)). It changes no test result by itself.
@@ -30949,20 +30949,23 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - **Explicit targets for a mixed change.** Rule 7 of "Scoped test commands" derives nothing for a `test.command` that
   limits itself to the change, so rule 8 runs it for the uncovered files. Such a command reads the whole branch
   diff, also the files that `test.scopes` covers. So with `ci`, when `test.scopes` entries cover some changed files
-  (a templated entry counts with its captured values), ADLC runs explicit targets for the rest instead, when all of
-  these hold
-  ([`with_explicit_targets`](../crates/adlc-packs/src/scope_derive.rs)):
-  - `test.command` limits itself to the change, and it runs `turbo run <task>` in the form that the pack narrows
-    ("Supported narrowing"), such as `turbo run test --affected` through a root script.
-  - Each uncovered file that is not inert is in a workspace package other than the root, with a plain package name
-    and a `<task>` script.
+  (a templated entry counts with its captured values), ADLC runs explicit targets for the rest instead
+  ([`with_explicit_targets`](../crates/adlc-packs/src/scope_derive.rs)), for one of these forms:
+  - `test.command` runs `turbo run <task>` in the form that the pack narrows ("Supported narrowing"), such as
+    `turbo run test --affected` through a root script. Each uncovered file that is not inert is in a workspace
+    package other than the root, with a plain package name and a `<task>` script. ADLC runs `turbo run <task>` with
+    one `--filter=<package>` per package and the kept options, such as `--only`
+    ([`turbo_package_targets`](../crates/adlc-packs/src/test_targets.rs)).
+  - `test.command` runs `vitest run --changed` or `jest` with `-o`, `--onlyChanged`, `--changedSince` or
+    `--lastCommit`, directly or through a plain `package.json` script. Each uncovered file that is not inert is owned
+    by the TypeScript/JavaScript pack. ADLC runs `vitest related <files>` with `--run` or `jest --findRelatedTests
+    <files>` for those files ([`derive_js_related`](../crates/adlc-packs/src/scope_derive.rs)).
 
-  The explicit target is `turbo run <task>` with one `--filter=<package>` per package and the kept options, such as
-  `--only`, as a derived entry ([`turbo_package_targets`](../crates/adlc-packs/src/test_targets.rs)). It covers the
-  uncovered files, and an inert file needs no target. In any other case, such as a root file, a package without the
-  task or another runner, rule 8 runs `test.command` as before. A change that no entry covers runs `test.command`,
-  because it reads only the changed files then. A file that `test.ciOnlyPaths` matches has already left the changed
-  list (rule 3), so it needs no target.
+  The explicit target is a derived entry that covers the uncovered files, and an inert file needs no target. In any
+  other case, such as a root file, a package without the task, a file of another pack, a runner form that ADLC
+  cannot read, `nx affected` or a pnpm `[ref]` filter, rule 8 runs `test.command` as before. A change that no entry
+  covers runs `test.command`, because it reads only the changed files then. A file that `test.ciOnlyPaths` matches
+  has already left the changed list (rule 3), so it needs no target.
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
   entries that cover the other files instead, and limits them as above. With no such entry, `build` runs no test
   command. CI runs the tests for the inert files. `local` follows the same rule, because an inert file changes no
