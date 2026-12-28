@@ -71,8 +71,7 @@ jobs:
             printf '%s  %s\n' "$ADLC_NEXT_SHA256" "$asset" | sha256sum --check --strict
           fi
           # Look up the attestations for the archive digest. With none, print one line and go on.
-          sha256sum "$asset" | awk '{print $1}' > digest
-          digest=$(cat digest)
+          digest="sha256:$(sha256sum "$asset" | awk '{print $1}')"
           attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length')
           if [ "$attestations" -eq 0 ]; then
             echo "adlc-next: release v$ADLC_NEXT_VERSION has no provenance attestation; the archive is checked against SHA256SUMS only"

@@ -2970,13 +2970,25 @@ case "$1" in
   api)
     shift
     jq=""
+    path=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --jq|-q) jq="$2"; shift 2 ;;
         --jq=*) jq="${1#--jq=}"; shift ;;
+        repos/*) path="$1"; shift ;;
         *) shift ;;
       esac
     done
+    case "$path" in
+      repos/mentimeter/adlc-next/attestations/sha256:*)
+        digest="${path##*/attestations/sha256:}"
+        case "$digest" in
+          *[!0-9a-f]*|"") exit 1 ;;
+        esac
+        [ "${#digest}" -eq 64 ] || exit 1
+        ;;
+      *) exit 1 ;;
+    esac
     if [ "${NO_ATTESTATION:-false}" = "true" ]; then
       if [ -n "$jq" ]; then
         case "$jq" in
