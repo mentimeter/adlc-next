@@ -1,0 +1,66 @@
+{
+  "decisions": [],
+  "id": "T-01MAYP8KE3JW13PF506C58PH3K",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3034",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "ci(gate): run the gate from base and attest releases 🔏",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3034"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3034"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    ".github/workflows/gate.yml",
+    ".github/workflows/release.yml",
+    "crates/adlc/src/verify-ci-workflow.yml",
+    "crates/adlc-next/tests/cli/init.rs",
+    ".github/scripts/workflow-security.test.ts",
+    "release/npm/test/workflow.test.mjs",
+    "release/npm/test/archive-future.test.mjs",
+    "CONTRIBUTING.md",
+    "docs/how-it-works.md",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes how the gate runs and verifies releases, and adds release provenance attestations."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/gate.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Run the gate from a workflow the pull request cannot change, and attest releases"
+}
