@@ -161,10 +161,12 @@ let sheet:
   | { kind: 'replay'; runId: string }
   | { kind: 'why'; runId: string }
   | { kind: 'review'; repo: string }
+  | { kind: 'rename'; sessionId: string }
   | null = null;
 let replay: { loading: boolean; entries: ReplayEntry[]; error: string | null } | null = null;
 let replayExporting = false;
 let whyData: { loading: boolean; data: WhyReply | null; error: string | null } | null = null;
+let renameDialog: { sessionId: string; value: string; saving: boolean; error: string | null } | null = null;
 
 let settingsData: SettingsReply | null = null;
 let settingsLoading = false;
@@ -475,14 +477,22 @@ function closeCardMenu(returnFocus: boolean): void {
 
 async function runCardMenuItem(item: HTMLElement): Promise<void> {
   const sessionId = cardMenu?.dataset.session ?? '';
+  const cardId = cardMenu?.dataset.cardId ?? '';
   const act = item.dataset.menuAct as CardMenuAct;
+  closeCardMenu(true);
+  if (act === 'archive' || act === 'delete') {
+    await archiveCard(cardId, sessionId, act === 'delete');
+    return;
+  }
   if (!sessionId) {
-    closeCardMenu(true);
     toast('This run has no chat in OpenChamber.');
     render();
     return;
   }
-  closeCardMenu(true);
+  if (act === 'rename') {
+    openRenameDialog(sessionId, chatTitleFor(sessionId, cardId));
+    return;
+  }
   if (act === 'copy-session-id') {
     try {
       await host.writeClipboard(sessionId);
@@ -505,6 +515,125 @@ async function runCardMenuItem(item: HTMLElement): Promise<void> {
     toast(error instanceof Error && error.message ? error.message : 'Could not export the chat.');
     render();
   }
+}
+
+/** The chat title for the rename dialog: from the loaded chat list, else the run's own title. */
+function chatTitleFor(sessionId: string, cardId: string): string {
+  for (const list of chatSessions.values()) {
+    const found = list.find((session) => session.id === sessionId);
+    if (found) return found.title || '';
+  }
+  if (!cardId.startsWith('chat:')) {
+    const run = runById(cardId);
+    if (run) return runTitle(run);
+  }
+  return '';
+}
+
+function applyLocalRename(sessionId: string, title: string): void {
+  for (const [projectId, list] of chatSessions) {
+    if (!list.some((session) => session.id === sessionId && session.title !== title)) continue;
+    chatSessions.set(projectId, list.map((session) => (session.id === sessionId ? { ...session, title } : session)));
+  }
+}
+
+function openRenameDialog(sessionId: string, title: string): void {
+  sheet = { kind: 'rename', sessionId };
+  renameDialog = { sessionId, value: title, saving: false, error: null };
+  render();
+  const input = root.querySelector<HTMLInputElement>('input[data-input="rename-title"]');
+  input?.focus();
+  input?.select();
+}
+
+function renderRename(): string {
+  const dialog = renameDialog;
+  if (!dialog) return '';
+  return sheetFrame(`<h2>${icon('pencil')}Rename chat</h2><div class="ct-sheet-sub">The new title shows in OpenChamber.</div>
+<label class="ct-field-title" for="adlc-rename-title">Chat title</label>
+<input class="ct-input adlc-rename-input" id="adlc-rename-title" data-input="rename-title" type="text" value="${esc(dialog.value)}" spellcheck="false" autocomplete="off">
+${dialog.error ? `<div class="ct-note ct-note-err adlc-rename-err" role="alert" style="margin:0.571429rem 0">${esc(dialog.error)}</div>` : ''}
+<div class="ct-row"><button type="button" class="ct-btn" data-act="rename-cancel">Cancel</button><button type="button" class="ct-btn ct-primary" data-act="rename-save" ${dialog.saving || !dialog.value.trim() ? 'disabled' : ''}>${dialog.saving ? 'Saving…' : 'Save'}</button></div>`);
+}
+
+async function saveRename(): Promise<void> {
+  const dialog = renameDialog;
+  if (!dialog || dialog.saving) return;
+  const title = dialog.value.trim();
+  if (!title) {
+    dialog.error = 'Type a title for the chat.';
+    render();
+    return;
+  }
+  dialog.saving = true;
+  dialog.error = null;
+  render();
+  const res = await api('POST', '/chat/rename', { sessionId: dialog.sessionId, title });
+  if (sheet?.kind !== 'rename' || renameDialog !== dialog) return;
+  if (res.status === 200 && res.body?.ok) {
+    applyLocalRename(dialog.sessionId, title);
+    sheet = null;
+    renameDialog = null;
+    toast('✓ Chat renamed.');
+    render();
+    return;
+  }
+  dialog.saving = false;
+  dialog.error = String(res.body?.message ?? 'OpenChamber could not rename this chat.');
+  render();
+}
+
+async function archiveCard(cardId: string, sessionId: string, remove: boolean): Promise<void> {
+  if (cardId.startsWith('chat:')) {
+    await archiveChat(sessionId || cardId.slice(5), remove);
+    return;
+  }
+  const run = runById(cardId);
+  if (run?.session?.open && run.session.gone !== true) await archiveRun(cardId, remove);
+  else hideRunFromBoard(cardId);
+}
+
+async function archiveChat(sessionId: string, remove: boolean): Promise<void> {
+  if (!sessionId) return;
+  const res = await api('POST', remove ? '/chat/delete' : '/chat/archive', { sessionId });
+  if (res.status === 200 && res.body?.ok) {
+    markChatsArchived([sessionId]);
+    for (const [id, list] of chatSessions) chatSessions.set(id, list.filter((s) => s.id !== sessionId));
+    if (selected === `chat:${sessionId}`) selected = null;
+    toast(res.body.gone ? '✓ Removed from the board.' : remove ? '✓ Chat deleted in OpenChamber.' : '✓ Chat archived in OpenChamber.');
+  } else {
+    toast(String(res.body?.message ?? `OpenChamber could not ${remove ? 'delete' : 'archive'} this chat.`));
+  }
+  render();
+}
+
+async function archiveRun(runId: string, remove: boolean): Promise<void> {
+  if (!runId) return;
+  const res = await api('POST', remove ? '/done/delete' : '/done/archive', { run: runId });
+  if ((res.status === 200 && res.body?.ok) || res.status === 404) {
+    hiddenDone.add(hiddenKey(runId));
+    persistHiddenDone();
+    if (selected === runId) selected = null;
+    const gone = res.status === 404 || res.body?.gone === true;
+    toast(gone ? '✓ Removed from the board.' : remove ? '✓ Chat deleted in OpenChamber.' : '✓ Chat archived in OpenChamber.');
+    if (gone) {
+      reply = { ...reply, version: -1 };
+      void refreshSnapshot();
+    }
+    render();
+  } else {
+    toast(String(res.body?.message ?? `OpenChamber could not ${remove ? 'delete' : 'archive'} this chat.`));
+    render();
+  }
+}
+
+function hideRunFromBoard(runId: string): void {
+  if (!runId) return;
+  hiddenDone.add(hiddenKey(runId));
+  persistHiddenDone();
+  if (selected === runId) selected = null;
+  toast('✓ Removed from the board.');
+  render();
 }
 
 /** Keys while the card menu is open. Returns true when the menu took the key. */
@@ -565,8 +694,12 @@ const ADLC_CSS = `
 .adlc-cmenu-item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 0.714286rem; width: 100%; padding: 0.5rem 0.714286rem; border-radius: 0.5rem; cursor: pointer; font-size: 0.928571rem; white-space: nowrap; }
 .adlc-cmenu-item .ct-i { width: 1.142857rem; height: 1.142857rem; color: var(--ct-muted); flex: none; }
 .adlc-cmenu-item:hover, .adlc-cmenu-item:focus-visible, .adlc-cmenu-item:focus { background: var(--ct-card2); outline: none; }
+.adlc-cmenu-item.adlc-cmenu-danger { color: var(--ct-err); }
+.adlc-cmenu-item.adlc-cmenu-danger .ct-i { color: var(--ct-err); }
+.adlc-cmenu-item.adlc-cmenu-danger:hover, .adlc-cmenu-item.adlc-cmenu-danger:focus-visible, .adlc-cmenu-item.adlc-cmenu-danger:focus { background: color-mix(in srgb, var(--ct-err) 14%, transparent); }
 .adlc-cmenu-item[aria-disabled="true"] { color: var(--ct-muted); cursor: default; }
 .adlc-cmenu-item[aria-disabled="true"]:hover { background: transparent; }
+.adlc-rename-input { width: 100%; box-sizing: border-box; margin-top: 0.428571rem; }
 .ct-card { -webkit-touch-callout: none; }
 .adlc-replay { list-style: none; margin: 0.714286rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.428571rem; }
 .adlc-replay li { display: grid; grid-template-columns: 4.571429rem 1.285714rem 1fr; gap: 0.571429rem; align-items: start; font-size: 0.892857rem; padding: 0.428571rem 0.142857rem; border-bottom: 0.071429rem solid var(--ct-border); }
@@ -2084,6 +2217,7 @@ function overlays(): string {
   if (sheet?.kind === 'replay') html += renderReplay(sheet.runId);
   if (sheet?.kind === 'why') html += renderWhy(sheet.runId);
   if (sheet?.kind === 'review') html += renderReview(sheet.repo);
+  if (sheet?.kind === 'rename') html += renderRename();
   if (toastState) html += `<div class="ct-toast" role="status">${esc(toastState.message)}</div>`;
   return html;
 }
@@ -3126,6 +3260,17 @@ function onInput(event: Event): void {
     editRepoDraft(x, (root) => repoSetAt(root, path, el.value));
     return;
   }
+  if (el.dataset.input === 'rename-title') {
+    if (renameDialog) {
+      renameDialog.value = el.value;
+      if (renameDialog.error) renameDialog.error = null;
+      const save = root.querySelector<HTMLButtonElement>('[data-act="rename-save"]');
+      if (save) save.disabled = renameDialog.saving || !el.value.trim();
+      const error = root.querySelector<HTMLElement>('.adlc-rename-err');
+      error?.remove();
+    }
+    return;
+  }
   if (el.dataset.settingText) {
     const key = el.dataset.settingText;
     settingDrafts[key] = el.value;
@@ -3301,6 +3446,7 @@ function closeSheet(): void {
   replay = null;
   replayExporting = false;
   whyData = null;
+  renameDialog = null;
   starting = false;
   host.reportPageDirty({ dirty: false });
   render();
@@ -3403,51 +3549,27 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
       return;
     }
     case 'hide-run': {
-      const runId = el.dataset.id as string;
-      if (!runId) return;
-      hiddenDone.add(hiddenKey(runId));
-      persistHiddenDone();
-      if (selected === runId) selected = null;
-      toast('✓ Removed from the board.');
-      render();
+      hideRunFromBoard(el.dataset.id as string);
+      return;
+    }
+    case 'rename-save': {
+      await saveRename();
+      return;
+    }
+    case 'rename-cancel': {
+      closeSheet();
       return;
     }
     case 'archive-chat': {
       const sessionId = String(el.dataset.id ?? '').replace(/^chat:/, '');
       if (!sessionId) return;
-      const remove = shiftHeld || !!event?.shiftKey;
-      const res = await api('POST', remove ? '/chat/delete' : '/chat/archive', { sessionId });
-      if (res.status === 200 && res.body?.ok) {
-        markChatsArchived([sessionId]);
-        for (const [id, list] of chatSessions) chatSessions.set(id, list.filter((s) => s.id !== sessionId));
-        if (selected === `chat:${sessionId}`) selected = null;
-        toast(res.body.gone ? '✓ Removed from the board.' : remove ? '✓ Chat deleted in OpenChamber.' : '✓ Chat archived in OpenChamber.');
-      } else {
-        toast(String(res.body?.message ?? `OpenChamber could not ${remove ? 'delete' : 'archive'} this chat.`));
-      }
-      render();
+      await archiveChat(sessionId, shiftHeld || !!event?.shiftKey);
       return;
     }
     case 'archive-run': {
       const runId = el.dataset.id as string;
       if (!runId) return;
-      const remove = shiftHeld || !!event?.shiftKey;
-      const res = await api('POST', remove ? '/done/delete' : '/done/archive', { run: runId });
-      if ((res.status === 200 && res.body?.ok) || res.status === 404) {
-        hiddenDone.add(hiddenKey(runId));
-        persistHiddenDone();
-        if (selected === runId) selected = null;
-        const gone = res.status === 404 || res.body?.gone === true;
-        toast(gone ? '✓ Removed from the board.' : remove ? '✓ Chat deleted in OpenChamber.' : '✓ Chat archived in OpenChamber.');
-        if (gone) {
-          reply = { ...reply, version: -1 };
-          void refreshSnapshot();
-        }
-        render();
-      } else {
-        toast(String(res.body?.message ?? `OpenChamber could not ${remove ? 'delete' : 'archive'} this chat.`));
-        render();
-      }
+      await archiveRun(runId, shiftHeld || !!event?.shiftKey);
       return;
     }
     case 'bulk-archive': {
@@ -3949,6 +4071,11 @@ function onKeydown(event: KeyboardEvent): void {
         first.focus();
       }
     }
+    return;
+  }
+  if (event.key === 'Enter' && target instanceof HTMLInputElement && target.dataset.input === 'rename-title') {
+    event.preventDefault();
+    void saveRename();
     return;
   }
   if (event.key === 'Enter' && target instanceof HTMLInputElement && target.dataset.settingText) {
