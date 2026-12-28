@@ -1,1 +1,9 @@
-{"notFixed":[]}
+{
+  "notFixed": [
+    {
+      "id": "R1-fix1-1",
+      "reason": "needs-owner",
+      "detail": "Adding the snooze action needs a snooze menu item, snooze state and a dispatch handler in the extension, plus a section that enables snoozing. No ADLC board section enables snoozing today (buildSections sets snooze: false for every section), so no snooze action was lost, and the README lists snoozing as not in this version. The approved plan defines the card menu items (Stop, Resume, Replay, Why, Archive, Delete) and does not cover adding snoozing, so this needs an owner decision."
+    }
+  ]
+}
