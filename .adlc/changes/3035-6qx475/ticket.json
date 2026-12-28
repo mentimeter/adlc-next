@@ -1,5 +1,14 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Merge check only",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today a personal setting or the owner's words for one run can turn mutant testing off, even when the base config sets it on. The merge check then passes. The issue asks the merge check to accept \"off\" only when the base config or organisation policy says off. Such runs will then fail the merge check. What should change?",
+      "noChange": true,
+      "specSection": null
+    }
+  ],
   "id": "T-01MAYP8NTA6DQJV0ZSK06QX475",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/3035",
