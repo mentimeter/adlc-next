@@ -2695,12 +2695,12 @@ fn all_narrowed(configured: &[&str], narrowed: &[&str]) -> bool {
 /// The passing runs of an earlier try of `base-proof`, kept under the run's output. A run
 /// that passed on the same tree with the same commands passes again, so a retry does not
 /// run it. Only a pass is kept: a failure always runs again (contract §6, "`base-proof`").
-struct RunCache {
+pub(crate) struct RunCache {
     path: std::path::PathBuf,
     key: String,
 }
 impl RunCache {
-    fn new(
+    pub(crate) fn new(
         ctx: &Ctx,
         id: &str,
         commit: &str,
@@ -2728,7 +2728,7 @@ impl RunCache {
             .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
             .unwrap_or_default()
     }
-    fn passed(&self) -> Option<bool> {
+    pub(crate) fn passed(&self) -> Option<bool> {
         self.entries().iter().find_map(|entry| {
             if entry.as_str() == Some(self.key.as_str()) {
                 return Some(true);
@@ -2737,7 +2737,7 @@ impl RunCache {
         })
     }
     /// Keeps the pass. A cache that cannot be written only costs a rerun later.
-    fn record(&self, ran_tests: bool) {
+    pub(crate) fn record(&self, ran_tests: bool) {
         let mut entries = self.entries();
         if entries
             .iter()

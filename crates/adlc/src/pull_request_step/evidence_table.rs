@@ -67,14 +67,31 @@ fn last_passed(steps: &[(String, String)], step: &str) -> bool {
         .is_some_and(|(_, result)| result.starts_with("pass"))
 }
 
+/// The kind recorded for the command check `number` with `command` on the run base, when
+/// `base` is the record of the build.
+fn base_kind<'a>(base: Option<&'a Value>, number: usize, command: &str) -> Option<&'a str> {
+    let base = base?;
+    if base["schema"] != adlc_packs::done_when::BASE_SCHEMA {
+        return None;
+    }
+    base["checks"].as_array()?.iter().find_map(|entry| {
+        (entry["check"].as_u64() == Some(number as u64)
+            && entry["command"].as_str() == Some(command))
+        .then(|| entry["kind"].as_str())
+        .flatten()
+    })
+}
+
 /// The rows of the table. It reads only its arguments: the text of `spec.md`, the `(step,
-/// result)` pairs of the chain in order, and the run folder's `premortem.json` and
-/// `premortem-cover.json`. A spec that does not parse gives no rows.
+/// result)` pairs of the chain in order, and the run folder's `premortem.json`,
+/// `premortem-cover.json` and done-when base record. A spec that does not parse gives no
+/// rows.
 pub(crate) fn rows(
     spec: &str,
     steps: &[(String, String)],
     premortem: Option<&Value>,
     cover: Option<&Value>,
+    base: Option<&Value>,
 ) -> Vec<EvidenceRow> {
     let Ok(spec) = adlc_ticket::spec::parse(spec) else {
         return Vec::new();
@@ -87,28 +104,33 @@ pub(crate) fn rows(
         .into_iter()
         .map(|line| {
             let n = line.number;
-            let (backed_by, record) = if commands.iter().any(|check| check.number == n) {
-                let record = if last_passed(steps, "build") {
-                    "Passed at build"
+            let (backed_by, record) =
+                if let Some(check) = commands.iter().find(|check| check.number == n) {
+                    let record = if last_passed(steps, "build") {
+                        match base_kind(base, n, &check.command) {
+                            Some("passes-ran") => "Passed before the change",
+                            Some("passes-vacuous") => "Ran no test before the change",
+                            _ => "Passed at build",
+                        }
+                    } else {
+                        "No passing build"
+                    };
+                    (CHECK, record.to_owned())
+                } else if measures.iter().any(|check| check.number == n) {
+                    let record = if last_passed(steps, "measure") {
+                        "Passed at measure"
+                    } else {
+                        "No passing measurement"
+                    };
+                    (CHECK, record.to_owned())
+                } else if let Some(check) = evidence.iter().find(|check| check.number == n) {
+                    (
+                        NOT_CHECKED,
+                        format!("The description records: {}", cut(&check.record)),
+                    )
                 } else {
-                    "No passing build"
+                    (NOT_CHECKED, "No check line".to_owned())
                 };
-                (CHECK, record.to_owned())
-            } else if measures.iter().any(|check| check.number == n) {
-                let record = if last_passed(steps, "measure") {
-                    "Passed at measure"
-                } else {
-                    "No passing measurement"
-                };
-                (CHECK, record.to_owned())
-            } else if let Some(check) = evidence.iter().find(|check| check.number == n) {
-                (
-                    NOT_CHECKED,
-                    format!("The description records: {}", cut(&check.record)),
-                )
-            } else {
-                (NOT_CHECKED, "No check line".to_owned())
-            };
             EvidenceRow {
                 number: n.to_string(),
                 promise: one_line(without_marker(&line.text)),
@@ -222,6 +244,7 @@ mod tests {
                 &steps,
                 optional("premortem"),
                 optional("cover"),
+                optional("base"),
             );
             let got: Vec<Value> = rows
                 .iter()

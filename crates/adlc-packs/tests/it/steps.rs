@@ -263,6 +263,42 @@ fn build_refuses_a_done_when_check_that_runs_no_test() {
     );
 }
 
+/// A passing build records each Done-when check result on the run base, and a second build
+/// reuses the cached passing base run.
+#[cfg(unix)]
+#[test]
+fn build_records_done_when_kinds_on_the_base_and_reuses_the_pass() {
+    let s = Scenario::new("done-when-base-record", false, "test -f Cargo.toml");
+    let count = s.state.join("base-check-runs");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -f feature.txt ]; then\n  printf '%s\\n' base >> '{}'\n  printf '%s\\n' 'running 0 tests' '' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'\n  exit 0\nfi\nprintf '%s\\n' 'running 1 test' 'test feature ... ok' '' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n",
+        count.display()
+    );
+    evidence_repo::write_executable(&s.top.join("cargo"), &script, 0o755);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("feature.txt"), "synthetic\n").unwrap();
+    support::commit(&s.top);
+    s.spec("./cargo test feature", &support::file_check("Cargo.lock"));
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(s.state.join(adlc_packs::done_when::BASE_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["schema"], "adlc.done-when-base/1");
+    assert_eq!(record["checks"][0]["check"], 1);
+    assert_eq!(record["checks"][0]["command"], "./cargo test feature");
+    assert_eq!(record["checks"][0]["kind"], "passes-vacuous");
+    assert_eq!(record["checks"][1]["kind"], "no-verdict");
+    assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        1,
+        "the second build reuses the cached passing base run"
+    );
+}
+
 struct Scenario {
     top: PathBuf,
     state: PathBuf,
