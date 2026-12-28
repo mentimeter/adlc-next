@@ -1,0 +1,1 @@
+{"schema":"adlc.premortem-cover/1","items":[{"item":1,"status":"covered","by":"spec Done when 1 covers runs in progress only, and Out of scope keeps the concurrency group unchanged (GitHub keeps one pending run per group)"}]}
