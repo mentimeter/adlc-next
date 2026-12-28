@@ -218,7 +218,7 @@ impl Comments for GitHubComments {
     }
     fn file_url(&self, commit: &str, path: &str) -> Option<String> {
         if !plain_link_part(path)
-            || !plain_link_part(commit)
+            || !adlc_evidence::object_id(commit)
             || !plain_link_part(self.0.repository())
         {
             return None;
@@ -230,7 +230,7 @@ impl Comments for GitHubComments {
         ))
     }
     fn commit_url(&self, commit: &str) -> Option<String> {
-        if !plain_link_part(commit) || !plain_link_part(self.0.repository()) {
+        if !adlc_evidence::object_id(commit) || !plain_link_part(self.0.repository()) {
             return None;
         }
         Some(format!(
@@ -319,7 +319,7 @@ mod tests {
                 GitHub::new(api.into(), repo.into(), Secret::new(token.clone())).unwrap(),
             )
         };
-        let sha = "0ae00ea0ae00ea0ae00ea0ae00ea0ae00ea0ae0";
+        let sha = "0ae00ea0ae00ea0ae00ea0ae00ea0ae00ea0ae00";
         let spec = ".adlc/changes/one/spec.md";
         for (api, path, expected) in [
             (
@@ -361,6 +361,12 @@ mod tests {
                 )),
             ),
             ("https://api.github.com", "0ae 0ea", None),
+            ("https://api.github.com", "../other", None),
+            (
+                "https://api.github.com",
+                &format!("{}/../other", "a".repeat(40)),
+                None,
+            ),
             ("http://127.0.0.1:1", sha, None),
         ] {
             assert_eq!(
