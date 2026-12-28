@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["conformance/vectors/retroactive/base-proof.jsonl","crates/adlc-packs/src/base_proof.rs"],"schema":"adlc.fix-paths/1"}
