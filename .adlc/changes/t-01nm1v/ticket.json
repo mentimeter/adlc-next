@@ -1,5 +1,22 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Filter from three characters",
+      "by": "owner",
+      "id": "D2",
+      "question": "Before this change, any typed letter filtered the board by card text. Now a query filters only when a word has three or more characters. Example: you type \"ui\" to find a run titled \"fix ui crash\"; the board now shows every card. What should a short query do?",
+      "noChange": true,
+      "specSection": null
+    },
+    {
+      "answer": "Keep the 100 limit",
+      "by": "owner",
+      "id": "D3",
+      "question": "The service asks the message index for at most 100 matching chats and ignores further pages. Example: a common word such as \"test\" matches 150 chats; 50 of them never show on the board. What should happen past 100?",
+      "noChange": true,
+      "specSection": null
+    }
+  ],
   "id": "T-01MAYKFC441R84XTP9K001NM1V",
   "links": {
     "issue": null,
