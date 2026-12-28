@@ -1,0 +1,252 @@
+{
+  "decisions": [
+    {
+      "answer": "Name check, drop commit",
+      "answeredAt": 1798497691194,
+      "askedAt": 1798496959788,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Name check, drop commit",
+        "Shorter, latest commit",
+        "Keep today's sentence"
+      ],
+      "question": "You asked for a plain sentence for a CI check that did not run. Which wording should the comment use?",
+      "source": "owner"
+    },
+    {
+      "answer": "Keep details in report",
+      "answeredAt": 1798497691296,
+      "askedAt": 1798496959788,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Keep details in report",
+        "Shorten both"
+      ],
+      "question": "The plain-text gate report in the CI logs uses the same lines as the comment today. Should it also drop the commit details?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798497770319,
+      "id": "approval-6d1ec6239e08",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Keep the existing wording for findings that are not about CI check results.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "People see different wording for evidence and configuration problems that were meant to stay unchanged.",
+      "line": 91,
+      "path": "crates/adlc-gate/src/broad_tests.rs",
+      "problem": "Some findings unrelated to CI check results have been rewritten.",
+      "reviewer": "correctness",
+      "risk": "unrequested-wording-change",
+      "severity": "low",
+      "step": "review",
+      "text": "The new comment text also rewrites broad-test evidence and base-configuration findings, although the approved behavior says other findings keep their current words. For example, an invalid evidence record now starts with ‘The certificate expects CI to run the broad tests’ instead of the existing finding. Keep the old comment wording for these non-check-result cases while retaining the separate short wording for CI check results."
+    },
+    {
+      "fix": "Check that nothing adds violations or findings after these checks, or keep the comment wording next to each entry instead of by position.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "A reader of the comment could miss a reason the gate failed, although the verdict itself would still be correct.",
+      "line": 564,
+      "path": "crates/adlc-gate/src/lib.rs",
+      "problem": "The status comment may leave out a blocking entry if later checks add entries after the reworded ones.",
+      "reviewer": "security",
+      "risk": "comment-drops-blocking-finding",
+      "severity": "low",
+      "step": "review",
+      "text": "The comment's violation and finding lists are rebuilt by keeping the first (len - N) entries of the final `violations` / `findings` vectors and appending the comment-only wording of the producer or broad-tests entries. This assumes the producer violations and broad-tests findings are the last N entries of those vectors. The diff does not show whether any later step in verify_scoped pushes to `violations` or `findings` after these checks. If one does, the slice drops a real, unrelated blocking entry from the status comment and keeps a reworded one in its place. The length guards only fall back to the report text when the counts differ, not when the order differs. I could not see the code after the changed hunks, so I did not confirm that a later push exists."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "minimal",
+        "from": "quick",
+        "origin": "diff rule",
+        "signal": "behavior-change",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 6,
+      "lightLines": 150,
+      "lines": 362,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "quick"
+  },
+  "pullRequest": {
+    "number": 3063,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3063"
+  },
+  "run": "T-01MAZBRSWVB7KMXFHD19KK4R9C",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc-gate/src/comment.rs: commit_url and file_url accept only full lowercase hexadecimal object ids for commits, and the file_links_name_the_web_page_of_the_host test rejects ../other and slash ids; plain_link_part still allows ._-/ in file paths",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "failure-cause",
+          "text": "The specified link guard permits slashes and dot segments in a commit ID. An ID such as `../other` can change the URL path rather than point to the certified commit. The spec needs a stricter rule for commit IDs, while preserving any characters that file paths require."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "\"The CI check `rust (ubuntu-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.\" Failed and unfinished checks follow the same shape.",
+            "label": "Name check, drop commit"
+          },
+          {
+            "effect": "\"The CI check `rust (ubuntu-latest)` has not run on the latest commit yet. Rerun the gate after it passes.\" This is shorter but hides that the check must run on one exact commit.",
+            "label": "Shorter, latest commit"
+          },
+          {
+            "effect": "The comment keeps the long sentence with the full commit id.",
+            "label": "Keep today's sentence"
+          }
+        ],
+        "reason": "It keeps the exact next action and drops only the commit id, as you asked.",
+        "recommended": "Name check, drop commit",
+        "text": "You asked for a plain sentence for a CI check that did not run. Which wording should the comment use?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Only the pull request comment gets the short lines. The CI log keeps the build string and the commit ids.",
+            "label": "Keep details in report"
+          },
+          {
+            "effect": "The CI log also loses the commit ids, so nobody can see which commit failed without other tools.",
+            "label": "Shorten both"
+          }
+        ],
+        "reason": "You asked to leave commit details to the CI logs.",
+        "recommended": "Keep details in report",
+        "scopeOnly": true,
+        "text": "The plain-text gate report in the CI logs uses the same lines as the comment today. Should it also drop the commit details?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Keep the existing wording for findings that are not about CI check results.",
+          "impact": "People see different wording for evidence and configuration problems that were meant to stay unchanged.",
+          "line": 91,
+          "path": "crates/adlc-gate/src/broad_tests.rs",
+          "problem": "Some findings unrelated to CI check results have been rewritten.",
+          "risk": "unrequested-wording-change",
+          "severity": "low",
+          "text": "The new comment text also rewrites broad-test evidence and base-configuration findings, although the approved behavior says other findings keep their current words. For example, an invalid evidence record now starts with ‘The certificate expects CI to run the broad tests’ instead of the existing finding. Keep the old comment wording for these non-check-result cases while retaining the separate short wording for CI check results."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that nothing adds violations or findings after these checks, or keep the comment wording next to each entry instead of by position.",
+          "impact": "A reader of the comment could miss a reason the gate failed, although the verdict itself would still be correct.",
+          "line": 564,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "The status comment may leave out a blocking entry if later checks add entries after the reworded ones.",
+          "risk": "comment-drops-blocking-finding",
+          "severity": "low",
+          "tag": null,
+          "text": "The comment's violation and finding lists are rebuilt by keeping the first (len - N) entries of the final `violations` / `findings` vectors and appending the comment-only wording of the producer or broad-tests entries. This assumes the producer violations and broad-tests findings are the last N entries of those vectors. The diff does not show whether any later step in verify_scoped pushes to `violations` or `findings` after these checks. If one does, the slice drops a real, unrelated blocking entry from the status comment and keeps a reworded one in its place. The length guards only fall back to the report text when the counts differ, not when the order differs. I could not see the code after the changed hunks, so I did not confirm that a later push exists."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.13e1ad4400ced063e7d92f718edbc054e95dbb3b",
+        "commitTime": 1798492017,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "followUps": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 18
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":2223,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"phase":4,"startedAt":1798496350085,"step":"minimal","testMs":0,"usage":[{"costUsd":0.15556589999999998,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":81,"ms":466511,"tokens":67425},"tokens":{"cacheRead":12788480,"input":96794,"output":67425}}],"wallMs":467761},
+      {"adlcMs":3575,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798496817846,"step":"plan","testMs":0,"usage":[{"costUsd":0.7081677500000001,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1170674,"cacheWrite":64364,"input":3017,"output":12345,"reasoning":1894}}],"wallMs":142130},
+      {"adlcMs":4528,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"ownerWaitMs":732982,"phase":1,"startedAt":1798496959976,"step":"questions","testMs":0,"usage":[{"costUsd":0.3343812400000001,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1928913,"cacheWrite":41338,"input":25558,"output":7486,"reasoning":627}}],"wallMs":769014},
+      {"adlcMs":1529,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":44142,"phase":1,"startedAt":1798497728990,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.05082912,"role":"main","tokens":{"cacheRead":808612,"cacheWrite":3915,"input":4758,"output":5361,"reasoning":111}}],"wallMs":44142},
+      {"adlcMs":3479,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798497773132,"step":"premortem","testMs":0,"usage":[{"costUsd":0.009334430000000001,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":3,"ms":6858,"tokens":915},"tokens":{"cacheRead":1582336,"input":1615,"output":1019}},{"costUsd":0.024902700000000003,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7591,"tokens":497},"tokens":{"cacheRead":29274,"cacheWrite":16676,"input":9,"output":517}}],"wallMs":20424},
+      {"adlcMs":8976,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798497793556,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00259177,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":13817,"tokens":199},"tokens":{"cacheRead":264704,"input":4277,"output":199}}],"wallMs":13797},
+      {"adlcMs":250186,"buildMs":26268,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798497807353,"step":"build","testMs":107157,"usage":[{"costUsd":0.03473289,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":1846528,"input":67269,"output":8683}}],"wallMs":344906},
+      {"adlcMs":90012,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798498152259,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.000764,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":92037,"tokens":116},"tokens":{"cacheRead":83200,"input":928,"output":116}}],"wallMs":92048},
+      {"adlcMs":16346,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"startedAt":1798498244307,"step":"mutation","testMs":0,"usage":[{"costUsd":0.008942499999999999,"role":"main","tokens":{"cacheRead":1529600,"input":2542,"output":659}},{"costUsd":0.002019505,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2760,"tokens":215},"tokens":{"cacheRead":13003,"cacheWrite":14251,"input":6,"output":215}}],"wallMs":31625},
+      {"adlcMs":4976,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798498275932,"step":"review","testMs":0,"usage":[{"costUsd":0.01065352,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":3,"ms":14927,"tokens":1402},"tokens":{"cacheRead":1653504,"input":3716,"output":1457}},{"costUsd":0.06150520000000001,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":9,"ms":29386,"tokens":1639},"tokens":{"cacheRead":196304,"cacheWrite":34680,"input":30,"output":1662}},{"costUsd":0.1684628,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":7,"ms":29843,"tokens":3275},"tokens":{"cacheRead":230093,"cacheWrite":44931,"input":18,"output":1939,"reasoning":1370}},{"costUsd":0.49064599999999997,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":5,"ms":45962,"tokens":3264},"tokens":{"cacheRead":81370,"input":102113,"output":3296}}],"wallMs":161838}
+    ]
+  }
+}

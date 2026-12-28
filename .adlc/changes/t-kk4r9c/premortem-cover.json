@@ -1,1 +1,0 @@
-{"schema":"adlc.premortem-cover/1","items":[{"item":1,"status":"covered","by":"crates/adlc-gate/src/comment.rs: commit_url and file_url accept only full lowercase hexadecimal object ids for commits, and the file_links_name_the_web_page_of_the_host test rejects ../other and slash ids; plain_link_part still allows ._-/ in file paths"}]}
