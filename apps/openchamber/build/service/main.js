@@ -401,6 +401,7 @@ var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? "";
 var host = createServiceHost({ env: process.env });
 var POLL_MS = 3000;
 var IDLE_AFTER_MS = 60000;
+var backendSpawning = false;
 var state = {
   backend: null,
   restartAt: 0,
@@ -475,12 +476,14 @@ function dashboardFolder(settings) {
   return home;
 }
 async function startBackend() {
-  if (state.backend)
+  if (state.backend || backendSpawning)
     return;
+  backendSpawning = true;
   const settings = await readSettings();
   state.settings = settings;
   const binary = findBinary(settings);
   if (!binary) {
+    backendSpawning = false;
     host.needsConfiguration("adlc-next was not found. Install it, or set its path in Settings → Extensions → ADLC.").catch(() => {});
     scheduleRestart(settings);
     return;
@@ -498,6 +501,7 @@ async function startBackend() {
   try {
     child = spawn(binary, ["dashboard", "--serve", "--port", "0"], { cwd: dashboardFolder(settings), env, stdio: ["pipe", "pipe", "pipe"] });
   } catch {
+    backendSpawning = false;
     scheduleRestart(settings);
     return;
   }
@@ -510,19 +514,23 @@ async function startBackend() {
       const info = JSON.parse(line.trim());
       if (typeof info.url === "string" && typeof info.token === "string") {
         ready = true;
+        backendSpawning = false;
         state.backend = { url: info.url.replace(/\/+$/, ""), token: info.token, child };
         state.restartDelay = 2000;
         state.idleSent = false;
         host.needsConfiguration(null).catch(() => {});
+        pollOnce().catch(() => {});
       }
     } catch {}
   });
   child.on("exit", () => {
+    backendSpawning = false;
     if (state.backend?.child === child)
       state.backend = null;
     scheduleRestart(settings);
   });
   child.on("error", () => {
+    backendSpawning = false;
     if (state.backend?.child === child)
       state.backend = null;
     scheduleRestart(settings);
@@ -827,35 +835,45 @@ async function checkAlerts(runs) {
   }
   await drainNotify();
 }
+var polling = false;
 async function pollOnce() {
-  const now = Date.now();
-  if (!state.backend) {
-    if (now >= state.restartAt)
-      await startBackend();
+  if (polling)
     return;
+  polling = true;
+  try {
+    const now = Date.now();
+    if (!state.backend) {
+      if (!backendSpawning && now >= state.restartAt)
+        await startBackend();
+      return;
+    }
+    const idle = now - state.lastFrameAt > IDLE_AFTER_MS;
+    if (idle !== state.idleSent) {
+      state.idleSent = idle;
+      const res = await adlcFetch("POST", "/api/idle", { idle });
+      if (res && res.status === 200)
+        refreshIdleFrames();
+    }
+    const res = await adlcFetch("GET", "/api/snapshot");
+    if (!res || res.status !== 200 || !res.body || res.body.ok !== true)
+      return;
+    const text = JSON.stringify(res.body);
+    if (text === state.snapshotText)
+      return;
+    state.snapshotText = text;
+    state.snapshot = res.body;
+    state.version += 1;
+    await syncInstructions(state.snapshot.runs ?? []);
+    await checkAlerts(state.snapshot.runs ?? []);
+    emitChanged();
+  } finally {
+    polling = false;
   }
-  const idle = now - state.lastFrameAt > IDLE_AFTER_MS;
-  if (idle !== state.idleSent) {
-    state.idleSent = idle;
-    const res = await adlcFetch("POST", "/api/idle", { idle });
-    if (res && res.status === 200)
-      refreshIdleFrames();
-  }
-  const res = await adlcFetch("GET", "/api/snapshot");
-  if (!res || res.status !== 200 || !res.body || res.body.ok !== true)
-    return;
-  const text = JSON.stringify(res.body);
-  if (text === state.snapshotText)
-    return;
-  state.snapshotText = text;
-  state.snapshot = res.body;
-  state.version += 1;
-  await syncInstructions(state.snapshot.runs ?? []);
-  await checkAlerts(state.snapshot.runs ?? []);
-  emitChanged();
 }
 function frameSeen() {
   state.lastFrameAt = Date.now();
+  if (state.idleSent)
+    pollOnce().catch(() => {});
 }
 function runSessions(run) {
   const ids = [];
@@ -1549,9 +1567,9 @@ server.listen(PORT, "127.0.0.1", () => {
   (async () => {
     state.settings = await readSettings();
     await startBackend();
+    pollOnce().catch(() => {});
   })();
   const timer = setInterval(() => void pollOnce().catch(() => {}), POLL_MS);
   timer.unref?.();
-  pollOnce();
 });
 function refreshIdleFrames() {}

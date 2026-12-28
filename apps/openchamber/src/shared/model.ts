@@ -64,16 +64,29 @@ export function mappedState(run: Pick<AdlcRun, 'state'>): { state: StateId; info
   }
 }
 
-/** Twelve distinguishable colours for repository folder icons, cycled by repository order. */
+/** Twelve distinguishable colours for repository folder icons and card accents. */
 export const REPO_COLORS = [
   '#e5484d', '#f76b15', '#d6a312', '#8bbf2f', '#30a46c', '#12a594',
   '#0ea5e9', '#3e63dd', '#6e56cf', '#8e4ec6', '#d6409f', '#ad7f58',
 ] as const;
 
-/** One colour per repository key, unique while the list is within the palette, ordered by name. */
+/** A deterministic palette colour for a repository key: the same key always gets the same colour. */
+export function repoColorFor(key: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < key.length; index++) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return REPO_COLORS[(hash >>> 0) % REPO_COLORS.length]!;
+}
+
+/** One stable colour per repository key. Other repositories entering or leaving never change it. */
 export function repoColorMap(repos: ReadonlyArray<{ key: string; name: string }>): Map<string, string> {
-  const ordered = [...repos].sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
-  return new Map(ordered.map((repo, index) => [repo.key, REPO_COLORS[index % REPO_COLORS.length]!]));
+  return new Map(
+    [...repos]
+      .sort((a, b) => a.key.localeCompare(b.key) || a.name.localeCompare(b.name))
+      .map((repo) => [repo.key, repoColorFor(repo.key)]),
+  );
 }
 
 export function repoNameOf(run: Pick<AdlcRun, 'repo' | 'commonDir'>): string {
@@ -229,8 +242,22 @@ export function chatModel(session: ChatSession, projectName: string, now = Date.
   };
 }
 
+export type ColumnId = 'needs' | 'failed' | 'working' | 'stopped' | 'done' | 'abandoned';
+
+/** The fixed icon, tone and title of each column, shared by columns, ghosts and pills. */
+export const COLUMN_META: Record<ColumnId, { title: string; icon: string; tone: Tone }> = {
+  needs: { title: 'Needs you', icon: 'question-line', tone: 'warning' },
+  failed: { title: 'Failed', icon: 'error-warning-line', tone: 'error' },
+  working: { title: 'Working', icon: 'loader-4-line', tone: 'info' },
+  done: { title: 'Done', icon: 'checkbox-circle-line', tone: 'success' },
+  stopped: { title: 'Stopped', icon: 'stop-circle-line', tone: 'muted' },
+  abandoned: { title: 'Abandoned', icon: 'archive-line', tone: 'muted' },
+};
+
+export const COLUMN_ORDER: ColumnId[] = ['needs', 'failed', 'working', 'done', 'stopped', 'abandoned'];
+
 /** The column a card belongs to: Stalled sits in Failed, as the plan maps it. */
-export function columnOf(model: CardModel): 'needs' | 'failed' | 'working' | 'stopped' | 'done' | 'abandoned' {
+export function columnOf(model: Pick<CardModel, 'state'>): ColumnId {
   const s = model.state as string;
   if (s === 'needs') return 'needs';
   if (s === 'failed' || s === 'stalled') return 'failed';
@@ -240,16 +267,39 @@ export function columnOf(model: CardModel): 'needs' | 'failed' | 'working' | 'st
   return 'abandoned';
 }
 
+export type BoardSortTimes = { started?: number | null; updated?: number | null };
+
+/** Stable order inside every column: Working uses the run's start time (id tiebreak), so progress
+ *  ticks never move cards. Other columns show the most recent update first. */
+export function sortBoardModels<T extends Pick<CardModel, 'id' | 'state'>>(models: readonly T[], times: (model: T) => BoardSortTimes): T[] {
+  const rank = new Map<ColumnId, number>(COLUMN_ORDER.map((id, index) => [id, index]));
+  const numeric = (value: number | null | undefined) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  return [...models].sort((a, b) => {
+    const ca = columnOf(a);
+    const cb = columnOf(b);
+    if (ca !== cb) return (rank.get(ca) ?? 0) - (rank.get(cb) ?? 0);
+    const ta = times(a);
+    const tb = times(b);
+    if (ca === 'working') {
+      const started = numeric(tb.started) - numeric(ta.started);
+      if (started) return started;
+    } else {
+      const updated = numeric(tb.updated) - numeric(ta.updated);
+      if (updated) return updated;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
 /** The columns in the shared names, or ADLC's own name for the working column. Abandoned only when it has cards. */
 export function buildSections(models: CardModel[], options: { columns?: 'shared' | 'adlc'; selected?: string | null } = {}): Section[] {
-  const groups: Array<{ id: string; title: string; icon: string; tone: Tone; models: CardModel[] }> = [
-    { id: 'needs', title: 'Needs you', icon: 'question-line', tone: 'warning', models: [] },
-    { id: 'failed', title: 'Failed', icon: 'error-warning-line', tone: 'error', models: [] },
-    { id: 'working', title: options.columns === 'adlc' ? 'In progress' : 'Working', icon: 'loader-4-line', tone: 'info', models: [] },
-    { id: 'done', title: 'Done', icon: 'checkbox-circle-line', tone: 'success', models: [] },
-    { id: 'stopped', title: 'Stopped', icon: 'stop-circle-line', tone: 'muted', models: [] },
-    { id: 'abandoned', title: 'Abandoned', icon: 'archive-line', tone: 'muted', models: [] },
-  ];
+  const groups: Array<{ id: ColumnId; title: string; icon: string; tone: Tone; models: CardModel[] }> = COLUMN_ORDER.map((id) => ({
+    id,
+    title: id === 'working' && options.columns === 'adlc' ? 'In progress' : COLUMN_META[id].title,
+    icon: COLUMN_META[id].icon,
+    tone: COLUMN_META[id].tone,
+    models: [],
+  }));
   for (const model of models) {
     const id = columnOf(model);
     groups.find((g) => g.id === id)?.models.push(model);

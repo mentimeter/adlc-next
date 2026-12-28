@@ -30,7 +30,7 @@ export function sectionCount(section: Section, count: number): string {
   return `<span class="ct-col-count">${count}</span>${buttons.length ? `<span class="ct-col-bulks">${buttons.join('')}</span>` : ''}`;
 }
 
-function sectionTitle(section: Section, count: number): string {
+export function sectionTitle(section: Section, count: number): string {
   const tone = section.tone ? toneClass(section.tone) : 'ct-t-muted';
   const spin = section.id === 'working' && count > 0 ? ' ct-spin' : '';
   return `<h3 class="ct-col-title"><span class="ct-col-ico ${tone}">${section.icon ? icon(section.icon, spin) : ''}</span><span class="ct-col-name">${esc(section.title)}</span>${sectionCount(section, count)}</h3>`;

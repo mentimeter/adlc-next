@@ -119,6 +119,8 @@ type OpenQuestion = {
 
 type Backend = { url: string; token: string; child: ChildProcess };
 
+let backendSpawning = false;
+
 const state = {
   backend: null as Backend | null,
   restartAt: 0,
@@ -218,11 +220,13 @@ function dashboardFolder(settings: Settings): string {
 }
 
 async function startBackend(): Promise<void> {
-  if (state.backend) return;
+  if (state.backend || backendSpawning) return;
+  backendSpawning = true;
   const settings = await readSettings();
   state.settings = settings;
   const binary = findBinary(settings);
   if (!binary) {
+    backendSpawning = false;
     void host.needsConfiguration('adlc-next was not found. Install it, or set its path in Settings → Extensions → ADLC.').catch(() => {});
     scheduleRestart(settings);
     return;
@@ -239,6 +243,7 @@ async function startBackend(): Promise<void> {
   try {
     child = spawn(binary, ['dashboard', '--serve', '--port', '0'], { cwd: dashboardFolder(settings), env, stdio: ['pipe', 'pipe', 'pipe'] });
   } catch {
+    backendSpawning = false;
     scheduleRestart(settings);
     return;
   }
@@ -250,20 +255,24 @@ async function startBackend(): Promise<void> {
       const info = JSON.parse(line.trim()) as { url?: string; token?: string };
       if (typeof info.url === 'string' && typeof info.token === 'string') {
         ready = true;
+        backendSpawning = false;
         state.backend = { url: info.url.replace(/\/+$/, ''), token: info.token, child };
         state.restartDelay = 2000;
         state.idleSent = false;
         void host.needsConfiguration(null).catch(() => {});
+        void pollOnce().catch(() => {});
       }
     } catch {
       /* not the JSON line */
     }
   });
   child.on('exit', () => {
+    backendSpawning = false;
     if (state.backend?.child === child) state.backend = null;
     scheduleRestart(settings);
   });
   child.on('error', () => {
+    backendSpawning = false;
     if (state.backend?.child === child) state.backend = null;
     scheduleRestart(settings);
   });
@@ -584,34 +593,43 @@ async function checkAlerts(runs: AdlcRun[]): Promise<void> {
 
 // ------------------------------------------------------------------ polling
 
+let polling = false;
+
 async function pollOnce(): Promise<void> {
-  const now = Date.now();
-  if (!state.backend) {
-    if (now >= state.restartAt) await startBackend();
-    return;
+  if (polling) return;
+  polling = true;
+  try {
+    const now = Date.now();
+    if (!state.backend) {
+      if (!backendSpawning && now >= state.restartAt) await startBackend();
+      return;
+    }
+    // Idle: slow ADLC's background collection while no ADLC view has asked for anything for a minute.
+    const idle = now - state.lastFrameAt > IDLE_AFTER_MS;
+    if (idle !== state.idleSent) {
+      state.idleSent = idle;
+      const res = await adlcFetch('POST', '/api/idle', { idle });
+      if (res && res.status === 200) refreshIdleFrames();
+    }
+    const res = await adlcFetch('GET', '/api/snapshot');
+    if (!res || res.status !== 200 || !res.body || res.body.ok !== true) return;
+    const text = JSON.stringify(res.body);
+    if (text === state.snapshotText) return;
+    state.snapshotText = text;
+    state.snapshot = res.body as Snapshot;
+    state.version += 1;
+    await syncInstructions(state.snapshot.runs ?? []);
+    await checkAlerts(state.snapshot.runs ?? []);
+    emitChanged();
+  } finally {
+    polling = false;
   }
-  // Idle: slow ADLC's background collection while no ADLC view has asked for anything for a minute.
-  const idle = now - state.lastFrameAt > IDLE_AFTER_MS;
-  if (idle !== state.idleSent) {
-    state.idleSent = idle;
-    const res = await adlcFetch('POST', '/api/idle', { idle });
-    if (res && res.status === 200) refreshIdleFrames();
-  }
-  const res = await adlcFetch('GET', '/api/snapshot');
-  if (!res || res.status !== 200 || !res.body || res.body.ok !== true) return;
-  const text = JSON.stringify(res.body);
-  if (text === state.snapshotText) return;
-  state.snapshotText = text;
-  state.snapshot = res.body as Snapshot;
-  state.version += 1;
-  await syncInstructions(state.snapshot.runs ?? []);
-  await checkAlerts(state.snapshot.runs ?? []);
-  emitChanged();
 }
 
 // Frames that ask for anything count as an ADLC view being open.
 function frameSeen(): void {
   state.lastFrameAt = Date.now();
+  if (state.idleSent) void pollOnce().catch(() => {});
 }
 
 // ------------------------------------------------------------------ /status (host-drawn Work Status rows)
@@ -1362,10 +1380,10 @@ server.listen(PORT, '127.0.0.1', () => {
   void (async () => {
     state.settings = await readSettings();
     await startBackend();
+    void pollOnce().catch(() => {});
   })();
   const timer = setInterval(() => void pollOnce().catch(() => {}), POLL_MS);
   timer.unref?.();
-  void pollOnce();
 });
 
 function refreshIdleFrames(): void {

@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, templateProblem, titleMoments } from '../src/shared/model.ts';
+import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -122,27 +122,54 @@ describe('runModel', () => {
 });
 
 describe('repository colours', () => {
-  test('five repositories get five different colours, ordered by name', () => {
-    const map = repoColorMap([
-      { key: '/repos/zeta', name: 'zeta' },
-      { key: '/repos/alpha', name: 'alpha' },
-      { key: '/repos/gamma', name: 'gamma' },
-      { key: '/repos/beta', name: 'beta' },
-      { key: '/repos/delta', name: 'delta' },
-    ]);
-    const colors = [...map.values()];
-    expect(new Set(colors).size).toBe(5);
-    expect(map.get('/repos/alpha')).toBe(REPO_COLORS[0]);
-    expect(map.get('/repos/zeta')).toBe(REPO_COLORS[4]);
+  test('repoColorMap hashes each repository key deterministically into the palette', () => {
+    const key = '/repos/billing-api/.git';
+    const color = repoColorFor(key);
+    expect(REPO_COLORS).toContain(color as (typeof REPO_COLORS)[number]);
+    expect(repoColorFor(key)).toBe(color);
+    const map = repoColorMap([{ key, name: 'billing-api' }, { key: '/repos/other/.git', name: 'other' }]);
+    expect(map.get(key)).toBe(color);
+    expect(map.get('/repos/other/.git')).toBe(repoColorFor('/repos/other/.git'));
   });
-  test('the palette rotates after twelve repositories, and order of input does not matter', () => {
-    const repos = Array.from({ length: 13 }, (_, index) => ({ key: `/repos/r${index}`, name: `repo-${String(index).padStart(2, '0')}` }));
-    const forwards = repoColorMap(repos);
-    const backwards = repoColorMap([...repos].reverse());
-    expect([...forwards]).toEqual([...backwards]);
-    expect(new Set(REPO_COLORS).size).toBe(12);
-    expect(new Set([...forwards.values()].slice(0, 12)).size).toBe(12);
-    expect(forwards.get('/repos/r12')).toBe(forwards.get('/repos/r0')!);
+  test('a repository keeps its colour when other repositories enter or leave the board', () => {
+    const alpha = { key: '/repos/zeta/.git', name: 'zeta' };
+    const beta = { key: '/repos/alpha/.git', name: 'alpha' };
+    const gamma = { key: '/repos/gamma/.git', name: 'gamma' };
+    const alone = repoColorMap([alpha]);
+    const together = repoColorMap([gamma, alpha, beta]);
+    const reversed = repoColorMap([beta, gamma, alpha]);
+    expect(together.get(alpha.key)!).toBe(alone.get(alpha.key)!);
+    expect([...together]).toEqual([...reversed]);
+    for (const entry of together) expect(REPO_COLORS).toContain(entry[1] as (typeof REPO_COLORS)[number]);
+  });
+});
+
+describe('stable board ordering', () => {
+  const card = (run: string, state: string) => runModel({ ...base, run, state }, null, NOW);
+  test('Working sorts by started time with an id tiebreaker and ignores progress-tick updates', () => {
+    const models = [card('old', 'working'), card('b', 'working'), card('a', 'working')];
+    const times: Record<string, { started: number; updated: number }> = {
+      old: { started: 100, updated: 900 },
+      b: { started: 300, updated: 100 },
+      a: { started: 300, updated: 200 },
+    };
+    const order = (nextTimes: typeof times) => sortBoardModels(models, (m) => nextTimes[m.id]!).map((m) => m.id);
+    expect(order(times)).toEqual(['a', 'b', 'old']);
+    // A progress tick raises only updated: the column order must not jump.
+    const ticked = { ...times, old: { started: 100, updated: 9999 }, a: { started: 300, updated: 9999 } };
+    expect(order(ticked)).toEqual(['a', 'b', 'old']);
+  });
+  test('other columns show the most recently updated card first, with an id tiebreaker', () => {
+    const models = [card('old', 'done'), card('new', 'done'), card('b', 'failed'), card('a', 'failed')];
+    const times: Record<string, { started: number; updated: number }> = {
+      old: { started: 500, updated: 100 },
+      new: { started: 100, updated: 400 },
+      b: { started: 100, updated: 300 },
+      a: { started: 100, updated: 300 },
+    };
+    const sorted = sortBoardModels(models, (m) => times[m.id]!).map((m) => m.id);
+    expect(sorted.filter((id) => id === 'new' || id === 'old')).toEqual(['new', 'old']);
+    expect(sorted.filter((id) => id === 'a' || id === 'b')).toEqual(['a', 'b']);
   });
 });
 
