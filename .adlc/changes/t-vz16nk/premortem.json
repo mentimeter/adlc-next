@@ -1,0 +1,1 @@
+{"items":[{"kind":"ambiguity","text":"The done-when says push, schedule and manual runs finish, but the unchanged concurrency group allows GitHub to replace a pending run when another run queues. The spec also acknowledges one pending run per group. Clarify whether only runs already in progress must finish, or whether every triggered run must execute."}]}
