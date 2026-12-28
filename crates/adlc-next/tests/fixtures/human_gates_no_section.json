@@ -765,8 +765,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -783,8 +784,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -801,8 +803,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -819,8 +822,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -837,8 +841,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -867,8 +872,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     },
     {
@@ -905,8 +911,9 @@
       "ticket": "<run>",
       "time": "<time>",
       "tool": {
+        "build": "<build>",
         "policy": null,
-        "version": "0.1.0-alpha.7"
+        "version": "<version>"
       }
     }
   ]
