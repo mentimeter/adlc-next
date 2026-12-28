@@ -2696,6 +2696,7 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
         changed_archive: bool,
         foreign_attestation: bool,
         has_attestation: bool,
+        lookup_404: bool,
         ok: bool,
     }
 
@@ -2718,6 +2719,7 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             changed_archive: false,
             foreign_attestation: false,
             has_attestation: true,
+            lookup_404: false,
             ok: true,
         },
         Row {
@@ -2725,6 +2727,7 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             changed_archive: true,
             foreign_attestation: false,
             has_attestation: true,
+            lookup_404: false,
             ok: false,
         },
         Row {
@@ -2732,6 +2735,7 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             changed_archive: false,
             foreign_attestation: true,
             has_attestation: true,
+            lookup_404: false,
             ok: false,
         },
         Row {
@@ -2739,6 +2743,15 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             changed_archive: false,
             foreign_attestation: false,
             has_attestation: false,
+            lookup_404: false,
+            ok: true,
+        },
+        Row {
+            label: "release with no attestation, lookup returns 404",
+            changed_archive: false,
+            foreign_attestation: false,
+            has_attestation: false,
+            lookup_404: true,
             ok: true,
         },
     ];
@@ -2849,6 +2862,10 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             .env(
                 "NO_ATTESTATION",
                 if row.has_attestation { "false" } else { "true" },
+            )
+            .env(
+                "ATTESTATION_LOOKUP_404",
+                if row.lookup_404 { "true" } else { "false" },
             )
             .output()
             .unwrap();
@@ -2990,6 +3007,10 @@ case "$1" in
       *) exit 1 ;;
     esac
     if [ "${NO_ATTESTATION:-false}" = "true" ]; then
+      if [ "${ATTESTATION_LOOKUP_404:-false}" = "true" ]; then
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+      fi
       if [ -n "$jq" ]; then
         case "$jq" in
           *length*) echo 0 ;;

@@ -74,8 +74,8 @@ const allowedNetworkLines = [
   `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')`,
   // gate.yml: downloads the release archive and its checksum file.
   `gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS`,
-  // gate.yml: looks up attestations for the archive digest.
-  `attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length')`,
+  // gate.yml: looks up attestations for the archive digest; a 404 is treated as none.
+  `attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {`,
   // gate.yml: verifies the archive attestation came from the release workflow at this tag.
   `gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners`,
 ];
