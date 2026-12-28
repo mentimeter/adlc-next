@@ -1,0 +1,1 @@
+{"items":[{"kind":"failure-cause","text":"The specified link guard permits slashes and dot segments in a commit ID. An ID such as `../other` can change the URL path rather than point to the certified commit. The spec needs a stricter rule for commit IDs, while preserving any characters that file paths require."}]}
