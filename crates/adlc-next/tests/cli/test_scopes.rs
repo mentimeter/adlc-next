@@ -26,7 +26,8 @@ impl MonorepoRun {
         let config = json!({
             "signing": {"mode": "unsigned"},
             "test": test,
-            "unrelated": {"keep": true}
+            "unrelated": {"keep": true},
+            "testFirst": {"mode": "on"}
         });
         fs::write(top.join(CONFIG), config.to_string()).unwrap();
         fs::write(

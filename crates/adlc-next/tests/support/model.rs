@@ -75,7 +75,12 @@ impl Model {
         let model = Self::builtin(label);
         let settings = model.repo.join(".git/personal/settings.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        std::fs::write(&settings, super::planning::asking_first(json!({}))).unwrap();
+        // These runs go on to the builder at `test-first`, so test-first is on.
+        std::fs::write(
+            &settings,
+            super::planning::asking_first(json!({"testFirst":{"mode":"on"}})),
+        )
+        .unwrap();
         model.with_personal_settings()
     }
 

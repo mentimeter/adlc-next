@@ -689,7 +689,7 @@ fn adlc_commits_planning_files_before_test_first() {
     std::fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"},"testFirst":{"mode":"on"}}"#,
     )
     .unwrap();
     // Keep generated files in the base, before the agent's governed steps.

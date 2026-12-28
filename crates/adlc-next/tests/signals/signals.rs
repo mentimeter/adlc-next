@@ -6376,7 +6376,7 @@ fn outside_states_accepts_test_data_files_at_plan_and_test_first() {
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"node --test test/retry.test.mjs","dataFiles":["vectors/**/*.jsonl"]},"staticChecks":{"typescript/typecheck":"node --check {files}"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"node --test test/retry.test.mjs","dataFiles":["vectors/**/*.jsonl"]},"staticChecks":{"typescript/typecheck":"node --check {files}"},"testFirst":{"mode":"on"}}"#,
     )
     .unwrap();
     std::fs::create_dir_all(r.repo.join("test")).unwrap();

@@ -1123,7 +1123,14 @@ fn no_test_proof_kind(ctx: &CheckCtx) -> Option<String> {
 /// "Test-first: off"). `None` when it does, or when the run needs no test.
 fn changed_test_refusal(ctx: &CheckCtx) -> Option<Outcome> {
     let not_ready = |message: String, next: String| Some(Outcome::NotReady { message, next });
-    match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
+    // As the gate does: a signal-driven run needs a changed test for `behavior-change`. A
+    // fixed step table has no signals, so its test requirement decides.
+    let required = match crate::signals::load(ctx.state_dir) {
+        Ok(Some(run)) => Ok(run.signals.contains(SignalId::BehaviorChange)),
+        Ok(None) => crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir),
+        Err(refusal) => Err(refusal),
+    };
+    match required {
         Ok(false) => return None,
         Ok(true) => {}
         Err(refusal) => return not_ready(refusal.message, refusal.next),
