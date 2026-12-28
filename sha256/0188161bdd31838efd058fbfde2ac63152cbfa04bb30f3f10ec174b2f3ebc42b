@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-correctness-1","tag":"sensitive","reason":"The attestation API requires a subject digest in the form `sha256:<hex>`, but this request sends only the hex value."}]}
