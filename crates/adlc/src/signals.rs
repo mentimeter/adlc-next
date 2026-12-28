@@ -1101,6 +1101,37 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
         None => chain.tests_required,
     })
 }
+/// Whether the run skipped `test-first` because its level rose after `build` (contract §5,
+/// "Run levels"). The sealed planning ticket keeps the level and the test requirement from
+/// before the build.
+pub(crate) fn test_first_skipped_after_build_raise(
+    signals: &RunSignals,
+    open: usize,
+    ticket: &Value,
+) -> bool {
+    let build_passed = signals
+        .derived
+        .steps
+        .iter()
+        .take(open + 1)
+        .any(|step| step == "build");
+    let planned = ticket["size"]
+        .as_str()
+        .and_then(adlc_signals::steps::size_rank);
+    let tests_not_required = ticket["tests"]["required"] == false
+        && (planned != adlc_signals::steps::size_rank("light")
+            || matches!(
+                ticket["tests"]["skipReason"].as_str(),
+                Some("light change" | "bounded change")
+            ));
+    build_passed
+        && tests_not_required
+        && planned.is_some_and(|planned| {
+            adlc_signals::steps::size_rank(&signals.derived.size)
+                .is_some_and(|closing| closing > planned)
+        })
+}
+
 pub(crate) fn restart_next(dir: &Path) -> String {
     format!(
         "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run.",

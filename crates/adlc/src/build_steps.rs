@@ -1417,9 +1417,10 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         };
         let scheduled = match crate::signals::load(ctx.state_dir) {
             Ok(signals) => {
+                let st = crate::state::load_from_dir(ctx.state_dir, ctx.run).ok();
                 if step == "build"
                     && let Some(signals) = &signals
-                    && let Ok(st) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+                    && let Some(st) = &st
                 {
                     pack.later_review =
                         !crate::signals::build_after_review(&signals.derived.steps, st.open)
@@ -1431,7 +1432,7 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
                                 .any(|id| crate::second_opinion_step::review_like(id));
                 }
                 signals.map(|signals| {
-                    if signals
+                    let proof = if signals
                         .derived
                         .steps
                         .iter()
@@ -1447,7 +1448,21 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
                         Some("test-first")
                     } else {
                         None
-                    }
+                    };
+                    let skipped = proof.is_none()
+                        && st.is_some_and(|st| {
+                            adlc_ticket::ticket::load(
+                                &ctx.top
+                                    .join(format!(".adlc/changes/{}/ticket.json", ctx.folder)),
+                                ctx.run,
+                            )
+                            .is_ok_and(|ticket| {
+                                crate::signals::test_first_skipped_after_build_raise(
+                                    &signals, st.open, &ticket,
+                                )
+                            })
+                        });
+                    (proof, skipped)
                 })
             }
             Err(refusal) => {
@@ -1476,10 +1491,14 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
             pack.built_tree = static_tree;
         }
         if !matches!(step, "test-first" | "base-proof")
-            && scheduled.is_some_and(|proof| pack.tests_required || proof.is_some())
+            && scheduled.is_some_and(|(proof, skipped)| {
+                proof.is_some() || (pack.tests_required && !skipped)
+            })
             && pack.frozen_at.is_none()
         {
-            let proof = scheduled.flatten().unwrap_or("test-first");
+            let proof = scheduled
+                .and_then(|(proof, _)| proof)
+                .unwrap_or("test-first");
             return Outcome::NotReady {
                 message: format!("This run has no passing {proof} statement."),
                 next: format!(

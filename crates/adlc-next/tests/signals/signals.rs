@@ -8631,6 +8631,98 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     }
 }
 
+/// A light run that grows to full after `build` skips `test-first`. The next check,
+/// `static-checks`, must not refuse for a `test-first` statement that the raise skipped.
+#[test]
+fn a_raise_after_build_skips_test_first_without_blocking_static_checks() {
+    if signing_fixture::isolated(
+        "signals::a_raise_after_build_skips_test_first_without_blocking_static_checks",
+    ) {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "signals-raise-after-build-skips-test-first",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"changes rows"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ]}),
+    );
+    r.table = "builtin";
+    r.configure_test_command();
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(r.repo.join("src/export.js"), "").unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Improve the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    assert_eq!(r.saved(&id)["size"], "light", "{started}");
+    support::planning::write_plan(&r.repo, &id);
+    let folder = support::planning::folder(&r.repo, &id);
+    let spec = support::planning::SPEC
+        .replace("cargo test", "git --version")
+        .replace(
+            "EMPTY_INPUT=1 git --version",
+            "git rev-parse --show-toplevel",
+        )
+        .replace(
+            "\n---\n",
+            "\n## Outside states\n- Export — closed: Export nothing. Cannot happen: The caller closes the file first.\n\n---\n",
+        );
+    std::fs::write(r.repo.join(format!(".adlc/changes/{folder}/spec.md")), spec).unwrap();
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["scope"] = json!(["src/export.js"]);
+    std::fs::write(path, ticket.to_string()).unwrap();
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let question = packet["questions"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        r.call(&["answer", &question, "approve"])["ok"],
+        true,
+        "{packet}"
+    );
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    std::fs::write(
+        r.repo.join("src/export.js"),
+        (0..600)
+            .map(|i| format!("export const row{i} = {i};\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    r.commit_all();
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let saved = r.saved(&id);
+    assert_eq!(saved["size"], "full", "{saved}");
+    assert!(
+        saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["id"] == "wide-change"),
+        "{saved}"
+    );
+    let steps: Vec<&str> = saved["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step.as_str().unwrap())
+        .collect();
+    assert!(
+        !steps.contains(&"premortem") && !steps.contains(&"test-first"),
+        "{steps:?}"
+    );
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_ne!(packet["step"], "static-checks", "{packet}");
+    assert!(
+        r.chain(&id)
+            .iter()
+            .all(|s| s["predicate"]["step"] != "test-first"),
+        "the raise skipped test-first"
+    );
+}
+
 #[test]
 fn a_new_file_in_a_new_folder_keeps_the_plan_light() {
     if signing_fixture::isolated("signals::a_new_file_in_a_new_folder_keeps_the_plan_light") {
