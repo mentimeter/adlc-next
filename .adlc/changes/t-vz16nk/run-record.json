@@ -1,0 +1,145 @@
+{
+  "decisions": [
+    {
+      "answer": "fix (the proposed one-line change: `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)",
+      "answeredAt": 1798465555796,
+      "id": "D1",
+      "kind": "planning",
+      "question": "How to stop cancelled main runs from showing CodeQL errors?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798466097524,
+      "id": "approval-dce17494561e",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 1,
+      "lightLines": 150,
+      "lines": 2,
+      "modules": 1
+    },
+    "final": "deep",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MAYED297MT690SY2QZVZ16NK",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "spec Done when 1 covers runs in progress only, and Out of scope keeps the concurrency group unchanged (GitHub keeps one pending run per group)",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The done-when says push, schedule and manual runs finish, but the unchanged concurrency group allows GitHub to replace a pending run when another run queues. The spec also acknowledges one pending run per group. Clarify whether only runs already in progress must finish, or whether every triggered run must execute."
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+commit.8d3d4dfbc6e349cdb1b4c08b06fc98b0e6b2e9c9",
+        "commitTime": 1798465086,
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "second-opinion"
+          }
+        ],
+        "rounds": 1,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 10
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":5578,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798465556994,"step":"plan","testMs":0,"usage":[{"costUsd":0.4666580000000001,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":12,"ms":79023,"tokens":8380},"tokens":{"cacheRead":444355,"cacheWrite":41979,"input":28,"output":7227,"reasoning":1162}}],"wallMs":78769},
+      {"adlcMs":841,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":463915,"phase":1,"startedAt":1798465635763,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.14227886,"role":"main","tokens":{"cacheRead":340286,"cacheWrite":9285,"input":19216,"output":1541,"reasoning":116}}],"wallMs":463915},
+      {"adlcMs":3244,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798466099678,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00365751,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":10538,"tokens":862},"tokens":{"cacheRead":458752,"input":1911,"output":886}},{"costUsd":0.02089565,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":5982,"tokens":294},"tokens":{"cacheRead":27158,"cacheWrite":14375,"input":9,"output":312}}],"wallMs":19710},
+      {"adlcMs":8665,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798466119388,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00175655,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":13160,"tokens":187},"tokens":{"cacheRead":66560,"input":4947,"output":187}}],"wallMs":13168},
+      {"adlcMs":34543,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798466132556,"step":"build","testMs":0,"usage":[{"costUsd":0.008863910000000001,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":280832,"input":18539,"output":2825}}],"wallMs":56629},
+      {"adlcMs":4484,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798466189185,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00038515,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":5708,"tokens":89},"tokens":{"cacheRead":20480,"input":775,"output":89}}],"wallMs":5725},
+      {"adlcMs":4642,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798466194910,"step":"mutation","testMs":0,"usage":[{"costUsd":0.00032399,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":5948,"tokens":71},"tokens":{"cacheRead":21248,"input":587,"output":71}}],"wallMs":5948},
+      {"adlcMs":8012,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798466200858,"step":"review","testMs":0,"usage":[{"costUsd":0.006189660000000001,"role":"main","tokens":{"cacheRead":709632,"input":4442,"output":1531}},{"costUsd":0.0255459,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":3789,"tokens":142},"tokens":{"cacheRead":31488,"cacheWrite":18518,"input":9,"output":163}},{"costUsd":0.086279,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":4632,"tokens":426},"tokens":{"cacheRead":51730,"cacheWrite":30732,"input":8,"output":307,"reasoning":119}},{"costUsd":0.1112376,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":13205,"tokens":547},"tokens":{"cacheRead":33428,"input":23248,"output":578}}],"wallMs":36376},
+      {"adlcMs":3354,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798466237234,"step":"second-opinion","testMs":0,"usage":[{"costUsd":0.00241183,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":2,"ms":6780,"tokens":374},"tokens":{"cacheRead":316416,"input":1747,"output":393}},{"costUsd":0.168738,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":2,"ms":3430,"tokens":304},"tokens":{"cacheRead":51355,"cacheWrite":30279,"input":8,"output":266,"reasoning":86}}],"wallMs":121181}
+    ]
+  }
+}
