@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from '../src/shared/model.ts';
+import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -237,6 +237,25 @@ describe('All chats cards', () => {
     ] as const) {
       expect(chatModel({ ...chat, ...patch }, 'web-app', NOW).archive as unknown).toEqual(expected);
     }
+  });
+  test('a chat takes the strongest activity of the sessions under it, at any depth', () => {
+    const tree = (child: string, grandchild: string, root = 'idle') => [
+      { id: 'ses_root', parentId: null, activity: root },
+      { id: 'ses_run', parentId: 'ses_root', activity: child },
+      { id: 'ses_builder', parentId: 'ses_run', activity: grandchild },
+      { id: 'ses_other', parentId: null, activity: 'running' },
+    ] as Parameters<typeof treeActivity>[1];
+    for (const [sessions, expected] of [
+      [tree('idle', 'idle'), 'idle'],
+      [tree('idle', 'running'), 'running'],
+      [tree('retrying', 'idle'), 'retrying'],
+      [tree('running', 'waiting-permission'), 'waiting-permission'],
+      [tree('running', 'idle', 'waiting-question'), 'waiting-question'],
+      [[{ id: 'ses_root', parentId: null, activity: 'idle' }, { id: 'ses_loop', parentId: 'ses_loop', activity: 'running' }], 'idle'],
+    ] as const) {
+      expect(treeActivity('ses_root', sessions)).toBe(expected);
+    }
+    expect(columnOf(chatModel({ ...chat, activity: treeActivity('ses_root', tree('idle', 'running')) }, 'web-app', NOW))).toBe('working');
   });
 });
 

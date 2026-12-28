@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments, treeActivity } from './model.ts';
 import type { ColumnId } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
@@ -1088,10 +1088,13 @@ function listedChats(anyScope = false): Array<{ session: GuestSessionRecord; pro
   const runChats = new Set<string>();
   for (const run of allRuns()) for (const id of runSessions(run)) runChats.add(id);
   const now = Date.now();
+  const everySession = [...chatSessions.values()].flat().filter((session) => !sessionArchived(session));
   const out: Array<{ session: GuestSessionRecord; project: { id: string; name: string; directory: string } }> = [];
   for (const project of chatProjects) {
-    for (const session of chatSessions.get(project.id) ?? []) {
-      if (session.parentId || sessionArchived(session) || runChats.has(session.id)) continue;
+    for (const listed of chatSessions.get(project.id) ?? []) {
+      if (listed.parentId || sessionArchived(listed) || runChats.has(listed.id)) continue;
+      // The card follows the chat's subagents and child runs too, so it stays out of Done while they work.
+      const session = { ...listed, activity: treeActivity(listed.id, everySession) };
       const idle = session.activity === 'idle' || session.activity === 'unknown';
       if (idle && !olderRuns && !sessionUnread(session) && now - session.updatedAt > CHAT_RECENT_MS) continue;
       out.push({ session, project });

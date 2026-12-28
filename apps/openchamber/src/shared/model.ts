@@ -208,6 +208,33 @@ export type ChatSession = {
   tool?: { name: string; target: string | null } | null;
 };
 
+type ChatActivity = ChatSession['activity'];
+const ACTIVITY_RANK: Record<ChatActivity, number> = { 'waiting-permission': 3, 'waiting-question': 3, running: 2, retrying: 2, idle: 0, unknown: 0 };
+
+/**
+ * A chat's live activity with the sessions under it at any depth: a subagent or a
+ * child run that still works or waits keeps the chat out of Done.
+ */
+export function treeActivity(rootId: string, sessions: ReadonlyArray<{ id: string; parentId: string | null; activity: ChatActivity }>): ChatActivity {
+  const children = new Map<string, Array<(typeof sessions)[number]>>();
+  let root: (typeof sessions)[number] | undefined;
+  for (const session of sessions) {
+    if (session.id === rootId) root = session;
+    if (session.parentId) children.set(session.parentId, [...(children.get(session.parentId) ?? []), session]);
+  }
+  let best: ChatActivity = root?.activity ?? 'unknown';
+  const seen = new Set([rootId]);
+  const queue = [...(children.get(rootId) ?? [])];
+  while (queue.length) {
+    const session = queue.shift()!;
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    if (ACTIVITY_RANK[session.activity] > ACTIVITY_RANK[best]) best = session.activity;
+    queue.push(...(children.get(session.id) ?? []));
+  }
+  return best;
+}
+
 /** A chat's card in plain words: its column from its live state, and what it does now. */
 export function chatModel(session: ChatSession, projectName: string, now = Date.now()): CardModel {
   const waiting = session.activity === 'waiting-question' || session.activity === 'waiting-permission';
