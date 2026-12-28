@@ -94,7 +94,7 @@ const PLANNED_CONFIG_BUILD_BRIEF: &str = build_brief!(
 /// The goal sentence of a build whose run has test-first off (contract §6, "Test-first: off").
 macro_rules! tests_at_build {
     () => {
-        "This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside the code; done refuses a build that changes no test file."
+        "This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside the code. Write each `Test:` file that ## Outside states names; these are the least, so add other tests where the change needs them. done refuses a build that changes no test file."
     };
 }
 const BUILD_BRIEF_TESTS_AT_BUILD: &str = build_brief!(
@@ -2738,8 +2738,14 @@ mod tests {
             fixed.handle(&json!({"session":"s","op":"start","request":"Synthetic change"}));
         let repo = crate::git::discover(&top).unwrap();
         let run = started["run"].as_str().unwrap();
-        let state = crate::state::load(&repo.common_dir, run).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
         let dir = crate::state::run_dir(&repo.common_dir, run);
+        // The builder dispatch comes at `test-first`, so test-first is on.
+        state.test_first_mode = Some(crate::state::TestFirstChoice::new(
+            adlc_packs::config::TestFirstMode::On,
+            "repository",
+        ));
+        crate::state::save_atomic(&dir, &state).unwrap();
         std::fs::write(dir.join("signals.json"), json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
             "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"full"

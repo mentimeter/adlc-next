@@ -4160,7 +4160,8 @@ With `off`, `test-first` stays in the run's schedule. It writes no test and runs
   with `evidence` when the run's mode is not `off`, when its source differs, or in an eval run.
 - The `build` brief changes one sentence. In place of the sentence on a test that the run wrote at `test-first`, it
   says: `This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside
-  the code; done refuses a build that changes no test file.` ADLC uses this brief when the run's `no-test-proof`
+  the code. Write each `Test:` file that ## Outside states names; these are the least, so add other tests where the
+  change needs them. done refuses a build that changes no test file.` ADLC uses this brief when the run's `no-test-proof`
   record has kind `off`.
 
 A `test-first` that passes without a failing test takes the first kind that applies:
