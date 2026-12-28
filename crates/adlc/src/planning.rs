@@ -1669,6 +1669,7 @@ pub fn approval_statement(
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),

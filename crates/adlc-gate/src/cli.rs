@@ -52,6 +52,9 @@ impl Comments for Client {
     fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
         GitHubComments(self.github()?).ci_checks(commit)
     }
+    fn release_tag_commit(&self, version: &str) -> Result<Option<String>, Error> {
+        crate::producer::release_tag_commit(&self.github()?, version)
+    }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut base = None;

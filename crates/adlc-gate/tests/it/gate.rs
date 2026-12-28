@@ -401,6 +401,8 @@ struct FakeComments {
     now: Option<String>,
     /// The CI checks the host reports. `None`: the host cannot report them.
     ci_checks: Option<Vec<CiCheck>>,
+    /// The release tag lookup the host reports. `None`: the host cannot look it up.
+    release_lookup: Option<Result<Option<String>, String>>,
 }
 /// The creation time of the fixture's pull request, before every fixture statement.
 const OPENED: &str = "2026-11-01T00:00:00Z";
@@ -443,6 +445,19 @@ impl Comments for FakeComments {
             message: "The host did not report CI checks.".into(),
             next: "Rerun the job.".into(),
         })
+    }
+    fn release_tag_commit(&self, _: &str) -> Result<Option<String>, Error> {
+        match &self.release_lookup {
+            Some(Ok(commit)) => Ok(commit.clone()),
+            Some(Err(message)) => Err(Error {
+                message: message.clone(),
+                next: "Check the release lookup and retry.".into(),
+            }),
+            None => Err(Error {
+                message: "The host did not look up the adlc-next release.".into(),
+                next: "Run the gate with a host that can read the adlc-next releases, then rerun the job.".into(),
+            }),
+        }
     }
     fn created(&self, _: u64) -> Result<String, Error> {
         match HOST_TIMES.with_borrow(|times| times.created.clone()) {
@@ -769,6 +784,7 @@ impl Fixture {
                     tool: Tool {
                         version: "0.0.0".into(),
                         policy: None,
+                        build: None,
                     },
                     previous: None,
                     time: "2026-11-12T00:00:00Z".into(),
@@ -1072,6 +1088,395 @@ fn complete_chain_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(r.text.contains("not-checked"));
     assert_eq!(template::digest(&template), before);
+}
+
+const PRODUCER_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PRODUCER_OTHER_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn producer_fixture(gate: serde_json::Value, policy: Option<&str>) -> Fixture {
+    let mut config = json!({
+        "signing": {"mode": "git", "emailDomain": "example.org"},
+        "gate": gate,
+    });
+    if policy.is_some() {
+        config["policy"] = json!(".adlc/policy.json");
+    }
+    let mut f = Fixture::new(&config.to_string());
+    if let Some(policy) = policy {
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        let base = f.repo.commit(".adlc/policy.json", policy);
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+        f.base = base;
+    }
+    f
+}
+
+#[test]
+fn producer_disclosure_warns_or_fails_from_base_policy() {
+    #[derive(Clone, Copy)]
+    enum Lookup {
+        Same,
+        Other,
+        None,
+        Fail,
+    }
+    struct Row {
+        name: &'static str,
+        gate: serde_json::Value,
+        policy: Option<&'static str>,
+        version: &'static str,
+        build: Option<String>,
+        lookup: Lookup,
+        mode: Mode,
+        verdict: Verdict,
+        has: &'static [&'static str],
+        lacks: &'static [&'static str],
+    }
+    let gate = |require: Option<bool>, min: Option<&str>| {
+        let mut value = serde_json::Map::new();
+        if let Some(require) = require {
+            value.insert("requireOfficialBuild".into(), json!(require));
+        }
+        if let Some(min) = min {
+            value.insert("minToolVersion".into(), json!(min));
+        }
+        serde_json::Value::Object(value)
+    };
+    let official = |version: &str| Some(format!("{version}+commit.{PRODUCER_SHA}"));
+    let rows = vec![
+        Row {
+            name: "absent build warns",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &["Producer disclosure", "without tool.build"],
+            lacks: &["gate.requireOfficialBuild"],
+        },
+        Row {
+            name: "absent build fails with requireOfficialBuild",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &[
+                "Producer disclosure",
+                "gate.requireOfficialBuild",
+                "Update adlc-next",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "official build passes",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[],
+            lacks: &["Producer disclosure"],
+        },
+        Row {
+            name: "official build passes by default",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[],
+            lacks: &["Producer disclosure"],
+        },
+        Row {
+            name: "unpublished build warns",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &["Producer disclosure", "not an official adlc-next"],
+            lacks: &["gate.requireOfficialBuild"],
+        },
+        Row {
+            name: "unpublished build fails with requireOfficialBuild",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::None,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &["Producer disclosure", "gate.requireOfficialBuild"],
+            lacks: &[],
+        },
+        Row {
+            name: "tag at another commit warns",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Other,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[
+                "Producer disclosure",
+                "not the commit of release tag `v1.2.3`",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "tag at another commit fails with requireOfficialBuild",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Other,
+            mode: Mode::Enforce,
+            verdict: Verdict::Fail,
+            has: &[
+                "Producer disclosure",
+                "not the commit of release tag `v1.2.3`",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "lookup failure warns even in enforce mode",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Fail,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[
+                "Producer disclosure",
+                "cannot check whether build",
+                "offline",
+            ],
+            lacks: &["gate.requireOfficialBuild"],
+        },
+        Row {
+            name: "lookup failure fails with requireOfficialBuild",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Fail,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &[
+                "Producer disclosure",
+                "cannot check whether build",
+                "gate.requireOfficialBuild",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "below minToolVersion warns",
+            gate: gate(None, Some("1.3.0")),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[
+                "Producer disclosure",
+                "below gate.minToolVersion",
+                "update adlc-next and add the missing step in a feedback round",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "below minToolVersion fails with requireOfficialBuild",
+            gate: gate(Some(true), Some("1.3.0")),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &[
+                "Producer disclosure",
+                "below gate.minToolVersion",
+                "update adlc-next and add the missing step in a feedback round",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "at minToolVersion passes",
+            gate: gate(None, Some("1.2.3")),
+            policy: None,
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[],
+            lacks: &["Producer disclosure"],
+        },
+        Row {
+            name: "malformed build warns",
+            gate: gate(None, None),
+            policy: None,
+            version: "1.2.3",
+            build: Some("1.2.3+commit.abc".into()),
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &[
+                "Producer disclosure",
+                "not an official adlc-next `1.2.3` release build",
+            ],
+            lacks: &[],
+        },
+        Row {
+            name: "malformed build fails with requireOfficialBuild",
+            gate: gate(Some(true), None),
+            policy: None,
+            version: "1.2.3",
+            build: Some("1.2.3+commit.abc".into()),
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Fail,
+            has: &["Producer disclosure", "gate.requireOfficialBuild"],
+            lacks: &[],
+        },
+        Row {
+            name: "policy locks requireOfficialBuild on",
+            gate: gate(Some(false), None),
+            policy: Some(r#"{"lock":{"gate.requireOfficialBuild":true}}"#),
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &["Producer disclosure", "gate.requireOfficialBuild"],
+            lacks: &[],
+        },
+        Row {
+            name: "policy locks requireOfficialBuild off",
+            gate: gate(Some(true), None),
+            policy: Some(r#"{"lock":{"gate.requireOfficialBuild":false}}"#),
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Pass,
+            has: &["Producer disclosure", "without tool.build"],
+            lacks: &["gate.requireOfficialBuild"],
+        },
+        Row {
+            name: "policy locks minToolVersion",
+            gate: gate(Some(true), Some("1.0.0")),
+            policy: Some(r#"{"lock":{"gate.minToolVersion":"1.3.0"}}"#),
+            version: "1.2.3",
+            build: official("1.2.3"),
+            lookup: Lookup::Same,
+            mode: Mode::Warn,
+            verdict: Verdict::Fail,
+            has: &["Producer disclosure", "below gate.minToolVersion"],
+            lacks: &[],
+        },
+        Row {
+            name: "invalid requireOfficialBuild refuses",
+            gate: json!({"requireOfficialBuild": "yes"}),
+            policy: None,
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Set gate.requireOfficialBuild to a boolean"],
+            lacks: &[],
+        },
+        Row {
+            name: "invalid minToolVersion refuses",
+            gate: json!({"minToolVersion": "next"}),
+            policy: None,
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Set gate.minToolVersion to a version"],
+            lacks: &[],
+        },
+        Row {
+            name: "invalid lock requireOfficialBuild refuses",
+            gate: gate(Some(false), None),
+            policy: Some(r#"{"lock":{"gate.requireOfficialBuild":"yes"}}"#),
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Fix lock[\"gate.requireOfficialBuild\"]"],
+            lacks: &[],
+        },
+        Row {
+            name: "invalid lock minToolVersion refuses",
+            gate: gate(None, None),
+            policy: Some(r#"{"lock":{"gate.minToolVersion":"next"}}"#),
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Fix lock[\"gate.minToolVersion\"]"],
+            lacks: &[],
+        },
+    ];
+    for row in rows {
+        let mut f = producer_fixture(row.gate, row.policy);
+        f.comments.release_lookup = Some(match row.lookup {
+            Lookup::Same => Ok(Some(PRODUCER_SHA.into())),
+            Lookup::Other => Ok(Some(PRODUCER_OTHER_SHA.into())),
+            Lookup::None => Ok(None),
+            Lookup::Fail => Err("Synthetic release lookup failure (offline)".into()),
+        });
+        let version = row.version.to_owned();
+        let build = row.build;
+        f.chain_steps(STEPS, true, |_, st| {
+            st.predicate.tool.version = version.clone();
+            st.predicate.tool.build = build.clone();
+        });
+        let report = f.report(row.mode);
+        assert_eq!(report.verdict, row.verdict, "{}: {}", row.name, report.text);
+        for text in row.has {
+            assert!(
+                report.text.contains(text),
+                "{}: missing {text:?}: {}",
+                row.name,
+                report.text
+            );
+        }
+        for text in row.lacks {
+            assert!(
+                !report.text.contains(text),
+                "{}: unexpected {text:?}: {}",
+                row.name,
+                report.text
+            );
+        }
+    }
 }
 
 /// A build of a test binary that makes a template removes the templates of its older builds
@@ -5763,6 +6168,7 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
                 tool: Tool {
                     version: "0.0.0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: "2026-11-12T00:00:00Z".into(),

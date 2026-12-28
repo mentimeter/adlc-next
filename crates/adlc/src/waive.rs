@@ -35,6 +35,7 @@ fn statement(repo: &Repo, run: &str, evidence: EvidenceRef) -> Result<Statement,
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),

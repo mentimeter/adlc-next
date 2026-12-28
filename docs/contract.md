@@ -6066,8 +6066,8 @@ without mutants.
 calls reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
 
 - the build identity of the binary: its crate version with the build commit, or with a fingerprint of the running binary when
-  the build has no commit. A release build sets the commit in `ADLC_BUILD_COMMIT`. The crate version alone is never the
-  identity,
+  the build has no commit. A branch build sets the commit in `ADLC_BUILD_COMMIT`; a release build sets its tag commit
+  in `ADLC_RELEASE_COMMIT` so `--version` stays plain. The crate version alone is never the identity,
 - the source snapshot,
 - the selected test command (§11.1),
 - the pack assets.
@@ -26050,7 +26050,7 @@ The shape follows the in-toto statement format, so standard tools can read it:
     "reviewers": [{ "id": "correctness", "model": "…", "confirmed": 1, "dismissed": 0, "needsPerson": 0 }],
     "missingCapabilities": [],
     "evidence": [{ "name": "review-packet", "digest": "sha256:…" }],
-    "tool": { "version": "…", "policy": "sha256:…" },
+    "tool": { "version": "…", "policy": "sha256:…", "build": "…" },
     "previous": "sha256:…",
     "time": "2026-11-12T03:19:09Z"
   }
@@ -26059,6 +26059,8 @@ The shape follows the in-toto statement format, so standard tools can read it:
 
 #### Fields
 
+- `tool.build` is the build that wrote the statement, such as `<version>+commit.<sha>`. It is present only when the
+  writer records it, so an older statement keeps its exact bytes. A stored `build` of `null` is not canonical.
 - `result` is `pass`, `fail`, `needs-attention` or `not-run`.
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
@@ -27798,7 +27800,28 @@ resolution at <sha> (resolution round).` A rebase whose certified commit the clo
 so its certificate does not carry. The check is
 `a_conflict_resolution_carries_the_certificate_only_when_it_is_mechanical` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
-- Not built yet: the gate accepts statements written by any tool version that the release channel has published.
+#### Producer disclosure and tool versions
+
+Each statement records the build that wrote it in `predicate.tool.build` as `<version>+commit.<sha>` when the writer
+is a release build. The gate calls this **producer disclosure**. It is not proof: a fork can write any value in the
+field. The statement signature binds the field to its signer, so a forged value is attributable to that signer.
+
+- The `version` is `predicate.tool.version`. A build value with another shape, another version or a short or uppercase
+  commit id is unofficial.
+- An official build has a published, non-draft release `v<version>` of `mentimeter/adlc-next` that the release install
+  rule accepts (`SHA256SUMS` and the Linux archive; [`release.rs`](../crates/adlc-evidence/src/release.rs)), and the
+  release tag points at `<sha>`.
+- A draft release, a deleted release, a tag with no release, a missing tag and a tag at another commit are not
+  official.
+- The gate looks up the release and tag at verify time through the host. It holds no list of official builds.
+- An absent or unofficial build is a warning by default. With `gate.requireOfficialBuild: true` it fails in every mode.
+- A build below `gate.minToolVersion`, a version, is a warning by default. With `gate.requireOfficialBuild: true` it
+  fails. The failure message tells the owner to update adlc-next and add the missing step in a feedback round.
+- If the release lookup fails, the gate warns by default and fails only with `gate.requireOfficialBuild: true`.
+- The gate reads `gate.requireOfficialBuild` and `gate.minToolVersion` from `.adlc/config.json` of the trusted base and
+  from the organisation policy. The policy `lock["gate.requireOfficialBuild"]` and `lock["gate.minToolVersion"]` win
+  over the base config. An invalid value refuses verification.
+- A statement written before `tool.build` existed has no build value. Its bytes do not change.
 
 #### Output
 
@@ -35542,7 +35565,8 @@ Each save of `state.json` records the adlc-next build that wrote it, in `writer`
   binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
   ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
 - `commitTime`: the build commit time in Unix seconds. A branch build and a release build have it. A release
-  build bakes the commit time of its tag; its version line still prints `adlc-next <version>`.
+  build bakes the commit time of its tag and its tag commit (`ADLC_RELEASE_COMMIT`); its version line still prints
+  `adlc-next <version>`.
 
 Before ADLC uses a run for a request, it compares `writer` with its own build
 ([`writer.rs`](../crates/adlc/src/writer.rs)):

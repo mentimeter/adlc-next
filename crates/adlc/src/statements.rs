@@ -3079,6 +3079,7 @@ fn record_inner(
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),

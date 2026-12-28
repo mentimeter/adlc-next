@@ -977,6 +977,7 @@ mod tests {
                     tool: Tool {
                         version: "0.0.0".into(),
                         policy: None,
+                        build: None,
                     },
                     previous: None,
                     time: adlc_evidence::timestamp(),

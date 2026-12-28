@@ -230,6 +230,7 @@ fn statement(
             tool: adlc_evidence::Tool {
                 version: env!("CARGO_PKG_VERSION").into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),

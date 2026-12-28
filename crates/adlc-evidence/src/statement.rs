@@ -88,6 +88,10 @@ fn is_zero(value: &u32) -> bool {
 pub struct Tool {
     pub version: String,
     pub policy: Option<String>,
+    /// The build that wrote the statement, such as `<version>+commit.<sha>`. Omitted
+    /// when absent, so a statement written before the field existed keeps its exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 pub enum EvidenceKind {

@@ -179,6 +179,7 @@ fn certify(
                 tool: adlc_evidence::Tool {
                     version: "0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: "2026-01-01T00:00:00Z".into(),

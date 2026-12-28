@@ -19,6 +19,7 @@ pub mod policy;
 pub mod practices;
 #[cfg(test)]
 mod preserved_behaviour_tests;
+mod producer;
 mod report;
 mod retroactive;
 mod review_eval;
@@ -186,6 +187,19 @@ fn verify_scoped(
             git,
             &clock,
         )?;
+        let producer = crate::producer::check(
+            &adlc_evidence::read_chain(&view.path, &id)?
+                .iter()
+                .filter_map(|(_, bytes)| {
+                    serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
+                })
+                .collect::<Vec<_>>(),
+            &policy,
+            comments,
+            input.redactor,
+        );
+        checked.producer_warnings.extend(producer.warnings);
+        checked.violations.extend(producer.violations);
         // A run that started on a parent branch passes only after its parent merged (§10,
         // "Runs on a parent branch").
         if let Some(finding) = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)? {
@@ -236,6 +250,7 @@ fn verify_scoped(
         countersigned,
         carried,
         matrix,
+        producer_warnings,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -306,6 +321,9 @@ fn verify_scoped(
     }
     for finding in violations.iter().chain(&findings) {
         text.push_str(&format!("- {finding}\n"));
+    }
+    for warning in &producer_warnings {
+        text.push_str(&format!("{warning}\n"));
     }
     if let Some(record) = &gate_record {
         text.push_str(&format!(
@@ -473,6 +491,11 @@ fn verify_scoped(
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if !producer_warnings.is_empty() {
+        for warning in &producer_warnings {
+            notes.push(warning.clone());
+        }
     }
     if let Some(summary) = &retroactive {
         notes.push(format!(

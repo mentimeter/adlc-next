@@ -614,6 +614,7 @@ fn stop_and_restart_explain_the_folder_the_gate_mode_and_kept_findings() {
                 tool: adlc_evidence::Tool {
                     version: "0.0.0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: "2026-01-01T00:00:00Z".into(),

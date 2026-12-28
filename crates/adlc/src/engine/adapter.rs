@@ -2821,6 +2821,7 @@ mod done_running_tests {
                 tool: adlc_evidence::Tool {
                     version: "fixture".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: adlc_evidence::timestamp(),
@@ -2865,6 +2866,7 @@ mod done_running_tests {
                     tool: adlc_evidence::Tool {
                         version: "fixture".into(),
                         policy: None,
+                        build: None,
                     },
                     previous: None,
                     time: adlc_evidence::timestamp(),

@@ -44,6 +44,7 @@ pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
             tool: Tool {
                 version: env!("CARGO_PKG_VERSION").into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: crate::time::now(),

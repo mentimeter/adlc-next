@@ -372,6 +372,22 @@ const KNOWN: &[Known] = &[
         &["gate", "exempt", "docs"],
     ),
     known(
+        "gate.requireOfficialBuild",
+        "safety",
+        "🏷️ Official builds",
+        "Whether the gate fails statements from a build that is not an official release.",
+        "false",
+        &["gate", "build", "official", "release"],
+    ),
+    known(
+        "gate.minToolVersion",
+        "safety",
+        "🏷️ Oldest tool version",
+        "The oldest adlc-next version whose statements the gate accepts.",
+        "None",
+        &["gate", "version", "minimum", "update"],
+    ),
+    known(
         "signing",
         "safety",
         "🔏 Signing",
@@ -786,6 +802,7 @@ fn control(key: &str) -> Value {
         | "screenshots.comment"
         | "setup.command"
         | "policy"
+        | "gate.minToolVersion"
         | "mutation.workers" => json!({"type": "text"}),
         "pullRequest.titlePattern" | "commit.subjectPattern" => {
             json!({"type": "text", "mono": true})
@@ -927,6 +944,21 @@ fn control(key: &str) -> Value {
                     json!(true),
                     "On",
                     "The gate accepts plans that express approval approved.",
+                ),
+            ],
+        ),
+        "gate.requireOfficialBuild" => options(
+            json!(false),
+            vec![
+                choice(
+                    json!(false),
+                    "Off",
+                    "A build that is not an official release warns.",
+                ),
+                choice(
+                    json!(true),
+                    "On",
+                    "A build that is not an official release fails the gate.",
                 ),
             ],
         ),
@@ -1262,6 +1294,8 @@ fn phase_view(key: &str) -> Value {
         | "gate.mode"
         | "gate.botAccounts"
         | "gate.exemptPaths"
+        | "gate.requireOfficialBuild"
+        | "gate.minToolVersion"
         | "learn.gate" => Some(5),
         _ => None,
     };
