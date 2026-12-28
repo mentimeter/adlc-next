@@ -92,6 +92,7 @@ jobs:
           cp LICENSE /tmp/oc-release/ 2>/dev/null || true
 
       - name: Check the staged package
+        working-directory: apps/openchamber
         run: bun x openchamber-guest-check /tmp/oc-release
 
       # The only job step that writes, and only to the openchamber branch.
