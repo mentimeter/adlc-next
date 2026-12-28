@@ -8427,6 +8427,10 @@ fn build_checked<'a>(
     // checks"). A failed check stops the test commands from starting.
     let tests = checks;
     let spec_checks = spec.checks();
+    let done_when_checks: Vec<(usize, String)> = spec_checks
+        .iter()
+        .map(|check| (check.number, check.command.clone()))
+        .collect();
     let done_lines = spec.done_when();
     let frozen_paths = frozen.existing_paths(ctx.top);
     let defer_inputs = crate::check_defer::Inputs {
@@ -8866,6 +8870,9 @@ fn build_checked<'a>(
             save_reused_evidence(ctx, step, &overlap.reused)?;
         }
         save_reused_test_evidence(ctx, step, &reused_test_results)?;
+        if matches!(step, "build" | "static-checks") && ctx.retroactive.is_none() {
+            crate::done_when::record_base(ctx, step, &done_when_checks);
+        }
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, ac.after, on_base))
     } else {

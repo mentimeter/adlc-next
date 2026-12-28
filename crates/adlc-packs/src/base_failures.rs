@@ -944,6 +944,17 @@ fn known_enabled(ctx: &Ctx) -> bool {
     )
 }
 
+/// The export of the run base, with the resolved base commit and its Git tree. `None` when
+/// the base or HEAD cannot be read or the export fails.
+pub(crate) fn base_export(ctx: &Ctx) -> Option<(BaseExport, String, String)> {
+    let base = changes::base(ctx.run_dir).ok()?;
+    let base = base_proof::resolve_commit(ctx.top, &base).ok()?;
+    let head = base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
+    let base_tree = adlc_evidence::subject(ctx.top, &base, None).ok()?.git_tree;
+    let tree = BaseExport::new(ctx.top, &base, &head, &[]).ok()?;
+    Some((tree, base, base_tree))
+}
+
 /// The export of the run base, made at the first verification, and the base commit and tree.
 pub(crate) struct Verifier {
     export: Option<Option<(BaseExport, String, String)>>,
@@ -1144,16 +1155,7 @@ impl Verifier {
     }
 
     fn base_export(&mut self, ctx: &Ctx) -> Option<&(BaseExport, String, String)> {
-        self.export
-            .get_or_insert_with(|| {
-                let base = changes::base(ctx.run_dir).ok()?;
-                let base = base_proof::resolve_commit(ctx.top, &base).ok()?;
-                let head = base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
-                let base_tree = adlc_evidence::subject(ctx.top, &base, None).ok()?.git_tree;
-                let tree = BaseExport::new(ctx.top, &base, &head, &[]).ok()?;
-                Some((tree, base, base_tree))
-            })
-            .as_ref()
+        self.export.get_or_insert_with(|| base_export(ctx)).as_ref()
     }
 
     #[allow(clippy::too_many_arguments)]

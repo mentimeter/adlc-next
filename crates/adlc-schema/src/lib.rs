@@ -1488,6 +1488,8 @@ pub const SPECS: &[Spec] = &[
             // `premortem.json` and `premortem-cover.json` of the run folder, when present.
             opt("premortem", Ty::Obj),
             opt("cover", Ty::Obj),
+            // `done-when-base.json` of the run folder, when present.
+            opt("base", Ty::Obj),
             // `rows`: each `[number, backedBy, record]`; optional `promises`: the promise of each row.
             req("expect", Ty::Obj),
         ],
@@ -1498,6 +1500,31 @@ pub const SPECS: &[Spec] = &[
                     .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
                 {
                     return Err("each steps entry is [step, result]".into());
+                }
+            }
+            if let Some(base) = v.get("base") {
+                check_fields(
+                    base,
+                    &[
+                        req("schema", Ty::NonEmptyStr),
+                        opt("base", Ty::Str),
+                        req("checks", Ty::List),
+                    ],
+                    "base",
+                )?;
+                for entry in base["checks"].as_array().into_iter().flatten() {
+                    check_fields(
+                        entry,
+                        &[
+                            req("check", Ty::Count),
+                            req("command", Ty::NonEmptyStr),
+                            req(
+                                "kind",
+                                Ty::OneOf(&["passes-ran", "passes-vacuous", "fails", "no-verdict"]),
+                            ),
+                        ],
+                        "base.check",
+                    )?;
                 }
             }
             check_fields(
