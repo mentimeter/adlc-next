@@ -1081,7 +1081,9 @@ fn chat_pages_read_the_session() {
 
 #[test]
 fn stats_reads_committed_run_records_in_window_for_me() {
-    let path = support::scratch_repo("dashboard-web-stats");
+    // An explicitly selected repository counts even in a temporary folder.
+    let path = adlc_conformance::fixture::outside_git_scratch("dashboard-web-stats");
+    support::init_repo(&path);
     support::git(&path, &["config", "user.email", "me@example.com"]);
     std::fs::create_dir_all(path.join(".adlc/changes/a")).unwrap();
     let record = |run: &str, wall: u64| {
