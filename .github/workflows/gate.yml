@@ -13,8 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Not a required check. gate.mode in the base .adlc/config.json sets the mode; it wins over --mode.
-  # --mode warn below applies only when the base config sets no gate.mode. warn reports and exits zero.
+  # Not a required check yet. After the trigger change is on main and one pull request has passed,
+  # set "gate": {"mode": "enforce"} in the base .adlc/config.json and make adlc-gate a required
+  # check in a branch ruleset. This workflow runs from main, so a pull request cannot change it.
   gate:
     name: adlc-gate
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
@@ -24,20 +25,21 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # Installs the newest published adlc-next release and checks its archive against the release's
-      # SHA256SUMS file and attestation before it runs anything. Runs this workflow from main, so a
-      # pull request cannot change the check that judges it.
+      # Installs the newest published adlc-next release and checks its archive against the
+      # release's SHA256SUMS file and provenance attestation before it runs anything.
       - name: Install adlc-next
         env:
           GH_TOKEN: ${{ github.token }}
           ADLC_NEXT_SHA256: ''
         run: |
           set -euo pipefail
-          ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')
+          ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name // empty' | sed 's/^v//')
+          test -n "$ADLC_NEXT_VERSION" || { echo 'No published release has the Linux archive. Publish a release, then re-run the gate.' >&2; exit 1; }
           asset="adlc-next-$ADLC_NEXT_VERSION-x86_64-unknown-linux-musl.tar.gz"
           mkdir "$RUNNER_TEMP/adlc-download" "$RUNNER_TEMP/adlc-bin"
           cd "$RUNNER_TEMP/adlc-download"
-          gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS
+          gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next \
+            --pattern "$asset" --pattern SHA256SUMS
           # Exactly one line of SHA256SUMS names the archive, and the archive matches it.
           line=$(awk -v name="$asset" '$2 == name' SHA256SUMS)
           test "$(printf '%s\n' "$line" | grep -c .)" -eq 1
@@ -45,22 +47,49 @@ jobs:
           if [ -n "$ADLC_NEXT_SHA256" ]; then
             printf '%s  %s\n' "$ADLC_NEXT_SHA256" "$asset" | sha256sum --check --strict
           fi
-          # Look up the attestations for the archive digest. An HTTP 404 means none exist yet. With
-          # none, print one line and go on. Any other lookup error fails the step.
-          sha256sum "$asset" | awk '{print $1}' > digest
-          digest="sha256:$(cat digest)"
-          attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {
-            if grep -q "HTTP 404" attestations.err; then
-              attestations=0
+          # Count the attestations for one subject digest. A 404 means none exist yet.
+          count_attestations() {
+            local subject="$1" count err="$RUNNER_TEMP/attestations.err"
+            if count=$(gh api "repos/mentimeter/adlc-next/attestations/$subject" --jq '.attestations | length' 2>"$err"); then
+              printf '%s\n' "$count"
+            elif grep -q "HTTP 404" "$err"; then
+              echo 0
             else
-              cat attestations.err >&2
-              exit 1
+              cat "$err" >&2
+              return 1
             fi
           }
+          sha256sum "$asset" | awk '{print $1}' > "$RUNNER_TEMP/asset-digest"
+          read -r asset_hex < "$RUNNER_TEMP/asset-digest"
+          digest="sha256:$asset_hex"
+          count_attestations "$digest" > "$RUNNER_TEMP/attestations-count"
+          read -r attestations < "$RUNNER_TEMP/attestations-count"
           if [ "$attestations" -eq 0 ]; then
+            # A release from before attestations has none for any asset. When another asset has
+            # one, this release is attested and the archive does not match it.
+            release_attested=false
+            release_digests=$(gh api "repos/mentimeter/adlc-next/releases/tags/v$ADLC_NEXT_VERSION" --jq '.assets[].digest | select(. != null)')
+            while IFS= read -r other; do
+              if [ -z "$other" ] || [ "$other" = "$digest" ]; then
+                continue
+              fi
+              count_attestations "$other" > "$RUNNER_TEMP/other-attestations-count"
+              read -r other_attestations < "$RUNNER_TEMP/other-attestations-count"
+              if [ "$other_attestations" -gt 0 ]; then
+                release_attested=true
+                break
+              fi
+            done <<< "$release_digests"
+            if [ "$release_attested" = true ]; then
+              echo "adlc-next: release v$ADLC_NEXT_VERSION has an attestation that does not cover $asset; the archive changed. Use a new release." >&2
+              exit 1
+            fi
             echo "adlc-next: release v$ADLC_NEXT_VERSION has no provenance attestation; the archive is checked against SHA256SUMS only"
           else
-            gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners
+            gh attestation verify "$asset" --repo mentimeter/adlc-next \
+              --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml \
+              --source-ref "refs/tags/v$ADLC_NEXT_VERSION" \
+              --deny-self-hosted-runners
           fi
           tar -xzf "$asset" -C "$RUNNER_TEMP/adlc-bin" adlc-next
           "$RUNNER_TEMP/adlc-bin/adlc-next" --version
@@ -82,7 +111,8 @@ jobs:
           # The token goes in one command's header and is never stored in the repository config.
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
-          git -c "http.extraheader=$auth" fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"
+          git -c "http.extraheader=$auth" fetch --no-tags origin \
+            "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"
           # A later push moved the pull request. Its own run checks the new head.
           git cat-file -e "$HEAD_SHA^{commit}"
 

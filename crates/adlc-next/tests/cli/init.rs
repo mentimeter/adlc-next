@@ -2657,7 +2657,6 @@ fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
     let lookup = install
         .find("gh api")
         .unwrap_or_else(|| panic!("the install step must look up attestations: {install}"));
-    assert!(install.contains("attestations"), "{install}");
     let attest = install
         .find("gh attestation verify")
         .unwrap_or_else(|| panic!("the install step must verify the attestation: {install}"));
@@ -2694,10 +2693,14 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
     struct Row {
         label: &'static str,
         changed_archive: bool,
-        foreign_attestation: bool,
-        has_attestation: bool,
-        lookup_404: bool,
+        sums_match: bool,
+        attested: Option<&'static str>,
+        verify_ok: bool,
+        lookup_error: Option<&'static str>,
         ok: bool,
+        expect: Option<&'static str>,
+        expect_verify: bool,
+        expect_no_lookup: bool,
     }
 
     let text = adlc::init::verify_workflow("1.2.3");
@@ -2712,62 +2715,110 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
         .collect::<Vec<_>>()
         .join("\n");
     let archive_name = "adlc-next-1.2.3-x86_64-unknown-linux-musl.tar.gz";
+    let other_digest = "b".repeat(64);
 
     let rows = [
         Row {
             label: "attested archive",
             changed_archive: false,
-            foreign_attestation: false,
-            has_attestation: true,
-            lookup_404: false,
+            sums_match: true,
+            attested: Some("archive"),
+            verify_ok: true,
+            lookup_error: None,
             ok: true,
+            expect: None,
+            expect_verify: true,
+            expect_no_lookup: false,
         },
         Row {
-            label: "changed archive",
+            label: "changed archive with matching SHA256SUMS",
             changed_archive: true,
-            foreign_attestation: false,
-            has_attestation: true,
-            lookup_404: false,
+            sums_match: true,
+            attested: Some("other"),
+            verify_ok: true,
+            lookup_error: None,
             ok: false,
+            expect: Some("archive changed"),
+            expect_verify: false,
+            expect_no_lookup: false,
+        },
+        Row {
+            label: "changed archive with the original SHA256SUMS",
+            changed_archive: true,
+            sums_match: false,
+            attested: Some("archive"),
+            verify_ok: true,
+            lookup_error: None,
+            ok: false,
+            expect: None,
+            expect_verify: false,
+            expect_no_lookup: true,
         },
         Row {
             label: "archive attested by another workflow",
             changed_archive: false,
-            foreign_attestation: true,
-            has_attestation: true,
-            lookup_404: false,
+            sums_match: true,
+            attested: Some("archive"),
+            verify_ok: false,
+            lookup_error: None,
             ok: false,
+            expect: Some("attestation verification failed"),
+            expect_verify: true,
+            expect_no_lookup: false,
         },
         Row {
-            label: "release with no attestation",
+            label: "release from before attestations",
             changed_archive: false,
-            foreign_attestation: false,
-            has_attestation: false,
-            lookup_404: false,
+            sums_match: true,
+            attested: None,
+            verify_ok: true,
+            lookup_error: None,
             ok: true,
+            expect: Some("no provenance attestation"),
+            expect_verify: false,
+            expect_no_lookup: false,
         },
         Row {
-            label: "release with no attestation, lookup returns 404",
+            label: "release from before attestations with an empty attestation list",
             changed_archive: false,
-            foreign_attestation: false,
-            has_attestation: false,
-            lookup_404: true,
+            sums_match: true,
+            attested: Some("zero"),
+            verify_ok: true,
+            lookup_error: None,
             ok: true,
+            expect: Some("no provenance attestation"),
+            expect_verify: false,
+            expect_no_lookup: false,
+        },
+        Row {
+            label: "attestation lookup error",
+            changed_archive: false,
+            sums_match: true,
+            attested: Some("archive"),
+            verify_ok: true,
+            lookup_error: Some("gh: HTTP 500"),
+            ok: false,
+            expect: Some("HTTP 500"),
+            expect_verify: false,
+            expect_no_lookup: false,
         },
     ];
 
-    for row in rows {
-        let r = Repo::new();
-        let bin = r.0.join("bin");
-        let fixture = r.0.join("fixture");
-        let runner = r.0.join("runner");
-        fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&fixture).unwrap();
-        fs::create_dir_all(&runner).unwrap();
+    let r = Repo::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let dir = r.0.join(format!("row-{index}"));
+        let bin = dir.join("bin");
+        let assets = dir.join("assets");
+        let state = dir.join("state");
+        let runner = dir.join("runner");
+        for path in [&bin, &assets, &state, &runner] {
+            fs::create_dir_all(path).unwrap();
+        }
         let gh = bin.join("gh");
         fs::write(&gh, GH_STUB).unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-        let gnu_sha256sum = Command::new("sha256sum")
+        let gnu_sha256sum = r
+            .command("sha256sum")
             .arg("--version")
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).contains("GNU coreutils"))
@@ -2778,9 +2829,8 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let make_archive = |marker: &str| -> (String, String) {
-            let source = r.0.join(format!("source-{marker}"));
-            fs::create_dir_all(&source).unwrap();
+        let make_archive = |marker: &str, source: &Path| -> String {
+            fs::create_dir_all(source).unwrap();
             let binary = source.join("adlc-next");
             fs::write(
                 &binary,
@@ -2788,7 +2838,7 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             )
             .unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-            let archive = fixture.join(archive_name);
+            let archive = assets.join(archive_name);
             let output = Command::new("tar")
                 .args([
                     "-czf",
@@ -2804,44 +2854,61 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let digest = adlc_evidence::sha256(&fs::read(&archive).unwrap())
+            adlc_evidence::sha256(&fs::read(&archive).unwrap())
                 .strip_prefix("sha256:")
                 .unwrap()
-                .to_owned();
-            (archive.to_string_lossy().into_owned(), digest)
+                .to_owned()
         };
 
-        let (_, original_digest) = make_archive("original");
-        let digest = if row.changed_archive {
-            let (_, changed_digest) = make_archive("changed");
-            changed_digest
+        let original_digest = make_archive("original", &dir.join("source-original"));
+        let archive_digest = if row.changed_archive {
+            make_archive("changed", &dir.join("source-changed"))
         } else {
             original_digest.clone()
         };
+        let sums_digest = if row.sums_match {
+            &archive_digest
+        } else {
+            &original_digest
+        };
         fs::write(
-            fixture.join("SHA256SUMS"),
-            format!("{digest}  {archive_name}\n"),
+            assets.join("SHA256SUMS"),
+            format!("{sums_digest}  {archive_name}\n"),
         )
         .unwrap();
-        let attested_digest = if row.changed_archive {
-            original_digest
-        } else {
-            digest
-        };
-        let attested_workflow = if row.foreign_attestation {
-            "someone/else/.github/workflows/other.yml"
-        } else {
-            "mentimeter/adlc-next/.github/workflows/release.yml"
-        };
-        let log = r.0.join("gh.log");
-        let script_path = r.0.join("install.sh");
+        let mut attestations = String::new();
+        match row.attested {
+            Some("archive") => {
+                attestations.push_str(&format!("sha256:{archive_digest} 1\n"));
+            }
+            Some("other") => {
+                attestations.push_str(&format!("sha256:{original_digest} 1\n"));
+            }
+            Some("zero") => {
+                attestations.push_str(&format!(
+                    "sha256:{archive_digest} 0\nsha256:{other_digest} 0\n"
+                ));
+            }
+            None => {}
+            _ => unreachable!(),
+        }
+        fs::write(state.join("attestations"), attestations).unwrap();
+        fs::write(
+            state.join("release-digests"),
+            format!("sha256:{archive_digest}\nsha256:{original_digest}\nsha256:{other_digest}\n"),
+        )
+        .unwrap();
+
+        let log_path = dir.join("gh.log");
+        let script_path = dir.join("install.sh");
         fs::write(&script_path, &script).unwrap();
-        let output = Command::new("bash")
+        let output = r
+            .command("bash")
             .arg("-c")
             .arg("bash \"$1\"")
             .arg("bash")
             .arg(&script_path)
-            .current_dir(&r.0)
+            .current_dir(&dir)
             .env(
                 "PATH",
                 format!(
@@ -2853,38 +2920,26 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             .env("RUNNER_TEMP", &runner)
             .env("ADLC_NEXT_VERSION", "1.2.3")
             .env("ADLC_NEXT_SHA256", "")
-            .env("GH_TOKEN", "test-token")
-            .env("GH_LOG", &log)
-            .env("GH_FIXTURE", &fixture)
-            .env("ATTESTED_DIGEST", attested_digest)
-            .env("ATTESTED_WORKFLOW", attested_workflow)
-            .env("ATTESTED_SOURCE_REF", "refs/tags/v1.2.3")
-            .env(
-                "NO_ATTESTATION",
-                if row.has_attestation { "false" } else { "true" },
-            )
-            .env(
-                "ATTESTATION_LOOKUP_404",
-                if row.lookup_404 { "true" } else { "false" },
-            )
+            .env("GH_TOKEN", ["synthetic", "token"].join("-"))
+            .env("GH_LOG", &log_path)
+            .env("GH_FIXTURE", &assets)
+            .env("GH_ATTESTATIONS", state.join("attestations"))
+            .env("GH_RELEASE_DIGESTS", state.join("release-digests"))
+            .env("GH_VERIFY_OK", if row.verify_ok { "true" } else { "false" })
+            .env("GH_LOOKUP_ERROR", row.lookup_error.unwrap_or(""))
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let calls: Vec<Vec<String>> = fs::read_to_string(&log)
-            .unwrap_or_default()
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
+        let verify_lines: Vec<_> = log
             .lines()
-            .map(|line| {
-                line.strip_prefix("CALL\t")
-                    .unwrap_or(line)
-                    .split('\t')
-                    .map(str::to_owned)
-                    .collect()
-            })
+            .filter(|line| line.starts_with("attestation verify "))
             .collect();
-        let verify = calls
-            .iter()
-            .find(|args| args.first().map(String::as_str) == Some("attestation"));
+        let lookup_lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.starts_with("api "))
+            .collect();
 
         assert_eq!(
             output.status.success(),
@@ -2892,70 +2947,63 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             "{}: {stdout}{stderr}",
             row.label
         );
-        let says_no_provenance: Vec<_> = stdout
-            .lines()
-            .filter(|line| line.to_lowercase().contains("provenance"))
-            .collect();
-        if row.has_attestation {
-            let args =
-                verify.unwrap_or_else(|| panic!("{}: verify was not called: {stdout}", row.label));
-            assert_eq!(args.get(1).map(String::as_str), Some("verify"));
-            let flag = |name: &str| {
-                args.windows(2)
-                    .find(|pair| pair[0] == name)
-                    .map(|pair| pair[1].as_str())
-            };
-            assert_eq!(
-                flag("--repo"),
-                Some("mentimeter/adlc-next"),
-                "{}",
-                row.label
-            );
-            assert_eq!(
-                flag("--signer-workflow"),
-                Some("mentimeter/adlc-next/.github/workflows/release.yml"),
-                "{}",
-                row.label
-            );
-            assert_eq!(
-                flag("--source-ref"),
-                Some("refs/tags/v1.2.3"),
-                "{}",
-                row.label
-            );
+        if let Some(expect) = row.expect {
             assert!(
-                args.iter().any(|arg| arg == "--deny-self-hosted-runners"),
-                "{}: {args:?}",
+                stdout.contains(expect) || stderr.contains(expect),
+                "{}: expected {expect:?} in:\n{stdout}{stderr}",
                 row.label
             );
+        }
+        if row.ok && row.expect.is_none() {
             assert!(
-                args.iter().any(|arg| arg.ends_with(archive_name)),
-                "{}: {args:?}",
+                !stdout.to_lowercase().contains("provenance"),
+                "{}: an attested archive must not print the no-provenance line: {stdout}",
                 row.label
             );
-        } else {
-            assert!(
-                verify.is_none(),
-                "{}: no attestation must skip verify: {verify:?}",
-                row.label
-            );
-            assert!(
-                calls
-                    .iter()
-                    .any(|args| args.first().map(String::as_str) == Some("api")),
-                "{}: the step must look up attestations: {calls:?}",
-                row.label
-            );
+        }
+        if row
+            .expect
+            .is_some_and(|text| text.contains("no provenance attestation"))
+        {
             assert_eq!(
-                says_no_provenance.len(),
+                stdout
+                    .lines()
+                    .filter(|line| line.to_lowercase().contains("provenance"))
+                    .count(),
                 1,
                 "{}: expected one line about missing provenance: {stdout}",
                 row.label
             );
-            let line = says_no_provenance[0].to_lowercase();
+        }
+        if !row.expect_no_lookup {
             assert!(
-                line.contains("no ") || line.contains("without "),
-                "{}: {stdout}",
+                !lookup_lines.is_empty(),
+                "{}: the step must look up attestations: {log}",
+                row.label
+            );
+        } else {
+            assert!(
+                lookup_lines.is_empty(),
+                "{}: the checksum check must stop before any lookup: {lookup_lines:?}",
+                row.label
+            );
+        }
+        if row.expect_verify {
+            assert_eq!(verify_lines.len(), 1, "{}: {log}", row.label);
+            let line = verify_lines[0];
+            assert!(line.contains(archive_name), "{}: {line}", row.label);
+            for flag in [
+                " --repo mentimeter/adlc-next ",
+                " --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml ",
+                " --source-ref refs/tags/v1.2.3 ",
+                " --deny-self-hosted-runners",
+            ] {
+                assert!(line.contains(flag), "{}: {line}", row.label);
+            }
+        } else {
+            assert!(
+                verify_lines.is_empty(),
+                "{}: unexpected verification: {verify_lines:?}",
                 row.label
             );
         }
@@ -2978,128 +3026,48 @@ shasum -a 256 "$@"
 "#;
 
 const GH_STUB: &str = r#"#!/bin/sh
-if [ -n "${GH_LOG:-}" ]; then
-  printf 'CALL' >> "$GH_LOG"
-  for arg in "$@"; do printf '\t%s' "$arg" >> "$GH_LOG"; done
-  printf '\n' >> "$GH_LOG"
-fi
-case "$1" in
-  api)
-    shift
-    jq=""
-    path=""
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --jq|-q) jq="$2"; shift 2 ;;
-        --jq=*) jq="${1#--jq=}"; shift ;;
-        repos/*) path="$1"; shift ;;
-        *) shift ;;
-      esac
-    done
-    case "$path" in
-      repos/mentimeter/adlc-next/attestations/sha256:*)
-        digest="${path##*/attestations/sha256:}"
-        case "$digest" in
-          *[!0-9a-f]*|"") exit 1 ;;
-        esac
-        [ "${#digest}" -eq 64 ] || exit 1
-        ;;
-      *) exit 1 ;;
+printf '%s\n' "$*" >> "$GH_LOG"
+if [ "$1" = "api" ]; then
+  path=""
+  for arg in "$@"; do
+    case "$arg" in
+      repos/*) path="$arg" ;;
     esac
-    if [ "${NO_ATTESTATION:-false}" = "true" ]; then
-      if [ "${ATTESTATION_LOOKUP_404:-false}" = "true" ]; then
+  done
+  case "$path" in
+    */attestations/*)
+      if [ -n "${GH_LOOKUP_ERROR:-}" ]; then
+        echo "$GH_LOOKUP_ERROR" >&2
+        exit 1
+      fi
+      subject="${path##*/attestations/}"
+      count=$(awk -v subject="$subject" '$1 == subject { print $2 }' "$GH_ATTESTATIONS" 2>/dev/null)
+      if [ -z "$count" ]; then
         echo "gh: Not Found (HTTP 404)" >&2
         exit 1
       fi
-      if [ -n "$jq" ]; then
-        case "$jq" in
-          *length*) echo 0 ;;
-          *'.[]'*) : ;;
-          *) echo '{"attestations":[]}' ;;
-        esac
-      else
-        echo '{"attestations":[]}'
-      fi
-    else
-      if [ -n "$jq" ]; then
-        case "$jq" in
-          *length*) echo 1 ;;
-          *'.[]'*) echo '{"id":1}' ;;
-          *) echo '{"attestations":[{"id":1}]}' ;;
-        esac
-      else
-        echo '{"attestations":[{"id":1}]}'
-      fi
-    fi
-    exit 0
-    ;;
-  release)
-    if [ "$2" = "download" ]; then
-      shift 2
-      dir="."
-      patterns=""
-      while [ $# -gt 0 ]; do
-        case "$1" in
-          --dir|-D) dir="$2"; shift 2 ;;
-          --dir=*) dir="${1#--dir=}"; shift ;;
-          --pattern|-p) patterns="$patterns $2"; shift 2 ;;
-          --pattern=*) patterns="$patterns ${1#--pattern=}"; shift ;;
-          --repo|-R) shift 2 ;;
-          *) shift ;;
-        esac
-      done
-      if [ -n "$patterns" ]; then
-        for file in "$GH_FIXTURE"/*; do
-          base=${file##*/}
-          for pattern in $patterns; do
-            case "$base" in
-              $pattern) cp "$file" "$dir/$base" ;;
-            esac
-          done
-        done
-      else
-        cp "$GH_FIXTURE"/* "$dir"/
-      fi
+      echo "$count"
       exit 0
-    fi
-    exit 1
-    ;;
-  attestation)
-    if [ "$2" = "verify" ]; then
-      shift 2
-      asset=""
-      signer=""
-      source_ref=""
-      repo=""
-      deny=false
-      while [ $# -gt 0 ]; do
-        case "$1" in
-          --signer-workflow) signer="$2"; shift 2 ;;
-          --signer-workflow=*) signer="${1#--signer-workflow=}"; shift ;;
-          --source-ref) source_ref="$2"; shift 2 ;;
-          --source-ref=*) source_ref="${1#--source-ref=}"; shift ;;
-          --repo) repo="$2"; shift 2 ;;
-          --repo=*) repo="${1#--repo=}"; shift ;;
-          --deny-self-hosted-runners) deny=true; shift ;;
-          --*) shift 2 ;;
-          *) if [ -z "$asset" ]; then asset="$1"; fi; shift ;;
-        esac
-      done
-      [ -n "$asset" ] || exit 2
-      digest=$(sha256sum "$asset" | awk '{print $1}')
-      [ "$digest" = "${ATTESTED_DIGEST:-}" ] || exit 1
-      [ "$signer" = "${ATTESTED_WORKFLOW:-mentimeter/adlc-next/.github/workflows/release.yml}" ] || exit 1
-      [ "$source_ref" = "${ATTESTED_SOURCE_REF:-refs/tags/v1.2.3}" ] || exit 1
-      [ "$repo" = "mentimeter/adlc-next" ] || exit 1
-      [ "$deny" = "true" ] || exit 1
+      ;;
+    */releases/tags/*)
+      cat "$GH_RELEASE_DIGESTS"
       exit 0
-    fi
+      ;;
+  esac
+  exit 1
+fi
+if [ "$1" = "release" ] && [ "$2" = "download" ]; then
+  cp "$GH_FIXTURE"/* .
+  exit 0
+fi
+if [ "$1" = "attestation" ] && [ "$2" = "verify" ]; then
+  if [ "$GH_VERIFY_OK" != "true" ]; then
+    echo "gh: attestation verification failed" >&2
     exit 1
-    ;;
-  *)
-    exit 1
-    ;;
-esac
+  fi
+  exit 0
+fi
+exit 1
 "#;
 
 /// `doctor` and `init` name each repository format check whose output names a run document,
