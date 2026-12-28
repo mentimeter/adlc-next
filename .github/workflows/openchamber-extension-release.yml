@@ -1,8 +1,8 @@
 name: OpenChamber extension release
 
-# Publishes the OpenChamber extension (apps/openchamber) to the orphan `openchamber` branch:
+# Publishes the OpenChamber extension (apps/openchamber) to the orphan `openchamber-extension` branch:
 # its root is a ready-to-install package (package.json, ui/, build/service/). People install it from
-#   https://github.com/<owner>/adlc-next.git#openchamber
+#   https://github.com/<owner>/adlc-next.git#openchamber-extension
 # and OpenChamber offers an Update when package.json's version goes up.
 #
 # With an adlc-next release: on every v* tag, the extension is published with the same version.
@@ -46,9 +46,9 @@ jobs:
             version="${INPUT_VERSION}"
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Type a semver version, for example 0.1.1"; exit 1; }
             # A manual publish may ship a patch or minor that works with the adlc-next people already have.
-            git fetch -q origin openchamber 2>/dev/null || true
+            git fetch -q origin openchamber-extension 2>/dev/null || true
             new=$(node -p "require('./apps/openchamber/package.json').adlc.minVersion")
-            old=$(git show origin/openchamber:package.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).adlc?.minVersion ?? '')}catch{console.log('')}})")
+            old=$(git show origin/openchamber-extension:package.json 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).adlc?.minVersion ?? '')}catch{console.log('')}})")
             if [ -n "$old" ] && [ "$new" != "$old" ] && [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)" = "$new" ]; then
               echo "The extension now needs adlc-next $new or newer (the published one needs $old). Wait for the next adlc-next release instead." >&2
               exit 1
@@ -95,8 +95,8 @@ jobs:
         working-directory: apps/openchamber
         run: bun x openchamber-guest-check /tmp/oc-release
 
-      # The only job step that writes, and only to the openchamber branch.
-      - name: Publish the openchamber branch
+      # The only job step that writes, and only to the openchamber-extension branch.
+      - name: Publish the openchamber-extension branch
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           GH_TOKEN: ${{ github.token }}
@@ -114,4 +114,4 @@ jobs:
           cp -R /tmp/oc-release/. .
           git add -A
           git commit -m "OpenChamber extension ${VERSION}"
-          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:refs/heads/openchamber
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" HEAD:refs/heads/openchamber-extension
