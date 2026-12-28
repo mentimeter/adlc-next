@@ -312,8 +312,10 @@ function checkWritersGrantNothing(workflow: Workflow) {
 }
 
 function checkNoSelfHosted(workflow: Workflow) {
-  assert.doesNotMatch(workflow.text, /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
-  assert.doesNotMatch(asText(workflow.tree), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
+  // The attestation check flag denies self-hosted runners, so it is not a self-hosted runner use.
+  const withoutDenyFlag = (text: string) => text.replaceAll("--deny-self-hosted-runners", "");
+  assert.doesNotMatch(withoutDenyFlag(workflow.text), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
+  assert.doesNotMatch(withoutDenyFlag(asText(workflow.tree)), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
 }
 
 // Every ${{ in a script must start an allowed expression. An expression that this test cannot

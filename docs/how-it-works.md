@@ -357,7 +357,9 @@ The gate runs in CI on each pull request:
 adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce
 ```
 
-- Run it with a binary built from the trusted base branch, in a workflow that the pull request cannot change.
+- Run it from a workflow on the base branch, in a workflow that the pull request cannot change. The workflow
+  installs a verified release binary instead of compiling one. The release attestation proves that the release
+  workflow built the archive from that tag on a GitHub-hosted runner. It does not prove that the code is correct.
   The gate cannot check this itself.
 - It reads its settings from the base branch, never from the change under review.
 - It makes no AI calls and runs no command from the change. It only reads git objects.

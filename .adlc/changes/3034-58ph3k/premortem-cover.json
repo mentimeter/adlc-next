@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "The check asks for a valid attestation from the release workflow at the tag. When such an attestation exists, a second attestation from another workflow does not make the archive unsafe, and `gh attestation verify` accepts the archive. A foreign-only archive fails, as the tests cover."
+    }
+  ]
+}
