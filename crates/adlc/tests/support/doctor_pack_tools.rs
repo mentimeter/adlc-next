@@ -555,6 +555,77 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             "{name}"
         );
     }
+
+    // A workspace package with a test script is covered by the package command that mutation
+    // derives when `test.command` limits itself to the change. Other commands derive nothing.
+    let workspace_warning = format!(
+        "mutation-scopes: warning: no test.scopes entry covers 1 code file, such as `{file}`. A change to them runs every mutant with test.command (`pnpm test`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.",
+        file = "apps/web/src/page.ts"
+    );
+    let notest_warning = format!(
+        "mutation-scopes: warning: no test.scopes entry covers 1 code file, such as `{file}`. A change to them runs every mutant with test.command (`pnpm test`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.",
+        file = "apps/notest/src/util.ts"
+    );
+    let wscopes = serde_json::json!([
+        {"paths":["docs/**"],"command":"pnpm test"},
+        {"paths":["notes/**"],"command":"pnpm test"}
+    ]);
+    for (name, root_test, files, expected) in [
+        (
+            "an affected test command covers a package with a test script",
+            "turbo run test --affected",
+            &["apps/web/src/page.ts"][..],
+            ok(2),
+        ),
+        (
+            "an affected test command leaves a package without a test script uncovered",
+            "turbo run test --affected",
+            &["apps/web/src/page.ts", "apps/notest/src/util.ts"][..],
+            Some(notest_warning),
+        ),
+        (
+            "a plain test command derives no package command",
+            "turbo run test",
+            &["apps/web/src/page.ts"][..],
+            Some(workspace_warning),
+        ),
+    ] {
+        let top = crate::testutil::temp_repo("doctor-mutation-scopes-workspace");
+        for (path, text) in [
+            (
+                "package.json",
+                format!("{{\"name\":\"root\",\"scripts\":{{\"test\":\"{root_test}\"}}}}"),
+            ),
+            (
+                "pnpm-workspace.yaml",
+                "packages:\n  - 'apps/*'\n".to_owned(),
+            ),
+            (
+                "apps/web/package.json",
+                r#"{"name":"web","scripts":{"test":"vitest run"}}"#.to_owned(),
+            ),
+            (
+                "apps/notest/package.json",
+                r#"{"name":"notest","scripts":{"build":"tsc"}}"#.to_owned(),
+            ),
+            (
+                ".adlc/config.json",
+                serde_json::json!({"test":{"command":"pnpm test","scopes":wscopes}}).to_string(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            files
+                .iter()
+                .map(|file| (*file, "export const value = 1;\n".to_owned())),
+        ) {
+            let path = top.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
+    }
 }
 
 #[test]

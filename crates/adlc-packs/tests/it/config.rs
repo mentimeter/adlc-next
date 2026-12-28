@@ -1486,7 +1486,7 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
         &'a [&'a str],
         &'a [&'a str],
     );
-    let rows: [Mixed; 9] = [
+    let rows: [Mixed; 10] = [
         (
             "a CI-only file needs no target",
             "ci",
@@ -1541,6 +1541,14 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
         (
             "no scope covers a file",
             "ci",
+            &[form],
+            &["pnpm test"],
+            &[form],
+            &[],
+        ),
+        (
+            "an affected command keeps test.command for a package with no covering scope",
+            "local",
             &[form],
             &["pnpm test"],
             &[form],

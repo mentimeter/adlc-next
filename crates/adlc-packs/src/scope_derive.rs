@@ -194,6 +194,61 @@ pub(crate) fn propose_scopes_for_command(
     }
 }
 
+/// Cover `uncovered` changed files with workspace sub-package scopes only, from
+/// [`propose_scopes`]. Mutation uses this when `test.command` limits itself to the change
+/// (contract §11.1, "Scoped test commands", rule 7, and "Mutation: scope commands").
+/// Files outside a package with a test script stay in [`DerivedCoverage::remaining`].
+pub fn derive_workspace_packages(
+    top: &Path,
+    base: Option<&str>,
+    test_command: &str,
+    uncovered: &[&str],
+) -> DerivedCoverage {
+    if uncovered.is_empty() {
+        return DerivedCoverage::default();
+    }
+    let (scopes, remaining) = workspace_scopes(top, base, test_command, uncovered);
+    let remaining = remaining.into_iter().map(|path| path.to_owned()).collect();
+    DerivedCoverage { scopes, remaining }
+}
+
+fn workspace_scopes<'a>(
+    top: &Path,
+    base: Option<&str>,
+    test_command: &str,
+    uncovered: &[&'a str],
+) -> (Vec<DerivedScope>, Vec<&'a str>) {
+    let proposal = propose_scopes_for_command(top, base, Some(test_command));
+    let mut matched_proposed: BTreeSet<usize> = BTreeSet::new();
+    let mut remaining: Vec<&'a str> = Vec::new();
+    for &file in uncovered {
+        let best = proposal
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| inside_dir(file, &scope.dir))
+            .max_by_key(|(_, scope)| scope.dir.len())
+            .map(|(index, _)| index);
+        match best {
+            Some(index) => {
+                matched_proposed.insert(index);
+            }
+            None => remaining.push(file),
+        }
+    }
+    let scopes = matched_proposed
+        .into_iter()
+        .map(|index| {
+            let scope = &proposal.scopes[index];
+            DerivedScope {
+                command: scope.command.clone(),
+                paths: scope.paths.clone(),
+            }
+        })
+        .collect();
+    (scopes, remaining)
+}
+
 /// Try to cover `uncovered` changed files using:
 /// 1. Workspace sub-package scopes from [`propose_scopes`];
 /// 2. `vitest related <files...> --run` or `jest --findRelatedTests <files...>` for
@@ -219,32 +274,7 @@ pub fn derive_for_uncovered(
         };
     }
 
-    let mut derived: Vec<DerivedScope> = Vec::new();
-    let proposal = propose_scopes_for_command(top, base, Some(test_command));
-    let mut matched_proposed: BTreeSet<usize> = BTreeSet::new();
-    let mut after_workspace: Vec<&str> = Vec::new();
-    for &file in uncovered {
-        let best = proposal
-            .scopes
-            .iter()
-            .enumerate()
-            .filter(|(_, scope)| inside_dir(file, &scope.dir))
-            .max_by_key(|(_, scope)| scope.dir.len())
-            .map(|(index, _)| index);
-        match best {
-            Some(index) => {
-                matched_proposed.insert(index);
-            }
-            None => after_workspace.push(file),
-        }
-    }
-    for index in matched_proposed {
-        let scope = &proposal.scopes[index];
-        derived.push(DerivedScope {
-            command: scope.command.clone(),
-            paths: scope.paths.clone(),
-        });
-    }
+    let (mut derived, after_workspace) = workspace_scopes(top, base, test_command, uncovered);
 
     let file_related_pack = manifest::builtin().ok().and_then(|packs| {
         packs.iter().find(|pack| {

@@ -306,6 +306,8 @@ pub enum ScopeCover {
 /// Which tracked code files of the built-in packs and tracked test data files of
 /// `test.dataFiles` no `test.scopes` entry of the working-tree config covers. A change to a
 /// code file runs every mutant with `test.command`; a change to a data file runs `test.command`.
+/// When `test.command` limits itself to the change, a workspace package with a test script
+/// is covered by the package command that mutation derives.
 pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
     let scopes = crate::config::test_scope_paths(top, crate::config::At::Worktree)?;
     if scopes.is_empty() {
@@ -334,10 +336,26 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
             "Run doctor inside a Git checkout that git ls-files can read.",
         ));
     }
+    // When `test.command` limits itself to the change, mutation derives the workspace
+    // sub-package scopes for packages with a test script (contract §7.1, "Mutation scopes").
+    let derived_paths: Vec<Vec<String>> =
+        match crate::config::test_command(top, crate::config::At::Worktree)? {
+            Some(command) if crate::auto_selection::limits_to_changes(top, None, &command) => {
+                crate::scope_derive::propose_scopes_for_command(top, None, Some(&command))
+                    .scopes
+                    .into_iter()
+                    .map(|scope| scope.paths)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
     let covered = |path: &str| {
         scopes
             .iter()
             .any(|paths| adlc_paths::glob::any_match(paths, path))
+            || derived_paths
+                .iter()
+                .any(|paths| adlc_paths::glob::any_match(paths, path))
     };
     let ci_only = |path: &str| {
         adlc_paths::glob::any_match(&ci_only_paths, path)

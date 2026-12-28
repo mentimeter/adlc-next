@@ -1125,12 +1125,41 @@ pub fn select_test_command(
     )
 }
 
+/// Select the test commands of mutation. It matches [`select_test_command`], except that
+/// when `test.command` limits itself to the change, rule 7 still derives workspace
+/// sub-package scopes (contract §11.1, "Mutation: scope commands").
+pub fn select_mutation_test_command(
+    top: &Path,
+    at: At<'_>,
+    files: &[String],
+) -> Result<Option<SelectedTest>, PackError> {
+    select_shared_with(
+        top,
+        at,
+        &TestSelectionInput {
+            changed: files,
+            frozen: &[],
+            affected: &[],
+        },
+        true,
+    )
+}
+
 /// The one selection function that build, test-first, base-proof and the review quick rerun
 /// share (contract §11.1, "Scoped test commands" and "Quick test rerun after a fix").
 pub fn select_shared(
     top: &Path,
     at: At<'_>,
     input: &TestSelectionInput<'_>,
+) -> Result<Option<SelectedTest>, PackError> {
+    select_shared_with(top, at, input, false)
+}
+
+fn select_shared_with(
+    top: &Path,
+    at: At<'_>,
+    input: &TestSelectionInput<'_>,
+    mutation: bool,
 ) -> Result<Option<SelectedTest>, PackError> {
     let Some(test) = test_config(top, at)? else {
         return Ok(None);
@@ -1212,12 +1241,23 @@ pub fn select_shared(
                 At::Run(run_dir) => crate::changes::base(run_dir).ok(),
                 At::Worktree => None,
             };
-            let derived = crate::scope_derive::derive_for_uncovered(
-                top,
-                base.as_deref(),
-                &test.command,
-                &uncovered,
-            );
+            let derived = if mutation
+                && crate::auto_selection::limits_to_changes(top, base.as_deref(), &test.command)
+            {
+                crate::scope_derive::derive_workspace_packages(
+                    top,
+                    base.as_deref(),
+                    &test.command,
+                    &uncovered,
+                )
+            } else {
+                crate::scope_derive::derive_for_uncovered(
+                    top,
+                    base.as_deref(),
+                    &test.command,
+                    &uncovered,
+                )
+            };
             let covered_by_config: Vec<&String> = files
                 .iter()
                 .copied()

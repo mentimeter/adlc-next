@@ -3518,9 +3518,11 @@ fn counts_add_up_when_a_call_reuses_outcomes_of_the_same_build() {
 /// for its mutants, and the covered files keep their scopes.
 #[test]
 fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests() {
-    // A root script that runs every package: rule 7 derives package scopes only for a
-    // `test.command` that does not limit itself to the change.
+    // A root script that runs every package. Rule 7 derives package scopes for a
+    // `test.command` that does not limit itself to the change, and mutation also derives
+    // them when `test.command` limits itself to the change.
     const FULL: &str = "pnpm run test:all";
+    const AFFECTED: &str = "pnpm run test:affected";
     const ALPHA: &str = "pnpm --silent --filter alpha test";
     const BETA: &str = "pnpm --silent --filter beta test";
     const DERIVED: &str = "pnpm --silent --filter alpha test && pnpm --silent --filter beta test";
@@ -3538,7 +3540,34 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         Value,
         bool,
     );
-    let rows: [Row; 10] = [
+    let rows: [Row; 13] = [
+        (
+            "mutation derives the package commands when test.command limits itself",
+            json!({"command":AFFECTED}),
+            &["packages/alpha/src/value.ts", "packages/beta/src/value.ts"],
+            AFFECTED,
+            &[ALPHA, BETA],
+            Value::Null,
+            false,
+        ),
+        (
+            "mutation derives one package command when test.command limits itself",
+            json!({"command":AFFECTED}),
+            &["packages/alpha/src/value.ts"],
+            ALPHA,
+            &[],
+            Value::Null,
+            false,
+        ),
+        (
+            "a package without a test script keeps test.command when test.command limits itself",
+            json!({"command":AFFECTED}),
+            &[GAMMA_FILE],
+            AFFECTED,
+            &[],
+            json!({"reason":"uncovered","files":[GAMMA_FILE]}),
+            false,
+        ),
         (
             "the broad tests run locally",
             json!({}),
@@ -3650,7 +3679,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         for (path, text) in [
             (
                 "package.json",
-                r#"{"name":"root","scripts":{"test":"vitest run","test:all":"turbo run test"}}"#
+                r#"{"name":"root","scripts":{"test":"vitest run","test:all":"turbo run test","test:affected":"turbo run test --affected"}}"#
                     .to_owned(),
             ),
             (
@@ -3794,16 +3823,23 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         )
         .unwrap();
         assert_eq!(fallback, expected_fallback, "{row}");
-        let covered: Vec<&str> = changed
+        let covered: Vec<(&str, &str)> = changed
             .iter()
-            .copied()
-            .filter(|path| path.ends_with(".ts") && path.starts_with("packages/alpha/"))
+            .filter_map(|path| match *path {
+                "packages/alpha/src/value.ts" => Some((*path, ALPHA)),
+                "packages/beta/src/value.ts" => Some((*path, BETA)),
+                _ => None,
+            })
             .collect();
         if expected_scopes.is_empty() || fail_scope {
             assert!(related.is_empty(), "{row}: {related:?}");
         } else {
-            for file in covered {
-                assert_eq!(related.get(file).map(String::as_str), Some(ALPHA), "{row}");
+            for (file, expected_scope) in covered {
+                assert_eq!(
+                    related.get(file).map(String::as_str),
+                    Some(expected_scope),
+                    "{row}"
+                );
             }
         }
         assert!(!related.contains_key(GAMMA_FILE), "{row}");
