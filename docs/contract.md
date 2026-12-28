@@ -11325,6 +11325,22 @@ of these holds:
   `present_owned_values_and_this_repository_are_unchanged` in
   [`init.rs`](../crates/adlc-next/tests/cli/init.rs) pin this.
 
+**Overlapping scopes.** Two `test.scopes` entries can both cover a file. A change to that file then runs both
+commands (§11.1, "Scoped test commands", rule 5). Doctor reads the working-tree `.adlc/config.json` and the files that
+`git ls-files` lists, and prints one `overlapping-scopes` line after the `non-code-scope` lines for each pair of
+entries with different commands that both cover a tracked file, in config order
+([`overlapping_scope_lines`](../crates/adlc/src/doctor.rs)). A templated path covers any value (§11.1, "Templated
+scopes").
+
+| Line | When |
+|---|---|
+| `overlapping-scopes: note: test.scopes[<i>] and test.scopes[<j>] both cover <k> tracked files, such as <file>. A change to them runs both <command> and <command>. Fix: none when both commands should run; otherwise narrow the paths of one entry.` | Such a pair, for the first 5 pairs. |
+| `overlapping-scopes: note: <n> more pairs of test.scopes entries cover the same tracked files.` | More than 5 such pairs. |
+
+- The note does not fail doctor. Two entries with the same command get no line, because that command runs once.
+- The overlap rows of `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc/tests/support/doctor_pack_tools.rs) pin this.
+
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
 lowest counts.
@@ -26354,9 +26370,12 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 
 - Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
   `scopes`, a list of `{command, paths}` in config order. Core-derived entries also carry `"derived": true`.
+- When the change has CI-only files (§11.1, "Broad tests in CI"), it also holds `ciOnly`, the list of those files.
+  With no selected scope, it holds only `ciOnly`.
 - ADLC rebuilds it from the run config and the changed files, not from a saved choice.
-- ADLC gives a notice naming the step and each command.
-- No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
+- ADLC gives a notice naming the step and each command. With `ciOnly`, a second notice names the CI-only files.
+- No selected scope and no CI-only file means no entry and no notice. Statements for runs without scopes stay
+  unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
 - Post-review builds and their static checks record `test-scope` by the same rule.
@@ -29832,11 +29851,21 @@ commands from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
-3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it. Exception: when the working-tree
-   `.adlc/config.json` differs from the run base only by a `test.command` repair, and the base had no `test.command`,
-   drop `.adlc/config.json` from the changed list instead.
+3. When `.adlc/config.json` changed, compare the working-tree file with the run base. When the change sets another
+   `test.command`, `test.results`, `test.dataFiles` or `test.gitConfig`, run `test.command`, even if a scope covers
+   the file. Otherwise drop `.adlc/config.json` from the changed list
+   ([`config_change`](../crates/adlc-packs/src/config.rs)).
+   - A `test.command` repair does not count: the base had no `test.command`, and the working value is the command that
+     the run commits.
+   - The scopes and the other test settings still come from the run base (§6, "The run's config"). So a branch cannot
+     narrow its own run.
+   - When no other file is left, `build` runs no test command, unless the change is a `test.command` repair. The review
+     quick rerun runs none either.
+   - A file that `test.ciOnlyPaths` matches also leaves the changed list ("Broad tests in CI").
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
-5. When several entries each cover every remaining file, run `test.command`.
+5. When several entries each cover every remaining file, run the command of each of them, in config order. Identical
+   commands run once. Each of these entries also selects the entries it names in `dependents`, as in rule 6. `doctor`
+   notes such pairs (§7.1, "Overlapping scopes").
 6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a
    time. Each pick is the entry that covers the most files that are not covered yet. On a tie, the earlier entry
    wins. Stop when every file is covered. Run the selected commands in config order, each once. Each selected
@@ -30034,6 +30063,39 @@ The scope evidence of the statement stays the same.
 
 With a related build, `build` and the build checks of `static-checks` do not run these commands. They run the related
 tests instead. See "Related test selection".
+
+The checks of rules 3 to 6 are `test_scope_selection_needs_one_entry_covering_every_file`,
+`test_scope_selection_covers_a_change_with_several_entries` and
+`run_selection_drops_config_changes_that_keep_tests_and_ci_only_files` in
+[`config.rs`](../crates/adlc-packs/tests/it/config.rs).
+
+#### Templated scopes
+
+A `test.scopes` entry is **templated** when a path holds `{name}`. One templated entry stands for one entry per
+folder, such as `{"paths":["components/{name}/**"],"command":"bundle exec rspec components/{name}/spec"}`.
+
+- Each path of the entry holds `{name}` once, as a whole path segment. No path segment before it holds `**`. So
+  `{name}` captures one segment of a file path at a fixed place.
+- The command holds `{name}` at least once.
+- The entry has no `name` and no `dependents`.
+- Another value refuses with the entry and the action to fix it.
+
+At each selection, ADLC replaces the entry with one entry for each value that it captures from the files of the
+selection, in value order, at the place of the entry in config order
+([`expand_templates`](../crates/adlc-packs/src/config.rs)). Each such entry has the paths and the command with the
+value in place of `{name}`. The rules of "Scoped test commands" then apply to these entries.
+
+- A value passes the safe-name check of derived scopes (rule 7): ASCII letters, digits, `-`, `_` and `.`, and no `-`
+  or `.` first ([`safe_segment`](../crates/adlc-packs/src/scope_derive.rs)). A file whose value fails the check is
+  not covered by the entry.
+- The command runs without a shell, as each scope command does. The config check reads it with a safe value in
+  place of `{name}`.
+- Outside a selection, such as in the `doctor` lines and in test result reuse, a templated path covers any value:
+  `{name}` reads as `*`.
+
+The templated rows of `test_scope_selection_covers_a_change_with_several_entries` and of
+`test_scopes_reject_unknown_keys_and_bad_patterns` in [`config.rs`](../crates/adlc-packs/tests/it/config.rs) pin
+this.
 
 #### Related test selection
 
@@ -30849,15 +30911,41 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   commands with this limit ("Automatic test selection", row 1).
 - Before the first `build` check, ADLC adds one line to the `build` packet, once per run, when the selected test
   command is the whole suite. The line names the reason: no `test.scopes` entry covers `<path>`, or narrowing fell
-  back with `<reason>` in `ci` mode. It names the config change that fixes it: add a `test.scopes` entry in
-  `.adlc/config.json` on the base branch that covers the path with a narrower command. The main agent relays the line
-  to the owner. It is not a question. This notice also applies in `local` mode when no `test.scopes` entry covers
-  `<path>` ([`whole_suite_build_notice`](../crates/adlc-packs/src/steps.rs)). `<path>` is never an inert file, and
-  a `build` that runs no test command has no notice.
+  back with `<reason>` in `ci` mode. It names the config changes that fix it, on the base branch, the cheapest
+  fitting one first ([`cheapest_fixes`](../crates/adlc-packs/src/steps.rs)):
+  1. When no built-in pack owns any `<path>`, such as a lock, CI or agent file: list the paths in
+     `test.ciOnlyPaths` when CI tests them. In `local` mode, the line first names `test.broadTests: "ci"` with
+     `test.ciChecks`, which `test.ciOnlyPaths` needs.
+  2. When a pack owns a `<path>` in `local` mode: set `test.broadTests` to `"ci"` with `test.ciChecks`, so that
+     `build` runs only the changed tests.
+  3. Always last: add a `test.scopes` entry that covers the paths with a narrower command.
+  The narrowing fallback names only a scope that ADLC can narrow. The main agent relays the line to the owner. It is
+  not a question. This notice also applies in `local` mode when no `test.scopes` entry covers `<path>`
+  ([`whole_suite_build_notice`](../crates/adlc-packs/src/steps.rs)). `<path>` is never an inert file or a CI-only
+  file, and a `build` that runs no test command has no notice.
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
 nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
 missing list with `ci`.
+
+**CI-only paths.** `test.ciOnlyPaths` is an optional list of 1 to 64 relative path globs, such as
+`[".github/**", "Gemfile.lock"]`. It needs `test.broadTests: "ci"` and `test.ciChecks`; without them it refuses. A
+**CI-only file** is a changed file that a glob matches, when it is not one of these:
+
+- a changed test file or test data file (§6, "Test data files" and "Repository test files");
+- a frozen test file or an affected test of the approved plan.
+
+Each selection takes the CI-only files out of the changed list before rules 4 to 8 of "Scoped test commands"
+([`take_ci_only`](../crates/adlc-packs/src/config.rs)). So a CI-only file selects no test command.
+
+- When only CI-only files are left after rule 3, `build` runs no test command, and the review quick rerun runs none.
+  Other steps, such as mutation, keep `test.command` for such a change.
+- Done-when checks and repository checks run as before. CI tests the CI-only files through `test.ciChecks`.
+- The `test-scope` evidence of the statement lists each CI-only file in `ciOnly`, and the statement notice names them
+  (§9, "Test scope evidence").
+- The CI-only rows of `inert_file_cases` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+  `run_selection_drops_config_changes_that_keep_tests_and_ci_only_files` in
+  [`config.rs`](../crates/adlc-packs/tests/it/config.rs) pin this.
 
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.
@@ -33800,8 +33888,9 @@ only. `"warn"` reads as `test.onFailure: "flag"` and `"ask"` reads as `test.onFa
 keys to different meanings is refused with the two keys and the action to set both to the same meaning or remove one.
 With `"ask"`, each case keeps the earlier behaviour. See "Tests that fail the same way on the run base" in §6.
 
-`test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
-"Broad tests in CI" in §11.1.
+`test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests.
+`test.ciOnlyPaths` needs both. It lists the files that CI tests, so that a change to them selects no local test
+command. See "Broad tests in CI" in §11.1.
 
 `test.selection` is the eighth key of `test`. It is `"auto"`, the default, `"configured"` or `"related"`. Any other
 value, `null` included, refuses. The run reads it from the run's config commit only. See "Related test selection" and

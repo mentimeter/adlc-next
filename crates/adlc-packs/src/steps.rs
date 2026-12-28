@@ -739,6 +739,10 @@ pub fn review_selected(
     else {
         return Ok(None);
     };
+    // A fix of only CI-only files leaves its tests to CI ("Broad tests in CI").
+    if selected.selects_nothing() {
+        return Ok(None);
+    }
     let mut selected = if config::ci_checks(ctx.top, at)?.is_none() {
         selected
     } else {
@@ -6365,8 +6369,15 @@ fn uncovered_code_files(uncovered: &[String]) -> Vec<String> {
 /// `selected` without the inert files that made rule 8 select `test.command`. `build` runs the
 /// entries that cover the other files, in `local` and in `ci` mode. With no such entry it runs
 /// no test command: a document or an image changes no test result by itself, and every
-/// done-when check still runs (contract §11, "Scoped test commands", rule 8).
+/// done-when check still runs (contract §11, "Scoped test commands", rule 8). A change of only
+/// CI-only files runs no test command either ("Broad tests in CI").
 fn without_inert_files(selected: config::SelectedTest) -> config::SelectedTest {
+    if selected.selects_nothing() {
+        return config::SelectedTest {
+            skipped: true,
+            ..selected
+        };
+    }
     if selected.paths.is_some()
         || selected.uncovered.is_empty()
         || !crate::scope_derive::all_inert(&selected.uncovered)
@@ -6390,6 +6401,8 @@ fn without_inert_files(selected: config::SelectedTest) -> config::SelectedTest {
         partial: Vec::new(),
         derived: first.derived,
         skipped: false,
+        ci_only: selected.ci_only,
+        config_keeps_tests: selected.config_keeps_tests,
     }
 }
 
@@ -6436,8 +6449,13 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
     }
     if !uncovered.is_empty() {
         let paths = backticked(&uncovered);
+        let ci = config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))
+            .ok()
+            .flatten()
+            .is_some();
+        let fixes = cheapest_fixes(&uncovered, ci, &paths);
         return Some(format!(
-            "The selected `build` test command `{command}` is the whole suite: no `test.scopes` entry covers {paths}. To narrow it, add a `test.scopes` entry on the base branch that covers {paths} with a narrower command."
+            "The selected `build` test command `{command}` is the whole suite: no `test.scopes` entry covers {paths}. To narrow it, {fixes}add a `test.scopes` entry on the base branch that covers {paths} with a narrower command."
         ));
     }
     if narrowed.paths.is_some() {
@@ -6454,6 +6472,35 @@ pub fn whole_suite_build_notice(ctx: &Ctx) -> Option<String> {
     Some(format!(
         "The selected `build` test command `{command}` is the whole suite: narrowing fell back with {reason}. To narrow it, add a `test.scopes` entry on the base branch that covers the changed test files with a command ADLC can narrow, such as `cargo test -p <package>` or `cargo test --test <target>`."
     ))
+}
+
+/// The fixes that cost less than a new `test.scopes` entry, cheapest first, each followed by
+/// `; or `, for the whole-suite notice (contract §11.1, "Broad tests in CI"). A file that no
+/// built-in pack owns, such as a lock, CI or agent file, fits `test.ciOnlyPaths`, which needs
+/// `test.broadTests: "ci"`. A code file fits `test.broadTests: "ci"`, which limits the
+/// whole suite to the changed tests. Empty when neither fits.
+fn cheapest_fixes(uncovered: &[String], ci: bool, paths: &str) -> String {
+    let owned = manifest::builtin().map_or(true, |packs| {
+        uncovered
+            .iter()
+            .any(|file| packs.iter().any(|pack| pack.owns(file)))
+    });
+    let mut fixes = Vec::new();
+    if !owned {
+        fixes.push(if ci {
+            format!("list {paths} in `test.ciOnlyPaths` on the base branch when CI tests them")
+        } else {
+            format!(
+                "set `test.broadTests` to `\"ci\"` with `test.ciChecks` on the base branch and list {paths} in `test.ciOnlyPaths` when CI tests them"
+            )
+        });
+    } else if !ci {
+        fixes.push(
+            "set `test.broadTests` to `\"ci\"` with `test.ciChecks` on the base branch, so that `build` runs only the changed tests"
+                .to_owned(),
+        );
+    }
+    fixes.iter().map(|fix| format!("{fix}; or ")).collect()
 }
 
 /// The statement evidence of a run whose broad tests CI runs: the CI checks of the run's
@@ -6997,6 +7044,8 @@ fn selected_from_plan(
         partial: Vec::new(),
         derived: deterministic,
         skipped: false,
+        ci_only: Vec::new(),
+        config_keeps_tests: false,
     })
 }
 

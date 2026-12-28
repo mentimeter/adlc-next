@@ -338,6 +338,8 @@ fn for_changed_tests_with(
         partial: selected.partial.clone(),
         derived: first.2,
         skipped: selected.skipped,
+        ci_only: selected.ci_only.clone(),
+        config_keeps_tests: selected.config_keeps_tests,
     };
     (narrowed, reasons, mapped)
 }
@@ -5207,6 +5209,8 @@ mod tests {
             partial: vec![],
             derived: false,
             skipped: false,
+            ci_only: vec![],
+            config_keeps_tests: false,
         };
         let narrowed = for_changed_tests(
             &top,
@@ -5233,6 +5237,8 @@ mod tests {
             partial: vec![],
             derived: false,
             skipped: false,
+            ci_only: vec![],
+            config_keeps_tests: false,
         };
         let (kept, trace) = crate::trace::recording(|| {
             for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()])
@@ -5255,6 +5261,8 @@ mod tests {
             partial: vec![],
             derived: false,
             skipped: false,
+            ci_only: vec![],
+            config_keeps_tests: false,
         };
         let modules = for_changed_tests(
             &top,

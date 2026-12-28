@@ -883,19 +883,30 @@ fn broad_ci_data_file_cases() {
 /// `build` runs no test command for a document or an image, which changes no test result by
 /// itself, in `ci` and in `local` mode. With other changed files it runs only the commands
 /// for those files. The whole-suite notice never names an inert file (contract §11, "Scoped
-/// test commands", rule 8). Each row: name, whether CI runs the broad tests, the changed
-/// files, the Cargo arguments of each run, and the file that the whole-suite notice names.
+/// test commands", rule 8). A CI-only file (`test.ciOnlyPaths`, with `ci`) selects no test
+/// command either, and the scope evidence names it; the notice names the cheapest fitting
+/// fix first ("Broad tests in CI"). Each row: name, whether CI runs the broad tests, the
+/// changed files, the Cargo arguments of each run, the file that the whole-suite notice
+/// names, and the fix that the notice names before a scope.
 #[cfg(unix)]
 fn inert_file_cases() {
-    type Row<'a> = (&'a str, bool, &'a [&'a str], &'a [&'a str], Option<&'a str>);
-    let rows: [Row; 7] = [
-        ("a document, CI", true, &["AGENTS.md"], &[], None),
-        ("a document, local", false, &["AGENTS.md"], &[], None),
+    type Row<'a> = (
+        &'a str,
+        bool,
+        &'a [&'a str],
+        &'a [&'a str],
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let rows: [Row; 12] = [
+        ("a document, CI", true, &["AGENTS.md"], &[], None, None),
+        ("a document, local", false, &["AGENTS.md"], &[], None, None),
         (
             "a document and an image, local",
             false,
             &["docs/guide.md", "docs/shape.png"],
             &[],
+            None,
             None,
         ),
         (
@@ -904,12 +915,14 @@ fn inert_file_cases() {
             &["README.md", "src/lib.rs"],
             &["test --offline -p shipping"],
             None,
+            None,
         ),
         (
             "a document and a covered file, local",
             false,
             &["README.md", "src/lib.rs"],
             &["test --offline -p shipping"],
+            None,
             None,
         ),
         (
@@ -918,6 +931,7 @@ fn inert_file_cases() {
             &["README.md", "benches/speed.rs"],
             &["test --no-fail-fast"],
             Some("benches/speed.rs"),
+            None,
         ),
         (
             "a document and an uncovered code file, local",
@@ -925,9 +939,52 @@ fn inert_file_cases() {
             &["README.md", "benches/speed.rs"],
             &["test --no-fail-fast"],
             Some("benches/speed.rs"),
+            Some("set `test.broadTests` to `\"ci\"`"),
+        ),
+        (
+            "a CI-only file, CI",
+            true,
+            &[".github/workflows/ci.yml"],
+            &[],
+            None,
+            None,
+        ),
+        (
+            "a CI-only file and a covered file, CI",
+            true,
+            &[".github/workflows/ci.yml", "src/lib.rs"],
+            &["test --offline -p shipping"],
+            None,
+            None,
+        ),
+        (
+            "a CI-only file and an inert file, CI",
+            true,
+            &[".github/workflows/ci.yml", "README.md"],
+            &[],
+            None,
+            None,
+        ),
+        (
+            "a file that no pack owns, CI",
+            true,
+            &["Makefile"],
+            &["test --no-fail-fast"],
+            Some("Makefile"),
+            Some("list `Makefile` in `test.ciOnlyPaths`"),
+        ),
+        (
+            "a file that no pack owns, local",
+            false,
+            &["Makefile"],
+            &["test --no-fail-fast"],
+            Some("Makefile"),
+            Some(
+                "set `test.broadTests` to `\"ci\"` with `test.ciChecks` on the base branch and list `Makefile` in `test.ciOnlyPaths`",
+            ),
         ),
     ];
-    for (name, ci, changed, expected_runs, notice_file) in rows {
+    for (name, ci, changed, expected_runs, notice_file, fix) in rows {
         let s = Scenario::new(
             &format!("inert-{}", name.replace([' ', ','], "-")),
             false,
@@ -943,6 +1000,7 @@ fn inert_file_cases() {
         if ci {
             test["broadTests"] = json!("ci");
             test["ciChecks"] = json!(["tests"]);
+            test["ciOnlyPaths"] = json!([".github/**"]);
         }
         std::fs::write(
             s.top.join(".adlc/config.json"),
@@ -975,6 +1033,20 @@ fn inert_file_cases() {
         assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
         let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap_or_default();
         assert_eq!(args.lines().collect::<Vec<_>>(), expected_runs, "{name}");
+        // The scope evidence names each CI-only file that selected no test command.
+        let ci_only: Vec<&str> = changed
+            .iter()
+            .copied()
+            .filter(|path| ci && path.starts_with(".github/"))
+            .collect();
+        let evidence = steps::statement_test_scope(&s.top, &s.state)
+            .unwrap()
+            .and_then(|scope| scope.get("ciOnly").cloned());
+        assert_eq!(
+            evidence,
+            (!ci_only.is_empty()).then(|| json!(ci_only)),
+            "{name}"
+        );
         let notice = steps::whole_suite_build_notice(&s.ctx());
         match notice_file {
             Some(file) => {
@@ -984,6 +1056,17 @@ fn inert_file_cases() {
                     notice.contains(&format!("`{file}`")) && !notice.contains("README.md"),
                     "{name}: {notice}"
                 );
+                // The cheapest fitting fix comes first; a new scope is always the last one.
+                let scope = notice.find("add a `test.scopes` entry").expect(name);
+                match fix {
+                    Some(fix) => {
+                        let at = notice
+                            .find(fix)
+                            .unwrap_or_else(|| panic!("{name}: {notice}"));
+                        assert!(at < scope, "{name}: {notice}");
+                    }
+                    None => assert!(!notice.contains("ciOnlyPaths"), "{name}: {notice}"),
+                }
             }
             None => assert_eq!(notice, None, "{name}"),
         }

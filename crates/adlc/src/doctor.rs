@@ -552,6 +552,71 @@ pub fn non_code_scope_lines(top: &Path) -> Vec<String> {
     lines
 }
 
+/// The most `overlapping-scopes` pairs that doctor names one by one.
+const OVERLAP_LINES: usize = 5;
+
+/// The `overlapping-scopes` lines (contract §11.1, "Scoped test commands", rule 5): two
+/// `test.scopes` entries with different commands that both cover a tracked file. A change
+/// to such a file runs both commands. One line for each pair, in config order, up to
+/// [`OVERLAP_LINES`], then one line with the count of the others.
+pub fn overlapping_scope_lines(top: &Path) -> Vec<String> {
+    use adlc_packs::config::{At, test_scope_entries};
+    let Ok(scopes) = test_scope_entries(top, At::Worktree) else {
+        // `non_code_scope_lines` names the error.
+        return Vec::new();
+    };
+    if scopes.len() < 2 {
+        return Vec::new();
+    }
+    let tracked: Vec<String> = crate::format_probe::tracked_files(top)
+        .into_iter()
+        .filter(|file| !adlc_signals::ignored(file))
+        .collect();
+    let covered: Vec<Vec<&String>> = scopes
+        .iter()
+        .map(|scope| {
+            tracked
+                .iter()
+                .filter(|file| adlc_paths::glob::any_match(&scope.paths, file))
+                .collect()
+        })
+        .collect();
+    let mut pairs = Vec::new();
+    for first in 0..scopes.len() {
+        for second in first + 1..scopes.len() {
+            if scopes[first].command == scopes[second].command {
+                continue;
+            }
+            let both: Vec<&&String> = covered[first]
+                .iter()
+                .filter(|file| covered[second].contains(file))
+                .collect();
+            if let Some(example) = both.first() {
+                pairs.push((first, second, both.len(), (**example).clone()));
+            }
+        }
+    }
+    let mut lines: Vec<String> = pairs
+        .iter()
+        .take(OVERLAP_LINES)
+        .map(|(first, second, count, example)| {
+            format!(
+                "overlapping-scopes: note: test.scopes[{first}] and test.scopes[{second}] both cover {count} tracked {}, such as `{example}`. A change to them runs both `{}` and `{}`. Fix: none when both commands should run; otherwise narrow the paths of one entry.",
+                if *count == 1 { "file" } else { "files" },
+                scopes[*first].command,
+                scopes[*second].command,
+            )
+        })
+        .collect();
+    if pairs.len() > OVERLAP_LINES {
+        lines.push(format!(
+            "overlapping-scopes: note: {} more pairs of test.scopes entries cover the same tracked files.",
+            pairs.len() - OVERLAP_LINES
+        ));
+    }
+    lines
+}
+
 /// Whether a path glob names a whole top-level folder, such as `docs/**`.
 fn is_whole_folder(glob: &str) -> bool {
     glob.strip_suffix("/**")
@@ -2675,6 +2740,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
         for line in non_code_scope_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
+        for line in overlapping_scope_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
         let node = node_minimum(&repo.top).map(|minimum| {

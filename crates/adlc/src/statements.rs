@@ -1638,6 +1638,17 @@ fn record_test_scope(
     .map_err(failure)?;
     entry.name = "test-scope".into();
     evidence.push(entry);
+    if let Some(ci_only) = scope["ciOnly"].as_array() {
+        let paths: Vec<String> = ci_only
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|path| format!("`{path}`"))
+            .collect();
+        notices.push(format!(
+            "Step `{step}` left the CI-only paths {} to CI.",
+            paths.join(", ")
+        ));
+    }
     if let Some(scopes) = scope["scopes"].as_array() {
         let mut commands: Vec<String> = Vec::new();
         for entry in scopes {
@@ -1656,10 +1667,12 @@ fn record_test_scope(
         });
         return Ok(());
     }
-    let command = scope["command"].as_str().expect("selected test command");
-    notices.push(format!(
-        "Step `{step}` ran the scoped test command `{command}`."
-    ));
+    // Evidence with only `ciOnly` names no scoped command.
+    if let Some(command) = scope["command"].as_str() {
+        notices.push(format!(
+            "Step `{step}` ran the scoped test command `{command}`."
+        ));
+    }
     Ok(())
 }
 
