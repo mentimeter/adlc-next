@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, newestRunPerChat, pickChatRun, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
+import { renderCardView } from '../src/shared/card-view.ts';
 
 const NOW = 1_800_000_000_000;
 const base = { run: 'r', title: 'A run', request: 'Do the thing', repo: 'billing-api', commonDir: '/repos/billing-api', branch: 'feat/x', state: 'working', label: 'Working', percent: 50, session: { open: 'ses_open' } } as AdlcRun;
@@ -25,98 +26,76 @@ describe('ADLC state mapping', () => {
 });
 
 describe('runModel', () => {
-  test('a working run: progress bar, live line, empty reason, Stop action', () => {
-    const m = runModel({ ...base, phaseName: 'P4 Build', runTime: '34m', step: { label: 'P4 Build' }, canStop: true }, null, NOW);
+  test('a working run has no progress bar and shows what the agent does', () => {
+    const m = runModel({ ...base, phaseName: 'P4 Build', runTime: '34m', inStep: '12m', step: { id: 'build', label: 'P4 Build' }, steps: ['plan', 'build', 'review'], canStop: true }, null, NOW);
     expect(m.state).toBe('working');
-    expect(m.contextPct).toBe(50);
-    expect(m.contextLabel).toBeNull();
-    expect(m.live).toBe('50% · P4 Build');
-    expect(m.reason).toBe('');
+    expect(m.contextPct).toBeUndefined();
+    expect(m.live).toBeUndefined();
+    expect(m.actions).toBeUndefined();
+    expect(m.archive).toBeUndefined();
+    expect(m.reason).toBe('Writing code');
     expect(m.reasonTone).toBe('default');
     expect(m.meta).toBe('billing-api · 34m');
-    expect(m.actions).toEqual([
-      { act: 'replay', label: 'Replay', icon: 'time-line' },
-      { act: 'why', label: 'Why', icon: 'question-line' },
-      { act: 'stop', label: 'Stop', icon: 'stop-circle-line', tone: 'destructive', confirm: 'Stop this run?' },
-    ]);
+    expect(m.bottom).toMatchObject({ kind: 'run', phase: 'Build', time: '12m', timeTone: null });
     expect(m.targetId).toBe('ses_open');
     expect(m.mainAction).toBeUndefined();
   });
-  test('a waiting run: warning tone and the question as the reason', () => {
-    const m = runModel({ ...base, state: 'waiting', label: 'Needs you', questions: [{ text: 'Approve the plan?' }], canStop: true }, null, NOW);
+  test('a waiting run: warning tone, the question as the reason and an amber time', () => {
+    const m = runModel({ ...base, state: 'waiting', label: 'Needs you', step: { id: 'plan' }, inStep: '12m', questions: [{ text: 'Approve the plan?' }], canStop: true }, null, NOW);
     expect(m.state).toBe('needs');
     expect(m.icon).toBe('question-line');
     expect(m.reason).toBe('Approve the plan?');
     expect(m.reasonTone).toBe('warning');
     expect(m.mainAction).toBeUndefined();
-    expect(m.contextPct).toBe(50);
-    expect(m.contextLabel).toBeNull();
-    expect(m.live).toBe('50%');
+    expect(m.contextPct).toBeUndefined();
+    expect(m.bottom).toMatchObject({ kind: 'run', phase: 'Plan', time: '12m', timeTone: 'amber' });
     expect(runModel({ ...base, state: 'waiting' }, null, NOW).reason).toBe('Waiting for you');
   });
-  test('the open form title beats the run questions list', () => {
-    expect(runModel({ ...base, state: 'waiting', questions: [{ text: 'old' }] }, 'Which columns?', NOW).reason).toBe('Which columns?');
+  test('the run question text beats the open form title', () => {
+    expect(runModel({ ...base, state: 'waiting', questions: [{ text: 'old' }] }, 'Which columns?', NOW).reason).toBe('old');
+    expect(runModel({ ...base, state: 'waiting' }, 'Which columns?', NOW).reason).toBe('Which columns?');
   });
-  test('failed and stalled runs are red or amber and keep their progress bar', () => {
-    const failed = runModel({ ...base, state: 'failed', phaseName: 'P3 Check' }, null, NOW);
+  test('failed and stalled runs are red or amber with the state rail tone', () => {
+    const failed = runModel({ ...base, state: 'failed', phaseName: 'P3 Check', step: { id: 'test-first' }, inStep: '3m' }, null, NOW);
     expect(failed.tone).toBe('error');
     expect(failed.reasonTone).toBe('error');
     expect(failed.icon).toBe('error-warning-line');
-    expect(failed.contextPct).toBe(50);
-    expect(failed.contextLabel).toBeNull();
-    expect(failed.live).toBe('50% · P3 Check');
-    const stalled = runModel({ ...base, state: 'stalled' }, null, NOW);
+    expect(failed.contextPct).toBeUndefined();
+    expect(failed.bottom).toMatchObject({ kind: 'run', phase: 'Test', time: '3m' });
+    if (failed.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(failed.bottom.rail.tone).toBe('error');
+    const stalled = runModel({ ...base, state: 'stalled', step: { id: 'build' } }, null, NOW);
     expect(stalled.tone).toBe('warning');
     expect(stalled.icon).toBe('time-line');
-    expect(stalled.contextPct).toBe(50);
+    if (stalled.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(stalled.bottom.rail.tone).toBe('muted');
+    expect(failed.contextPct).toBeUndefined();
     expect(columnOf(stalled)).toBe('failed');
     expect(columnOf(failed)).toBe('failed');
   });
-  test('a stopped run offers Resume, keeps its progress and leaves the reason empty', () => {
-    const m = runModel({ ...base, state: 'stopped', label: 'Stopped', phaseName: 'P4 Build', percent: 40, canStop: false, canResume: true }, null, NOW);
+  test('a stopped run keeps its phase and leaves the reason empty', () => {
+    const m = runModel({ ...base, state: 'stopped', label: 'Stopped', phaseName: 'P4 Build', step: { id: 'build' }, inStep: '8m', percent: 40, canStop: false, canResume: true }, null, NOW);
     expect(m.reason).toBe('');
     expect(m.reasonTone).toBe('muted');
-    expect(m.contextPct).toBe(40);
-    expect(m.live).toBe('40% · P4 Build');
-    expect(m.actions).toEqual([
-      { act: 'replay', label: 'Replay', icon: 'time-line' },
-      { act: 'why', label: 'Why', icon: 'question-line' },
-      { act: 'resume', label: 'Resume', icon: 'play-circle-line', tone: 'positive', confirm: 'Resume this run?' },
-    ]);
-    // A run stopped before progress keeps a small bar at the start phase.
-    for (const percent of [0, null, undefined]) {
-      const early = runModel({ ...base, state: 'stopped', label: 'Stopped', phaseName: 'P1 Plan', percent, canResume: true }, null, NOW);
-      expect(early.contextPct).toBe(1);
-      expect(early.live).toBe('1% · P0 Start');
-    }
-    const unlabelled = runModel({ ...base, state: 'stopped', label: 'Stopped', percent: 25, phaseName: null }, null, NOW);
-    expect(unlabelled.live).toBe('25% · Start');
+    expect(m.contextPct).toBeUndefined();
+    expect(m.actions).toBeUndefined();
+    expect(m.bottom).toMatchObject({ kind: 'run', phase: 'Build', time: '8m', timeTone: null });
+    const unlabelled = runModel({ ...base, state: 'stopped', label: 'Stopped', percent: 25, phaseName: null, step: null }, null, NOW);
+    expect(unlabelled.bottom).toMatchObject({ kind: 'run', phase: 'Start' });
   });
-  test('a done run shows full progress and offers archive/delete', () => {
-    const m = runModel({ ...base, state: 'done', label: 'Done', runTime: '41m', phaseName: 'P5 Review' }, null, NOW);
+  test('a done run shows Done and the run time, with no archive control', () => {
+    const m = runModel({ ...base, state: 'done', label: 'Done', runTime: '41m', phaseName: 'P5 Review', step: { id: 'review' } }, null, NOW);
     expect(m.reason).toBe('');
-    expect(m.contextPct).toBe(100);
-    expect(m.contextLabel).toBeNull();
-    expect(m.live).toBe('100% · P5 Review');
-    expect(runModel({ ...base, state: 'done', label: 'Done', runTime: '41m' }, null, NOW).live).toBe('100%');
-    expect(m.archive).toEqual({ label: 'Archive chat', deleteLabel: 'Delete chat', act: 'archive-run' });
-    // Every run offers it, live or not; one without a chat only leaves the board.
-    const hide = { label: 'Remove from board', deleteLabel: 'Remove from board', act: 'hide-run' };
-    for (const [state, archive] of [
-      ['stopped', m.archive],
-      ['failed', m.archive],
-      ['abandoned', m.archive],
-      ['working', m.archive],
-      ['waiting', m.archive],
-      ['stalled', m.archive],
-    ] as const) {
-      expect(runModel({ ...base, state }, null, NOW).archive as unknown).toEqual(archive);
-    }
-    expect(runModel({ ...base, state: 'done', session: { open: 'ses_open', gone: true } }, null, NOW).archive).toEqual(hide);
+    expect(m.contextPct).toBeUndefined();
+    expect(m.archive).toBeUndefined();
+    expect(m.bottom).toMatchObject({ kind: 'run', phase: 'Done', time: '41m', timeTone: null });
+    if (m.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(m.bottom.rail.segments.every((segment) => segment.state === 'done' && segment.tone === 'success')).toBe(true);
   });
   test('a pull request chip and time-ago meta', () => {
     const m = runModel({ ...base, runTime: null, times: { lastEvent: NOW - 5 * 60000 }, pullRequest: { url: 'https://example.test/pr/57', number: 57 } }, null, NOW);
-    expect(m.chips).toEqual([{ kind: 'change', label: '#57', url: 'https://example.test/pr/57' }]);
+    expect(m.prChip).toEqual({ kind: 'change', label: '#57', url: 'https://example.test/pr/57' });
+    expect(m.chips).toBeUndefined();
     expect(m.meta).toBe('billing-api · 5m');
   });
 });
@@ -224,7 +203,7 @@ describe('All chats cards', () => {
     for (const [patch, column, reason] of [
       [{ activity: 'waiting-question' }, 'needs', 'Waiting for your answer.'],
       [{ activity: 'waiting-permission' }, 'needs', 'Waiting for your permission.'],
-      [{ activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'working', 'Working…'],
+      [{ activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'working', 'Working · edit src/login.ts'],
       [{ activity: 'retrying', tool: null }, 'working', 'Working…'],
       [{ activity: 'idle', outcome: 'failed' }, 'failed', 'The last turn failed. Open the chat to see why.'],
       [{ activity: 'idle', outcome: 'completed' }, 'done', ''],
@@ -235,19 +214,11 @@ describe('All chats cards', () => {
     const m = chatModel({ ...chat, unread: true }, 'web-app', NOW);
     expect(m.id).toBe('chat:ses_1');
     expect(m.targetId).toBe('ses_1');
-    expect(m.meta).toBe('web-app · 5m');
+    expect(m.meta).toBe('web-app');
     expect(m.chips).toEqual([{ kind: 'unread', label: 'Unread' }]);
     expect(m.actions).toBeUndefined();
-    // Every chat offers archive or delete, whatever its state.
-    const archive = { label: 'Archive chat', deleteLabel: 'Delete chat', act: 'archive-chat' };
-    for (const [patch, expected] of [
-      [{ activity: 'idle', outcome: 'completed' }, archive],
-      [{ activity: 'idle', outcome: 'failed' }, archive],
-      [{ activity: 'running' }, archive],
-      [{ activity: 'waiting-question' }, archive],
-    ] as const) {
-      expect(chatModel({ ...chat, ...patch }, 'web-app', NOW).archive as unknown).toEqual(expected);
-    }
+    expect(m.archive).toBeUndefined();
+    expect(m.bottom).toMatchObject({ kind: 'chat', label: 'Unread', time: '5m' });
   });
   test('a chat takes the strongest activity of the sessions under it, at any depth', () => {
     const tree = (child: string, grandchild: string, root = 'idle') => [
@@ -281,7 +252,7 @@ describe('reasons', () => {
   test('every mapped state has a tone, and only the states with a message have a reason', () => {
     for (const state of ['needs', 'failed', 'stalled', 'stopped', 'done', 'abandoned', 'working']) {
       const r = runReason(base, state);
-      if (state === 'working' || state === 'stopped' || state === 'done') expect(r.reason).toBe('');
+      if (state === 'stopped' || state === 'done') expect(r.reason).toBe('');
       else expect(r.reason.length).toBeGreaterThan(0);
       expect(['warning', 'error', 'muted', 'default']).toContain(r.tone);
     }
@@ -371,5 +342,157 @@ describe('Why spec chip', () => {
     expect(specChipOf({ spec: { path: 'spec.md', url: 'http://example.invalid/spec.md' } })).toBeNull();
     expect(specChipOf({ spec: { path: '', url: 'https://example.invalid/spec.md' } })).toBeNull();
     expect(specChipOf({})).toBeNull();
+  });
+});
+
+describe('calm board cards', () => {
+  const chatBase = { id: 'ses_1', title: 'Fix the login page', activity: 'idle' as const, outcome: 'completed' as const, updatedAt: NOW - 5 * 60000 };
+
+  test('only button is the card menu', () => {
+    const models = [
+      runModel({ ...base, state: 'working', step: { id: 'build' }, inStep: '12m' }, null, NOW),
+      runModel({ ...base, state: 'waiting', step: { id: 'plan-approval' }, inStep: '1m' }, null, NOW),
+      runModel({ ...base, state: 'done', step: { id: 'review' }, runTime: '41m' }, null, NOW),
+      runModel({ ...base, state: 'failed', step: { id: 'build' }, pullRequest: { url: 'https://example.test/pr/1', number: 1 } }, null, NOW),
+      chatModel({ ...chatBase, activity: 'running', tool: { name: 'edit', target: 'src/a.ts' } }, 'web-app', NOW),
+      chatModel({ ...chatBase, unread: true }, 'web-app', NOW),
+    ];
+    for (const model of models) {
+      const html = renderCardView(model);
+      const buttons = html.match(/<button\b[^>]*>/g) ?? [];
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]).toContain('data-act="card-menu"');
+      expect(html).toContain('⋯');
+      expect(html).not.toContain('data-act="stop"');
+      expect(html).not.toContain('data-act="resume"');
+      expect(html).not.toContain('data-act="replay"');
+      expect(html).not.toContain('data-act="why"');
+      expect(html).not.toContain('ct-archivebtn');
+    }
+  });
+
+  test('run card bottom row shows the phase rail', () => {
+    const model = runModel({ ...base, state: 'working', step: { id: 'build', label: 'P4 Build' }, phaseName: 'P4 Build', steps: ['plan', 'build', 'review'], inStep: '12m' }, null, NOW);
+    expect(model.contextPct).toBeUndefined();
+    expect(model.live).toBeUndefined();
+    expect(model.bottom).toMatchObject({ kind: 'run', phase: 'Build', time: '12m', timeTone: null });
+    if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(model.bottom.rail.segments.map((segment) => [segment.phase, segment.label, segment.state])).toEqual([
+      ['plan', 'Plan', 'done'],
+      ['test', 'Test', 'skipped'],
+      ['build', 'Build', 'current'],
+      ['review', 'Review', 'pending'],
+    ]);
+    const html = renderCardView(model);
+    expect(html).not.toContain('ct-ctx');
+    expect(html).not.toContain('%');
+    expect(html).toContain('adlc-rail');
+    expect(html).toContain('adlc-seg-skipped');
+    expect(html).toContain('Build');
+    expect(html).toContain('12m');
+    expect(html.indexOf('adlc-rail')).toBeLessThan(html.indexOf('12m'));
+  });
+
+  test('rail tone follows the run state', () => {
+    const step = { id: 'build', label: 'P4 Build' };
+    for (const [state, tone, meaning] of [
+      ['waiting', 'warning', 'amber'],
+      ['failed', 'error', 'red'],
+      ['stalled', 'muted', 'grey'],
+      ['done', 'success', 'green'],
+    ] as const) {
+      const model = runModel({ ...base, state, step, phaseName: 'P4 Build', steps: ['plan', 'test-first', 'build', 'review'], inStep: '5m' }, null, NOW);
+      if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+      expect(model.bottom.rail.tone).toBe(tone);
+      expect(model.bottom.rail.tooltip.toLowerCase()).toContain(meaning);
+      if (state === 'done') {
+        expect(model.bottom.rail.segments.every((segment) => segment.state === 'done' && segment.tone === 'success')).toBe(true);
+      } else {
+        expect(model.bottom.rail.segments.find((segment) => segment.state === 'current')?.tone).toBe(tone);
+      }
+      const html = renderCardView(model);
+      expect(html).toContain(`adlc-rail ct-t-${tone}`);
+      expect(html).toContain(`title="${model.bottom.rail.tooltip}"`);
+      expect(html).toContain('adlc-seg');
+    }
+  });
+
+  test('working run says what the agent does', () => {
+    for (const [step, words] of [
+      ['plan', 'Planning'],
+      ['test-first', 'Writing tests'],
+      ['build', 'Writing code'],
+      ['static-checks', 'Running checks'],
+      ['review', 'Reviewing the change'],
+      ['pull-request', 'Opening the pull request'],
+    ] as const) {
+      const model = runModel({ ...base, state: 'working', step: { id: step }, steps: ['plan', step] }, null, NOW);
+      expect(model.reason).toBe(words);
+    }
+    const question = runModel({ ...base, state: 'working', step: { id: 'unknown' }, questions: [{ text: 'Which theme?' }] }, null, NOW);
+    expect(question.reason).toBe('Which theme?');
+    expect(runModel({ ...base, state: 'working', step: { id: 'unknown' } }, null, NOW).reason).toBe('Working');
+  });
+
+  test('chat card bottom row', () => {
+    for (const [patch, label, reason] of [
+      [{ activity: 'waiting-permission' }, 'Permission', 'Waiting for your permission.'],
+      [{ activity: 'waiting-question' }, 'Question', 'Waiting for your answer.'],
+      [{ activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'Working', 'Working · edit src/login.ts'],
+      [{ activity: 'running', tool: null }, 'Working', 'Working…'],
+      [{ activity: 'idle', outcome: 'failed' }, 'Failed', 'The last turn failed. Open the chat to see why.'],
+      [{ activity: 'idle', outcome: 'completed' }, 'Done', ''],
+      [{ activity: 'idle', outcome: 'completed', unread: true }, 'Unread', ''],
+    ] as const) {
+      const model = chatModel({ ...chatBase, ...patch }, 'web-app', NOW);
+      expect(model.meta).toBe('web-app');
+      expect(model.bottom).toEqual({ kind: 'chat', icon: 'chat-1-line', label, time: '5m', timeTone: null });
+      expect(model.reason).toBe(reason);
+    }
+    const html = renderCardView(chatModel({ ...chatBase, activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'web-app', NOW));
+    expect(html).toContain('adlc-chat-ico');
+    expect(html).not.toContain('adlc-rail');
+    expect(html).toContain('Working');
+    expect(html).toContain('5m');
+    expect(html).not.toContain('web-app · 5m');
+  });
+
+  test('needs-you card shows a line icon and an amber time', () => {
+    const model = runModel({ ...base, state: 'waiting', step: { id: 'plan', label: 'P1 Plan' }, phaseName: 'P1 Plan', steps: ['plan', 'build'], inStep: '12m' }, null, NOW);
+    expect(model.reasonTone).toBe('warning');
+    expect(model.bottom).toMatchObject({ kind: 'run', phase: 'Plan', time: '12m', timeTone: 'amber', icon: 'hourglass' });
+    const html = renderCardView(model);
+    expect(html).toContain('ct-card-needs');
+    expect(html).toMatch(/<span class="adlc-needs-ico"><svg/);
+    expect(html).not.toContain('⏳');
+    expect(html).toContain('<span class="adlc-phase">Plan</span>');
+    expect(html).toContain('adlc-time adlc-time-amber');
+    expect((html.match(/adlc-time-amber/g) ?? [])).toHaveLength(1);
+    expect(html).toContain('12m');
+  });
+
+  test('needs-you reason prefers the run wait', () => {
+    const waiting = (patch: Partial<AdlcRun>, formTitle?: string | null) => runModel({ ...base, state: 'waiting', ...patch }, formTitle ?? null, NOW).reason;
+    expect(waiting({ step: { id: 'plan-approval' }, questions: [{ text: 'Approve plan 123?' }] }, 'Chat form: Approve the plan')).toBe('Approve the plan');
+    expect(waiting({ step: { id: 'questions' }, questions: [{ text: 'Which database?' }, { text: 'Which region?' }] }, 'Form title')).toBe('Which database?');
+    expect(waiting({ step: { id: 'questions' }, questions: [{ id: 'q1' }, { id: 'q2' }] }, 'Form title')).toBe('Answer 2 plan questions');
+    expect(waiting({ step: { id: 'plan-approval' }, planReview: { state: 'waiting' }, questions: [{ text: 'Approve?' }] }, 'Form')).toBe('Waiting for team review');
+    expect(waiting({ waitingFor: 'engineer', step: { id: 'review' } }, 'Form')).toBe('Waiting for an engineer');
+    expect(waiting({ questions: [{ text: 'Ship it now?' }] }, 'Which columns?')).toBe('Ship it now?');
+    expect(waiting({}, 'Which columns?')).toBe('Which columns?');
+    expect(waiting({}, null)).toBe('Waiting for you');
+  });
+
+  test('pull request chip sits on a second row', () => {
+    const model = runModel({ ...base, state: 'working', step: { id: 'review' }, pullRequest: { url: 'https://example.test/pr/57', number: 57 } }, null, NOW);
+    expect(model.prChip).toEqual({ kind: 'change', label: '#57', url: 'https://example.test/pr/57' });
+    const html = renderCardView(model);
+    const bottomAt = html.indexOf('adlc-card-bottom');
+    const prAt = html.indexOf('adlc-card-row2');
+    expect(bottomAt).toBeGreaterThan(-1);
+    expect(prAt).toBeGreaterThan(bottomAt);
+    expect(html).toContain('href="https://example.test/pr/57"');
+    expect(html).toContain('#57');
+    expect(html.match(/<button\b/g) ?? []).toHaveLength(1);
   });
 });
