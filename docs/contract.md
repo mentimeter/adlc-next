@@ -27259,8 +27259,7 @@ publication probe finds this before planning starts.
   next action is to rename the branch.
 - When git cannot read origin, or the probe does not finish in time, `start` goes on. The first push that needs origin
   reports the error.
-- When a push URL uses SSH, `start` does not run the probe. It fetches origin's default branch instead (§9.3, "A
-  stale default branch at `start`").
+- When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
 
 Doctor runs the probe for every push URL, SSH URLs included (§7.1). It reports an origin that git cannot read as
 missing. So doctor covers both cases that `start` skips.
@@ -27296,17 +27295,15 @@ local tip without adding a notice. If the clone has a custom merge driver, ADLC 
 - `start` never moves the run base to origin's tip by itself.
 - An open run with no commits past its base moves to origin's tip with `rebase` (§7.2, "Move a run onto a newer
   base").
-- When the probe does not read origin, for example for an SSH push URL, `start` fetches origin's default branch into
-  the local ref, with the one refspec that `rebase` uses (§7.2, "Move a run onto a newer base"). The fetch has a limit
-  of 20 s, cut to the time that `start` has left. Then `start` applies the rules above to the local tip from before
-  the fetch. A `stale-base` refusal after the fetch has the next action to call `start` again, because the local ref
-  is now current.
-- When that fetch fails or does not finish in time, `start` keeps the local base. The reply's `notice` says that the
-  base may be stale and names `git fetch origin`. The fetch never forces the local ref, so a local ref with a commit
-  that origin lacks also keeps the base.
-- The fetch runs git over SSH when origin's fetch URL uses SSH. Without `GIT_SSH_COMMAND`, `GIT_SSH` or a
-  `core.sshCommand` of the person, ADLC runs `ssh -o BatchMode=yes`, so the fetch never asks for a password or a
-  passphrase.
+- `start` never runs SSH, which can ask for a passphrase or hang. So when the probe does not read origin, `start`
+  fetches only when each fetch URL of origin is HTTP, HTTPS or a local path, after git's URL rewrites. It fetches
+  origin's default branch into the local ref, with the one refspec that `rebase` uses (§7.2, "Move a run onto a newer
+  base"). The fetch has a limit of 20 s, cut to the time that `start` has left. Then `start` applies the rules above
+  to the local tip from before the fetch. A `stale-base` refusal after the fetch has the next action to call `start`
+  again, because the local ref is now current.
+- When origin uses SSH, or the fetch fails or does not finish in time, `start` keeps the local base. The reply's
+  `notice` says that the base may be stale and names `git fetch origin`. The fetch never forces the local ref, so a
+  local ref with a commit that origin lacks also keeps the base.
 - When the probe reads origin, the local ref must be in the history of origin's tip. Otherwise `start` refuses with
   `stale-base`. A tip that the clone does not hold counts as a mismatch. The next action is `git fetch origin`, then
   `start` again. The run base supplies grant keys and approval settings, so it must come from origin.

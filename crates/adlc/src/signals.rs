@@ -3169,7 +3169,28 @@ fn fresh_base(
 /// probe did not read origin. The fetch has the worktree fetch limit, cut to the time that
 /// `start` has left. Returns the local tip from before the fetch and origin's tip, or `None`
 /// when the fetch fails or does not finish in time.
+///
+/// `start` never runs SSH, which can ask for a passphrase or hang. So the fetch runs only when
+/// every fetch URL of origin, after git's URL rewrites, is HTTP, HTTPS or a local path.
 fn fetch_default(repo: &Repo, tracking: &str, remote: &str) -> Option<(String, String)> {
+    let urls = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(&repo.top)
+            .ok()?
+            .args(["remote", "get-url", "--all", "origin"]),
+        &[],
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let urls = String::from_utf8(urls.stdout).ok()?;
+    let fetchable = |url: &str| {
+        let folded = url.to_ascii_lowercase();
+        folded.starts_with("https://")
+            || folded.starts_with("http://")
+            || adlc_evidence::local_url(url)
+    };
+    if urls.lines().next().is_none() || !urls.lines().all(fetchable) {
+        return None;
+    }
     let before = crate::rebase::commit_of(&repo.top, tracking)
         .ok()
         .flatten()?;
