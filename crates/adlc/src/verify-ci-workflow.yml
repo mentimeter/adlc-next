@@ -17,6 +17,9 @@
 # Trust: the pull request cannot change this job.
 # - `pull_request_target` runs this file from the repository's own branch, never from the pull
 #   request. Keep it that way: do not change the trigger to `pull_request`.
+# - GitHub blocks `pull_request_target` in a public repository by default, and the run then ends
+#   with "Startup failure". Allow it for this workflow file only with an Actions policy: see
+#   https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target
 # - The job checks out the base commit only. It fetches the head commit as git objects and never
 #   runs a file from it.
 # - `adlc-next verify` reads the gate mode from `gate.mode` in the base commit's

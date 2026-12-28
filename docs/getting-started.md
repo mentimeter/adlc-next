@@ -404,6 +404,10 @@ pull request, set `"gate": {"mode": "enforce"}` in that file.
 
 - It runs on `pull_request_target`, so GitHub reads the workflow from the repository's own branch, never from the pull
   request. Do not change the trigger to `pull_request`.
+- In a public repository, GitHub blocks `pull_request_target` by default, and the run ends with **Startup failure**.
+  Add a repository Actions policy that allows `pull_request_target` for `.github/workflows/adlc-verify.yml` only. See
+  [the default policy for `pull_request_target`](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target).
+  A private or internal repository does not need it.
 - It reads the policy from the base commit, and it never checks out or runs the head of the pull request.
 - Its default permissions are empty. The job gets only `contents: read`, `pull-requests: write`, `checks: read` and
   `statuses: read`.
@@ -411,7 +415,8 @@ pull request, set `"gate": {"mode": "enforce"}` in that file.
 
 To make the check block a merge:
 
-1. Commit the workflow to the default branch. A pull request that adds it does not run it.
+1. Commit the workflow to the default branch. A pull request that adds it does not run it. In a public repository,
+   add the Actions policy above.
 2. Open a pull request, so that the check runs once and GitHub knows its name.
 3. In the repository settings, open **Rules**, then **Rulesets**. Add a branch ruleset for the default branch.
 4. Turn on **Require status checks to pass**. Add the `adlc-next verify` check.
