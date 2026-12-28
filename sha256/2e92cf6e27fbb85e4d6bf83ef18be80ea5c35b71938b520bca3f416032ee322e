@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-second-opinion-1","tag":"sensitive","reason":"The no-attestation branch assumes that the attestations lookup succeeds and returns a length of 0."}]}
