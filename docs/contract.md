@@ -31554,6 +31554,11 @@ cannot add, remove or change its own checks.
 - A check runs at `static-checks` when a changed path matches one of its `paths`. Without `paths`, it runs for every
   change. Run data never counts as a changed path.
 - An unquoted standalone `{files}` argument expands to the matching changed paths that still exist.
+- A check whose command uses `{files}` without `paths` gets every changed path, including a file that the tool
+  ignores or does not support. Many formatters and linters exit non-zero when every file they get is one of those.
+  `doctor` prints a `repository-checks: warning:` line for each configured check that uses `{files}` without `paths`.
+  The fix is to add `paths` to leave out the files the tool ignores, or to run the repository's script on the whole
+  tree without `{files}`.
 - The checks run from the repository root, after the pack checks, in list order. Each one keeps the normal command
   limit of a static check.
 - A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
@@ -31662,12 +31667,29 @@ common file extensions among them, it takes the first such file and does these s
   undo the change.
 - A lint entry keeps `"kind": "lint"` without a test.
 
+**The `{files}` ignored sample test.** `init` tests each proposed or agent-written entry whose command uses an
+unquoted standalone `{files}` with one more tracked file:
+
+- a tracked file that the tool may ignore: one that a git ignore file matches, in a hidden folder, or run data; or
+- a tracked file whose file type the main samples do not cover.
+
+`init` copies the file to a new probe file in the same folder, runs the command with `{files}` set to the copy and
+removes the copy in every case. A command without `{files}` is unchanged and gets no sample.
+
+- When the command passes the sample, or the test cannot run, `init` keeps the entry.
+- When the command fails the sample, `init` proposes the command without `{files}`, so it runs the repository's script
+  on the whole tree. The proposal note says why.
+- When the entry is from the agent, `init` refuses it. The next action says to run the repository's script on the whole
+  tree without `{files}`, or to add `paths` that leave out the files the tool ignores.
+
 **Output.** Each entry gives one line
 `proposal: repositoryChecks += <entry> (from <source>; review and apply; not written)`. `init --apply-proposals`
 appends the entries to `repositoryChecks`. A second `init` finds the entries covered and proposes nothing.
 
 **Agent proposals.** A CI step that the rules cannot sort gives one line that starts with `agent: `. The line names the
-workflow file, the job and the step, and asks the agent for `repositoryChecks` entries.
+workflow file, the job and the step, and asks the agent for `repositoryChecks` entries. The line prefers the
+repository's own check script, such as `pnpm format:check` or `pnpm lint`, over a `{files}` form when that script runs
+on the whole tree in a few seconds, because it matches CI.
 
 - These steps get no line: a step that runs the tests, a step that a check covers, a step whose words hold `install`,
   whose second word is `ci` or whose first word is `echo`, and a step whose script an earlier line already names.
@@ -31675,7 +31697,8 @@ workflow file, the job and the step, and asks the agent for `repositoryChecks` e
   harness adapters only forward the line and the answer.
 - ADLC checks each entry as an entry of `.adlc/config.json` (§11.1, "Repository checks"). It refuses an entry with
   an unknown `kind`, a bad glob or a command that the runner refuses, an entry whose name the config or an earlier
-  proposal has, and a format entry that fails the format check test. Each refusal is one line
+  proposal has, a format entry that fails the format check test, and a `{files}` entry that fails the ignored sample
+  test. Each refusal is one line
   `agent proposal <index>: refused: <why> Fix: <next action>`.
 - A file that is not an object with only a `repositoryChecks` list gives one `agent proposals: refused:` line.
 - An entry that passes gives a proposal line `(from the agent; …)`. `--apply-proposals` writes it.

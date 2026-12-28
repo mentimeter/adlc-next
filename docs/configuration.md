@@ -254,9 +254,12 @@ check {files}`.
 
 - A check without `kind` runs only at `static-checks`. Any other value of `kind` is refused.
 - `adlc-next init` proposes format and lint checks from your CI workflows, `package.json` scripts, `Makefile`,
-  `justfile` and `Rakefile`. It tests each format check by running it on a copy of a tracked file. Run
-  `adlc-next init --apply-proposals` to write the proposals. See
+  `justfile` and `Rakefile`. It tests each format check by running it on a copy of a tracked file, and tests each
+  `{files}` check on a tracked file the tool may ignore. When that test fails, it proposes the repository's own
+  script without `{files}`. Run `adlc-next init --apply-proposals` to write the proposals. See
   [the contract](contract.md#repository-check-proposals).
+- `adlc-next doctor` warns for each configured check that uses `{files}` without `paths`. Add `paths`, or run the
+  repository's script on the whole tree without `{files}`.
 - For a CI step that `init` cannot sort, `init` asks the agent to propose entries. The agent passes its answer with
   `adlc-next init --agent-checks <file>`, and `init` checks each entry before it proposes it.
 - At `test-first`, a check whose program is missing does not refuse the step. `static-checks` reports it.
