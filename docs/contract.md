@@ -9475,11 +9475,19 @@ tells the agent to offer the owner the release: the owner says "open the pull re
 with the override `pullRequest.hold` `false` and the owner's words
 ([`release.rs`](../crates/adlc/src/pull_request_step/release.rs)):
 
-- ADLC reads the run's certified commit. When `HEAD` or the run's branch is not on it, `next` refuses with
-  `pull-request-moved` and names the commit. The owner puts the branch back on it, or starts a new run for the newer
-  commits. A run without a certificate refuses with `pull-request-release`. The run stays finished in both cases.
-- Otherwise the run reopens at `pull-request` only. No other step runs again. When the hold left `pull-request` out of
-  the run's schedule, ADLC adds it after the last step. The run log records a `pull-request-released` event.
+- ADLC reads the run's certified commit. When `HEAD` and the run's branch are both on it, the run reopens at
+  `pull-request` only. A run without a certificate refuses with `pull-request-release`. The run stays finished.
+- When `HEAD` and the run's branch both moved to a clean rebase whose patch id equals the certified commit's patch id,
+  and the run's closing statement is a certificate, the run reopens at the certificate step first. The next `done` at
+  `pull-request` writes a new certificate for the rebased head and then runs the pull-request check. No checked step
+  runs again. The new certificate directly follows the previous certificate in the statement chain, with the same
+  patch id (§9.2). The owner replaces origin's run branch with the rebased branch before that certificate, because
+  ADLC never forces the branch.
+- When `HEAD` or the run's branch is on any other commit, `next` refuses with `pull-request-moved` and names the
+  certified commit. The owner puts the branch back on it, or starts a new run for the newer commits. The run stays
+  finished.
+- No other step runs again. When the hold left `pull-request` out of the run's schedule, ADLC adds it after the last
+  step. The run log records a `pull-request-released` event.
 - The override applies as other settings for one run do (§12, "Settings for one run"), so the step reads hold false.
 - The step works as usual on the certified commit. A pull request that the owner opened by hand for the branch is the
   open pull request of the step: the step edits it and opens no second one.
@@ -26114,8 +26122,10 @@ A statement with `fix-reverted` has one evidence entry named `fix-reverted`: `{"
 - ADLC refuses unknown fields and a different byte encoding.
 - `previous` is `null` for the root statement. Each later statement names the SHA-256 of the preceding statement's
   exact stored bytes, including its newline.
-- A closing statement (`certificate` or `minimal`) must be last. The one exception is a `certificate` that a
-  `feedback-round` or a `resolution` statement directly follows. Otherwise the check refuses `closing-not-last`.
+- A closing statement (`certificate` or `minimal`) must be last. The exceptions are a `certificate` that a
+  `feedback-round` or a `resolution` statement directly follows, and a `certificate` that a `certificate` with the
+  same `patchId` directly follows (a held run reopened after a clean rebase, §6). Otherwise the check refuses
+  `closing-not-last`.
 - A `feedback-round` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
   `feedback-round`. Otherwise the check refuses `bad-feedback-round`.
 - A `resolution` statement directly follows a `certificate`, passes and has exactly one evidence entry, named
@@ -26149,6 +26159,11 @@ A person's feedback round (§6) adds a `feedback-round` statement after the cert
 `feedback-round` names the round record. The round's checked steps follow it, and a new `certificate` closes the
 chain again. Only a person writes a `feedback-round` statement: another actor's is evidence only, with the reason
 `feedback-round-not-by-person` (§9.3).
+
+A held run reopened after a clean same-patch rebase (§6, "`pull-request`: a held pull request") adds a new
+`certificate` directly after its previous `certificate`. The new certificate names the rebased commit and keeps the
+same `patchId`. The `statements.certificate-same-patch-rebase` and `statements.certificate-different-patch` vectors
+pin it.
 
 The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
 it.
@@ -27334,7 +27349,8 @@ local tip without adding a notice. If the clone has a custom merge driver, ADLC 
 - When the run base does not come from a ref of origin, `start` does not check it.
 
 The pinning test of the fetch is `start_fetches_the_default_branch_when_the_probe_does_not_read_origin` in
-[`publication.rs`](../crates/adlc-next/tests/build/publication.rs).
+[`publication.rs`](../crates/adlc-next/tests/build/publication.rs). It also pins that a fetch that fails keeps the
+notice.
 
 #### A shallow clone at `start`
 

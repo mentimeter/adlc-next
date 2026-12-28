@@ -881,21 +881,28 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
 }
 
 /// When the probe does not read origin, `start` fetches the default branch only from an origin
-/// that it can reach without SSH. Each row: name, whether origin uses SSH.
+/// that it can reach without SSH. Each row: name, fetch URL, push URL.
 ///
-/// An unreadable push URL makes the probe skip origin in both rows. A synthetic `ssh` program
-/// records each call, and `start` never runs it.
+/// A synthetic `ssh` program records each call, and `start` never runs it.
 ///
-/// - With an SSH fetch URL, `start` does not fetch, and the local ref stays.
-/// - With a local fetch URL, the fetch moves the local ref, and `start` refuses the stale base.
+/// - With an SSH fetch URL and an unreadable push URL, `start` does not fetch, keeps the local
+///   ref, and keeps the stale-base notice. The publication then reports the unreadable push URL.
+/// - With a local fetch URL and an unreadable push URL, the fetch moves the local ref, and
+///   `start` refuses the stale base.
+/// - With an SSH push URL and a missing local fetch URL, the fetch fails, the local ref stays,
+///   and `start` keeps the stale-base notice.
 #[cfg(unix)]
 #[test]
 fn start_fetches_the_default_branch_when_the_probe_does_not_read_origin() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    for (name, ssh_origin) in [("SSH origin", true), ("local origin", false)] {
+    for (name, case) in [
+        ("SSH origin", "ssh-fetch"),
+        ("local origin", "local-fetch"),
+        ("fetch fails", "failed-fetch"),
+    ] {
         let repo = signal_start_repo();
-        repo.bare();
+        let remote = repo.bare();
         let tip = stale_origin_main(&repo);
         let old = git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]);
         let ssh = repo.0.join(".git/fake-ssh");
@@ -909,38 +916,109 @@ fn start_fetches_the_default_branch_when_the_probe_does_not_read_origin() {
         )
         .unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // An unreadable push URL makes the probe skip origin in both rows.
         let missing = repo.0.join(".git/missing.git");
-        git(
-            &repo.0,
-            &[
-                "remote",
-                "set-url",
-                "--push",
-                "origin",
-                missing.to_str().unwrap(),
-            ],
-        );
-        if ssh_origin {
-            git(
-                &repo.0,
-                &[
-                    "remote",
-                    "set-url",
-                    "origin",
-                    "ssh://git@example.invalid/project.git",
-                ],
-            );
+        let ssh_url = "ssh://git@example.invalid/project.git";
+        let mut path_override = None;
+        let mut probe_tools = None;
+        match case {
+            "ssh-fetch" => {
+                git(
+                    &repo.0,
+                    &[
+                        "remote",
+                        "set-url",
+                        "--push",
+                        "origin",
+                        missing.to_str().unwrap(),
+                    ],
+                );
+                git(&repo.0, &["remote", "set-url", "origin", ssh_url]);
+            }
+            "local-fetch" => {
+                git(
+                    &repo.0,
+                    &[
+                        "remote",
+                        "set-url",
+                        "--push",
+                        "origin",
+                        missing.to_str().unwrap(),
+                    ],
+                );
+            }
+            _ => {
+                // The push URL still works. A wrapper makes the probe's first `ls-remote`
+                // fail, so the probe does not read origin. The fetch URL is local and missing,
+                // so the fetch fails and keeps the notice; publication then succeeds.
+                git(
+                    &repo.0,
+                    &[
+                        "remote",
+                        "set-url",
+                        "--push",
+                        "origin",
+                        remote.to_str().unwrap(),
+                    ],
+                );
+                git(
+                    &repo.0,
+                    &["remote", "set-url", "origin", missing.to_str().unwrap()],
+                );
+                let tools = adlc_conformance::fixture::Scratch::temp("fresh-base-git");
+                let paths = std::env::var_os("PATH").unwrap();
+                let real_git = std::env::split_paths(&paths)
+                    .map(|p| p.join("git"))
+                    .find(|p| p.is_absolute() && p.is_file())
+                    .unwrap();
+                let quote = |path: &std::path::Path| {
+                    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+                };
+                let failed = tools.path().join("probe-failed");
+                let wrapper = tools.path().join("git");
+                std::fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\nmarker={}\nreal={}\n{}",
+                        quote(&failed),
+                        quote(&real_git),
+                        r#"for arg do
+    case "$arg" in
+        *refs/adlc/probe/*)
+            if [ ! -f "$marker" ]; then
+                : > "$marker"
+                exit 1
+            fi
+            ;;
+    esac
+done
+exec "$real" "$@"
+"#
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path_override = Some(
+                    std::env::join_paths(
+                        std::iter::once(tools.path.clone()).chain(std::env::split_paths(&paths)),
+                    )
+                    .unwrap(),
+                );
+                // Keep the scratch folder alive until the end of this row.
+                probe_tools = Some(tools);
+            }
         }
-        let mut child = crate::support::command()
+        let mut command = crate::support::command();
+        command
             .arg("serve")
             .current_dir(&repo.0)
             .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
             .env("GIT_SSH_COMMAND", &ssh)
             .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(std::process::Stdio::piped());
+        if let Some(path) = &path_override {
+            command.env("PATH", path);
+        }
+        let mut child = command.spawn().unwrap();
         let request =
             json!({"session":"fresh-base","op":"start","request":"Clarify documentation"});
         child
@@ -959,15 +1037,34 @@ fn start_fetches_the_default_branch_when_the_probe_does_not_read_origin() {
             "{name}: start must not run the SSH command: {:?} {reply}",
             std::fs::read_to_string(&marker)
         );
-        if ssh_origin {
-            // No fetch: the local ref stays, so the check cannot see the stale base. The
-            // publication then reports the unreadable push URL, as before.
-            assert_ne!(reply["refusal"]["code"], "stale-base", "{name}: {reply}");
-            assert_eq!(tracking, old, "{name}");
-        } else {
-            // The fetch moved the local ref, and the check still saw the stale base.
-            assert_eq!(reply["refusal"]["code"], "stale-base", "{name}: {reply}");
-            assert_eq!(tracking, tip, "{name}");
+        match case {
+            "local-fetch" => {
+                // The fetch moved the local ref, and the check still saw the stale base.
+                assert_eq!(reply["refusal"]["code"], "stale-base", "{name}: {reply}");
+                assert_eq!(tracking, tip, "{name}");
+            }
+            "failed-fetch" => {
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                assert!(
+                    reply["notice"]
+                        .as_str()
+                        .is_some_and(|notice| notice.contains("Start did not read origin")),
+                    "{name}: {reply}"
+                );
+                assert_eq!(tracking, old, "{name}");
+                assert!(
+                    probe_tools
+                        .as_ref()
+                        .is_some_and(|tools| tools.path().join("probe-failed").exists()),
+                    "{name}: the probe did not fail"
+                );
+            }
+            _ => {
+                // No fetch: the local ref stays, so the check cannot see the stale base. The
+                // publication then reports the unreadable push URL, as before.
+                assert_ne!(reply["refusal"]["code"], "stale-base", "{name}: {reply}");
+                assert_eq!(tracking, old, "{name}");
+            }
         }
     }
 }
