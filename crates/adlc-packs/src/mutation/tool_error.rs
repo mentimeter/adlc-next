@@ -126,6 +126,8 @@ pub(super) struct Held<'a> {
     /// The snapshot of the checkout.
     pub(super) before: &'a Value,
     pub(super) base: &'a str,
+    /// The changed files that `test.ciOnlyPaths` left to CI.
+    pub(super) ci_only: &'a [String],
     /// Set when the call must leave explained.json as it is.
     pub(super) keeps_list: &'a Cell<bool>,
 }
@@ -188,7 +190,15 @@ pub(super) fn failed(
     // The checks of mutant generation, which a failed asset read comes before: the line base
     // of the run is valid, and each file that a pack mutates is readable in the repository.
     let paths = changed.paths.clone();
-    let lines = lines_to_mutate(ctx, packs, &mut changed, &paths, &marked, &support)?;
+    let lines = lines_to_mutate(
+        ctx,
+        packs,
+        &mut changed,
+        &paths,
+        &marked,
+        &support,
+        held.ci_only,
+    )?;
     let mut reads_a_changed_file = false;
     for candidate in packs {
         for (file, lines) in &lines {

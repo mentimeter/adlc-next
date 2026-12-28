@@ -3301,6 +3301,67 @@ fn mutation_skips_test_support_files() {
             "{path}: {report}"
         );
     }
+
+    // A changed file that `test.ciOnlyPaths` matches gets no mutants. Covered code in the same
+    // change keeps its mutants (contract §11.1, "CI-only paths").
+    let scenario = Scenario::with_lib_change(
+        true,
+        Some(json!({
+            "command":"git diff --no-index --quiet -- .git/green .git/green",
+            "broadTests":"ci",
+            "ciChecks":["tests"],
+            "ciOnlyPaths":[".skills/**"]
+        })),
+        None,
+        None,
+        None,
+    );
+    let top = &scenario.scratch.path;
+    for path in [".skills/scripts/tool.rs", "scripts/tool.rs"] {
+        let file = top.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "pub fn value() -> u32 {\n    1 + 2\n}\n").unwrap();
+    }
+    assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass);
+    let verdict = scenario.check_totals(true).unwrap_err();
+    assert!(matches!(verdict, Verdict::NotReady { .. }), "{verdict:?}");
+    let report = scenario.report();
+    // Each row: a changed path, its skip reason, or `None`, and whether it has mutants.
+    for (path, skipped, mutated) in [
+        (".skills/scripts/tool.rs", Some("ci only"), false),
+        ("scripts/tool.rs", None, true),
+        ("src/lib.rs", None, true),
+    ] {
+        let found = report["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["file"] == path);
+        assert_eq!(
+            found.map(|entry| entry["reason"].as_str().unwrap()),
+            skipped,
+            "{path}: {report}"
+        );
+        let mutants = report["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|mutant| mutant["file"] == path)
+            .count();
+        assert_eq!(mutants > 0, mutated, "{path}: {report}");
+    }
+    assert_eq!(
+        report["ciOnly"],
+        json!([".skills/scripts/tool.rs"]),
+        "{report}"
+    );
+    let totals = crate::mutation::totals(&scenario.state).unwrap();
+    assert_eq!(totals["skipped"]["ci only"], 1, "{totals}");
+    assert_eq!(
+        totals["ciOnly"],
+        json!([".skills/scripts/tool.rs"]),
+        "{totals}"
+    );
 }
 
 #[test]
@@ -3477,7 +3538,7 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         Value,
         bool,
     );
-    let rows: [Row; 8] = [
+    let rows: [Row; 10] = [
         (
             "the broad tests run locally",
             json!({}),
@@ -3554,6 +3615,28 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
                 "scopeBaseline":["packages/alpha/src/value.ts"],
             }),
             true,
+        ),
+        (
+            "a CI-only code file keeps the package scopes and no uncovered fallback",
+            json!({"broadTests":"ci","ciChecks":["test"],"ciOnlyPaths":["packages/gamma/**"]}),
+            &[
+                "packages/alpha/src/value.ts",
+                "packages/beta/src/value.ts",
+                GAMMA_FILE,
+            ],
+            DERIVED,
+            &[ALPHA, BETA],
+            Value::Null,
+            false,
+        ),
+        (
+            "only a CI-only code file selects no scope and no uncovered fallback",
+            json!({"broadTests":"ci","ciChecks":["test"],"ciOnlyPaths":["packages/gamma/**"]}),
+            &[GAMMA_FILE],
+            FULL,
+            &[],
+            Value::Null,
+            false,
         ),
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -3664,7 +3747,9 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         // Pending mutants of the changed code files; every scope baseline already passed.
         let mutants: Vec<adlc_mutator::Mutant> = changed
             .iter()
-            .filter(|path| path.ends_with(".ts"))
+            .filter(|path| {
+                path.ends_with(".ts") && !chosen.ci_only.iter().any(|file| file == *path)
+            })
             .map(|file| {
                 serde_json::from_value(json!({
                     "id": format!("m-{file}"),

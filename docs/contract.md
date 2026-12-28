@@ -7861,6 +7861,9 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
 - **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. ADLC does not
   mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
   that code uses` and with `usedBy`, the first code file that uses it, in path order.
+- **CI-only files.** ADLC does not mutate a changed file that `test.ciOnlyPaths` matches, when it is not a test file or
+  a test data file (§11.1, "CI-only paths"). `result.json` lists it under `skipped` with reason `ci only`, and the
+  mutation evidence holds the files in `ciOnly`.
 
 Mutation does not pass when code uses a changed test file. It finishes its other work and reports `not-run`.
 This holds also when other files have mutants.
@@ -8082,6 +8085,7 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `new` | The mutants that matched no earlier mutant |
 | `skipped` | The files and the style-only mutants skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
+| `ciOnly` | The changed files that `test.ciOnlyPaths` left to CI, when any (§11.1, "CI-only paths") |
 
 The result, its saved totals and a one-off reply also hold `classicReasons`, the count of each classic-path reason
 code among the mutants (§11.1, "Mutation: switched build"). A saved totals file from an older core may hold no
@@ -11314,7 +11318,8 @@ does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, 
 to a test data file (`test.dataFiles`) that no entry covers runs `test.command`. So in a repository whose working-tree
 `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the mutation coverage lines. It
 reads the files that `git ls-files` lists. It keeps the code files that a built-in pack owns, that are not test files
-and that no entry covers, and the test data files that `test.dataFiles` covers and that no entry covers.
+and that no entry covers, and the test data files that `test.dataFiles` covers and that no entry covers. It leaves out
+the files that `test.ciOnlyPaths` matches, unless they are test files or test data files (§11.1, "CI-only paths").
 
 | Line | When |
 |---|---|
@@ -31010,14 +31015,21 @@ missing list with `ci`.
 Each selection takes the CI-only files out of the changed list before rules 4 to 8 of "Scoped test commands"
 ([`take_ci_only`](../crates/adlc-packs/src/config.rs)). So a CI-only file selects no test command.
 
-- When only CI-only files are left after rule 3, `build` runs no test command, and the review quick rerun runs none.
-  Other steps, such as mutation, keep `test.command` for such a change.
+- When only CI-only files are left after rule 3, `build` and mutation run no test command, and the review quick rerun
+  runs none. Mutation gives no CI-only file mutants. Its result lists each under `skipped` with reason `ci only`, and
+  its evidence holds the files in `ciOnly` (§6, "Mutation: files that are not mutated" and "Mutation: evidence").
 - Done-when checks and repository checks run as before. CI tests the CI-only files through `test.ciChecks`.
 - The `test-scope` evidence of the statement lists each CI-only file in `ciOnly`, and the statement notice names them
   (§9, "Test scope evidence").
-- The CI-only rows of `inert_file_cases` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+- `doctor` does not count a tracked file that a glob matches as uncovered by `test.scopes` (§7.1, "Mutation scopes").
+  A test file or test data file that a glob matches still counts.
+- The CI-only rows of `inert_file_cases` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
   `run_selection_drops_config_changes_that_keep_tests_and_ci_only_files` in
-  [`config.rs`](../crates/adlc-packs/tests/it/config.rs) pin this.
+  [`config.rs`](../crates/adlc-packs/tests/it/config.rs),
+  `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` and
+  `mutation_skips_test_support_files` in [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs)
+  and `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc/tests/support/doctor_pack_tools.rs) pin this.
 
 The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
 statements then record `broad-tests` evidence (§9), which names the CI checks.

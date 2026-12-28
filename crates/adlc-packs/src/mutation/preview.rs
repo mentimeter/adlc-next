@@ -234,7 +234,11 @@ pub(crate) fn off(
     let generated = match changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, base) {
         Ok(mut changed) => {
             let limit = started + LIMIT;
-            let result = generate(ctx, packs, &mut changed, base, |pack| {
+            let ci_only = chosen
+                .as_ref()
+                .map(|chosen| chosen.ci_only.as_slice())
+                .unwrap_or(&[]);
+            let result = generate(ctx, packs, &mut changed, base, ci_only, |pack| {
                 if adlc_base::clock::now() >= limit {
                     return Err(format!(
                         "The preview reached its time limit of {} s before it generated every mutant.",
@@ -283,6 +287,7 @@ pub(crate) fn off(
                      choice,
                      selection,
                      selection_unavailable,
+                     ..
                  }| {
                     Selection {
                         command: &choice.command,

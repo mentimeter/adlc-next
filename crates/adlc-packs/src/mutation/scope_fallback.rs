@@ -311,6 +311,7 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
     if scopes.is_empty() {
         return Ok(ScopeCover::NoScopes);
     }
+    let ci_only_paths = crate::config::test_ci_only_paths(top, crate::config::At::Worktree)?;
     let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -338,6 +339,10 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
             .iter()
             .any(|paths| adlc_paths::glob::any_match(paths, path))
     };
+    let ci_only = |path: &str| {
+        adlc_paths::glob::any_match(&ci_only_paths, path)
+            && !crate::test_data::is_test_or_data(packs, &data, path)
+    };
     let tracked: Vec<&str> = out
         .stdout
         .split(|byte| *byte == 0)
@@ -350,12 +355,13 @@ pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
             packs.iter().any(|pack| pack.owns(path))
                 && !packs.iter().any(|pack| pack.is_test(path))
                 && !covered(path)
+                && !ci_only(path)
         })
         .map(|path| (*path).to_owned())
         .collect::<BTreeSet<_>>();
     let data_files = tracked
         .iter()
-        .filter(|path| data.covers(path) && !covered(path))
+        .filter(|path| data.covers(path) && !covered(path) && !ci_only(path))
         .map(|path| (*path).to_owned())
         .collect::<BTreeSet<_>>();
     Ok(if files.is_empty() && data_files.is_empty() {
