@@ -1,0 +1,1 @@
+{"items":[{"kind":"ambiguity","text":"The spec says any existing attestation must pass, but `gh attestation verify` can succeed when at least one attestation matches. If an archive has both a valid release attestation and one from another workflow, must the install fail or pass? The answer changes the verification logic and tests."}]}
