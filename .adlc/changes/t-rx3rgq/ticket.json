@@ -1,0 +1,85 @@
+{
+  "decisions": [
+    {
+      "answer": "Delete the old copy",
+      "by": "owner",
+      "id": "D1",
+      "question": "Earlier versions put the adlc-next-user-config skill on each user's machine, for OpenCode and for Claude Code. Should setup and doctor delete that copy now?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Drop the special reply",
+      "by": "owner",
+      "id": "D2",
+      "question": "Typing \"/adlc-next settings\" now replies with one line that names the adlc-next-user-config skill. What should it say once the skill is gone?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MAZ8MYTB94F9YE3HZERX3RGQ",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "chore(setup): remove the adlc-next-user-config skill 🧹",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "delete the adlc-next-user-config skill . reason: we already have a dashboard that is a far better medium for this"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/claude_install.rs",
+    "crates/adlc/src/doctor.rs",
+    "crates/adlc/src/doctor_view.rs",
+    "crates/adlc/src/settings.rs",
+    "crates/adlc/src/engine/adapter.rs",
+    "crates/adlc-next/tests/cli/adapter_ops.rs",
+    "crates/adlc-next/tests/cli/claude_code_lifecycle.rs",
+    "crates/adlc-next/tests/cli/claude_code_setup.rs",
+    "crates/adlc-next/tests/cli/doctor.rs",
+    "crates/adlc-next/tests/cli/opencode_adapter.rs",
+    "crates/adlc-next/tests/cli/opencode_lifecycle.rs",
+    "adapters/claude-code/README.md",
+    "adapters/opencode/README.md",
+    "docs/configuration.md",
+    "docs/contract.md",
+    "docs/getting-started.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Removing the skill changes the instructions and capabilities available to the agent."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "removal",
+      "reason": "harness judge: The request explicitly removes a skill."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "removal-check",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Remove the adlc-next-user-config skill"
+}

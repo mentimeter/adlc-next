@@ -1191,7 +1191,7 @@ fn presentation(
 }
 
 /// What a setting does when you leave it at its default, for a settings view. The meaning stays
-/// the question that the settings skill asks.
+/// the question that the settings JSON asks.
 fn summary(key: &str) -> &'static str {
     match key {
         "pullRequest.draft" => "When the run ends, the pull request is marked ready for review.",

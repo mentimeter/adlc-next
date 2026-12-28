@@ -829,13 +829,6 @@ impl Engine {
                     Ok(json!({"ok":true,"text":self.resume_text()}))
                 }
                 Some(Value::String(args))
-                    if matches!(args.trim(), "settings" | "/adlc-next settings") =>
-                {
-                    Ok(
-                        json!({"ok":true,"text":"Personal settings live in the adlc-next-user-config skill."}),
-                    )
-                }
-                Some(Value::String(args))
                     if args.trim() == "bug-report"
                         || crate::handoff::command_id(args).is_some() =>
                 {

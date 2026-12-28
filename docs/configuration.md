@@ -653,9 +653,6 @@ run and a pull request. See [repository changes from the dashboard](contract.md#
 
 `adlc-next settings` lists every key. The table below shows the common ones.
 
-You can also ask the agent to use the `adlc-next-user-config` skill. It shows the settings and asks you to confirm
-each change.
-
 To change a setting for one run only, say so when you start the run, for example "grill me" or "hold the pull
 request". The agent passes your words, and the run posts one line for each setting that changed. Your settings file
 does not change. On the command line, use `adlc-next start --set <key>=<value>`. See

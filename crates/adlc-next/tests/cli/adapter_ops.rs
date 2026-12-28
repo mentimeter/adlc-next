@@ -760,12 +760,7 @@ fn command_reply_preserves_only_run_start_arguments() {
         let extra = arguments.map_or(json!({}), |text| json!({"arguments":text}));
         let reply = ask(&e, "s-1", "command", extra);
         assert_eq!(reply["ok"], true, "{reply}");
-        let expected = arguments.filter(|text| {
-            !matches!(
-                text.trim(),
-                "" | "bug-report" | "settings" | "/adlc-next settings"
-            )
-        });
+        let expected = arguments.filter(|text| !matches!(text.trim(), "" | "bug-report"));
         assert_eq!(reply["request"], json!(expected), "{reply}");
     }
 }
@@ -1821,29 +1816,30 @@ fn command_text_with_arguments_starts_a_run() {
     let r = ask(&e, "s-1", "command", json!({"arguments": text}));
     assert_eq!(r["ok"], true, "{r}");
     let text_out = r["text"].as_str().unwrap();
-    // The request, unchanged, then one call line: no settings list and no context hint.
+    // The request, unchanged, then one call line: no context hint.
     assert_eq!(
         text_out,
         format!("{text}\n\nCall adlc_next with action start and the request above."),
         "{r}"
     );
     assert_eq!(adlc::engine::adapter::command_text(text), text_out);
-    for command in ["settings", "bug-report"] {
-        let reply = ask(&e, "s-1", "command", json!({"arguments":command}));
-        let text = reply["text"].as_str().unwrap();
-        assert!(
-            if command == "settings" {
-                text.contains("adlc-next-user-config") && !text.contains("\"select\"")
-            } else {
-                text == "Load the adlc-next-report-issue skill and follow it. Do not start a run."
-            },
-            "{reply}"
-        );
-        if command == "bug-report" {
-            assert!(reply.get("request").is_none(), "{reply}");
-            assert!(!repo.join(".git/adlc-next/runs").exists());
-        }
-    }
+    let reply = ask(&e, "s-1", "command", json!({"arguments":"settings"}));
+    assert_eq!(
+        reply,
+        json!({
+            "ok": true,
+            "text": adlc::engine::adapter::command_text("settings"),
+            "request": "settings",
+        }),
+        "{reply}"
+    );
+    let reply = ask(&e, "s-1", "command", json!({"arguments":"bug-report"}));
+    assert_eq!(
+        reply["text"], "Load the adlc-next-report-issue skill and follow it. Do not start a run.",
+        "{reply}"
+    );
+    assert!(reply.get("request").is_none(), "{reply}");
+    assert!(!repo.join(".git/adlc-next/runs").exists());
 }
 #[test]
 fn command_text_without_arguments_resumes() {

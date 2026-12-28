@@ -37,7 +37,8 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
 | `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next setup claude-code`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
 | `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. | On `missing` or `unsure`, follow the printed steps. For a cloud session, see [the tool in a cloud session](../adapters/claude-code/README.md#the-adlc_next-tool-in-a-cloud-session). |
-| `skill:`, `settings-skill:` | The installed skills. | Nothing. |
+| `skill:` | The installed skills. | Nothing. |
+| `legacy-skill:` | An old skill that doctor removed. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
 | `opencode: note:` | OpenCode is set up, but `opencode` is not on `PATH`. | Install OpenCode, or ignore the line when you use only the OpenChamber app or the command line. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |

@@ -11902,25 +11902,25 @@ prints one line to say that the icon shows after iTerm2 restarts. Off macOS, `se
 writes, removes `graphic_mentimeter.png` only when its bytes equal the embedded PNG, and leaves every other file,
 entry and image alone.
 
-**OpenCode.** `setup opencode` installs the `adlc-next-report-issue`, `adlc-next-user-config` and
-`adlc-pr-artifact` skills in the OpenCode config folder and the `adlc-next` skill at
-`~/.agents/skills/adlc-next/SKILL.md`, then the plugin, so that OpenCode never loads a plugin whose skills are
-missing. When the plugin install fails, the record keeps its old entry. `disable opencode` and `uninstall` remove the
-plugin files and the skills.
+**OpenCode.** `setup opencode` installs the `adlc-next-report-issue` and `adlc-pr-artifact` skills in the
+OpenCode config folder and the `adlc-next` skill at `~/.agents/skills/adlc-next/SKILL.md`, then the plugin, so that
+OpenCode never loads a plugin whose skills are missing. When the plugin install fails, the record keeps its old
+entry. `disable opencode` and `uninstall` remove the plugin files and the skills. Earlier versions installed an
+`adlc-next-user-config` skill as `skills/adlc-next-user-config/SKILL.md`. Setup and doctor remove that old file and
+its folder when it is then empty; keep this cleanup at least through 2027-06-30.
 
 **Claude Code.** The Claude Code folder is `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are
 `adlc-next/hook.mjs`, `adlc-next/binary.json`, `commands/adlc-next-update.md`,
 `skills/adlc-next/SKILL.md`, `skills/adlc-next-report-issue/SKILL.md`,
-`skills/adlc-next-user-config/SKILL.md`, `skills/adlc-pr-artifact/SKILL.md` and
-`skills/adlc-pr-artifact/assets/starter.html` in that folder. Earlier versions installed the `/adlc-next` rules as
-`commands/adlc-next.md`. Setup and doctor remove that old file when it exists; keep this cleanup at least through
-2027-06-30.
+`skills/adlc-pr-artifact/SKILL.md` and `skills/adlc-pr-artifact/assets/starter.html` in that folder. Earlier versions
+installed the `/adlc-next` rules as `commands/adlc-next.md`, and an `adlc-next-user-config` skill as
+`skills/adlc-next-user-config/SKILL.md`. Setup and doctor remove those old files and the old skill folder when it is
+then empty; keep this cleanup at least through 2027-06-30.
 `binary.json` holds the absolute path of the adlc-next binary that the OpenCode pin names (§7.1, "Plugin binary"). The skills are
 the OpenCode skills of the same names: the `adlc-next` skill is the same text, the report skill reads the pin at
-`../../adlc-next/binary.json` relative to its folder, the settings skill runs the pinned core by its absolute path,
-and the pull request artifact skill is the same text. Removal removes a skill folder only when it
-is then empty. Doctor prints `claude-code-adapter: up to date (<folder>)`, or `claude-code-adapter: updated; start a
-new Claude Code session to load it (<folder>)` when it rewrote a file.
+`../../adlc-next/binary.json` relative to its folder, and the pull request artifact skill is the same text. Removal
+removes a skill folder only when it is then empty. Doctor prints `claude-code-adapter: up to date (<folder>)`, or
+`claude-code-adapter: updated; start a new Claude Code session to load it (<folder>)` when it rewrote a file.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -13244,7 +13244,6 @@ rules, so it can be invoked from any point in a message in harnesses that load s
 | `/adlc-next <request>` | Starts a run. The request can move to its own worktree first, or ADLC asks one question. See "New work in a worktree" below and the retroactive rule below. |
 | `/adlc-next` | Resumes the run of this branch. See the retroactive rule below. |
 | `/adlc-next --handoff <id>` | Starts the run that a long chat saved for a fresh session (§7.2, "A long chat at `start`"). The text tells the agent to call `start` with `handoff` and no request. |
-| `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
 | `/adlc-next-update [<target>]` | Opens ADLC's update page for the target (§7.2, "Core installs"). Starts no run. |
 
@@ -13629,34 +13628,6 @@ applies again.
 - A key that the file does not hold gives `unchanged:true` and leaves the file as it is.
 - An unknown key refuses `setting-unknown`.
 - A policy lock refuses `setting-locked`, unless the default of the key is the locked value.
-
-**The settings skill.** The skill `adlc-next-user-config` is the one entry point for the settings flow.
-
-- `adlc-next setup` installs it beside each adapter, as `skills/adlc-next-user-config/SKILL.md` in the OpenCode config
-  folder and in the Claude Code folder.
-- Doctor refreshes it on every run for each harness that is set up, like `binary.json`.
-- The skill names the pinned core by its absolute path.
-- The skill holds no setting names, choices or defaults of its own.
-
-**The settings flow.** ADLC's `command` operation supplies the settings flow. The skill tells the agent to run it:
-
-1. Run `<core> settings`.
-2. Ask with the printed `questions.select` and `questions.ask` arguments. That is one multiple-choice selection, then
-   one question call for the picked settings, in order.
-3. Make one shell call for each chosen answer. The agent runs the option's `apply.command` word for word. It does not
-   run a binary from PATH.
-4. Give one summary line per setting asked.
-
-When the owner selects nothing, nothing changes. The agent relays refusals word for word.
-
-When organisation policy locks every setting, the JSON has no `questions.select`. The agent then says that policy
-locks every setting, and stops.
-
-Each option supplies two fields:
-
-- `apply.args`: `["settings","set","<key>","<value>"]`.
-- `apply.command`: the same command, with the shell-quoted absolute path of the running core. It uses POSIX shell
-  syntax on every platform. There is no PowerShell form.
 
 `settings` refuses with `settings-invalid` and tells the owner to restart the harness when the running core's path
 ends with ` (deleted)`. Linux reports that path after the running binary was replaced or removed.
@@ -35058,7 +35029,7 @@ Each setting also carries the fields that a settings view uses. The skill flow d
 | `examples` | Presets to pick for a text setting. A setting with options has none |
 | `placeholders` | The placeholder tokens of a template setting as `{token, hint}`. Empty for a setting with no template |
 | `agentic` | `true` when the agent fills the template, `false` when ADLC fills it |
-| `summary` | What the setting does at its default, in one to three sentences. A view shows it in place of `meaning`, which stays the question that the settings flow asks |
+| `summary` | What the setting does at its default, in one to three sentences. A view shows it in place of `meaning`, which stays the question that `adlc-next settings` asks |
 | `experimental` | `true` for a setting whose options and effect may change in a later version: `mutation.mode`, `testFirst.mode` and `task.nameRule` |
 | `phase` | When the setting acts: `{short, label, steps}`. For steps, the phase comes from the step-to-phase table ("Phases in titles"), such as `P5` and `P5 • Review`, or `P1–P5` and `P1 • Plan to P5 • Review` across phases. A setting that acts mostly in some phases adds where else it acts to the label, as `humanGates.level` with `P1 • Plan, and handovers in any phase`. A setting that acts as the run starts has `P0` (`P0 • Start`); one that affects only the app UI or notifications has `UI`; one that acts in any phase has `Any`. Those have no steps |
 
