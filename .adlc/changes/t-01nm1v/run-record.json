@@ -1,0 +1,122 @@
+{
+  "decisions": [
+    {
+      "answer": "Filter from three characters",
+      "answeredAt": 1798471100643,
+      "askedAt": 1798471049525,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Filter from three characters",
+        "Short query filters text"
+      ],
+      "question": "Before this change, any typed letter filtered the board by card text. Now a query filters only when a word has three or more characters. Example: you type \"ui\" to find a run titled \"fix ui crash\"; the board now shows every card. What should a short query do?",
+      "source": "owner"
+    },
+    {
+      "answer": "Keep the 100 limit",
+      "answeredAt": 1798471100978,
+      "askedAt": 1798471049525,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Keep the 100 limit",
+        "Read further pages"
+      ],
+      "question": "The service asks the message index for at most 100 matching chats and ignores further pages. Example: a common word such as \"test\" matches 150 chats; 50 of them never show on the board. What should happen past 100?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798471162307,
+      "id": "approval-05a5584edbd8",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798473428009,
+      "id": "handover-build",
+      "kind": "handover",
+      "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1798473540027,
+      "id": "stop",
+      "kind": "stop",
+      "reason": "The owner stopped this run.",
+      "source": "owner",
+      "step": "build"
+    }
+  ],
+  "level": {
+    "final": "full",
+    "start": "full"
+  },
+  "run": "T-01MAYKFC441R84XTP9K001NM1V",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The existing stale-answer guard drops an answer when the asked query or the search box changed, and clearing the search resets the asked query, so no new rule is needed.",
+          "status": "dismissed"
+        },
+        {
+          "item": 2,
+          "reason": "The approved behavior matches the whole query against card text and sends it whole to the message index; it does not split a query into words to match.",
+          "status": "dismissed"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "failure-cause",
+          "text": "Debouncing does not prevent overlapping index requests from returning out of order. An older response can replace the results or availability notice for the current query, or restore filtered results after the search is cleared. The spec and checks do not say how to discard stale responses."
+        },
+        {
+          "kind": "ambiguity",
+          "text": "For a multiword query, the spec defines when filtering starts but not whether a card must match every word, any word, or the complete query. Title and transcript matches could therefore produce inconsistent results."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Keep the change: a query with no word of three characters shows every card, like OpenChamber's own search.",
+            "label": "Filter from three characters"
+          },
+          {
+            "effect": "A query of one or two characters filters by card text again; transcripts are searched only from three characters.",
+            "label": "Short query filters text"
+          }
+        ],
+        "reason": "The commit chose it on purpose so the first letters typed never empty the board.",
+        "recommended": "Filter from three characters",
+        "text": "Before this change, any typed letter filtered the board by card text. Now a query filters only when a word has three or more characters. Example: you type \"ui\" to find a run titled \"fix ui crash\"; the board now shows every card. What should a short query do?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "Show only the first 100 matching chats.",
+            "label": "Keep the 100 limit"
+          },
+          {
+            "effect": "Follow the index's next page until every match is read, with more requests for common words.",
+            "label": "Read further pages"
+          }
+        ],
+        "reason": "It keeps each search to one fast request, and a query that matches more chats is too broad to scan.",
+        "recommended": "Keep the 100 limit",
+        "text": "The service asks the message index for at most 100 matching chats and ignores further pages. Example: a common word such as \"test\" matches 150 chats; 50 of them never show on the board. What should happen past 100?"
+      }
+    ]
+  },
+  "schema": "adlc.run-record/1"
+}
