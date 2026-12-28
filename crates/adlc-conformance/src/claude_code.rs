@@ -5,7 +5,7 @@
 use crate::core;
 use serde_json::Value;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -107,6 +107,7 @@ fn run_case(
     }
     // Outside the work tree, so the start finds a clean tree.
     let env_file = cwd.join(".git/claude-env.sh");
+    let mut started: Vec<(String, PathBuf)> = Vec::new();
     for (index, step) in case
         .get("steps")
         .as_array()
@@ -116,9 +117,17 @@ fn run_case(
     {
         let at = format!("{} step {index}", case.at());
         let problem = if let Some(event) = step["hook"].as_str() {
-            hook_step(shim, &core_bin, cwd, &env_file, event, step)
+            let result = hook_step(shim, &core_bin, cwd, &env_file, event, step);
+            if result.is_ok()
+                && event == "session-start"
+                && let Some(session) = step["input"]["session_id"].as_str()
+                && let Some(common) = git_common_dir(cwd)
+            {
+                started.push((session.to_string(), common));
+            }
+            result
         } else if step.get("mcp").is_some() {
-            mcp_step(bin, cwd, step)
+            mcp_step(bin, cwd, step, &started)
         } else if step.get("doctor").is_some() {
             doctor_step(bin, cwd, step)
         } else if let Some(args) = step["git"].as_array() {
@@ -126,7 +135,7 @@ fn run_case(
             git(cwd, &args);
             Ok(())
         } else {
-            cli_step(bin, cwd, step)
+            cli_step(bin, cwd, step, &started)
         };
         if let Err(problem) = problem {
             return Some(format!("{at}: {problem}"));
@@ -170,12 +179,53 @@ fn step_env(step: &Value, cwd: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// An isolated command for a process that Claude Code starts. It also drops the test
-/// runner's `ADLC_NEXT_NOTIFIER`: under Claude Code ADLC refuses a launch variable that the
-/// session-start hook did not record. A step's `env` can still set it.
-fn claude_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+/// The shared Git folder of the repository that holds `folder`.
+fn git_common_dir(folder: &Path) -> Option<PathBuf> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["rev-parse", "--git-common-dir"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .and_then(|dir| {
+            let path = PathBuf::from(dir);
+            let path = if path.is_absolute() {
+                path
+            } else {
+                folder.join(path)
+            };
+            path.canonicalize().ok()
+        })
+}
+
+/// Whether `session` or its parent has a session-start record in the repository of `folder`.
+fn recorded_session(started: &[(String, PathBuf)], session: &str, folder: &Path) -> bool {
+    let Some(common) = git_common_dir(folder) else {
+        return false;
+    };
+    let base = session.split_once(':').map_or(session, |(base, _)| base);
+    started
+        .iter()
+        .any(|(id, dir)| *dir == common && (id == session || id == base))
+}
+
+/// An isolated command for a process that Claude Code starts. A route variable must match the
+/// session-start record, so a process in a session without that record drops the test runner's
+/// `ADLC_NEXT_NOTIFIER`. Without it, a run that stops or finishes on macOS falls back to
+/// `osascript` and shows a real desktop notification. Hook processes and processes in a
+/// recorded session keep it. A step's `env` can still set it.
+fn claude_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    keep_notifier: bool,
+) -> std::process::Command {
     let mut command = core::isolated_command(program);
-    command.env_remove("ADLC_NEXT_NOTIFIER");
+    if !keep_notifier {
+        command.env_remove("ADLC_NEXT_NOTIFIER");
+    }
     command
 }
 
@@ -187,7 +237,7 @@ fn hook_step(
     event: &str,
     step: &Value,
 ) -> Result<(), String> {
-    let mut child = claude_command("node")
+    let mut child = claude_command("node", true)
         .arg(shim)
         .arg(event)
         .current_dir(cwd)
@@ -268,12 +318,18 @@ fn hook_step(
 }
 
 /// Runs the binary in the repository, or in the step's `cwd` folder below it.
-fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
+fn cli_step(
+    bin: &Path,
+    cwd: &Path,
+    step: &Value,
+    started: &[(String, PathBuf)],
+) -> Result<(), String> {
     let session = step["session"].as_str().unwrap();
-    let mut command = claude_command(bin);
     let folder = step["cwd"]
         .as_str()
         .map_or_else(|| cwd.to_path_buf(), |dir| cwd.join(dir));
+    let keep_notifier = step["claude"] != true || recorded_session(started, session, &folder);
+    let mut command = claude_command(bin, keep_notifier);
     command.current_dir(folder).stdin(Stdio::null());
     if step["claude"] == true {
         // What the session-start hook leaves for later shell commands. The hook runs with
@@ -320,8 +376,14 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 
 /// Starts `adlc-next mcp`, initializes it, and calls its `adlc_next` tool with the step's
 /// `mcp` arguments. The tool result's text is ADLC's reply.
-fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
-    let mut child = claude_command(bin)
+fn mcp_step(
+    bin: &Path,
+    cwd: &Path,
+    step: &Value,
+    started: &[(String, PathBuf)],
+) -> Result<(), String> {
+    let session = step["mcp"]["session"].as_str().unwrap_or_default();
+    let mut child = claude_command(bin, recorded_session(started, session, cwd))
         .arg("mcp")
         .current_dir(cwd)
         .env("CLAUDE_PROJECT_DIR", cwd)
@@ -392,7 +454,7 @@ fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
 /// Runs `adlc-next doctor` in the repository with the step's `env`, and checks the line that
 /// starts with `expect.line`. Doctor's exit code is not checked: other lines may fail.
 fn doctor_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
-    let mut command = claude_command(bin);
+    let mut command = claude_command(bin, false);
     command
         .arg("doctor")
         .current_dir(cwd)
