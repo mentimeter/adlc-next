@@ -1991,56 +1991,36 @@ pub(crate) fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-/// The text of the `adlc-next-user-config` skill, which runs ADLC at `pin`.
-/// The caller has already encoded `pin`, so it is UTF-8.
-pub(crate) fn settings_skill(pin: &Path) -> String {
-    let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
-    format!(
-        r#"---
-name: adlc-next-user-config
-description: Change your adlc-next personal settings and see which choices are active.
----
-
-1. Run this pinned core command:
-
-       {core} settings
-
-2. If the JSON has no `questions.select`, organisation policy locks every setting.
-   Say so in one line and stop. Otherwise use the harness question tool with
-   `questions.select` from the JSON exactly as printed.
-   For the picked settings, ask with their `questions.ask` entries in picked order.
-3. For each answer, run the chosen option's printed `apply.command` word for word.
-   For a text setting, use its own `apply.command`: replace the entire `'<text>'` argument
-   with the person's answer as one shell-quoted word. Use single quotes, escape each
-   apostrophe as `'\''`, and use `''` to clear it.
-4. Relay any refusal's message and next action word for word. If it asks the person
-   to run a terminal command, do not try to run it yourself.
-5. Give one summary line per setting asked, saying what changed or why it did not.
-"#
-    )
-}
-
-fn install_settings_skill(target: &Path, pin: &Path) -> io::Result<PluginState> {
-    if !safe_config(target) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+/// Removes an old settings skill file when an earlier version left it, then its folder when
+/// that is empty. Returns whether it removed anything.
+pub(crate) fn remove_legacy_skill(path: &Path) -> io::Result<bool> {
+    let mut removed = false;
+    match std::fs::remove_file(path) {
+        Ok(()) => removed = true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(io::Error::other(format!(
+                "Cannot remove {}: {e}. Check its permissions, then retry",
+                path.display()
+            )));
+        }
     }
-    // The plugin install has already encoded the pinned path.
-    let content = settings_skill(pin);
-    let previous = std::fs::read(target);
-    if previous
-        .as_ref()
-        .is_ok_and(|bytes| *bytes == content.as_bytes())
-    {
-        return Ok(PluginState::UpToDate);
+    let folder = path.parent().expect("skill folder");
+    match std::fs::remove_dir(folder) {
+        Ok(()) => removed = true,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) => {}
+        Err(e) => {
+            return Err(io::Error::other(format!(
+                "Cannot remove {}: {e}. Check its permissions, then retry",
+                folder.display()
+            )));
+        }
     }
-    let state = if target.exists() {
-        PluginState::Updated
-    } else {
-        PluginState::Installed
-    };
-    std::fs::create_dir_all(target.parent().expect("skill folder"))?;
-    write_plugin_file(target, &content, &temp_name(target))?;
-    Ok(state)
+    Ok(removed)
 }
 
 pub(crate) fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
@@ -2114,19 +2094,10 @@ fn install_integration(config: &Path, pin: &Path, out: &mut impl Write) -> io::R
     current &= state == PluginState::UpToDate;
     writeln!(out, "skill: {} ({})", state.label(), skill.display())?;
     let skill = config.join("skills/adlc-next-user-config/SKILL.md");
-    let state = install_settings_skill(&skill, pin).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot install the settings skill at {}: {e}. Check that its folder is writable",
-            skill.display()
-        ))
-    })?;
-    current &= state == PluginState::UpToDate;
-    writeln!(
-        out,
-        "settings-skill: {} ({})",
-        state.label(),
-        skill.display()
-    )?;
+    if remove_legacy_skill(&skill)? {
+        current = false;
+        writeln!(out, "legacy-skill: removed ({})", skill.display())?;
+    }
     for (name, content) in PR_ARTIFACT_SKILL {
         let file = config.join(name);
         let state = install_skill_file(&file, content).map_err(|e| {
@@ -2410,7 +2381,7 @@ pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) ->
     // A marker from an older core turned the plugin off. The harness record does that now.
     remove_if_present(&config.join("adlc-next.disabled"))?;
     install_report_skill(&config.join("skills/adlc-next-report-issue/SKILL.md"))?;
-    install_settings_skill(&config.join("skills/adlc-next-user-config/SKILL.md"), pin)?;
+    remove_legacy_skill(&config.join("skills/adlc-next-user-config/SKILL.md"))?;
     install_skill_file(&agents_skill_file()?, NEXT_SKILL)?;
     for (name, content) in PR_ARTIFACT_SKILL {
         install_skill_file(&config.join(name), content)?;

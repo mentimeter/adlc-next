@@ -106,11 +106,17 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     let bed = Bed::new("claude-code-merge");
     let mine = serde_json::to_string_pretty(&users_settings()).unwrap();
     fs::write(bed.user_settings(), &mine).unwrap();
-    // An older core installed `/adlc-next` as a command. Setup replaces it with the skill and
-    // removes the old command, while keeping the user's own commands.
+    // An older core installed `/adlc-next` as a command and a settings skill. Setup replaces
+    // the command with the skill, removes the old command and settings skill, and keeps the
+    // user's own commands.
     let old_command = bed.home.join(".claude/commands/adlc-next.md");
     fs::create_dir_all(old_command.parent().unwrap()).unwrap();
     fs::write(&old_command, "old slash command").unwrap();
+    let old_skill = bed
+        .home
+        .join(".claude/skills/adlc-next-user-config/SKILL.md");
+    fs::create_dir_all(old_skill.parent().unwrap()).unwrap();
+    fs::write(&old_skill, "old settings skill").unwrap();
     let own_command = bed.home.join(".claude/commands/mine.md");
     fs::write(&own_command, "my command").unwrap();
 
@@ -136,6 +142,8 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
             .is_file()
     );
     assert!(!old_command.exists());
+    assert!(!old_skill.exists());
+    assert!(!old_skill.parent().unwrap().exists());
     assert!(own_command.is_file());
     for name in [
         "adlc-next/SKILL.md",
@@ -151,7 +159,7 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
             "{name}"
         );
     }
-    // Both pinned skills are installed, and each one reaches the pinned core.
+    // The report skill reaches the pinned core, and the old settings skill stays away.
     let skills = bed.home.join(".claude/skills");
     let report = fs::read_to_string(skills.join("adlc-next-report-issue/SKILL.md")).unwrap();
     let relative = report
@@ -160,12 +168,7 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
         .expect("the report skill names the pin");
     let pin = skills.join("adlc-next-report-issue").join(relative);
     assert!(pin.is_file(), "{}", pin.display());
-    let settings_skill = fs::read_to_string(skills.join("adlc-next-user-config/SKILL.md")).unwrap();
-    let core = Bed::read(&bed.home.join(".claude/adlc-next/binary.json"));
-    assert!(
-        settings_skill.contains(core.as_str().unwrap()),
-        "{settings_skill}"
-    );
+    assert!(!skills.join("adlc-next-user-config").exists());
     let backup = bed.home.join(".claude/settings.json.adlc-next.bak");
     assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
 

@@ -25,8 +25,8 @@ impl Section {
     fn of(name: &str) -> Option<Self> {
         let first = name.split(' ').next().unwrap_or(name);
         Some(match first {
-            "plugin" | "plugin-binary" | "skill" | "settings-skill" | "harness"
-            | "serve-orphans" | "binary" | "integration" => Self::Integration,
+            "plugin" | "plugin-binary" | "skill" | "legacy-skill" | "harness" | "serve-orphans"
+            | "binary" | "integration" => Self::Integration,
             _ if first.starts_with("opencode") || first.starts_with("claude-code") => {
                 Self::Integration
             }

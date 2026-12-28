@@ -517,26 +517,6 @@ fn opencode_shim_registers_tool_and_command() {
     );
 }
 #[test]
-fn settings_command_points_to_the_skill_without_starting_a_run() {
-    let repo = scratch_repo("shim-settings");
-    let Some(replies) = drive(
-        "settings",
-        Path::new(BIN),
-        &repo,
-        &[
-            json!({"kind":"command","text":"settings"}),
-            json!({"args":{"action":"next"}}),
-        ],
-    ) else {
-        return;
-    };
-    let text = replies[0][0]["text"].as_str().unwrap();
-    assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.contains("adlc-next-user-config"), "{text}");
-    assert!(!text.contains("\"questions\""), "{text}");
-    assert_eq!(replies[1]["result"]["refusal"]["code"], "no-run");
-}
-#[test]
 fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     let repo = scratch_repo("shim-session-title");
     let Some(replies) = drive(

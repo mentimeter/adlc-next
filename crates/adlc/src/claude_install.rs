@@ -1,7 +1,7 @@
 //! Installs and removes the Claude Code adapter for `setup`, `disable` and `uninstall`.
 //!
 //! The adapter is `hook.mjs`, the `/adlc-next-update` command, the `adlc-next`,
-//! `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills, the hooks of
+//! `adlc-next-report-issue` and `adlc-pr-artifact` skills, the hooks of
 //! the adapter's `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings
 //! file belongs to the user. So only the adapter's exact hook entries and server entry are
 //! added or removed. Every other key and entry stays.
@@ -29,12 +29,14 @@ const LEGACY_COMMAND_FILE: &str = "commands/adlc-next.md";
 /// The skills that the adapter owns, relative to the Claude Code folder. Their text depends
 /// on the running core, so `setup` builds it.
 const REPORT_SKILL_FILE: &str = "skills/adlc-next-report-issue/SKILL.md";
-const SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
+/// Claude Code used to get a settings skill at this path. Setup and doctor now remove it.
+/// Keep removing the old file and its empty folder until at least 2027-06-30, then remove
+/// this migration.
+const LEGACY_SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
 const NEXT_SKILL_FILE: &str = crate::doctor::NEXT_SKILL_FILE;
-const SKILL_FILES: [&str; 5] = [
+const SKILL_FILES: [&str; 4] = [
     NEXT_SKILL_FILE,
     REPORT_SKILL_FILE,
-    SETTINGS_SKILL_FILE,
     crate::doctor::PR_ARTIFACT_SKILL[0].0,
     crate::doctor::PR_ARTIFACT_SKILL[1].0,
 ];
@@ -455,7 +457,7 @@ fn check_owned_paths(dir: &Path, links: crate::doctor::LinkAction) -> io::Result
     for name in OWNED_FILES
         .map(|(name, _)| name)
         .into_iter()
-        .chain([PIN_FILE, LEGACY_COMMAND_FILE])
+        .chain([PIN_FILE, LEGACY_COMMAND_FILE, LEGACY_SETTINGS_SKILL_FILE])
         .chain(SKILL_FILES)
     {
         crate::doctor::check_managed_path(
@@ -503,7 +505,7 @@ fn project_files(project: &Path) -> io::Result<[PathBuf; 2]> {
 /// `project` is given.
 /// Without `project`, it skips Claude Code when the Claude Code folder does not exist.
 /// Returns whether anything changed.
-/// `pin` is the adlc-next binary that the hook and the settings skill run.
+/// `pin` is the adlc-next binary that the hook runs.
 pub fn enable(
     target: &Target,
     project: Option<&Path>,
@@ -537,7 +539,6 @@ fn enable_with(
     let mut skills = vec![
         (NEXT_SKILL_FILE, crate::doctor::NEXT_SKILL.to_string()),
         (REPORT_SKILL_FILE, report_skill()),
-        (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(pin)),
     ];
     skills.extend(
         crate::doctor::PR_ARTIFACT_SKILL.map(|(name, content)| (name, content.to_string())),
@@ -557,6 +558,7 @@ fn enable_with(
         changed |= write_owned(&target.dir.join(name), content)?;
     }
     changed |= remove_legacy_command(&target.dir.join(LEGACY_COMMAND_FILE))?;
+    changed |= crate::doctor::remove_legacy_skill(&target.dir.join(LEGACY_SETTINGS_SKILL_FILE))?;
     changed |= write_pin(&target.dir.join(PIN_FILE), &pin)?;
     writeln!(
         out,
@@ -705,7 +707,7 @@ pub fn remove_all(
     for name in OWNED_FILES
         .map(|(name, _)| name)
         .into_iter()
-        .chain([PIN_FILE, LEGACY_COMMAND_FILE])
+        .chain([PIN_FILE, LEGACY_COMMAND_FILE, LEGACY_SETTINGS_SKILL_FILE])
         .chain(SKILL_FILES)
     {
         let path = target.dir.join(name);

@@ -11,7 +11,6 @@ const MANAGED: &[&str] = &[
     "plugins/adlc-next/package.json",
     "plugins/adlc-next/binary.json",
     "skills/adlc-next-report-issue/SKILL.md",
-    "skills/adlc-next-user-config/SKILL.md",
     "plugins/adlc-next/undo.mjs",
     "plugins/adlc-next/lifecycle.mjs",
     "skills/adlc-pr-artifact/SKILL.md",
@@ -106,9 +105,15 @@ impl Drop for Bed {
 #[test]
 fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
     let bed = Bed::new("opencode-disable-setup");
+    let old_skill = bed.put(
+        "config/opencode/skills/adlc-next-user-config/SKILL.md",
+        "old settings skill",
+    );
     bed.ok(&["setup"]);
     assert_eq!(bed.record().as_deref(), Some("on"));
     bed.assert_managed(true);
+    assert!(!old_skill.exists());
+    assert!(!old_skill.parent().unwrap().exists());
     let extra = bed.put(
         "config/opencode/plugins/adlc-next/user.txt",
         "user plugin file",
@@ -144,11 +149,11 @@ fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
         adlc::doctor::REPORT_SKILL
     );
     assert_eq!(
-        fs::read_to_string(bed.config.join(MANAGED[5])).unwrap(),
+        fs::read_to_string(bed.config.join(MANAGED[4])).unwrap(),
         adlc::doctor::OPENCODE_UNDO
     );
     assert_eq!(
-        fs::read_to_string(bed.config.join(MANAGED[6])).unwrap(),
+        fs::read_to_string(bed.config.join(MANAGED[5])).unwrap(),
         adlc::doctor::OPENCODE_LIFECYCLE
     );
     assert_eq!(
@@ -164,11 +169,6 @@ fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
         Path::new(&pin).canonicalize().unwrap(),
         bed.binary.canonicalize().unwrap()
     );
-    let settings_skill = fs::read_to_string(bed.config.join(MANAGED[4])).unwrap();
-    assert!(
-        settings_skill.contains("name: adlc-next-user-config"),
-        "{settings_skill}"
-    );
     assert_eq!(fs::read_to_string(&extra).unwrap(), "user plugin file");
 }
 
@@ -177,6 +177,10 @@ fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
     let bed = Bed::new("opencode-uninstall");
     bed.ok(&["setup", "opencode"]);
     bed.assert_managed(true);
+    let old_skill = bed.put(
+        "config/opencode/skills/adlc-next-user-config/SKILL.md",
+        "old settings skill",
+    );
     let kept = [
         bed.put(
             "config/opencode/plugins/adlc-next/user.txt",
@@ -199,6 +203,8 @@ fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
     let binary_before = fs::read(&bed.binary).unwrap();
     let output = bed.ok(&["uninstall"]);
     bed.assert_managed(false);
+    assert!(!old_skill.exists());
+    assert!(!old_skill.parent().unwrap().exists());
     for (path, expected) in kept.iter().zip(before) {
         assert_eq!(fs::read(path).unwrap(), expected, "{}", path.display());
     }
