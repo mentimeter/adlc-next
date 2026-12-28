@@ -879,3 +879,85 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
         "start adds no second probe branch"
     );
 }
+
+/// Origin over SSH, served by a synthetic `ssh` program from the local bare repository. The
+/// probe skips an SSH push URL, so `start` does not read origin, and fetches the default branch
+/// instead. Each row: name, whether the fetch works. A fetch fails when the local ref holds a
+/// commit that origin's branch lacks, because the fetch never forces the ref.
+#[cfg(unix)]
+#[test]
+fn start_fetches_the_default_branch_when_the_probe_does_not_read_origin() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    for (name, fetch_works) in [("fetch works", true), ("fetch fails", false)] {
+        let repo = signal_start_repo();
+        let remote = repo.bare();
+        let tip = stale_origin_main(&repo);
+        let mut old = git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]);
+        if !fetch_works {
+            let tree = git(&repo.0, &["rev-parse", &format!("{old}^{{tree}}")]);
+            old = git(
+                &repo.0,
+                &["commit-tree", &tree, "-p", &old, "-m", "Local only"],
+            );
+            git(&repo.0, &["update-ref", "refs/remotes/origin/main", &old]);
+        }
+        let exec = git(&repo.0, &["--exec-path"]);
+        let ssh = repo.0.join(".git/fake-ssh");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  git-upload-pack*) exec '{exec}/git-upload-pack' '{remote}' ;;\n  git-receive-pack*) exec '{exec}/git-receive-pack' '{remote}' ;;\nesac\nexit 1\n",
+                remote = remote.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            &repo.0,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "ssh://git@example.invalid/project.git",
+            ],
+        );
+        let mut child = crate::support::command()
+            .arg("serve")
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
+            .env("GIT_SSH_COMMAND", &ssh)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request =
+            json!({"session":"fresh-base","op":"start","request":"Clarify documentation"});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{request}\n").as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let line = String::from_utf8(out.stdout).unwrap();
+        let reply: Value = serde_json::from_str(line.lines().next().unwrap_or_default())
+            .unwrap_or_else(|error| panic!("{name}: {error}: {line}"));
+        let tracking = git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]);
+        if fetch_works {
+            // The fetch moved the local ref, and the check still saw the stale base.
+            assert_eq!(reply["refusal"]["code"], "stale-base", "{name}: {reply}");
+            assert_eq!(tracking, tip, "{name}");
+        } else {
+            // The run starts on the local base, and the notice says that it may be stale.
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+            assert!(
+                reply["notice"]
+                    .as_str()
+                    .is_some_and(|notice| notice.contains("`git fetch origin`")),
+                "{name}: {reply}"
+            );
+            assert_eq!(tracking, old, "{name}");
+        }
+    }
+}

@@ -2816,7 +2816,23 @@ pub(crate) fn start(
             default.as_ref().map(|(_, remote, _)| remote.as_str()),
         )?;
         if let Some((tracking, remote, head)) = default {
-            notice = fresh_base(&repo.top, &tracking, &remote, &head, tips)?;
+            // When the probe did not read origin, a fetch brings the tracking ref up to date.
+            // The check then compares the local tip from before the fetch with origin's tip.
+            let (tips, before) = match tips {
+                Some(tips) => (Some(tips), None),
+                None => match fetch_default(repo, &tracking, &remote) {
+                    Some((before, tip)) => (Some(vec![tip]), Some(before)),
+                    None => (None, None),
+                },
+            };
+            notice = fresh_base(
+                &repo.top,
+                &tracking,
+                &remote,
+                &head,
+                tips,
+                before.as_deref(),
+            )?;
         }
         notice = match (notice, mirror) {
             (Some(base), Some(mirror)) => Some(format!("{base} {mirror}")),
@@ -3075,19 +3091,23 @@ pub(crate) fn base_on_origin(
 /// holds but the local tracking ref does not. The run base would then count
 /// merged commits as part of this change. When the probe did not read origin,
 /// the result is a notice that the base may be stale.
+///
+/// `fetched` is the local tip from before a fetch that `start` made because the probe did not
+/// read origin. The check then compares it, not the fetched ref, with origin's tip.
 fn fresh_base(
     top: &Path,
     tracking: &str,
     remote: &str,
     head: &str,
     tips: Option<Vec<String>>,
+    fetched: Option<&str>,
 ) -> Result<Option<String>, Refusal> {
     let Some(tips) = tips else {
         return Ok(Some(format!(
             "Start did not read origin, so it did not check that {tracking} is current. The run base may be stale; `git fetch origin` before the next run updates it."
         )));
     };
-    let local = adlc_evidence::git_output(
+    let read = adlc_evidence::git_output(
         reader(top)?.args([
             "rev-parse",
             "--verify",
@@ -3097,8 +3117,15 @@ fn fresh_base(
         &[],
     )
     .map_err(start_read_failure)?;
-    let local = String::from_utf8(local.stdout).map_err(start_read_failure)?;
-    let local = local.trim();
+    let read = String::from_utf8(read.stdout).map_err(start_read_failure)?;
+    let local = fetched.unwrap_or(read.trim());
+    // After start's own fetch, the tracking ref is current, so start again is enough.
+    let again = |fetch: &str| match fetched {
+        Some(_) => format!(
+            "adlc-next fetched origin, so {tracking} is now at origin's tip. Call start again."
+        ),
+        None => fetch.to_owned(),
+    };
     let ancestor = |tip: &str, of: &str| -> Result<bool, Refusal> {
         Ok(adlc_evidence::git_output(
             reader(top)?.args(["merge-base", "--is-ancestor", tip, of]),
@@ -3115,9 +3142,9 @@ fn fresh_base(
                 "The local ref {tracking} is at {}, and that commit is not in the history of {remote} that origin reported. The run base would then not come from origin.",
                 local.chars().take(12).collect::<String>(),
             ),
-            format!(
+            again(&format!(
                 "Run `git fetch origin` to reset {tracking} to origin's branch, then call start again."
-            ),
+            )),
         ));
     }
     for tip in &tips {
@@ -3132,10 +3159,27 @@ fn fresh_base(
                 short(local),
                 short(tip),
             ),
-            "Run `git fetch origin`, then call start again.",
+            again("Run `git fetch origin`, then call start again."),
         ));
     }
     Ok(None)
+}
+
+/// Fetches origin's default branch into its tracking ref, as `rebase` does, when the publication
+/// probe did not read origin. The fetch has the worktree fetch limit, cut to the time that
+/// `start` has left. Returns the local tip from before the fetch and origin's tip, or `None`
+/// when the fetch fails or does not finish in time.
+fn fetch_default(repo: &Repo, tracking: &str, remote: &str) -> Option<(String, String)> {
+    let before = crate::rebase::commit_of(&repo.top, tracking)
+        .ok()
+        .flatten()?;
+    let limit = adlc_base::clock::now() + crate::worktree::FETCH_LIMIT;
+    let deadline = adlc_evidence::git_deadline().map_or(limit, |outer| outer.min(limit));
+    let tip = adlc_evidence::with_git_deadline(Some(deadline), || {
+        crate::rebase::fetch(repo, tracking, remote)
+    })
+    .ok()?;
+    Some((before, tip))
 }
 fn missing(
     repo: &Repo,
@@ -6196,7 +6240,7 @@ mod planted_tests {
 
         let head = repo.commit("merged.md", "Merged\n");
         let fresh = |tips: Option<Vec<String>>| {
-            fresh_base(&repo.0, tracking, "refs/heads/main", &head, tips)
+            fresh_base(&repo.0, tracking, "refs/heads/main", &head, tips, None)
         };
         // Origin was not read: keep the base and say that it may be stale.
         let notice = fresh(None).unwrap().unwrap();
@@ -6227,6 +6271,20 @@ mod planted_tests {
             refusal.next,
             "Run `git fetch origin`, then call start again."
         );
+        // Start's own fetch moved the local ref to origin's tip: the check reads the tip from
+        // before the fetch, and the refusal needs no second fetch.
+        fixture::git(&repo.0, &["update-ref", tracking, &head]);
+        let fetched = fresh_base(
+            &repo.0,
+            tracking,
+            "refs/heads/main",
+            &head,
+            Some(vec![head.clone()]),
+            Some(&old),
+        )
+        .unwrap_err();
+        assert_eq!(fetched.code, "stale-base");
+        assert!(!fetched.next.contains("git fetch"), "{fetched:?}");
     }
 
     #[test]
