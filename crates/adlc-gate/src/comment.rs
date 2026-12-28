@@ -20,6 +20,11 @@ pub trait Comments {
     fn file_url(&self, _commit: &str, _path: &str) -> Option<String> {
         None
     }
+    /// The web address of the commit `commit`, for a link in the comment. A host that has no
+    /// web address for commits keeps the commit id as plain text.
+    fn commit_url(&self, _commit: &str) -> Option<String> {
+        None
+    }
     /// The author, head and commits of the pull request, as the host reports them.
     /// A host that cannot report them keeps the normal rules.
     fn pull_request(&self, _pr: u64) -> Result<crate::bots::PullRequest, Error> {
@@ -106,6 +111,14 @@ fn comment_error(e: Error) -> Error {
     } else {
         e
     }
+}
+
+/// A link holds only plain path characters, so untrusted text cannot break out of it.
+fn plain_link_part(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
 pub struct GitHubComments(pub GitHub);
@@ -204,18 +217,24 @@ impl Comments for GitHubComments {
         Ok(())
     }
     fn file_url(&self, commit: &str, path: &str) -> Option<String> {
-        // A link holds only plain path characters, so a path cannot break out of it.
-        let plain = |text: &str| {
-            !text.is_empty()
-                && text
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
-        };
-        if !plain(path) || !plain(commit) || !plain(self.0.repository()) {
+        if !plain_link_part(path)
+            || !adlc_evidence::object_id(commit)
+            || !plain_link_part(self.0.repository())
+        {
             return None;
         }
         Some(format!(
             "{}/{}/blob/{commit}/{path}",
+            self.0.web_url()?,
+            self.0.repository()
+        ))
+    }
+    fn commit_url(&self, commit: &str) -> Option<String> {
+        if !adlc_evidence::object_id(commit) || !plain_link_part(self.0.repository()) {
+            return None;
+        }
+        Some(format!(
+            "{}/{}/commit/{commit}",
             self.0.web_url()?,
             self.0.repository()
         ))
@@ -300,7 +319,7 @@ mod tests {
                 GitHub::new(api.into(), repo.into(), Secret::new(token.clone())).unwrap(),
             )
         };
-        let sha = "0ae00ea0ae00ea0ae00ea0ae00ea0ae00ea0ae0";
+        let sha = "0ae00ea0ae00ea0ae00ea0ae00ea0ae00ea0ae00";
         let spec = ".adlc/changes/one/spec.md";
         for (api, path, expected) in [
             (
@@ -326,6 +345,34 @@ mod tests {
                 comments(api, "example/synthetic").file_url(sha, path),
                 expected,
                 "{api} {path}"
+            );
+        }
+        for (api, commit, expected) in [
+            (
+                "https://api.github.com",
+                sha,
+                Some(format!("https://github.com/example/synthetic/commit/{sha}")),
+            ),
+            (
+                "https://git.example.org/api/v3",
+                sha,
+                Some(format!(
+                    "https://git.example.org/example/synthetic/commit/{sha}"
+                )),
+            ),
+            ("https://api.github.com", "0ae 0ea", None),
+            ("https://api.github.com", "../other", None),
+            (
+                "https://api.github.com",
+                &format!("{}/../other", "a".repeat(40)),
+                None,
+            ),
+            ("http://127.0.0.1:1", sha, None),
+        ] {
+            assert_eq!(
+                comments(api, "example/synthetic").commit_url(commit),
+                expected,
+                "{api} {commit}"
             );
         }
     }

@@ -43,6 +43,9 @@ impl Comments for Client {
     fn edit(&self, id: u64, body: &str) -> Result<(), Error> {
         GitHubComments(self.github()?).edit(id, body)
     }
+    fn commit_url(&self, commit: &str) -> Option<String> {
+        GitHubComments(self.github().ok()?).commit_url(commit)
+    }
     fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
         GitHubComments(self.github()?).pull_request(pr)
     }

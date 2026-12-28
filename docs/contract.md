@@ -27919,6 +27919,9 @@ signer, so a forged value is attributable to that signer.
 - The gate reads `gate.requireOfficialBuild` and `gate.minToolVersion` from `.adlc/config.json` of the trusted base and
   from the organisation policy. The policy `lock["gate.requireOfficialBuild"]` and `lock["gate.minToolVersion"]` win
   over the base config. An invalid value refuses verification.
+- When the build commit is not the commit of its release tag, the status comment names only the release tag, such as
+  ``Producer disclosure: this is not the published `v0.1.0-alpha.7` release build; a local or fork build may have written the statement.``
+  The plain-text report keeps the build identity and both commit ids.
 - A statement written before `tool.build` existed has no build value. Its bytes do not change.
 
 #### Output
@@ -27936,20 +27939,23 @@ signer, so a forged value is attributable to that signer.
 
 The comment has these parts, in this order:
 
-1. The heading `### 🧭 ADLC PR gate`.
+1. The heading `### 🧭 ADLC gate`.
 2. The verdict line: `✅ **Passed**`, `⚠️ **Passed with warnings**` (`warn` mode), `❌ **Failed**` or
    `❌ **Refused**`.
 3. For a pass without a run (a bot account or an exempt path, see below): one line that says why the gate required no
    run. The comment has no step table.
-4. On a verdict other than `Passed`: one bullet for each human gate violation and each finding.
-5. Bullets, in this order: `Level` (the recorded run level, one to four dots, and a link to `spec.md` at the head when
-   the file exists there and the host gives a web address); `Human gates` (the counts of the record, when the closing
-   statement has one); then one bullet each for the cases that apply: unsigned signing mode, stacked pull request,
-   retroactive run, opened trust root, delegated run signer and owner countersignature.
-6. The table `Check | Result | Details`. It has one row for each step that the run required or recorded:
+4. The `Level` bullet, when the record has a run level. It is always the first list item. It shows the recorded run
+   level with four dots, filled for the level and empty after it, such as `light ●●○○`, and a link to `spec.md` at the
+   head when the file exists there and the host gives a web address.
+5. On a verdict other than `Passed`: one bullet for each human gate violation and each finding.
+6. Bullets, in this order: `Human gates` (the counts of the record, when the closing statement has one); then one
+   bullet each for the cases that apply: unsigned signing mode, stacked pull request, retroactive run, opened trust
+   root, delegated run signer and owner countersignature.
+7. The table `Check | Result | Details`. It has one row for each step that the run required or recorded:
    `plan-approval`, `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review`, `second-opinion`,
    `visual-check`, `certificate` and `minimal`. A step with many statements, such as six `build` rounds, has one row
-   with the latest result and the number of runs. The comment has no `<details>` section.
+   with the latest result and the number of runs. The `certificate` row says `Valid on <short commit>`; the short
+   commit links to the commit page when the host gives a web address. The comment has no `<details>` section.
 
 | Result | Meaning |
 |---|---|
@@ -29062,7 +29068,9 @@ check must pass on the certified commit, whether or not the last certificate has
 - Each named check must have passed on that exact commit. A pass on another commit does not count.
 
 Each of these cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode. It names the check and
-the next action.
+the next action. In the status comment a finding about a check result is a plain sentence without the commit id, such
+as ``The CI check `tests (ubuntu-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.``
+The plain-text report keeps the commit id.
 
 | Case | Next action |
 |---|---|

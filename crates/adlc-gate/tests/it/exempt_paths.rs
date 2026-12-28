@@ -78,7 +78,7 @@ fn a_pull_request_of_only_exempt_paths_passes_without_a_run_contract() {
     // The comment is a Markdown pass with one line of reason and no step table.
     let posted = POSTED.with(|posted| posted.borrow().clone());
     assert!(
-        posted.starts_with("<!-- adlc-next:verify -->\n### 🧭 ADLC PR gate\n\n✅ **Passed**\n\n"),
+        posted.starts_with("<!-- adlc-next:verify -->\n### 🧭 ADLC gate\n\n✅ **Passed**\n\n"),
         "{posted}"
     );
     assert!(!posted.contains("| Check |"), "{posted}");
