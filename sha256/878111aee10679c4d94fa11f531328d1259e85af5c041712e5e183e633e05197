@@ -1,0 +1,1 @@
+{"paths":[".github/workflows/gate.yml","crates/adlc/src/verify-ci-workflow.yml"],"schema":"adlc.confirmed-findings/1"}
