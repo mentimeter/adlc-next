@@ -1,0 +1,199 @@
+{
+  "decisions": [
+    {
+      "answer": "Delete the old copy",
+      "answeredAt": 1798493291208,
+      "askedAt": 1798493230053,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Delete the old copy",
+        "Leave it in place"
+      ],
+      "question": "Earlier versions put the adlc-next-user-config skill on each user's machine, for OpenCode and for Claude Code. Should setup and doctor delete that copy now?",
+      "source": "owner"
+    },
+    {
+      "answer": "Drop the special reply",
+      "answeredAt": 1798493291293,
+      "askedAt": 1798493230053,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Point to the dashboard",
+        "Drop the special reply"
+      ],
+      "question": "Typing \"/adlc-next settings\" now replies with one line that names the adlc-next-user-config skill. What should it say once the skill is gone?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798493421744,
+      "id": "approval-3c415066f712",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check that the config folder passes the same safety check before deleting, and skip a linked folder instead of failing.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A deletion could run inside a config folder the tool would otherwise refuse; the path is fixed, so harm is small.",
+      "line": 1996,
+      "path": "crates/adlc/src/doctor.rs",
+      "problem": "Cleanup of the old skill skips the unsafe-config-folder check that the old install step enforced.",
+      "reviewer": "security",
+      "risk": "guard-skipped-on-new-path",
+      "severity": "low",
+      "step": "review",
+      "text": "The removed install_settings_skill refused to touch the skill path when safe_config(target) failed (the unsafe config folder rule that doctor_explains_how_to_fix_an_unsafe_config_folder covers). The new remove_legacy_skill, called from install_integration and setup_opencode, runs remove_file and remove_dir on that path with no safe_config check, so an unsafe config folder is no longer refused on this path. The spec says the old skill path is a managed path refused or removed like the other skills; for OpenCode this reviewer could not see from the packet that the other callers' guard still covers it. Also, if the old skill folder is a symlink to a directory, remove_dir fails with a not-a-directory error that is neither NotFound nor DirectoryNotEmpty, so setup and doctor fail hard instead of skipping. The deletion is limited to one fixed relative path and the fixed folder name, so the risk is small."
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 5,
+      "lightLines": 150,
+      "lines": 126,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3061,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3061"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MAZ8MYTB94F9YE3HZERX3RGQ",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Setup and doctor remove the old skill folder when it holds only the skill. Agents stop seeing the skill after the next update.",
+            "label": "Delete the old copy"
+          },
+          {
+            "effect": "New installs get no skill, but machines that already have it keep it, and uninstall no longer removes it.",
+            "label": "Leave it in place"
+          }
+        ],
+        "reason": "The request deletes the skill; a copy left on machines keeps offering it to agents.",
+        "recommended": "Delete the old copy",
+        "text": "Earlier versions put the adlc-next-user-config skill on each user's machine, for OpenCode and for Claude Code. Should setup and doctor delete that copy now?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "The one-line reply names the dashboard settings page and the adlc-next dashboard command. It still starts no run.",
+            "label": "Point to the dashboard"
+          },
+          {
+            "effect": "\"settings\" is no longer special, so typing it starts a new run with the request \"settings\".",
+            "label": "Drop the special reply"
+          }
+        ],
+        "reason": "Keeps the no-run reply people rely on and sends them to the medium the request prefers.",
+        "recommended": "Point to the dashboard",
+        "text": "Typing \"/adlc-next settings\" now replies with one line that names the adlc-next-user-config skill. What should it say once the skill is gone?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the config folder passes the same safety check before deleting, and skip a linked folder instead of failing.",
+          "impact": "A deletion could run inside a config folder the tool would otherwise refuse; the path is fixed, so harm is small.",
+          "line": 1996,
+          "path": "crates/adlc/src/doctor.rs",
+          "problem": "Cleanup of the old skill skips the unsafe-config-folder check that the old install step enforced.",
+          "risk": "guard-skipped-on-new-path",
+          "severity": "low",
+          "tag": null,
+          "text": "The removed install_settings_skill refused to touch the skill path when safe_config(target) failed (the unsafe config folder rule that doctor_explains_how_to_fix_an_unsafe_config_folder covers). The new remove_legacy_skill, called from install_integration and setup_opencode, runs remove_file and remove_dir on that path with no safe_config check, so an unsafe config folder is no longer refused on this path. The spec says the old skill path is a managed path refused or removed like the other skills; for OpenCode this reviewer could not see from the packet that the other callers' guard still covers it. Also, if the old skill folder is a symlink to a directory, remove_dir fails with a not-a-directory error that is neither NotFound nor DirectoryNotEmpty, so setup and doctor fail hard instead of skipping. The deletion is limited to one fixed relative path and the fixed folder name, so the risk is small."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.13e1ad4400ced063e7d92f718edbc054e95dbb3b",
+        "commitTime": 1798492017,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 23,
+      "unplanned": 1,
+      "unplannedPaths": [
+        "docs/troubleshooting.md"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":11823,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798493082033,"step":"plan","testMs":0,"usage":[{"costUsd":0.1184434,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":2,"ms":22432,"tokens":3177},"tokens":{"cacheRead":82462,"cacheWrite":7679,"input":4,"output":3122,"reasoning":55}},{"costUsd":0.8128896,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":13,"ms":127444,"tokens":10927},"tokens":{"cacheRead":784013,"cacheWrite":87487,"input":28,"output":8452,"reasoning":2475}}],"wallMs":148063},
+      {"adlcMs":14451,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":66733,"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798493230096,"step":"questions","testMs":0,"usage":[{"costUsd":0.06402172,"role":"main","tokens":{"cacheRead":163976,"cacheWrite":43053,"input":15,"output":2841}},{"costUsd":0.47442119999999993,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":11,"ms":79752,"tokens":6744},"tokens":{"cacheRead":553826,"cacheWrite":45736,"input":24,"output":5783,"reasoning":961}}],"wallMs":145779},
+      {"adlcMs":1794,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"ownerWaitMs":49536,"phase":1,"startedAt":1798493375875,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.016541300000000002,"role":"main","tokens":{"cacheRead":205945,"cacheWrite":7682,"input":47765,"output":3103}},{"costUsd":0.101012,"model":"vercel/vmc/adlc-frontier","role":"unknown","speed":{"messages":4,"ms":13312,"tokens":1074},"tokens":{"cacheRead":127010,"cacheWrite":10818,"input":10,"output":901,"reasoning":173}}],"wallMs":49536},
+      {"adlcMs":379605,"buildMs":65238,"conditions":{"start":{"loadPerCpu":2.6,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798493425411,"step":"build","testMs":200012,"usage":[{"costUsd":0.07910418000000001,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":3892736,"input":114450,"output":31028}}],"wallMs":764596},
+      {"adlcMs":48461,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798494190007,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.0011918800000000002,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":51434,"tokens":271},"tokens":{"cacheRead":139776,"input":888,"output":271}}],"wallMs":51447},
+      {"adlcMs":3811,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798494241454,"step":"removal-check","testMs":0,"usage":[{"costUsd":0.0009955,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":5370,"tokens":81},"tokens":{"cacheRead":140800,"input":842,"output":81}}],"wallMs":5354},
+      {"adlcMs":15464,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"startedAt":1798494246808,"step":"mutation","testMs":0,"usage":[{"costUsd":0.00532938,"role":"main","tokens":{"cacheRead":626176,"input":2794,"output":1500}},{"costUsd":0.00076624,"model":"vercel/vmc/adlc-mid","role":"triage","speed":{"messages":2,"ms":2985,"tokens":228},"tokens":{"cacheRead":27648,"input":1600,"output":228}}],"wallMs":29602},
+      {"adlcMs":7436,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"reviewer-not-answered":1},"startedAt":1798494276410,"step":"review","testMs":0,"usage":[{"costUsd":0.01970432,"role":"main","tokens":{"cacheRead":2641664,"input":10964,"output":3755}},{"costUsd":0.16344362999999998,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","tokens":{"cacheRead":700426,"cacheWrite":65948,"input":48513,"output":42945}},{"costUsd":0.37988173,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","tokens":{"cacheRead":818695,"cacheWrite":97513,"input":19275,"output":14095,"reasoning":2456}},{"costUsd":{"complete":false,"value":0.3275822},"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":7,"ms":77187,"tokens":4288},"tokens":{"cacheRead":179311,"input":51330,"output":4320},"tokensComplete":false}],"wallMs":220830}
+    ]
+  }
+}
