@@ -442,6 +442,34 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             ok(3),
             non_code("`docs/**`", "cargo test --offline -p a"),
         ),
+        // Two entries with different commands that cover one tracked file both run for it.
+        (
+            "overlapping scopes",
+            config(vec![
+                scope("a/**"),
+                scope("b/**"),
+                scope("c/src/**"),
+                path_scope(vec!["a/src/**"], "cargo test --offline -p a --lib"),
+            ]),
+            ok(4),
+            Some(
+                "overlapping-scopes: note: test.scopes[0] and test.scopes[3] both cover 1 tracked file, such as `a/src/lib.rs`. A change to them runs both `cargo test --offline -p a` and `cargo test --offline -p a --lib`. Fix: none when both commands should run; otherwise narrow the paths of one entry."
+                    .to_owned(),
+            ),
+        ),
+        // A templated entry covers each value of its placeholder.
+        (
+            "a templated scope",
+            config(vec![
+                path_scope(vec!["{name}/src/**"], "cargo test --offline -p {name}"),
+                path_scope(
+                    vec!["{name}/tests/**"],
+                    "cargo test --offline -p {name} --tests",
+                ),
+            ]),
+            ok(2),
+            None,
+        ),
         (
             "a mixed scope with a nested non-code folder",
             config(vec![
@@ -477,8 +505,10 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
         }
         crate::testutil::git(&top, &["add", "."]).unwrap();
         assert_eq!(super::mutation_scope_line(&top), mutation, "{name}");
+        let mut lines = super::non_code_scope_lines(&top);
+        lines.extend(super::overlapping_scope_lines(&top));
         assert_eq!(
-            super::non_code_scope_lines(&top),
+            lines,
             scope_warning.into_iter().collect::<Vec<_>>(),
             "{name}"
         );

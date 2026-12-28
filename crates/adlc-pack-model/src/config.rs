@@ -124,6 +124,12 @@ pub struct SelectedTest {
     /// or an image) and no entry covers any of them. `command` then still holds
     /// `test.command`, but nothing runs it.
     pub skipped: bool,
+    /// The changed files that `test.ciOnlyPaths` matched, so that they selected no test
+    /// command. CI tests them. Empty without that setting.
+    pub ci_only: Vec<String>,
+    /// Whether `.adlc/config.json` left the changed files because its change keeps how the
+    /// tests run (rule 3 of "Scoped test commands"). A `test.command` repair does not count.
+    pub config_keeps_tests: bool,
 }
 
 impl SelectedTest {
@@ -167,10 +173,31 @@ impl SelectedTest {
         self.commands().join(" && ")
     }
 
+    /// Whether every changed file left the selection: a CI-only file, or a config change that
+    /// keeps how the tests run. Only that made it fall back to `test.command`, and `build`
+    /// then runs no test command.
+    pub fn selects_nothing(&self) -> bool {
+        self.paths.is_none()
+            && self.uncovered.is_empty()
+            && self.partial.is_empty()
+            && (!self.ci_only.is_empty() || self.config_keeps_tests)
+    }
+
     /// Statement evidence: `None` for `test.command`, `{"command","paths"}` for one entry,
     /// `{"scopes":[{"command","paths"},…]}` for several. Core-derived entries carry
-    /// `"derived": true`.
+    /// `"derived": true`. `ciOnly` lists the changed files that `test.ciOnlyPaths` left to
+    /// CI, also when `test.command` runs or no test command runs.
     pub fn scope_evidence(&self) -> Option<Value> {
+        let scopes = self.selected_scope_evidence();
+        if self.ci_only.is_empty() {
+            return scopes;
+        }
+        let mut evidence = scopes.unwrap_or_else(|| serde_json::json!({}));
+        evidence["ciOnly"] = serde_json::json!(self.ci_only);
+        Some(evidence)
+    }
+
+    fn selected_scope_evidence(&self) -> Option<Value> {
         let entry = |command: &str, paths: &[String], derived: bool| {
             if derived {
                 serde_json::json!({"command":command,"paths":paths,"derived":true})

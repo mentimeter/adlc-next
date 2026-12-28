@@ -93,7 +93,33 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             "test.ciChecks",
         ));
     }
+    // test.ciOnlyPaths needs broadTests "ci" with ciChecks, and a list of 1 to 64 globs.
+    cases.push((
+        json!({"command":"git --version","ciOnlyPaths":[".github/**"]}),
+        "test.ciOnlyPaths",
+    ));
+    for paths in [
+        json!([]),
+        json!(".github/**"),
+        json!([5]),
+        json!(["/abs"]),
+        json!(["a//b"]),
+    ] {
+        cases.push((
+            json!({"command":"git --version","broadTests":"ci","ciChecks":["tests"],"ciOnlyPaths":paths}),
+            "test.ciOnlyPaths",
+        ));
+    }
     for bad in [
+        // A templated entry: `{name}` once in each path, as a whole segment with no `**`
+        // before it, in the command too, and no name or dependents.
+        json!({"paths":["a/{name}/{name}/**"],"command":"x {name}"}),
+        json!({"paths":["**/{name}/x"],"command":"x {name}"}),
+        json!({"paths":["a/{name}x/**"],"command":"x {name}"}),
+        json!({"paths":["a/{name}/**","b/**"],"command":"x {name}"}),
+        json!({"paths":["a/{name}/**"],"command":"x"}),
+        json!({"paths":["a/{name}/**"],"command":"x {name}","name":"a"}),
+        json!({"paths":["a/{name}/**"],"command":"x {name}","dependents":[]}),
         json!({"path":["src/**"],"command":"git --version"}),
         json!({"paths":[],"command":"git --version"}),
         json!({"paths":"x","command":"git --version"}),
@@ -130,7 +156,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, ciOnlyPaths, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
             );
         }
     }
@@ -336,11 +362,6 @@ fn test_scope_selection_needs_one_entry_covering_every_file() {
             "full",
         ),
         (
-            json!([gate,{"paths":["crates/**"],"command":"overlap"}]),
-            vec!["crates/gate/src/lib.rs"],
-            "full",
-        ),
-        (
             json!([gate, other]),
             vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
             "full",
@@ -390,6 +411,8 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
     let c = json!({"paths":["shared/**"],"command":"C"});
     let a_tie = json!({"paths":["a/**","s/**"],"command":"A"});
     let b_tie = json!({"paths":["b/**","s/**"],"command":"B"});
+    let component =
+        json!({"paths":["components/{name}/**"],"command":"rspec components/{name}/spec"});
     let select = |scopes: serde_json::Value, files: &[&str]| {
         std::fs::write(
             top.join(".adlc/config.json"),
@@ -426,6 +449,49 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
             json!([a_tie, b_tie]),
             vec!["s/z", "a/x", "b/y"],
             vec!["A", "B"],
+        ),
+        // (b) Two entries that each cover the whole change both run, in config order.
+        (
+            "b",
+            json!([gate, {"paths":["crates/**"],"command":"overlap"}]),
+            vec!["crates/gate/src/lib.rs"],
+            vec!["gate", "overlap"],
+        ),
+        // (b) Covering entries with one command run it once.
+        (
+            "b, one command",
+            json!([
+                {"paths":["crates/**"],"command":"same"},
+                other,
+                {"paths":["crates/gate/**"],"command":"same"}
+            ]),
+            vec!["crates/gate/src/lib.rs"],
+            vec!["same"],
+        ),
+        // (t) A templated entry runs once for each value that it captures, in value order.
+        (
+            "t",
+            json!([component]),
+            vec![
+                "components/user/a.rb",
+                "components/cart/b.rb",
+                "components/cart/c.rb",
+            ],
+            vec!["rspec components/cart/spec", "rspec components/user/spec"],
+        ),
+        // (t) Instances of a templated entry keep its place in config order.
+        (
+            "t, config order",
+            json!([{"paths":["lib/**"],"command":"lib"}, component]),
+            vec!["components/cart/b.rb", "lib/x.rb"],
+            vec!["lib", "rspec components/cart/spec"],
+        ),
+        // (t) A value that fails the safe-name check is not captured, so test.command runs.
+        (
+            "t, unsafe value",
+            json!([component]),
+            vec!["components/-rf/b.rb"],
+            vec!["full"],
         ),
         // (f) Picks in reverse config order still run in config order.
         (
@@ -999,6 +1065,175 @@ fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
             test_command(&top, At::Worktree).unwrap().as_deref(),
             Some("edit")
         );
+    }
+}
+
+/// The rules that read the run base (contract §11.1, "Scoped test commands", rule 3, and
+/// "Broad tests in CI"): a config change runs `test.command` only when it changes how the
+/// tests run, and a CI-only file selects no test command unless it is a test or test data.
+/// Each row: name, the working-tree `test` change, the changed files, the frozen test files,
+/// the commands, the CI-only files, and whether the selection selects nothing.
+#[test]
+fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
+    use adlc_packs::config::{At, TestSelectionInput, select_review_tests, select_shared};
+    use serde_json::{Value, json};
+    let top = support::scratch("run-selection-config-ci-only");
+    let state = top.join(".git/run");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let base = json!({"test":{
+        "command":"full",
+        "broadTests":"ci",
+        "ciChecks":["tests"],
+        "ciOnlyPaths":[".github/**", "tests/**", "data/**", "Gemfile.lock"],
+        "dataFiles":["data/**/*.jsonl"],
+        "scopes":[{"paths":["src/**"],"command":"src"}]
+    }});
+    std::fs::write(top.join(".adlc/config.json"), base.to_string()).unwrap();
+    support::commit(&top);
+    adlc_packs::changes::record_base(&top, &state).unwrap();
+    type Row<'a> = (
+        &'a str,
+        Option<(&'a str, Value)>,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        bool,
+    );
+    let rows: [Row; 10] = [
+        (
+            "a new scope keeps the tests",
+            Some((
+                "scopes",
+                json!([{"paths":["src/**"],"command":"src"},{"paths":["lib/**"],"command":"lib"}]),
+            )),
+            &[".adlc/config.json", "src/lib.rs"],
+            &[],
+            &["src"],
+            &[],
+            false,
+        ),
+        (
+            "a config change alone that keeps the tests",
+            Some(("budgetSeconds", json!(600))),
+            &[".adlc/config.json"],
+            &[],
+            &["full"],
+            &[],
+            true,
+        ),
+        (
+            "a new test command",
+            Some(("command", json!("full --all"))),
+            &[".adlc/config.json", "src/lib.rs"],
+            &[],
+            &["full"],
+            &[],
+            false,
+        ),
+        (
+            "new result formats",
+            Some(("results", json!({"rust":"libtest-json"}))),
+            &[".adlc/config.json", "src/lib.rs"],
+            &[],
+            &["full"],
+            &[],
+            false,
+        ),
+        (
+            "new test data",
+            Some(("dataFiles", json!(["data/**/*.json"]))),
+            &[".adlc/config.json", "src/lib.rs"],
+            &[],
+            &["full"],
+            &[],
+            false,
+        ),
+        (
+            "another git config",
+            Some(("gitConfig", json!("user"))),
+            &[".adlc/config.json", "src/lib.rs"],
+            &[],
+            &["full"],
+            &[],
+            false,
+        ),
+        (
+            "CI-only files alone",
+            None,
+            &[".github/workflows/ci.yml", "Gemfile.lock"],
+            &[],
+            &["full"],
+            &[".github/workflows/ci.yml", "Gemfile.lock"],
+            true,
+        ),
+        (
+            "a CI-only file beside a scoped file",
+            None,
+            &[".github/workflows/ci.yml", "src/lib.rs"],
+            &[],
+            &["src"],
+            &[".github/workflows/ci.yml"],
+            false,
+        ),
+        (
+            "a changed test and test data stay",
+            None,
+            &["tests/it.rs", "data/cases.jsonl"],
+            &[],
+            &["full"],
+            &[],
+            false,
+        ),
+        (
+            "a frozen test stays",
+            None,
+            &[".github/workflows/ci.yml"],
+            &["tests/it.rs"],
+            &["full"],
+            &[".github/workflows/ci.yml"],
+            false,
+        ),
+    ];
+    for (name, change, changed, frozen, commands, ci_only, nothing) in rows {
+        let mut config = base.clone();
+        if let Some((key, value)) = change {
+            config["test"][key] = value;
+        }
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        let changed: Vec<String> = changed.iter().map(|path| (*path).to_owned()).collect();
+        let frozen: Vec<String> = frozen.iter().map(|path| (*path).to_owned()).collect();
+        let selected = select_shared(
+            &top,
+            At::Run(&state),
+            &TestSelectionInput {
+                changed: &changed,
+                frozen: &frozen,
+                affected: &[],
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.commands(), commands, "{name}");
+        assert_eq!(selected.ci_only, ci_only, "{name}");
+        assert_eq!(selected.selects_nothing(), nothing, "{name}");
+        let evidence = selected
+            .scope_evidence()
+            .and_then(|evidence| evidence.get("ciOnly").cloned());
+        assert_eq!(
+            evidence,
+            (!ci_only.is_empty()).then(|| json!(ci_only)),
+            "{name}"
+        );
+        // The review quick rerun follows the same rules.
+        if frozen.is_empty() {
+            let review = select_review_tests(&top, At::Run(&state), &changed).unwrap();
+            match review {
+                None => assert!(nothing, "{name}"),
+                Some(review) => assert_eq!(review.commands, commands, "{name}"),
+            }
+        }
     }
 }
 

@@ -731,7 +731,7 @@ pub fn test_scope_entries(top: &Path, at: At<'_>) -> Result<Vec<TestScopeEntry>,
             test.scopes
                 .into_iter()
                 .map(|scope| TestScopeEntry {
-                    paths: scope.paths,
+                    paths: coverage_paths(scope.paths),
                     command: scope.command,
                 })
                 .collect()
@@ -763,7 +763,7 @@ pub(crate) fn test_scope_rules(top: &Path, at: At<'_>) -> Result<Vec<ScopeRule>,
             test.scopes
                 .into_iter()
                 .map(|scope| ScopeRule {
-                    paths: scope.paths,
+                    paths: coverage_paths(scope.paths),
                     command: scope.command,
                     dependents: scope.dependents,
                 })
@@ -839,7 +839,11 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
     };
     check("test.command", &test.command)?;
     for (index, scope) in test.scopes.iter().enumerate() {
-        check(&format!("test.scopes[{index}].command"), &scope.command)?;
+        // A templated command runs with a safe one-segment value in place of `{name}`.
+        check(
+            &format!("test.scopes[{index}].command"),
+            &scope.command.replace(SCOPE_NAME, "name"),
+        )?;
     }
     Ok(())
 }
@@ -858,66 +862,205 @@ pub fn check_repo_test_settings(top: &Path) -> Result<(), PackError> {
     }
 }
 
-/// Whether the working-tree `.adlc/config.json` differs from the run base ONLY by a
-/// `test.command` repair when the base had no `test.command`.
-fn is_approved_config_change(top: &Path, run_dir: &Path) -> bool {
+/// The `test` keys that change how the tests run. A change to `.adlc/config.json` that
+/// changes one of them runs `test.command` (contract §11.1, "Scoped test commands", rule 3).
+const TEST_RUN_KEYS: [&str; 4] = ["command", "results", "dataFiles", "gitConfig"];
+
+/// What a change to `.adlc/config.json` does to the test run (contract §11.1, "Scoped test
+/// commands", rule 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigChange {
+    /// One of [`TEST_RUN_KEYS`] differs from the run base, or ADLC cannot read either side.
+    RunsTests,
+    /// Only `test.command` differs, as a repair: the base had no `test.command`, and the
+    /// working value matches the committed command that `config_text(At::Run)` reads.
+    Repair,
+    /// No key of [`TEST_RUN_KEYS`] differs.
+    KeepsTests,
+}
+
+/// How the working-tree `.adlc/config.json` changes the test run, against the run base.
+fn config_change(top: &Path, run_dir: &Path) -> ConfigChange {
+    use ConfigChange::{KeepsTests, Repair, RunsTests};
     let Ok(work_text) = adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json"))
     else {
-        return false;
+        return RunsTests;
     };
-    let Ok(Value::Object(work_obj)) = serde_json::from_str::<Value>(&work_text) else {
-        return false;
+    let Ok(work @ Value::Object(_)) = serde_json::from_str::<Value>(&work_text) else {
+        return RunsTests;
     };
     let Ok(base) = crate::changes::base(run_dir) else {
-        return false;
+        return RunsTests;
     };
     let Ok(base_text) = crate::team_rules::base_text(top, &base, ".adlc/config.json") else {
-        return false;
+        return RunsTests;
+    };
+    let base_value = match &base_text {
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value @ Value::Object(_)) => value,
+            _ => return RunsTests,
+        },
+        None => Value::Object(serde_json::Map::new()),
     };
     let base_has_command = base_text
         .as_deref()
         .is_some_and(|text| parse_test_settings(text).is_ok_and(|test| test.is_some()));
-    let mut base_obj = match &base_text {
-        Some(text) => match serde_json::from_str::<Value>(text) {
-            Ok(Value::Object(obj)) => obj,
-            _ => return false,
-        },
-        None => serde_json::Map::new(),
+    let repaired = if base_has_command {
+        None
+    } else {
+        config_text(top, At::Run(run_dir))
+            .ok()
+            .flatten()
+            .and_then(|text| parse_test_settings(&text).ok().flatten())
+            .map(|settings| settings.command)
     };
-
-    // Allow a `test.command` repair when the run base had no `test.command`, provided the
-    // working value matches the committed HEAD command that `config_text(At::Run)` reads.
-    if !base_has_command
-        && let Ok(Some(run_text)) = config_text(top, At::Run(run_dir))
-        && let Ok(Some(run_settings)) = parse_test_settings(&run_text)
-        && work_obj
-            .get("test")
-            .and_then(|test| test.get("command"))
-            .and_then(Value::as_str)
-            == Some(run_settings.command.as_str())
-    {
-        let test_entry = base_obj
-            .entry("test".to_owned())
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        if let Some(test_obj) = test_entry.as_object_mut() {
-            test_obj.insert("command".into(), Value::String(run_settings.command));
+    let key_of =
+        |value: &Value, key: &str| value.get("test").and_then(|test| test.get(key)).cloned();
+    let mut change = KeepsTests;
+    for key in TEST_RUN_KEYS {
+        let at_work = key_of(&work, key);
+        if key_of(&base_value, key) == at_work {
+            continue;
+        }
+        if key == "command"
+            && repaired.is_some()
+            && at_work.as_ref().and_then(Value::as_str) == repaired.as_deref()
+        {
+            change = Repair;
+        } else {
+            return RunsTests;
         }
     }
-
-    work_obj == base_obj
+    change
 }
 
+/// The placeholder of a templated `test.scopes` entry: one path segment that ADLC captures
+/// from a changed file and writes into the command (contract §11.1, "Templated scopes").
+pub const SCOPE_NAME: &str = "{name}";
+
+#[derive(Clone)]
 struct ScopedCommand {
     paths: Vec<String>,
     command: String,
     /// Indexes of the scopes that `dependents` names. Only review reruns read them.
     dependents: Vec<usize>,
+    /// Whether `paths` and `command` hold [`SCOPE_NAME`].
+    templated: bool,
 }
 struct TestSettings {
     command: String,
     scopes: Vec<ScopedCommand>,
     git_config: GitConfig,
     known_base_failures: KnownBaseFailuresSetting,
+    /// `test.ciOnlyPaths`: changed files that select no local test command.
+    ci_only_paths: Vec<String>,
+}
+
+/// The globs of a scope for a coverage check outside one selection: a templated path
+/// covers any value of its placeholder.
+fn coverage_paths(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .map(|path| path.replace(SCOPE_NAME, "*"))
+        .collect()
+}
+
+/// The value that the templated glob `pattern` captures from `file`, when the glob covers the
+/// file with that value and the value passes the safe-name check of derived scopes.
+fn template_capture(pattern: &str, file: &str) -> Option<String> {
+    let segment = pattern.split('/').position(|part| part == SCOPE_NAME)?;
+    let value = file.split('/').nth(segment)?;
+    (crate::scope_derive::safe_segment(value)
+        && adlc_paths::glob::matches(&pattern.replace(SCOPE_NAME, value), file))
+    .then(|| value.to_owned())
+}
+
+/// `scopes` with each templated entry replaced by one entry for each value that it captures
+/// from `files`, in value order. An entry keeps its place in config order, and
+/// `dependents` keep pointing at the same configured entries.
+fn expand_templates(scopes: &[ScopedCommand], files: &[&String]) -> Vec<ScopedCommand> {
+    let instances: Vec<Vec<ScopedCommand>> = scopes
+        .iter()
+        .map(|scope| {
+            if !scope.templated {
+                return vec![scope.clone()];
+            }
+            let values: std::collections::BTreeSet<String> = files
+                .iter()
+                .flat_map(|file| {
+                    scope
+                        .paths
+                        .iter()
+                        .filter_map(|pattern| template_capture(pattern, file))
+                })
+                .collect();
+            values
+                .into_iter()
+                .map(|value| ScopedCommand {
+                    paths: scope
+                        .paths
+                        .iter()
+                        .map(|path| path.replace(SCOPE_NAME, &value))
+                        .collect(),
+                    command: scope.command.replace(SCOPE_NAME, &value),
+                    dependents: Vec::new(),
+                    templated: false,
+                })
+                .collect()
+        })
+        .collect();
+    let mut start = Vec::with_capacity(instances.len());
+    let mut next = 0;
+    for list in &instances {
+        start.push(next);
+        next += list.len();
+    }
+    instances
+        .into_iter()
+        .flatten()
+        .map(|mut scope| {
+            // Only a configured entry has dependents, and each names a configured entry.
+            scope.dependents = scope.dependents.iter().map(|&index| start[index]).collect();
+            scope
+        })
+        .collect()
+}
+
+/// The changed files that `test.ciOnlyPaths` takes out of `files`. Changed test files, test
+/// data files, frozen tests and the affected tests of the plan stay. Without the setting, or
+/// when ADLC cannot read the packs or the test data, no file leaves.
+fn take_ci_only(
+    top: &Path,
+    at: At<'_>,
+    test: &TestSettings,
+    input: &TestSelectionInput<'_>,
+    files: &mut Vec<&String>,
+) -> Vec<String> {
+    if test.ci_only_paths.is_empty() {
+        return Vec::new();
+    }
+    let Ok(packs) = crate::manifest::builtin() else {
+        return Vec::new();
+    };
+    let Ok(data) = config_text(top, at)
+        .map_err(|error| PackError::new(error.to_string(), ""))
+        .and_then(|text| crate::test_data::TestData::from_config(text.as_deref()))
+    else {
+        return Vec::new();
+    };
+    let mut ci_only = Vec::new();
+    files.retain(|file| {
+        let skip = input.changed.contains(file)
+            && !input.frozen.contains(file)
+            && !input.affected.contains(file)
+            && adlc_paths::glob::any_match(&test.ci_only_paths, file)
+            && !crate::test_data::is_test_or_data(packs, &data, file);
+        if skip {
+            ci_only.push((*file).clone());
+        }
+        !skip
+    });
+    ci_only
 }
 
 fn greedy_cover(scopes: &[ScopedCommand], files: &[&String]) -> Vec<usize> {
@@ -952,8 +1095,8 @@ pub struct TestSelectionInput<'a> {
     pub affected: &'a [String],
 }
 
-/// Select test commands for the change, excluding run data. One entry that covers every
-/// file runs alone. When no entry covers every file but each file has a covering entry,
+/// Select test commands for the change, excluding run data. Each entry that covers every
+/// file runs, in config order. When no entry covers every file but each file has a covering entry,
 /// entries are picked greedily: each pick covers the most files not yet covered, and the
 /// earlier entry wins a tie. The picks run in config order. Each selected configured entry
 /// also selects the entries it names in `dependents`, transitively. Uncovered files try
@@ -1008,99 +1151,101 @@ pub fn select_shared(
         partial: Vec::new(),
         derived: false,
         skipped: false,
+        ci_only: Vec::new(),
+        config_keeps_tests: false,
     };
+    let mut config_keeps_tests = false;
     if files
         .iter()
         .any(|file| file.as_str() == ".adlc/config.json")
     {
-        let approved = match at {
-            At::Run(run_dir) => is_approved_config_change(top, run_dir),
-            At::Worktree => false,
+        let change = match at {
+            At::Run(run_dir) => config_change(top, run_dir),
+            At::Worktree => ConfigChange::RunsTests,
         };
-        if !approved {
+        if change == ConfigChange::RunsTests {
             return Ok(Some(full()));
         }
+        config_keeps_tests = change == ConfigChange::KeepsTests;
         files.retain(|file| file.as_str() != ".adlc/config.json");
     }
+    let ci_only = take_ci_only(top, at, &test, input, &mut files);
     if files.is_empty() {
-        return Ok(Some(full()));
+        return Ok(Some(SelectedTest {
+            ci_only,
+            config_keeps_tests,
+            ..full()
+        }));
     }
+    let scopes = expand_templates(&test.scopes, &files);
     let covers =
         |scope: &ScopedCommand, file: &str| adlc_paths::glob::any_match(&scope.paths, file);
-    let mut covering = test
-        .scopes
-        .iter()
-        .enumerate()
-        .filter(|(_, scope)| files.iter().all(|file| covers(scope, file)));
-    let selected_scopes: Vec<SelectedScope> = match (covering.next(), covering.next()) {
-        (Some((index, _)), None) => vec![SelectedScope {
-            command: test.scopes[index].command.clone(),
-            paths: test.scopes[index].paths.clone(),
-            derived: false,
-        }],
-        (Some(_), Some(_)) => return Ok(Some(full())),
-        (None, _) => {
-            let uncovered: Vec<&str> = files
+    let configured = |index: usize| SelectedScope {
+        command: scopes[index].command.clone(),
+        paths: scopes[index].paths.clone(),
+        derived: false,
+    };
+    // Every entry that covers every file runs, each once, in config order (rule 5).
+    let covering: Vec<usize> = (0..scopes.len())
+        .filter(|&index| files.iter().all(|file| covers(&scopes[index], file)))
+        .collect();
+    let selected_scopes: Vec<SelectedScope> = if covering.is_empty() {
+        let uncovered: Vec<&str> = files
+            .iter()
+            .filter(|file| !scopes.iter().any(|scope| covers(scope, file)))
+            .map(|file| file.as_str())
+            .collect();
+        if uncovered.is_empty() {
+            greedy_cover(&scopes, &files)
+                .into_iter()
+                .map(configured)
+                .collect()
+        } else {
+            let base = match at {
+                At::Run(run_dir) => crate::changes::base(run_dir).ok(),
+                At::Worktree => None,
+            };
+            let derived = crate::scope_derive::derive_for_uncovered(
+                top,
+                base.as_deref(),
+                &test.command,
+                &uncovered,
+            );
+            let covered_by_config: Vec<&String> = files
                 .iter()
-                .filter(|file| !test.scopes.iter().any(|scope| covers(scope, file)))
-                .map(|file| file.as_str())
+                .copied()
+                .filter(|file| scopes.iter().any(|scope| covers(scope, file)))
                 .collect();
-            if uncovered.is_empty() {
-                greedy_cover(&test.scopes, &files)
-                    .into_iter()
-                    .map(|index| SelectedScope {
-                        command: test.scopes[index].command.clone(),
-                        paths: test.scopes[index].paths.clone(),
-                        derived: false,
-                    })
-                    .collect()
+            let mut picked: Vec<SelectedScope> = if covered_by_config.is_empty() {
+                Vec::new()
             } else {
-                let base = match at {
-                    At::Run(run_dir) => crate::changes::base(run_dir).ok(),
-                    At::Worktree => None,
-                };
-                let derived = crate::scope_derive::derive_for_uncovered(
-                    top,
-                    base.as_deref(),
-                    &test.command,
-                    &uncovered,
-                );
-                let covered_by_config: Vec<&String> = files
-                    .iter()
-                    .copied()
-                    .filter(|file| test.scopes.iter().any(|scope| covers(scope, file)))
-                    .collect();
-                let mut scopes: Vec<SelectedScope> = if covered_by_config.is_empty() {
-                    Vec::new()
-                } else {
-                    greedy_cover(&test.scopes, &covered_by_config)
-                        .into_iter()
-                        .map(|index| SelectedScope {
-                            command: test.scopes[index].command.clone(),
-                            paths: test.scopes[index].paths.clone(),
-                            derived: false,
-                        })
-                        .collect()
-                };
-                for scope in derived.scopes {
-                    scopes.push(SelectedScope {
-                        command: scope.command,
-                        paths: scope.paths,
-                        derived: true,
-                    });
-                }
-                if !derived.remaining.is_empty() {
-                    // Rule 8 runs test.command for the uncovered files. Keep the entries
-                    // that cover the other files for mutation and, for inert files, build.
-                    return Ok(Some(SelectedTest {
-                        uncovered: derived.remaining,
-                        partial: scopes,
-                        ..full()
-                    }));
-                }
-                scopes
+                greedy_cover(&scopes, &covered_by_config)
+                    .into_iter()
+                    .map(configured)
+                    .collect()
+            };
+            for scope in derived.scopes {
+                picked.push(SelectedScope {
+                    command: scope.command,
+                    paths: scope.paths,
+                    derived: true,
+                });
             }
+            if !derived.remaining.is_empty() {
+                // Rule 8 runs test.command for the uncovered files. Keep the entries
+                // that cover the other files for mutation and, for inert files, build.
+                return Ok(Some(SelectedTest {
+                    uncovered: derived.remaining,
+                    partial: picked,
+                    ci_only,
+                    config_keeps_tests,
+                    ..full()
+                }));
+            }
+            picked
         }
+    } else {
+        covering.into_iter().map(configured).collect()
     };
     let derived_scopes: Vec<SelectedScope> = selected_scopes
         .iter()
@@ -1111,14 +1256,13 @@ pub fn select_shared(
         .iter()
         .filter(|scope| !scope.derived)
         .filter_map(|scope| {
-            test.scopes.iter().position(|candidate| {
+            scopes.iter().position(|candidate| {
                 candidate.command == scope.command && candidate.paths == scope.paths
             })
         })
         .collect();
-    let selected = with_dependents(&test.scopes, starts);
-    let mut ordered: Vec<SelectedScope> = test
-        .scopes
+    let selected = with_dependents(&scopes, starts);
+    let mut ordered: Vec<SelectedScope> = scopes
         .iter()
         .enumerate()
         .filter(|(index, _)| selected.get(*index).copied().unwrap_or(false))
@@ -1129,16 +1273,18 @@ pub fn select_shared(
         })
         .collect();
     ordered.extend(derived_scopes);
-    let mut scopes = ordered.into_iter();
-    let first = scopes.next().expect("one selected entry");
+    let mut ordered = ordered.into_iter();
+    let first = ordered.next().expect("one selected entry");
     Ok(Some(SelectedTest {
         command: first.command,
         paths: Some(first.paths),
-        more: scopes.collect(),
+        more: ordered.collect(),
         uncovered: Vec::new(),
         partial: Vec::new(),
         derived: first.derived,
         skipped: false,
+        ci_only,
+        config_keeps_tests,
     }))
 }
 
@@ -1163,11 +1309,11 @@ pub fn select_review_tests(
         .iter()
         .any(|file| file.as_str() == ".adlc/config.json")
     {
-        let approved = match at {
-            At::Run(run_dir) => is_approved_config_change(top, run_dir),
-            At::Worktree => false,
+        let runs_tests = match at {
+            At::Run(run_dir) => config_change(top, run_dir) == ConfigChange::RunsTests,
+            At::Worktree => true,
         };
-        if !approved {
+        if runs_tests {
             return Ok(Some(ReviewTests {
                 commands: vec![test.command],
                 full: true,
@@ -1178,11 +1324,21 @@ pub fn select_review_tests(
             return Ok(None);
         }
     }
+    let changed: Vec<String> = files.iter().map(|file| (*file).clone()).collect();
+    let input = TestSelectionInput {
+        changed: &changed,
+        frozen: &[],
+        affected: &[],
+    };
+    if !take_ci_only(top, at, &test, &input, &mut files).is_empty() && files.is_empty() {
+        return Ok(None);
+    }
+    let scopes = expand_templates(&test.scopes, &files);
     let covers =
         |scope: &ScopedCommand, path: &str| adlc_paths::glob::any_match(&scope.paths, path);
     let uncovered: Vec<&str> = files
         .iter()
-        .filter(|file| !test.scopes.iter().any(|scope| covers(scope, file)))
+        .filter(|file| !scopes.iter().any(|scope| covers(scope, file)))
         .map(|file| file.as_str())
         .collect();
     let derived_commands = if uncovered.is_empty() {
@@ -1210,12 +1366,12 @@ pub fn select_review_tests(
             .map(|scope| scope.command)
             .collect()
     };
-    let covering: Vec<usize> = (0..test.scopes.len())
-        .filter(|&index| files.iter().any(|file| covers(&test.scopes[index], file)))
+    let covering: Vec<usize> = (0..scopes.len())
+        .filter(|&index| files.iter().any(|file| covers(&scopes[index], file)))
         .collect();
-    let selected = with_dependents(&test.scopes, covering);
+    let selected = with_dependents(&scopes, covering);
     let mut commands = Vec::new();
-    for (index, scope) in test.scopes.into_iter().enumerate() {
+    for (index, scope) in scopes.into_iter().enumerate() {
         if selected[index] && !commands.contains(&scope.command) {
             commands.push(scope.command);
         }
@@ -1305,13 +1461,14 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "broadCommand",
             "knownBaseFailures",
             "onFailure",
+            "ciOnlyPaths",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, files, budgetSeconds, ownerAfterSeconds, broadTests, ciChecks, ciOnlyPaths, selection, gitConfig, broadCommand, knownBaseFailures and onFailure, then call done."
                 ),
             ));
         }
@@ -1319,6 +1476,7 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
     step_budget_of(test.get("budgetSeconds"))?;
     owner_after_seconds_in(test)?;
     ci_checks_of(test)?;
+    let ci_only_paths = ci_only_paths_of(test)?;
     test_selection_of(test)?;
     broad_command_of(test)?;
     let known_base_failures = known_base_failures_of(test)?;
@@ -1423,10 +1581,15 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
                 .as_str()
                 .filter(|command| !command.trim().is_empty())
                 .ok_or_else(|| scope_error(format!("{key}.command must be a nonempty string.")))?;
+            let templated = paths.iter().any(|path| path.contains(SCOPE_NAME));
+            if templated {
+                check_template(&key, entry, &paths, command)?;
+            }
             scopes.push(ScopedCommand {
                 paths,
                 command: command.to_owned(),
                 dependents: Vec::new(),
+                templated,
             });
         }
     }
@@ -1464,7 +1627,93 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         scopes,
         git_config,
         known_base_failures,
+        ci_only_paths,
     }))
+}
+
+/// Check a templated `test.scopes` entry (contract §11.1, "Templated scopes"): each path
+/// holds [`SCOPE_NAME`] once, as a whole segment with no `**` before it, so that it captures
+/// one segment of a changed file; the command uses the value; the entry has no name and no
+/// dependents.
+fn check_template(
+    key: &str,
+    entry: &serde_json::Map<String, Value>,
+    paths: &[String],
+    command: &str,
+) -> Result<(), PackError> {
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            format!(
+                "Write {SCOPE_NAME} once in each path of {key}, as a whole path segment with no `**` before it, and use {SCOPE_NAME} in its command, such as {{\"paths\":[\"components/{SCOPE_NAME}/**\"],\"command\":\"bundle exec rspec components/{SCOPE_NAME}/spec\"}}; or remove {SCOPE_NAME}, then call done."
+            ),
+        )
+    };
+    for path in paths {
+        let parts: Vec<&str> = path.split('/').collect();
+        let at = parts.iter().position(|part| *part == SCOPE_NAME);
+        let valid = path.matches(SCOPE_NAME).count() == 1
+            && at.is_some_and(|at| !parts[..at].iter().any(|part| part.contains("**")));
+        if !valid {
+            return Err(error(format!(
+                "{key}.paths: `{path}` must hold {SCOPE_NAME} once, as a whole path segment with no `**` before it."
+            )));
+        }
+    }
+    if !command.contains(SCOPE_NAME) {
+        return Err(error(format!(
+            "{key}.command must use {SCOPE_NAME}, because its paths capture it."
+        )));
+    }
+    if entry.contains_key("name") || entry.contains_key("dependents") {
+        return Err(error(format!(
+            "{key} has {SCOPE_NAME} in its paths, so it cannot have name or dependents."
+        )));
+    }
+    Ok(())
+}
+
+/// The most globs that `test.ciOnlyPaths` may hold.
+const CI_ONLY_PATHS: usize = 64;
+
+/// `test.ciOnlyPaths`: globs of changed files that CI tests, so that they select no local
+/// test command (contract §11.1, "Broad tests in CI"). Accepted only with `test.broadTests`
+/// set to `"ci"` and `test.ciChecks`. Absent means none.
+fn ci_only_paths_of(test: &serde_json::Map<String, Value>) -> Result<Vec<String>, PackError> {
+    let Some(value) = test.get("ciOnlyPaths") else {
+        return Ok(Vec::new());
+    };
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            format!(
+                "Set test.ciOnlyPaths to a list of 1 to {CI_ONLY_PATHS} relative path globs that CI tests, such as [\".github/**\"], with test.broadTests \"ci\" and test.ciChecks; or remove test.ciOnlyPaths, then call done."
+            ),
+        )
+    };
+    if ci_checks_of(test)?.is_none() {
+        return Err(error(
+            "test.ciOnlyPaths needs test.broadTests set to \"ci\" and test.ciChecks.".into(),
+        ));
+    }
+    let list = value
+        .as_array()
+        .filter(|list| (1..=CI_ONLY_PATHS).contains(&list.len()))
+        .ok_or_else(|| {
+            error(format!(
+                "test.ciOnlyPaths must be a list of 1 to {CI_ONLY_PATHS} relative path globs."
+            ))
+        })?;
+    list.iter()
+        .map(|glob| {
+            let glob = glob.as_str().ok_or_else(|| {
+                error("test.ciOnlyPaths must contain relative path globs.".into())
+            })?;
+            adlc_paths::config::relative_pattern(glob)
+                .map_err(|e| error(format!("test.ciOnlyPaths: {e}")))?;
+            Ok(glob.to_owned())
+        })
+        .collect()
 }
 
 fn known_base_failures_of(

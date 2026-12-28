@@ -46,9 +46,15 @@ Commit the file before you start a run.
   and of the system. `"user"` lets each test command read the user's Git config. The head run and the base run use
   the same value. The run reads it from the base branch only.
   [The contract](contract.md#the-git-config-of-test-commands) has the exact rule.
-- `test.scopes` is optional. When one scope covers every changed file, the run uses that scope's command. When
-  several scopes together cover every changed file, the run uses their commands in turn. Otherwise it uses
-  `test.command`. [The contract](contract.md#scoped-test-commands) has the exact rule.
+- `test.scopes` is optional. When scopes cover every changed file, the run uses their commands in turn, each once.
+  This includes two scopes that each cover every changed file. Otherwise it uses `test.command`.
+  [The contract](contract.md#scoped-test-commands) has the exact rule.
+- A scope path can hold `{name}` once, as a whole path segment, such as
+  `{"paths": ["components/{name}/**"], "command": "bundle exec rspec components/{name}/spec"}`. The run then
+  puts the folder name of each changed file in place of `{name}` in the command. One scope replaces one scope per
+  folder. [The contract](contract.md#templated-scopes) has the exact rule.
+- A change to `.adlc/config.json` runs `test.command` only when it changes `test.command`, `test.results`,
+  `test.dataFiles` or `test.gitConfig`. Other config changes, such as a new scope, select no test command.
 - A scope can have a `name`. A scope can list in `dependents` the names of other scopes whose tests depend on it.
   After a review fix, the quick test rerun then also runs those scopes, and their dependents in turn.
   [The contract](contract.md#repository-test-settings) has the exact rule.
@@ -97,6 +103,9 @@ Commit the file before you start a run.
   the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate
   reads the names from the base branch and requires each check to pass on the certified commit. The default,
   `"local"`, runs the test commands as configured.
+  With `"ci"`, `test.ciOnlyPaths` can list globs of files that CI tests, such as `[".github/**", "Gemfile.lock"]`.
+  A changed file that matches selects no local test command, and the run's evidence names it. Changed tests and
+  test data still run.
   When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
   `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
   [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have

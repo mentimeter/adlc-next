@@ -997,6 +997,12 @@ fn safe_dir(dir: &str) -> bool {
         })
 }
 
+/// Safe single path segment, such as the value of a templated scope: the same check as a
+/// derived package directory, for one segment.
+pub(crate) fn safe_segment(value: &str) -> bool {
+    !value.contains('/') && safe_dir(value)
+}
+
 /// Safe JS package name (`name` or `@scope/name`) without selector or shell characters.
 fn safe_js_package_name(value: &str) -> bool {
     let part = |part: &str| {
