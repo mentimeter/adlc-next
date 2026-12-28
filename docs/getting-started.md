@@ -391,7 +391,8 @@ prints a `verify-ci` line that warns when the pinned release does not have the a
 The workflow does these steps:
 
 1. It downloads the pinned `adlc-next` release, with `SHA256SUMS` from the same release. It checks the archive against
-   `SHA256SUMS` before it runs anything.
+   `SHA256SUMS` and its provenance attestation before it runs anything. When the release has no attestation, it
+   prints one line and continues with the checksum check.
 2. It checks out the base commit of the pull request and fetches the head commit. It never runs a file from the head.
 3. It runs `adlc-next verify` and posts one status comment on the pull request.
 

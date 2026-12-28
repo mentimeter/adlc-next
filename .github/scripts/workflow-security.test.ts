@@ -69,21 +69,25 @@ const allowedNetworkLines = [
   `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 ` +
     `--retry 5 --retry-delay 5 --retry-all-errors --output "$archive" ` +
     `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
-  // gate.yml: picks the newest published release that has the Linux archive across all release
-  // pages. Drafts are left out; prereleases are kept.
-  `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')`,
+];
+// gate.yml installs the newest published release, checks its archive and attestation, and verifies
+// the head as git objects. These exact lines are allowed only in gate.yml. A new form needs the
+// owner's review of this list.
+const gateNetworkLines = [
+  // gate.yml: picks the newest published release that has the Linux archive across all pages.
+  `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name // empty' | sed 's/^v//')`,
   // gate.yml: downloads the release archive and its checksum file.
   `gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS`,
-  // gate.yml: looks up attestations for the archive digest; a 404 is treated as none.
-  `attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {`,
+  // gate.yml: counts the attestations for one subject digest; a 404 means none.
+  `if count=$(gh api "repos/mentimeter/adlc-next/attestations/$subject" --jq '.attestations | length' 2>"$err"); then`,
+  // gate.yml: lists the release asset digests to tell an old release from a changed archive.
+  `release_digests=$(gh api "repos/mentimeter/adlc-next/releases/tags/v$ADLC_NEXT_VERSION" --jq '.assets[].digest | select(. != null)')`,
   // gate.yml: verifies the archive attestation came from the release workflow at this tag.
   `gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners`,
 ];
-// The only lines of a privileged script that may name git or a pull request ref, read as a line
-// the same way. gate.yml fetches the head commit as git objects and checks that git holds the
-// recorded head. It never checks out or runs a file from the head. A new form needs the owner's
-// review of this list.
-const allowedPullFetchLines = [
+// gate.yml fetches the head commit as git objects and checks that git holds the recorded head. It
+// never checks out or runs a file from the head.
+const gatePullFetchLines = [
   // gate.yml: fetches the pull request head into refs/remotes/pull/N/head without storing the token.
   `git -c "http.extraheader=$auth" fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"`,
   // gate.yml: fails when a later push moved the pull request past the recorded head.
@@ -91,9 +95,9 @@ const allowedPullFetchLines = [
 ];
 const namesNetworkTool = /\b(?:gh|curl)\b/;
 // A command word that the shell builds at run time can name any program, so it is refused.
-// These exact words are the only ones a privileged script may start with an expansion.
-const allowedCommandExpansions: string[] = [
-  // gate.yml: runs the adlc-next release binary that the template install step put in RUNNER_TEMP.
+// This exact word is the only one a privileged script may start with an expansion, in gate.yml only.
+const gateCommandExpansions = [
+  // gate.yml: runs the adlc-next release binary that the install step put in RUNNER_TEMP.
   "$RUNNER_TEMP/adlc-bin/adlc-next",
 ];
 // These words may hold a glob or brace character: the test command and a brace group.
@@ -351,6 +355,7 @@ function checkPinned(steps: Step[], jobs: Job[] = []) {
 // Privileged jobs use only listed conditions and checkout refs, and no script fetches pull request code.
 function checkPrivilegedAllowlists(workflow: Workflow) {
   if (!isPrivileged(workflow)) return;
+  const gate = workflow.name === "gate.yml";
   for (const job of workflow.jobs) {
     assert.ok(
       privilegedConditions.includes(job.tree.if as string),
@@ -370,12 +375,15 @@ function checkPrivilegedAllowlists(workflow: Workflow) {
       const ref = input(step, "ref");
       assert.ok(ref === undefined || privilegedRefs.includes(ref), `${step.where} must check out a ref from the privileged list, not ${ref}`);
     }
-    checkNoPullFetch(job.steps);
+    checkNoPullFetch(job.steps, gate);
   }
 }
 
-function checkNoPullFetch(steps: Step[]) {
-  const allowedLines = new Set([...allowedNetworkLines, ...allowedPullFetchLines]);
+function checkNoPullFetch(steps: Step[], gate = false) {
+  const networkLines = [...allowedNetworkLines, ...(gate ? gateNetworkLines : [])];
+  const pullFetchLines = gate ? gatePullFetchLines : [];
+  const commandExpansions = gate ? gateCommandExpansions : [];
+  const allowedLines = new Set([...networkLines, ...pullFetchLines]);
   for (const script of scripts(steps)) {
     const message = `${script.where} must not fetch or check out pull request code in a privileged workflow`;
     // Drop only exact lines from the privileged allow lists. Every other line is checked as before.
@@ -390,7 +398,7 @@ function checkNoPullFetch(steps: Step[]) {
       assert.doesNotMatch(remaining, pattern, message);
       assert.doesNotMatch(words, pattern, message);
     }
-    checkNetworkLines(script.text, message);
+    checkNetworkLines(script.text, message, networkLines);
     if (!script.shell) {
       assert.doesNotMatch(remaining, startsProcess, `${message}: it may not start a process or load code`);
       continue;
@@ -399,7 +407,7 @@ function checkNoPullFetch(steps: Step[]) {
       const word = match[1];
       // A case default, *), is a pattern and not a command.
       const caseDefault = word === "*" && words[match.index + 1] === ")";
-      if (allowedCommandExpansions.includes(word) || allowedCommandSymbols.includes(word) || caseDefault) continue;
+      if (commandExpansions.includes(word) || allowedCommandSymbols.includes(word) || caseDefault) continue;
       if (/^[A-Za-z_]\w*=/.test(word)) continue;
       assert.ok(!/^[$`]/.test(word), `${message}: the command word ${word} is built at run time`);
       assert.ok(!/[{}?*[\]]/.test(word), `${message}: the command word ${word} is a glob or a brace expansion`);
@@ -411,12 +419,12 @@ function checkNoPullFetch(steps: Step[]) {
 
 // Each line that names gh or curl, as written or with its quotes and escapes removed, must be a
 // line from the privileged list. So a form that this test cannot read is refused, not passed.
-function checkNetworkLines(text: string, message: string) {
+function checkNetworkLines(text: string, message: string, networkLines = allowedNetworkLines) {
   for (const line of text.replace(/\\\r?\n/g, "").split(/\r?\n/)) {
     const form = line.trim().replace(/[ \t]+/g, " ");
     if (!namesNetworkTool.test(form) && !namesNetworkTool.test(shellWords(form))) continue;
     assert.ok(
-      allowedNetworkLines.includes(form),
+      networkLines.includes(form),
       `${message}: ${JSON.stringify(form)} must be a gh or curl line from the privileged list in workflow-security.test.ts`,
     );
   }
@@ -651,6 +659,7 @@ test("self-test: a privileged job may check out only a listed ref", () => {
 
 test("self-test: a privileged script may not fetch or check out pull request code", () => {
   const run = (script: string) => workflow(`${privilegedHead}${safeIf}    steps:\n      - run: ${JSON.stringify(script)}\n`);
+  const gateRun = (script: string) => loadWorkflow("gate.yml", `${privilegedHead}${safeIf}    steps:\n      - run: ${JSON.stringify(script)}\n`);
   checkPrivilegedAllowlists(run("echo hi"));
   for (const script of [
     "git fetch origin pull/1/head",
@@ -699,15 +708,20 @@ test("self-test: a privileged script may not fetch or check out pull request cod
   }
   // The forms the privileged workflows use pass: the listed lines.
   for (const line of allowedNetworkLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
-  for (const line of allowedPullFetchLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
-  // A listed line with any other command on it is refused.
+  // The gate's exact lines pass only in gate.yml, never in another privileged workflow.
+  for (const line of [...gateNetworkLines, ...gatePullFetchLines]) {
+    checkPrivilegedAllowlists(gateRun(`  ${line}\n`));
+    assert.throws(() => checkPrivilegedAllowlists(run(`  ${line}\n`)), /pull request code/, line);
+    assert.throws(
+      () => checkPrivilegedAllowlists(gateRun(`  ${line} && git fetch origin pull/2/head\n`)),
+      /pull request code/,
+      line,
+    );
+  }
+  checkPrivilegedAllowlists(gateRun('  "$RUNNER_TEMP/adlc-bin/adlc-next" --version\n'));
   assert.throws(
-    () => checkPrivilegedAllowlists(run(`  ${allowedPullFetchLines[0]} && git fetch origin pull/2/head\n`)),
-    /pull request code/,
-  );
-  assert.throws(
-    () => checkPrivilegedAllowlists(run(`  ${allowedNetworkLines[1]} && curl -sL https://x.invalid/p\n`)),
-    /pull request code/,
+    () => checkPrivilegedAllowlists(run('  "$RUNNER_TEMP/adlc-bin/adlc-next" --version\n')),
+    /built at run time/,
   );
   checkPrivilegedAllowlists(run(`if [ -n "$archive" ]; then\n  ${allowedNetworkLines[0]}\nfi`));
   checkPrivilegedAllowlists(
@@ -775,6 +789,7 @@ test("the gate runs from the base branch, one run per pull request", () => {
   const trigger = (gate.tree.on as Tree).pull_request_target;
   assert.ok(isTree(trigger), "gate.yml pull_request_target must be a mapping");
   assert.deepEqual(trigger.branches, ["main"]);
+  assert.deepEqual(trigger.types, ["opened", "synchronize", "reopened"]);
   assert.deepEqual(gate.tree.concurrency, {
     group: "gate-${{ github.event.pull_request.number }}",
     "cancel-in-progress": true,
@@ -795,10 +810,27 @@ test("the gate installs a verified release and never builds or runs head code", 
   const install = job.steps.find((step) => step.tree.name === "Install adlc-next");
   assert.ok(install, "the gate must install a release with the template install step");
   const script = scripts([install])[0].text;
+  // The gate uses the shipped template's install step, with the newest release chosen first.
+  const templateText = readFileSync(new URL("../../crates/adlc/src/verify-ci-workflow.yml", import.meta.url), "utf8");
+  const template = loadWorkflow("verify-ci-workflow.yml", templateText);
+  const templateInstall = template.jobs[0].steps.find((step) => step.tree.name === "Install adlc-next");
+  assert.ok(templateInstall, "the template must have the install step");
+  const templateScript = scripts([templateInstall])[0].text;
+  const lines = script.split("\n");
+  assert.match(lines[0], /^set -euo pipefail$/);
+  assert.match(lines[1], /^ADLC_NEXT_VERSION=.*gh api.*releases/);
+  assert.match(lines[2], /^test -n "\$ADLC_NEXT_VERSION"/);
+  assert.equal(
+    lines.slice(3).join("\n"),
+    templateScript.split("\n").slice(1).join("\n"),
+    "gate.yml must use the template install step",
+  );
   const parts = [
-    "gh api",
+    "set -euo pipefail",
+    "ADLC_NEXT_VERSION=",
     "gh release download",
     "sha256sum --check --strict",
+    "count_attestations",
     "gh attestation verify",
     "tar -xzf",
   ];
