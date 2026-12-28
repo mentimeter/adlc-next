@@ -1,1 +1,1 @@
-{"checks":[{"id":"R1-correctness-1","upheld":false,"reason":"The diff removes the snooze option, which previously defaulted to enabled. It does not show how sections are built, so it cannot confirm the verifier's claim that every section passed snooze: false."}]}
+{"checks":[{"id":"R1-fix1-1","upheld":false,"reason":"The diff only changes time styling. It does not show the baseline or current section flags, so it cannot confirm the verifier’s claim that no section had snoozing enabled."}]}
