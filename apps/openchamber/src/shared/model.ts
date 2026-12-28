@@ -50,7 +50,7 @@ export type AdlcRun = {
 export type RailPhase = 'plan' | 'test' | 'build' | 'review';
 export type RailSegmentState = 'done' | 'current' | 'pending' | 'skipped';
 export type RailSegment = { phase: RailPhase; label: string; state: RailSegmentState; tone: Tone };
-export type PhaseRail = { tone: Tone; tooltip: string; segments: RailSegment[] };
+export type PhaseRail = { tone: Tone; segments: RailSegment[] };
 export type RunBottomRow = { kind: 'run'; rail: PhaseRail; phase: string; time: string; timeTone: 'amber' | null; icon?: string };
 export type ChatBottomRow = { kind: 'chat'; icon: string; label: string; time: string; timeTone: 'amber' | null };
 export type BottomRow = RunBottomRow | ChatBottomRow;
@@ -180,15 +180,6 @@ const RAIL_TONE_BY_STATE: Record<string, Tone> = {
   stopped: 'muted',
   abandoned: 'muted',
 };
-const RAIL_MEANING: Record<string, string> = {
-  needs: 'Needs you: amber, the run waits for you',
-  failed: 'Failed: red, the run stopped with an error',
-  stalled: 'Stalled: grey, no progress for a while',
-  done: 'Done: green, the run finished',
-  working: 'Working: blue, the agent is working on this phase',
-  stopped: 'Stopped: grey, the run was stopped',
-  abandoned: 'Abandoned: grey, the run was abandoned',
-};
 
 function firstQuestionText(run: AdlcRun): string | null {
   const text = run.questions?.find((question) => typeof question.text === 'string' && question.text.trim())?.text;
@@ -231,15 +222,14 @@ function railFor(run: AdlcRun, state: string): PhaseRail {
   const hasTestSteps = Array.isArray(run.steps) && run.steps.some((step) => STEP_PHASE[step] === 'test');
   const segments = PHASE_ORDER.map((phase, index): RailSegment => {
     const label = PHASE_LABEL[phase];
-    if (phase === 'test' && Array.isArray(run.steps) && !hasTestSteps) return { phase, label, state: 'skipped', tone: 'muted' };
-    if (state === 'done') return { phase, label, state: 'done', tone: 'success' };
-    if (index < currentIndex) return { phase, label, state: 'done', tone: 'success' };
+    // A skipped phase the run has passed takes the done tone, so it reads as passed through.
+    const passed = state === 'done' || index < currentIndex;
+    if (phase === 'test' && Array.isArray(run.steps) && !hasTestSteps) return { phase, label, state: 'skipped', tone: passed ? 'success' : 'muted' };
+    if (passed) return { phase, label, state: 'done', tone: 'success' };
     if (index === currentIndex) return { phase, label, state: 'current', tone };
     return { phase, label, state: 'pending', tone: 'muted' };
   });
-  const phaseName = state === 'done' ? 'Done' : PHASE_LABEL[current];
-  const meaning = RAIL_MEANING[state] ?? state;
-  return { tone, tooltip: `${phaseName} · ${meaning}`, segments };
+  return { tone, segments };
 }
 
 function phaseTextFor(run: AdlcRun, state: string): string {

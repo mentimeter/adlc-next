@@ -377,11 +377,11 @@ describe('calm board cards', () => {
     expect(model.live).toBeUndefined();
     expect(model.bottom).toMatchObject({ kind: 'run', phase: 'Build', time: '12m', timeTone: null });
     if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
-    expect(model.bottom.rail.segments.map((segment) => [segment.phase, segment.label, segment.state])).toEqual([
-      ['plan', 'Plan', 'done'],
-      ['test', 'Test', 'skipped'],
-      ['build', 'Build', 'current'],
-      ['review', 'Review', 'pending'],
+    expect(model.bottom.rail.segments.map((segment) => [segment.phase, segment.label, segment.state, segment.tone])).toEqual([
+      ['plan', 'Plan', 'done', 'success'],
+      ['test', 'Test', 'skipped', 'success'],
+      ['build', 'Build', 'current', 'info'],
+      ['review', 'Review', 'pending', 'muted'],
     ]);
     const html = renderCardView(model);
     expect(html).not.toContain('ct-ctx');
@@ -395,16 +395,15 @@ describe('calm board cards', () => {
 
   test('rail tone follows the run state', () => {
     const step = { id: 'build', label: 'P4 Build' };
-    for (const [state, tone, meaning] of [
-      ['waiting', 'warning', 'amber'],
-      ['failed', 'error', 'red'],
-      ['stalled', 'muted', 'grey'],
-      ['done', 'success', 'green'],
+    for (const [state, tone] of [
+      ['waiting', 'warning'],
+      ['failed', 'error'],
+      ['stalled', 'muted'],
+      ['done', 'success'],
     ] as const) {
       const model = runModel({ ...base, state, step, phaseName: 'P4 Build', steps: ['plan', 'test-first', 'build', 'review'], inStep: '5m' }, null, NOW);
       if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
       expect(model.bottom.rail.tone).toBe(tone);
-      expect(model.bottom.rail.tooltip.toLowerCase()).toContain(meaning);
       if (state === 'done') {
         expect(model.bottom.rail.segments.every((segment) => segment.state === 'done' && segment.tone === 'success')).toBe(true);
       } else {
@@ -412,7 +411,8 @@ describe('calm board cards', () => {
       }
       const html = renderCardView(model);
       expect(html).toContain(`adlc-rail ct-t-${tone}`);
-      expect(html).toContain(`title="${model.bottom.rail.tooltip}"`);
+      // The bottom text already names the phase, so the run's bottom row has no tooltip.
+      expect(html).not.toMatch(/adlc-run-bottom"[^>]*title=/);
       expect(html).toContain('adlc-seg');
     }
   });

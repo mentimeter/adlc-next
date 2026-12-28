@@ -735,7 +735,8 @@ const ADLC_CSS = `
 .adlc-rail { display: inline-flex; align-items: center; gap: 0.142857rem; flex: none; }
 .adlc-seg { display: block; width: 0.857143rem; height: 0.285714rem; border-radius: 0.142857rem; background: currentColor; }
 .adlc-seg-pending { opacity: 0.32; }
-.adlc-seg-skipped { opacity: 0.2; }
+/* A skipped phase keeps its slot as a thin line in the run tone, so it reads as passed through. */
+.adlc-seg-skipped { height: 0.071429rem; opacity: 0.6; }
 .adlc-bottom-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .adlc-time-amber { color: var(--ct-warn); }
 .adlc-card-row2 { display: flex; align-items: center; gap: 0.357143rem; margin-top: 0.428571rem; min-height: 1.5rem; }

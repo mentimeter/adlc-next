@@ -106,6 +106,8 @@ input, textarea { font: inherit; color: inherit; }
 .ct-card.ct-snoozed { opacity: .6; }
 .ct-card-top { display: flex; gap: 0.428571rem; align-items: flex-start; }
 .ct-card-ico { flex: none; display: inline-flex; padding-top: 0.071429rem; }
+/* Unread: a dot centred on the first title line. */
+.ct-unread-dot { flex: none; width: 0.5rem; height: 0.5rem; margin-top: 0.352679rem; border-radius: 50%; background: var(--ct-warn); }
 .ct-card-title { font-size: 0.892857rem; font-weight: 600; line-height: 1.35; min-height: 1.35em; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .ct-card-zz { flex: none; display: inline-flex; color: var(--ct-muted); padding: 0; border: 0; background: transparent; cursor: pointer; }
 .ct-zzbtn { opacity: 0; border-radius: 0.357143rem; padding: 0.071429rem 0.142857rem; }
@@ -237,7 +239,6 @@ button.ct-chip:hover { color: var(--ct-fg); border-color: var(--ct-muted); }
 button.ct-chip.ct-chip-unread { box-sizing: border-box; font-size: 0.857143rem; padding: 0 0.714286rem; border-radius: 0.571429rem; }
 button.ct-chip.ct-chip-unread:hover { background: color-mix(in srgb, var(--ct-warn) 22%, transparent); border-color: var(--ct-warn); }
 button.ct-chip.ct-chip-unread[aria-pressed="true"] { background: color-mix(in srgb, var(--ct-warn) 26%, transparent); border-color: var(--ct-warn); }
-.ct-chip.ct-chip-top { flex: none; cursor: default; line-height: 1.2; }
 
 button.ct-chip.ct-chip-unread .ct-col-count { color: inherit; opacity: 0.8; }
 button.ct-chip.ct-chip-unread .ct-col-count { min-width: 2ch; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }

@@ -29,7 +29,7 @@ function bottomRow(model: BoardCardModel): string {
   const time = bottom.time
     ? `<span class="adlc-sep"> · </span><span class="${bottom.timeTone === 'amber' ? 'adlc-time adlc-time-amber' : 'adlc-time'}">${esc(bottom.time)}</span>`
     : '';
-  return `<div class="adlc-card-bottom adlc-run-bottom" title="${esc(rail.tooltip)}">${needsIcon}<span class="adlc-rail ${toneClass(rail.tone)}" role="img" aria-label="${esc(railLabel)}">${segments}</span><span class="adlc-bottom-text"><span class="adlc-phase">${esc(bottom.phase)}</span>${time}</span></div>`;
+  return `<div class="adlc-card-bottom adlc-run-bottom">${needsIcon}<span class="adlc-rail ${toneClass(rail.tone)}" role="img" aria-label="${esc(railLabel)}">${segments}</span><span class="adlc-bottom-text"><span class="adlc-phase">${esc(bottom.phase)}</span>${time}</span></div>`;
 }
 
 function prRow(model: BoardCardModel): string {
@@ -43,7 +43,8 @@ export function renderCardView(model: BoardCardModel, options: CardViewOptions =
   const spin = model.state === 'working' ? ' ct-spin' : '';
   const showIcon = options.showIcon === true;
   const unread = model.chips?.find((chip) => chip.kind === 'unread');
-  const unreadHtml = unread ? `<span class="ct-chip ct-chip-unread ct-chip-top">${icon('sparkles')}<span>${esc(unread.label)}</span></span>` : '';
+  // Unread is a dot before the title, so a narrow card keeps its title readable.
+  const unreadHtml = unread ? `<span class="ct-unread-dot" role="img" title="${esc(unread.label)}" aria-label="${esc(unread.label)}"></span>` : '';
   const stateIcon = showIcon ? `<span class="ct-card-ico ${toneClass(model.tone)}">${icon(model.icon, spin)}</span>` : '';
   const menuButton = `<button type="button" class="adlc-card-menu" data-act="card-menu" data-id="${esc(model.id)}" title="Card actions" aria-label="Card actions" aria-haspopup="menu">⋯</button>`;
   const metaIconStyle = model.metaIconColor ? ` style="color:${esc(model.metaIconColor)}"` : '';
@@ -60,7 +61,7 @@ export function renderCardView(model: BoardCardModel, options: CardViewOptions =
     .filter(Boolean)
     .join(' ');
   return `<article class="${className}" data-card-id="${esc(model.id)}" tabindex="0" role="button" aria-label="${esc(model.title || 'Untitled chat')}, ${esc(model.stateLabel ?? model.state)}">` +
-    `<div class="ct-card-top">${stateIcon}<span class="ct-card-title">${esc(model.title || 'Untitled chat')}</span>${unreadHtml}${menuButton}</div>` +
+    `<div class="ct-card-top">${stateIcon}${unreadHtml}<span class="ct-card-title">${esc(model.title || 'Untitled chat')}</span>${menuButton}</div>` +
     `<div class="ct-card-meta">${metaIcon}<span class="ct-card-meta-text">${esc(model.meta)}</span></div>` +
     `<div class="ct-card-reason ct-reason-${model.reasonTone}">${esc(model.reason)}</div>` +
     bottomRow(model) +
