@@ -1304,6 +1304,36 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    // Rename a chat through OpenCode's v2 session API.
+    if (method === 'POST' && path === '/chat/rename') {
+      const doc = json<{ sessionId?: unknown; title?: unknown }>(await readBody(req));
+      const sessionId = typeof doc?.sessionId === 'string' ? doc.sessionId : '';
+      const title = typeof doc?.title === 'string' ? doc.title.trim() : '';
+      if (!/^ses_[A-Za-z0-9]+$/.test(sessionId)) {
+        send(res, 400, { ok: false, message: 'Not a chat id.' });
+        return;
+      }
+      if (!title) {
+        send(res, 400, { ok: false, message: 'Type a title for the chat.' });
+        return;
+      }
+      const reply = await opencodeRequest('PATCH', `/api/session/${encodeURIComponent(sessionId)}`, { title });
+      if (!reply) {
+        send(res, 503, { ok: false, message: 'OpenCode is not reachable. Check that it is running, then try again.' });
+        return;
+      }
+      if (reply.status === 404) {
+        send(res, 404, { ok: false, message: 'The chat is not in OpenCode anymore.' });
+        return;
+      }
+      if (reply.status < 200 || reply.status >= 300) {
+        send(res, 502, { ok: false, message: `OpenCode answered ${reply.status}.` });
+        return;
+      }
+      send(res, 200, { ok: true, title });
+      return;
+    }
+
     if (method === 'POST' && (path === '/done/archive' || path === '/done/delete')) {
       const doc = json<{ run?: string }>(await readBody(req));
       const runId = typeof doc?.run === 'string' ? doc.run : '';

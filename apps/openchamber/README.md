@@ -58,8 +58,10 @@ ADLC.
 - **JSON file** (chat menu): saves `opencode session export <chat>` as a JSON file in Downloads, or in the home folder
   when there is no Downloads folder, and shows the path with a copy button.
 - **Card menu**: a right-click, a long press on a phone, or the menu key or Shift+F10 on a focused card opens a menu
-  with **Export JSON** (the JSON file above) and **Copy session ID**. Both use the chat card's own chat, or the run's
-  own chat on a run card.
+  with **Rename**, **Export JSON**, **Copy session ID**, **Archive** and **Delete**, in that order. **Rename** asks for
+  a new chat title in OpenChamber and **Export JSON** saves the JSON file above. **Archive** and **Delete** archive or
+  delete the chat, like the card's archive button. A run without a chat leaves the board. The menu uses the chat
+  card's own chat, or the run's own chat on a run card.
 - **Branch note**: while a run is open, its folder tells agents in other chats that the run owns the folder
   (`setInstructions`); the note is removed when the run finishes or stops. ADLC asks agents to link the spec and
   pull request to the run's chat.
@@ -101,10 +103,11 @@ ADLC.
   the snapshot every 3 seconds, sends alerts, draws `/status`, and proxies only what the frames need:
   snapshot, stop/resume/delete (allowlisted), settings, repository view and preview, a repository request
   (preview first, then `new`), replay and replay export, why, transcript search, the wait routes (`/waits/start`,
-  `/waits/check`, `/waits/stop`), and the Done-card chat archive/delete routes (`/done/archive`, `/done/delete`). The
-  archive/delete routes call OpenCode's loopback v2 session API with the password from its registration file; the
-  password never reaches the frames and is never logged. It tells ADLC to collect slowly (`/api/idle`) while no ADLC
-  view has asked for anything for a minute. It never logs a token, and the ADLC token never reaches the frames.
+  `/waits/check`, `/waits/stop`), the chat archive, delete and rename routes (`/chat/archive`, `/chat/delete`,
+  `/chat/rename`), and the Done-card chat routes (`/done/archive`, `/done/delete`). These routes call OpenCode's
+  loopback v2 session API with the password from its registration file; the password never reaches the frames and is
+  never logged. It tells ADLC to collect slowly (`/api/idle`) while no ADLC view has asked for anything for a minute.
+  It never logs a token, and the ADLC token never reaches the frames.
 - `src/shared/` — the frames (page, panel): `model.ts` maps runs to kit cards and columns (pure and unit-tested),
   `app.ts` renders and handles events.
 

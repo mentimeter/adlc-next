@@ -418,6 +418,9 @@ fn test_first_requires_the_marker_and_tool_on_one_line() {
 
 const NESTED_TOOL: &str = "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n";
 
+/// A test that fails while `needsSignature` is changed from `>=` to `<`.
+const RED_NEW_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { needsSignature } from '../src/shipping.ts';\ntest('signature boundary', () => assert.equal(needsSignature(20000, false), true));\n";
+
 /// A scenario whose `src` folder is a nested package, as in a repository whose
 /// root `package.json` has no dependencies.
 fn nested_package(
@@ -501,7 +504,7 @@ fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missin
         let source = s.top.join("src/shipping.ts");
         let original = std::fs::read_to_string(&source).unwrap();
         std::fs::write(&source, original.replace(">=", "<")).unwrap();
-        std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+        std::fs::write(s.top.join("test/new.test.ts"), RED_NEW_TEST).unwrap();
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
         std::fs::write(
             &source,
@@ -550,7 +553,7 @@ fn mutation_skips_the_files_of_a_pack_that_steps_aside() {
     let source = s.top.join("src/shipping.ts");
     let original = std::fs::read_to_string(&source).unwrap();
     std::fs::write(&source, original.replace(">=", "<")).unwrap();
-    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    std::fs::write(s.top.join("test/new.test.ts"), RED_NEW_TEST).unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     std::fs::write(
         &source,

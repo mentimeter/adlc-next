@@ -17,17 +17,24 @@ describe('card menu', () => {
   test.each([
     ['with a chat', 'ses_x', false],
     ['without a chat', '', true],
-  ] as const)('draws both items %s', (_name, sessionId, disabled) => {
+  ] as const)('draws the five items in order %s', (_name, sessionId, disabled) => {
     const doc = new Window().document as unknown as Document;
     const menu = buildCardMenu(doc, 'T-1', sessionId);
     expect(menu.getAttribute('role')).toBe('menu');
     expect(menu.getAttribute('data-session')).toBe(sessionId);
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
     expect(items.map((item) => [item.getAttribute('data-menu-act'), item.textContent])).toEqual([
+      ['rename', 'Rename'],
       ['export-json', 'Export JSON'],
       ['copy-session-id', 'Copy session ID'],
+      ['archive', 'Archive'],
+      ['delete', 'Delete'],
     ]);
-    expect(items.every((item) => item.getAttribute('aria-disabled') === (disabled ? 'true' : null))).toBe(true);
+    const chatActs = new Set(['rename', 'export-json', 'copy-session-id']);
+    for (const item of items) {
+      const needsChat = chatActs.has(item.getAttribute('data-menu-act') ?? '');
+      expect(item.getAttribute('aria-disabled')).toBe(needsChat && disabled ? 'true' : null);
+    }
   });
 
   const menu = { width: 200, height: 80 };
