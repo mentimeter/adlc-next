@@ -435,18 +435,18 @@ describe('calm board cards', () => {
   });
 
   test('chat card bottom row', () => {
-    for (const [patch, label, reason] of [
-      [{ activity: 'waiting-permission' }, 'Permission', 'Waiting for your permission.'],
-      [{ activity: 'waiting-question' }, 'Question', 'Waiting for your answer.'],
-      [{ activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'Working', 'Working · edit src/login.ts'],
-      [{ activity: 'running', tool: null }, 'Working', 'Working…'],
-      [{ activity: 'idle', outcome: 'failed' }, 'Failed', 'The last turn failed. Open the chat to see why.'],
-      [{ activity: 'idle', outcome: 'completed' }, 'Done', ''],
-      [{ activity: 'idle', outcome: 'completed', unread: true }, 'Unread', ''],
+    for (const [patch, label, reason, timeTone] of [
+      [{ activity: 'waiting-permission' }, 'Permission', 'Waiting for your permission.', 'amber'],
+      [{ activity: 'waiting-question' }, 'Question', 'Waiting for your answer.', 'amber'],
+      [{ activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'Working', 'Working · edit src/login.ts', null],
+      [{ activity: 'running', tool: null }, 'Working', 'Working…', null],
+      [{ activity: 'idle', outcome: 'failed' }, 'Failed', 'The last turn failed. Open the chat to see why.', null],
+      [{ activity: 'idle', outcome: 'completed' }, 'Done', '', null],
+      [{ activity: 'idle', outcome: 'completed', unread: true }, 'Unread', '', null],
     ] as const) {
       const model = chatModel({ ...chatBase, ...patch }, 'web-app', NOW);
       expect(model.meta).toBe('web-app');
-      expect(model.bottom).toEqual({ kind: 'chat', icon: 'chat-1-line', label, time: '5m', timeTone: null });
+      expect(model.bottom).toEqual({ kind: 'chat', icon: 'chat-1-line', label, time: '5m', timeTone });
       expect(model.reason).toBe(reason);
     }
     const html = renderCardView(chatModel({ ...chatBase, activity: 'running', tool: { name: 'edit', target: 'src/login.ts' } }, 'web-app', NOW));
@@ -455,6 +455,9 @@ describe('calm board cards', () => {
     expect(html).toContain('Working');
     expect(html).toContain('5m');
     expect(html).not.toContain('web-app · 5m');
+    const waitingHtml = renderCardView(chatModel({ ...chatBase, activity: 'waiting-permission' }, 'web-app', NOW));
+    expect(waitingHtml).toContain('adlc-time adlc-time-amber');
+    expect((waitingHtml.match(/adlc-time-amber/g) ?? [])).toHaveLength(1);
   });
 
   test('needs-you card shows a line icon and an amber time', () => {
@@ -476,6 +479,7 @@ describe('calm board cards', () => {
     expect(waiting({ step: { id: 'plan-approval' }, questions: [{ text: 'Approve plan 123?' }] }, 'Chat form: Approve the plan')).toBe('Approve the plan');
     expect(waiting({ step: { id: 'questions' }, questions: [{ text: 'Which database?' }, { text: 'Which region?' }] }, 'Form title')).toBe('Which database?');
     expect(waiting({ step: { id: 'questions' }, questions: [{ id: 'q1' }, { id: 'q2' }] }, 'Form title')).toBe('Answer 2 plan questions');
+    expect(waiting({ step: { id: 'questions' }, questions: [{ id: 'q1' }, { text: 'Which region?' }] }, 'Form title')).toBe('Answer 2 plan questions');
     expect(waiting({ step: { id: 'plan-approval' }, planReview: { state: 'waiting' }, questions: [{ text: 'Approve?' }] }, 'Form')).toBe('Waiting for team review');
     expect(waiting({ waitingFor: 'engineer', step: { id: 'review' } }, 'Form')).toBe('Waiting for an engineer');
     expect(waiting({ questions: [{ text: 'Ship it now?' }] }, 'Which columns?')).toBe('Ship it now?');

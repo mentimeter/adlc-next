@@ -14,7 +14,9 @@ export type CardViewOptions = {
 function bottomRow(model: BoardCardModel): string {
   const bottom = model.bottom;
   if (bottom.kind === 'chat') {
-    const time = bottom.time ? `<span class="adlc-sep"> · </span><span class="adlc-time">${esc(bottom.time)}</span>` : '';
+    const time = bottom.time
+      ? `<span class="adlc-sep"> · </span><span class="${bottom.timeTone === 'amber' ? 'adlc-time adlc-time-amber' : 'adlc-time'}">${esc(bottom.time)}</span>`
+      : '';
     const label = `${bottom.label}${bottom.time ? ` · ${bottom.time}` : ''}`;
     return `<div class="adlc-card-bottom adlc-chat-bottom" title="${esc(label)}"><span class="adlc-chat-ico">${icon(bottom.icon)}</span><span class="adlc-bottom-text"><span class="adlc-phase">${esc(bottom.label)}</span>${time}</span></div>`;
   }

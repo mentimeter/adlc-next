@@ -52,7 +52,7 @@ export type RailSegmentState = 'done' | 'current' | 'pending' | 'skipped';
 export type RailSegment = { phase: RailPhase; label: string; state: RailSegmentState; tone: Tone };
 export type PhaseRail = { tone: Tone; tooltip: string; segments: RailSegment[] };
 export type RunBottomRow = { kind: 'run'; rail: PhaseRail; phase: string; time: string; timeTone: 'amber' | null; icon?: string };
-export type ChatBottomRow = { kind: 'chat'; icon: string; label: string; time: string; timeTone: null };
+export type ChatBottomRow = { kind: 'chat'; icon: string; label: string; time: string; timeTone: 'amber' | null };
 export type BottomRow = RunBottomRow | ChatBottomRow;
 export type PrChip = { kind: 'change'; label: string; url: string };
 export type BoardCardModel = CardModel & { bottom: BottomRow; prChip?: PrChip };
@@ -201,7 +201,8 @@ function needsReason(run: AdlcRun, questionText?: string | null): string {
   const step = run.step?.id;
   if (step === 'plan-approval') return 'Approve the plan';
   if (step === 'questions') {
-    const text = firstQuestionText(run);
+    const first = run.questions?.[0]?.text;
+    const text = typeof first === 'string' && first.trim() ? first.slice(0, 120) : null;
     if (text) return text;
     return `Answer ${run.questions?.length ?? 0} plan questions`;
   }
@@ -441,7 +442,7 @@ export function chatModel(session: ChatSession, projectName: string, now = Date.
     ...(projectName ? { metaIcon: 'folder-line' } : {}),
     reason,
     reasonTone: key === 'failed' ? 'error' : waiting ? 'warning' : 'muted',
-    bottom: { kind: 'chat', icon: 'chat-1-line', label, time: age ?? '', timeTone: null },
+    bottom: { kind: 'chat', icon: 'chat-1-line', label, time: age ?? '', timeTone: waiting ? 'amber' : null },
     ...(session.unread ? { chips: [{ kind: 'unread', label: 'Unread' }] } : {}),
   };
 }
