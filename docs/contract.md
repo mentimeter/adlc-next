@@ -30640,7 +30640,7 @@ A command is `verified` only when all of these hold (`mark_related_verified` in
 Every other command is `verified: false`. The statement notice names such commands, and the commands that reported
 zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 
-**Supported narrowing.** The pack adds the changed tests to a configured command in these forms:
+**Supported narrowing.** The pack adds the changed tests to a configured command, or replaces its test file or folder arguments, in these forms:
 
 | Runner | Configured command | Narrowed command |
 |---|---|---|
@@ -30649,7 +30649,8 @@ zero tests. The run report counts both (§6, "`pull-request`: artifacts").
 | Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
 | Vitest, Jest | A pnpm script with more than one workspace filter | `pnpm --dir <folder>`, the narrowed script of the one filtered package that holds every changed test file |
 | Vitest, Jest | `turbo run <task>`, directly or through a root `package.json` script, such as a `--affected` run | `turbo run <task> --filter=<package> -- <files>` for the one workspace package that holds the changed test files, or one `--filter=<package>` per package when they are in several workspace packages |
-| Node test runner | `node --test` with known options | The changed test files |
+| Node test runner | `node --test` with known options, and optional test file or folder arguments that ADLC replaces | The changed test files |
+| Bun test runner | `bun test` with optional test file or folder arguments that ADLC replaces | The changed test files |
 | RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
 | Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
 | Minitest | `ruby -Itest test/<name>_test.rb` | One command for each file under `test/` that ends in `_test.rb` |
@@ -30708,7 +30709,8 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 [`related_results.rs`](../crates/adlc-packs/src/related_results.rs),
 `related_runners_select_files_or_refuse_ambiguous_commands` in
 [`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs),
-`js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan` in
+`js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan` and
+`each_selected_scope_is_limited_to_the_tests_it_covers` in
 [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs),
 `build_relates_typescript_changes_through_the_pack_or_says_why` in
 [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs),
@@ -30979,15 +30981,16 @@ in [`command.rs`](../crates/adlc-packs/src/command.rs),
 Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
 
 - `local`: `build` runs the selected test commands as configured ("Scoped test commands").
-- `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
-  tests: Cargo by "Cargo test targets at `test-first`", including `--lib` library test modules and the targets that
-  include a changed shared test file, and Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
-  `package.json` script) to the changed JS/TS test files. A `turbo run` command narrows to the workspace packages
-  that hold those files ("Supported narrowing"). Each changed file narrows on its own: one file that maps to no test
-  target widens only its own target or package, never the whole command. A command never carries a filter for another
-  target, so targets that need different filters run in separate commands. The changed tests are the changed test
-  and test data files, the changed library source files with inline tests and the tests of test-first. A changed
-  source file with no tests of its own adds no target; CI runs its dependents.
+- `ci`: `build` limits each selected Cargo, Vitest, Jest, Node or Bun command to the test targets or test files of
+  the changed tests: Cargo by "Cargo test targets at `test-first`", including `--lib` library test modules and the
+  targets that include a changed shared test file, Vitest (`vitest run`) or Jest (`jest`, directly or through a plain
+  `package.json` script) to the changed JS/TS test files, and Node (`node --test`) or Bun (`bun test`) to the changed
+  test files. A `turbo run` command narrows to the workspace packages that hold those files ("Supported narrowing").
+  Each changed file narrows on its own: one file that maps to no test target widens only its own target or package,
+  never the whole command. A command never carries a filter for another target, so targets that need different
+  filters run in separate commands. The changed tests are the changed test and test data files, the changed library
+  source files with inline tests and the tests of test-first. A changed source file with no tests of its own adds no
+  target; CI runs its dependents.
 - When a `test.scopes` entry covers a changed test data file, the command of that entry runs as configured. Each other
   selected command still narrows on its own changed test files. A changed data file that the entry does not cover does
   not stop its narrowing.
@@ -31021,8 +31024,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   entries that cover the other files instead, and limits them as above. With no such entry, `build` runs no test
   command. CI runs the tests for the inert files. `local` follows the same rule, because an inert file changes no
   test result.
-- `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
-  in both modes.
+- `build` still runs every done-when check. `test-first` narrows Cargo, Vitest, Jest, Node and Bun commands to
+  changed test files in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
   `static-checks` runs on a moved tree. It holds for the quick test rerun after a review or second-opinion fix when
   the rerun has no kept selection: the changed tests of the fix diff, the tests of test-first and the affected tests

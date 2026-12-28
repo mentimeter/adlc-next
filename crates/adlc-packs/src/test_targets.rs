@@ -73,9 +73,9 @@ pub(crate) struct CommandFiles {
     pub(crate) narrowed: bool,
 }
 
-/// `selected` with each Cargo, Vitest, or Jest test command limited to the test targets
-/// or test files of the changed test files it covers. A command it cannot limit stays as it is.
-/// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
+/// `selected` with each Cargo, Vitest, Jest, Node or Bun test command limited to the test
+/// targets or test files of the changed test files it covers. A command it cannot limit stays
+/// as it is. `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
 pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let before = |_: &str| None;
     for_changed_tests_with(top, selected, tests, &[], &before, true).0
@@ -254,6 +254,17 @@ fn for_changed_tests_with(
             })
             .or_else(|first| {
                 turbo_test_targets_why(top, command, &covered)
+                    .map(|one| {
+                        vec![CommandFiles {
+                            command: one,
+                            files: all_files(),
+                            narrowed: true,
+                        }]
+                    })
+                    .map_err(|next| fallback_reason(first, next))
+            })
+            .or_else(|first| {
+                direct_runner_test_targets_why(command, &covered)
                     .map(|one| {
                         vec![CommandFiles {
                             command: one,
@@ -934,6 +945,162 @@ fn script_js_test_targets(
     }
     crate::command::parse(&narrowed).ok()?;
     Some(narrowed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectRunner {
+    Node,
+    Bun,
+}
+
+/// `command` with its test file or folder arguments replaced by the changed test `files`,
+/// when it runs Node's test runner or Bun's test runner directly. The options that the runner
+/// keeps stay in place. `None` when ADLC cannot prove the form.
+fn direct_runner_test_targets_why(command: &str, files: &[&str]) -> Result<String, NarrowFallback> {
+    if files.is_empty() {
+        return Err(NarrowFallback::FileCategory);
+    }
+    let parsed = crate::command::parse(command).map_err(|_| NarrowFallback::RunnerForm)?;
+    let program = parsed
+        .iter()
+        .position(|word| !word.assignment_ok)
+        .ok_or(NarrowFallback::RunnerForm)?;
+    let name = crate::mutation::related::program_name(&parsed[program].text);
+    let runner = match name {
+        "node" => DirectRunner::Node,
+        "bun" => DirectRunner::Bun,
+        _ => return Err(NarrowFallback::RunnerForm),
+    };
+    let args = &parsed[program + 1..];
+    let kept = direct_runner_kept_indexes(runner, args)?;
+    if files
+        .iter()
+        .any(|file| !direct_runner_test_file(runner, file))
+    {
+        return Err(NarrowFallback::FileCategory);
+    }
+    let mut rendered = Vec::new();
+    for (index, word) in parsed.iter().enumerate() {
+        if index < program {
+            let (name, value) = word
+                .text
+                .split_once('=')
+                .ok_or(NarrowFallback::Unquotable)?;
+            let value =
+                crate::mutation::related::literal(value).ok_or(NarrowFallback::Unquotable)?;
+            rendered.push(format!("{name}={value}"));
+        } else if index == program || kept.iter().any(|kept| *kept == index - program - 1) {
+            rendered.push(
+                crate::mutation::related::literal(&word.text).ok_or(NarrowFallback::Unquotable)?,
+            );
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for &file in files {
+        if seen.contains(&file) {
+            continue;
+        }
+        seen.push(file);
+        let argument = format!("./{file}");
+        rendered
+            .push(crate::mutation::related::literal(&argument).ok_or(NarrowFallback::Unquotable)?);
+    }
+    let narrowed = rendered.join(" ");
+    crate::command::parse(&narrowed).map_err(|_| NarrowFallback::Unquotable)?;
+    Ok(narrowed)
+}
+
+/// The indexes of the words after the runner program that a narrowed command keeps, such as
+/// its options and the `test` subcommand of Bun. `None` when an option is unknown or a value
+/// is missing.
+fn direct_runner_kept_indexes(
+    runner: DirectRunner,
+    args: &[adlc_ticket::program::Word],
+) -> Result<Vec<usize>, NarrowFallback> {
+    match runner {
+        DirectRunner::Node => {
+            let flags = [
+                "--test",
+                "--experimental-test-coverage",
+                "--test-force-exit",
+                "--enable-source-maps",
+            ];
+            let values = [
+                "--import",
+                "--require",
+                "-r",
+                "--loader",
+                "--test-concurrency",
+                "--test-timeout",
+                "--test-reporter",
+                "--test-reporter-destination",
+                "--test-global-setup",
+            ];
+            let mut kept = Vec::new();
+            let mut tests = 0;
+            let mut index = 0;
+            while index < args.len() {
+                let text = args[index].text.as_str();
+                if flags.contains(&text) {
+                    tests += usize::from(text == "--test");
+                    kept.push(index);
+                    index += 1;
+                } else if values.contains(&text) {
+                    kept.push(index);
+                    let value = args.get(index + 1).ok_or(NarrowFallback::RunnerForm)?;
+                    if value.text.is_empty() || value.text.starts_with('-') {
+                        return Err(NarrowFallback::RunnerForm);
+                    }
+                    kept.push(index + 1);
+                    index += 2;
+                } else if let Some((name, value)) = text.split_once('=')
+                    && values.contains(&name)
+                {
+                    if value.is_empty() || value.chars().any(char::is_control) {
+                        return Err(NarrowFallback::RunnerForm);
+                    }
+                    kept.push(index);
+                    index += 1;
+                } else if text.starts_with('-') {
+                    return Err(NarrowFallback::RunnerForm);
+                } else {
+                    index += 1;
+                }
+            }
+            if tests != 1 {
+                return Err(NarrowFallback::RunnerForm);
+            }
+            Ok(kept)
+        }
+        DirectRunner::Bun => {
+            let Some((test, rest)) = args.split_first() else {
+                return Err(NarrowFallback::RunnerForm);
+            };
+            if test.text != "test" || rest.iter().any(|word| word.text.starts_with('-')) {
+                return Err(NarrowFallback::RunnerForm);
+            }
+            Ok(vec![0])
+        }
+    }
+}
+
+fn direct_runner_test_file(runner: DirectRunner, file: &str) -> bool {
+    if file.is_empty()
+        || file.starts_with('/')
+        || file
+            .chars()
+            .any(|c| c.is_control() || "\\:*?[]{}!()".contains(c))
+        || file
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return false;
+    }
+    let extensions: &[&str] = match runner {
+        DirectRunner::Node => &[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"],
+        DirectRunner::Bun => &[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"],
+    };
+    extensions.iter().any(|extension| file.ends_with(extension))
 }
 
 /// The crate folder and package name of an existing Rust file whose package manifest
@@ -5315,6 +5482,64 @@ mod tests {
             modules.command,
             "cargo test --offline -p demo-core --test it -- bar:: doctor::"
         );
+        let runner_cases: [(&str, &str, &str, &[&str], &str); 4] = [
+            (
+                "node glob",
+                "node --test 'release/npm/test/*.test.mjs'",
+                "release/npm/**",
+                &[
+                    "release/npm/test/archive.test.mjs",
+                    "release/npm/test/pack.test.mjs",
+                ],
+                "node --test ./release/npm/test/archive.test.mjs ./release/npm/test/pack.test.mjs",
+            ),
+            (
+                "node glob with options",
+                "node --test --test-reporter=spec 'release/npm/test/*.test.mjs'",
+                "release/npm/**",
+                &["release/npm/test/archive.test.mjs"],
+                "node --test --test-reporter=spec ./release/npm/test/archive.test.mjs",
+            ),
+            (
+                "bun folder",
+                "bun test apps/openchamber/test",
+                "apps/openchamber/**",
+                &["apps/openchamber/test/card-menu.test.ts"],
+                "bun test ./apps/openchamber/test/card-menu.test.ts",
+            ),
+            (
+                "bun folder with repeated file",
+                "bun test apps/openchamber/test",
+                "apps/openchamber/**",
+                &[
+                    "apps/openchamber/test/kit.test.ts",
+                    "apps/openchamber/test/kit.test.ts",
+                ],
+                "bun test ./apps/openchamber/test/kit.test.ts",
+            ),
+        ];
+        for (name, command, scope, files, expected) in runner_cases {
+            let selected = SelectedTest {
+                command: command.into(),
+                paths: Some(vec![scope.into()]),
+                more: vec![],
+                uncovered: vec![],
+                partial: vec![],
+                derived: false,
+                skipped: false,
+                ci_only: vec![],
+                config_keeps_tests: false,
+            };
+            let files: Vec<String> = files.iter().map(|file| (*file).into()).collect();
+            let (narrowed, trace) =
+                crate::trace::recording(|| for_changed_tests(&top, &selected, &files));
+            assert_eq!(narrowed.command, expected, "{name}");
+            assert!(
+                trace.narrow_fallbacks.is_empty(),
+                "{name}: {:?}",
+                trace.narrow_fallbacks
+            );
+        }
     }
 
     #[test]

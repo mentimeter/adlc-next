@@ -58,6 +58,12 @@ fn repository_config_is_accepted_by_every_reader() {
             ROOT_BUILD_CONFIG_COMMAND,
         ),
         ("TypeScript config", TSCONFIG_PATHS, TSCONFIG_COMMAND),
+        (
+            "OpenChamber extension tests",
+            OPENCHAMBER_PATHS,
+            OPENCHAMBER_COMMAND,
+        ),
+        ("npm release tests", RELEASE_NPM_PATHS, RELEASE_NPM_COMMAND),
     ] {
         let matching: Vec<_> = scopes
             .iter()
@@ -66,17 +72,9 @@ fn repository_config_is_accepted_by_every_reader() {
         assert_eq!(matching.len(), 1, "expected exactly one scope for {name}");
         assert_eq!(matching[0]["command"], command, "{name}");
     }
-    // ADLC's command runner refuses these characters (crates/adlc-packs/src/command.rs).
-    // Until the config reader refuses them too (#285), keep them out of every test command.
-    let commands = std::iter::once(&value["test"]["command"])
-        .chain(scopes.iter().map(|scope| &scope["command"]));
-    for command in commands {
-        let command = command.as_str().unwrap();
-        assert!(
-            !command.chars().any(|c| "|&;<>()$`'\"\\*?~\n\r".contains(c)),
-            "{command} has a character the command runner refuses"
-        );
-    }
+    // Every configured command splits into words with the command runner's rules. Quoted
+    // arguments are literal, so a quoted glob such as a Node test pattern is allowed.
+    adlc_packs::config::check_repo_test_settings(&root).unwrap();
     // Doctor's mutation-scope check finds no tracked test data file without a scope.
     if let adlc_packs::mutation::ScopeCover::Uncovered { data_files, .. } =
         adlc_packs::mutation::scope_cover(&root).unwrap()
@@ -88,8 +86,9 @@ fn repository_config_is_accepted_by_every_reader() {
     }
     // Core, conformance, the binary tests and the schema share one scope; every other crate
     // scope belongs to exactly one crate. The scripts scope, the four root config scopes, the
-    // docs scope, the OpenCode adapter scope and each vector folder scope belong to no crate.
-    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len() + 4);
+    // Node and Bun test scopes, the docs scope, the OpenCode adapter scope and each vector
+    // folder scope belong to no crate.
+    assert_eq!(scopes.len(), crates.len() + VECTOR_FOLDERS.len() + 6);
     for folder in VECTOR_FOLDERS {
         let paths = serde_json::json!([format!("conformance/vectors/{folder}/**")]);
         let matching: Vec<_> = scopes
@@ -322,6 +321,10 @@ const CORE_AND_CONFORMANCE_COMMAND: &str =
 const DOCS_PATHS: &[&str] = &["docs/*"];
 const DOCS_COMMAND: &str = "cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact rule_pack_vectors::contract_lists_every_built_in_rule_pack vectors::cited_sections_exist_in_the_contract";
 const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
+const OPENCHAMBER_PATHS: &[&str] = &["apps/openchamber/**"];
+const OPENCHAMBER_COMMAND: &str = "bun test apps/openchamber/test";
+const RELEASE_NPM_PATHS: &[&str] = &["release/npm/**"];
+const RELEASE_NPM_COMMAND: &str = "node --test 'release/npm/test/*.test.mjs'";
 const VECTOR_FOLDERS: &[&str] = &[
     "evidence",
     "gate",
@@ -489,6 +492,23 @@ fn repository_changed_files_select_the_expected_test_commands() {
             files: &["tsconfig.json"],
             command: TSCONFIG_COMMAND,
             paths: Some(TSCONFIG_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "OpenChamber extension source and test",
+            files: &[
+                "apps/openchamber/kit/card.ts",
+                "apps/openchamber/test/kit.test.ts",
+            ],
+            command: OPENCHAMBER_COMMAND,
+            paths: Some(OPENCHAMBER_PATHS),
+            more: NO_MORE,
+        },
+        SelectionCase {
+            name: "npm release test",
+            files: &["release/npm/test/launcher.test.mjs"],
+            command: RELEASE_NPM_COMMAND,
+            paths: Some(RELEASE_NPM_PATHS),
             more: NO_MORE,
         },
         SelectionCase {
@@ -792,6 +812,31 @@ fn repository_changed_files_select_the_expected_test_commands() {
         "cargo nextest run --offline -p adlc-packs -E 'package(=adlc-packs) & (kind(=lib) | kind(=proc-macro)) & (test(/^hostile_config_unit::/))'",
         "shared included test file"
     );
+    // A Node or Bun test file narrows its scope to the changed test file and records no
+    // fallback.
+    for (files, expected) in [
+        (
+            vec!["release/npm/test/launcher.test.mjs".to_string()],
+            "node --test ./release/npm/test/launcher.test.mjs",
+        ),
+        (
+            vec!["apps/openchamber/test/kit.test.ts".to_string()],
+            "bun test ./apps/openchamber/test/kit.test.ts",
+        ),
+    ] {
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
+        let (narrowed, trace) = adlc_packs::trace::recording(|| {
+            adlc_packs::test_targets::for_changed_tests(&root, &selected, &files)
+        });
+        assert_eq!(narrowed.command, expected, "{files:?}");
+        assert!(
+            trace.narrow_fallbacks.is_empty(),
+            "{files:?}: {:?}",
+            trace.narrow_fallbacks
+        );
+    }
     let changed = ["crates/adlc-next/tests/lifecycle/worktree.rs".to_string()];
     let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &changed)
         .unwrap()
