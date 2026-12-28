@@ -1396,6 +1396,7 @@ impl Engine {
                 publication: adlc_evidence::Namespace::Adlc,
                 review_autofix: None,
                 mutation_mode: None,
+                test_first_mode: None,
                 pull_request_artifacts: artifacts,
                 plan_diagram: diagram,
                 overrides: vec![],
@@ -1412,6 +1413,14 @@ impl Engine {
             // the plan approval (contract §6, "Mutation: off").
             st.mutation_mode = Some(crate::settings::run_mutation(
                 settings.mutation_mode,
+                repo,
+                &st,
+                self.eval.as_ref(),
+            )?);
+            // The run fixes its test-first mode now. Only the owner's words change it, until
+            // the plan approval (contract §6, "Test-first: off").
+            st.test_first_mode = Some(crate::settings::run_test_first(
+                settings.test_first_mode,
                 repo,
                 &st,
                 self.eval.as_ref(),

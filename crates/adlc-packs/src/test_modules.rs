@@ -212,6 +212,24 @@ pub fn change(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> Option
     })
 }
 
+/// Whether a change to a file changed its inline test modules: a rule covers the path, both
+/// versions parse, and the modules differ. Unlike [`change`], a change of the code around the
+/// modules does not matter.
+pub fn modules_changed(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    if rule_for(path).is_none() {
+        return false;
+    }
+    let read = |bytes: Option<&[u8]>| match bytes {
+        None => Some(digest(&[], &[])),
+        Some(bytes) => match find(path, bytes) {
+            Some(Modules::Unparsed(_)) => None,
+            Some(modules) => modules.digest(bytes),
+            None => Some(digest(&[], &[])),
+        },
+    };
+    matches!((read(before), read(after)), (Some(old), Some(new)) if old != new)
+}
+
 /// The built-in pack rule that covers `path`, if any. A path that matches a pack's `testFiles`
 /// is a whole test file, so no rule covers it.
 pub fn rule_for(path: &str) -> Option<(&'static Pack, &'static TestModules)> {

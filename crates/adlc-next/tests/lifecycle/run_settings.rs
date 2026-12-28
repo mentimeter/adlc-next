@@ -190,6 +190,20 @@ fn owner_words_change_settings_for_one_run() {
             ..Default::default()
         },
         Row {
+            name: "the owner's words turn test-first off for one run, and normal turns it back on",
+            request: "Export rows without test-first",
+            start: json!([{"key":"testFirst.mode","value":"off","quote":"without test-first"}]),
+            start_values: json!({"testFirst.mode":"off"}),
+            start_lines: &[&["This run: testFirst.mode", "from on", "to off"]],
+            open: None,
+            next: Some(
+                json!([{"key":"testFirst.mode","value":"normal","quote":"with test-first"}]),
+            ),
+            next_values: json!({}),
+            next_lines: &[&["This run: testFirst.mode", "went back from off", "to on"]],
+            ..Default::default()
+        },
+        Row {
             name: "an eval run keeps its settings and logs each change as dropped",
             request: "Grill me while you export rows",
             start: json!([{"key":"questions.level","value":"every-choice","quote":"grill me"}]),

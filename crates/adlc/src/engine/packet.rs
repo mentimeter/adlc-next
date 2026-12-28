@@ -419,17 +419,19 @@ impl Engine {
         let late_test_first = step == "test-first" && st.minimal_head.is_some();
         const PROOF_TREE: &str =
             "The new test must fail on the run's starting tree. It may already pass at HEAD.";
-        let approved_no_test = step == "test-first"
-            && crate::build_steps::approved_no_test(&crate::steps::CheckCtx {
-                eval: self.eval.as_ref(),
-                top: &repo.top,
-                run: &st.run,
-                folder: st.folder(),
-                state_dir: &state_dir,
-                answers: &st.answers,
-                on_done: false,
-            })
-            .is_some();
+        let test_first_ctx = crate::steps::CheckCtx {
+            eval: self.eval.as_ref(),
+            top: &repo.top,
+            run: &st.run,
+            folder: st.folder(),
+            state_dir: &state_dir,
+            answers: &st.answers,
+            on_done: false,
+        };
+        let approved_no_test =
+            step == "test-first" && crate::build_steps::approved_no_test(&test_first_ctx).is_some();
+        // The same order as the `test-first` check: an approved reason, then no production
+        // change after a build, then the mode off.
         if approved_no_test {
             instruction = crate::build_steps::NO_TEST_APPROVED_INSTRUCTION.into();
         } else if late_test_first
@@ -440,6 +442,10 @@ impl Engine {
         {
             // No production code changed: ADLC never asks for a test that fails on purpose.
             instruction = crate::build_steps::NO_TEST_PROOF_INSTRUCTION.into();
+        } else if step == "test-first"
+            && crate::build_steps::test_first_off(&test_first_ctx).is_some()
+        {
+            instruction = crate::build_steps::TEST_FIRST_OFF_INSTRUCTION.into();
         } else if late_test_first {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
@@ -1677,8 +1683,12 @@ impl Engine {
             && st.status == RunStatus::Open
             && packet["quiet"] != true
             && !Self::is_subagent_holder(st)
-            && let Some(intro) =
-                crate::phase_intro::for_step(&state_dir, st.open, st.last_intro_phase)
+            && let Some(intro) = crate::phase_intro::for_step(
+                &state_dir,
+                st.open,
+                st.last_intro_phase,
+                st.test_first_off().is_none(),
+            )
         {
             packet["phaseIntro"] = json!(intro);
         }

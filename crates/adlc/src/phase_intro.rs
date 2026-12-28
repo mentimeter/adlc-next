@@ -53,7 +53,12 @@ pub(crate) fn line(
 /// The line for the step at `open` of the run in `dir`, from the recorded phase of the last
 /// intro that the main agent got, or the phase of the step before it in the run's schedule
 /// when the run has no record.
-pub(crate) fn for_step(dir: &Path, open: usize, recorded: Option<u8>) -> Option<&'static str> {
+pub(crate) fn for_step(
+    dir: &Path,
+    open: usize,
+    recorded: Option<u8>,
+    tests_first: bool,
+) -> Option<&'static str> {
     let steps = crate::state::step_ids(dir)?;
     let step = steps.get(open)?;
     let current = adlc_signals::steps::phase(step)?;
@@ -69,14 +74,24 @@ pub(crate) fn for_step(dir: &Path, open: usize, recorded: Option<u8>) -> Option<
     } else {
         Return::Findings
     };
-    line(
+    let line = line(
         previous,
         current,
         step,
         why,
         steps.iter().any(|step| step == "plan"),
-    )
+    )?;
+    // With test-first off, P3 writes no test (contract §6, "Test-first: off").
+    Some(if current == 3 && !tests_first {
+        TEST_FIRST_OFF
+    } else {
+        line
+    })
 }
+
+/// The P3 line of a run whose test-first mode is off.
+pub(crate) const TEST_FIRST_OFF: &str =
+    "**P3 Test:** off for this run. The builder writes the tests in P4.";
 
 /// Records the phase of the intro line that `reply` gives the main agent, if it gives one.
 pub(crate) fn record(st: &mut RunState, reply: &Value) {
@@ -236,14 +251,32 @@ mod tests {
         }
 
         let dir = crate::testutil::temp_dir("phase-intro");
-        for (step, expected) in [
+        // The step after `build`, whether test-first is on, and the line.
+        for (step, tests_first, expected) in [
             (
                 "plan-approval",
+                true,
                 "**P1 Plan again:** a new signal needs your approval of the plan.",
             ),
             (
                 "premortem",
+                true,
                 "**P1 Plan again:** checking the plan after a new signal.",
+            ),
+            (
+                "test-first",
+                true,
+                "**P3 Test:** writing the tests that will prove the change, failing for now.",
+            ),
+            (
+                "test-first",
+                false,
+                "**P3 Test:** off for this run. The builder writes the tests in P4.",
+            ),
+            (
+                "plan-approval",
+                false,
+                "**P1 Plan again:** a new signal needs your approval of the plan.",
             ),
         ] {
             std::fs::write(
@@ -251,7 +284,11 @@ mod tests {
                 serde_json::json!({"steps": ["build", step]}).to_string(),
             )
             .unwrap();
-            assert_eq!(super::for_step(&dir, 1, None), Some(expected), "{step}");
+            assert_eq!(
+                super::for_step(&dir, 1, None, tests_first),
+                Some(expected),
+                "{step} {tests_first}"
+            );
         }
 
         // The recorded phase is the previous phase, also at a later step of the
@@ -273,7 +310,7 @@ mod tests {
         ];
         for (open, previous, want) in rows {
             assert_eq!(
-                super::for_step(&recorded, *open, *previous),
+                super::for_step(&recorded, *open, *previous, true),
                 *want,
                 "recorded {previous:?} at index {open}"
             );

@@ -3,7 +3,7 @@ use crate::{
     git::{self, HISTORY_NEXT, error},
 };
 use adlc_evidence::{Error, Settings, signing_settings};
-use adlc_pack_model::config::MutationMode;
+use adlc_pack_model::config::{MutationMode, TestFirstMode};
 use adlc_signals::{
     RepoRules,
     gates::{Effective, HumanGates, effective},
@@ -23,6 +23,13 @@ pub enum MutationModeSource {
 pub struct BaseMutationMode {
     pub mode: MutationMode,
     pub source: Option<MutationModeSource>,
+}
+
+/// Whether the trusted base forces test-first on, and where: the base config or the
+/// organisation policy sets `testFirst.mode` to `on` (contract §10, "Test-first off").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseTestFirst {
+    pub forced_on: Option<MutationModeSource>,
 }
 
 pub struct BasePolicy {
@@ -53,6 +60,9 @@ pub struct BasePolicy {
     /// The `mutation.mode` that the base config and organisation policy resolve to. An invalid
     /// value or policy lock is an error for the gate to report as a finding.
     pub mutation_mode: Result<BaseMutationMode, Error>,
+    /// Whether the base config or organisation policy forces `testFirst.mode` on. An invalid
+    /// value or policy lock is an error for the gate to report as a finding.
+    pub test_first_mode: Result<BaseTestFirst, Error>,
 }
 fn human_gates(value: &Value, file: &str) -> Result<Option<HumanGates>, Error> {
     HumanGates::from_config(value).map_err(|e| {
@@ -234,6 +244,15 @@ impl BasePolicy {
                 "Set mutation.mode to \"off\" or \"on\" in .adlc/config.json at the base branch, then retry verify.",
             )),
         };
+        let mut base_test_first = match adlc_packs::config::test_first_mode(&config) {
+            Ok(mode) => Ok(BaseTestFirst {
+                forced_on: (mode == Some(TestFirstMode::On)).then_some(MutationModeSource::Config),
+            }),
+            Err(message) => Err(error(
+                format!("Fix testFirst.mode in the trusted base .adlc/config.json: {message}"),
+                "Set testFirst.mode to \"on\" or \"off\" in .adlc/config.json at the base branch, then retry verify.",
+            )),
+        };
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
         let mut bots = bot_accounts(&config)?.unwrap_or_default();
@@ -295,6 +314,24 @@ impl BasePolicy {
                             },
                         },
                     },
+                };
+            }
+            // As for mutation, a valid lock wins and never hides an invalid base value.
+            if base_test_first.is_ok()
+                && let Some(lock) = org.get("lock").and_then(Value::as_object)
+                && let Some(value) = lock.get("testFirst.mode")
+            {
+                base_test_first = match value.as_str().and_then(TestFirstMode::parse) {
+                    Some(mode) => Ok(BaseTestFirst {
+                        forced_on: (mode == TestFirstMode::On)
+                            .then_some(MutationModeSource::Policy),
+                    }),
+                    None => Err(error(
+                        format!(
+                            "Fix lock[\"testFirst.mode\"] in the trusted base policy {path}: {value}. Use \"on\" or \"off\"."
+                        ),
+                        "Set lock[\"testFirst.mode\"] to \"on\" or \"off\" in the base policy, then retry verify.",
+                    )),
                 };
             }
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
@@ -395,6 +432,7 @@ impl BasePolicy {
             rules,
             test_data,
             mutation_mode: base_mutation,
+            test_first_mode: base_test_first,
         })
     }
 }

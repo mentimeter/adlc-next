@@ -251,3 +251,30 @@ impl MutationMode {
         }
     }
 }
+
+/// Whether a run writes a failing test first (`on`), or the builder writes the tests at
+/// `build` (`off`). The repository's `testFirst.mode`, the personal `testFirst.mode` and the
+/// owner's words give it (contract §6, "Test-first: off").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestFirstMode {
+    Off,
+    On,
+}
+
+impl TestFirstMode {
+    /// The mode that `text` names: `off` or `on`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "off" => Some(Self::Off),
+            "on" => Some(Self::On),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+}

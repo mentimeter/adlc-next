@@ -102,6 +102,12 @@ const KEYS: &[Key] = &[
         values: &["off"],
         until: Until::PlanApproval,
     },
+    // A run base `on` keeps test-first on: the gate refuses `off` there.
+    Key {
+        key: "testFirst.mode",
+        values: &["off", "on"],
+        until: Until::PlanApproval,
+    },
     Key {
         key: "notify.waiting",
         values: &["true", "false"],
@@ -328,6 +334,14 @@ fn effective(repo: &Repo, st: &RunState, key: &str) -> Result<String, Refusal> {
             .map_or(adlc_packs::config::MutationMode::On, |choice| choice.mode())
             .as_str()
             .into(),
+        "testFirst.mode" => st
+            .test_first_mode
+            .as_ref()
+            .map_or(adlc_packs::config::TestFirstMode::On, |choice| {
+                choice.mode()
+            })
+            .as_str()
+            .into(),
         _ => String::new(),
     })
 }
@@ -360,6 +374,24 @@ fn store(repo: &Repo, st: &mut RunState, key: &str, value: Option<&str>) -> Resu
                     }
                 },
             );
+        }
+        "testFirst.mode" => {
+            use adlc_packs::config::TestFirstMode;
+            let asked = value.and_then(TestFirstMode::parse);
+            st.test_first_mode = Some(match asked {
+                Some(_)
+                    if crate::settings::base_test_first(repo, st)? == Some(TestFirstMode::On) =>
+                {
+                    state::TestFirstChoice::new(TestFirstMode::On, "repository")
+                }
+                Some(mode) => state::TestFirstChoice::new(mode, "run"),
+                None => {
+                    let personal = Settings::load_for_run(st.eval)
+                        .unwrap_or_default()
+                        .test_first_mode;
+                    crate::settings::run_test_first(personal, repo, st, None)?
+                }
+            });
         }
         _ => {}
     }
@@ -504,6 +536,10 @@ fn change_one(
         }],
     );
     store(repo, &mut next, &change.key, Some(&change.value))?;
+    // A run base `testFirst.mode` of `on` keeps test-first on: the change changes nothing.
+    if change.key == "testFirst.mode" && effective(repo, &next, &change.key)? == from {
+        return Ok(None);
+    }
     *st = next;
     Ok(Some((
         "applied",

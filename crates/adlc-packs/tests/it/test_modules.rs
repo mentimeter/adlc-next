@@ -90,6 +90,17 @@ fn test_module_vectors() {
                     before.as_deref().map(str::as_bytes),
                     Some(source.as_bytes()),
                 );
+                let modules_changed = case
+                    .value
+                    .get("modulesChanged")
+                    .and_then(serde_json::Value::as_bool)
+                    .is_none_or(|want| {
+                        want == test_modules::modules_changed(
+                            path,
+                            before.as_deref().map(str::as_bytes),
+                            Some(source.as_bytes()),
+                        )
+                    });
                 let want = match case.str("change") {
                     "tests" => Some(Change::Tests),
                     "code" => Some(Change::Code),
@@ -97,11 +108,12 @@ fn test_module_vectors() {
                     "none" => Some(Change::NoModules),
                     _ => None,
                 };
-                match (want, change) {
-                    (Some(want), Some(change)) => want == change,
-                    (None, Some(Change::Unparsed(_))) => true,
-                    _ => false,
-                }
+                modules_changed
+                    && match (want, change) {
+                        (Some(want), Some(change)) => want == change,
+                        (None, Some(Change::Unparsed(_))) => true,
+                        _ => false,
+                    }
             }
             other => panic!("{}: unknown expect {other}", case.at()),
         };

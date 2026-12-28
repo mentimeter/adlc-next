@@ -74,6 +74,8 @@ pub(crate) struct Facts<'a> {
     pub express_approved: bool,
     pub github_approved: bool,
     pub no_test_proof: bool,
+    /// The latest `test-first` passed with test-first off, and the gate accepts its evidence.
+    pub test_first_off: bool,
     pub config_only_no_test: bool,
     pub preserved_behaviour_no_test: bool,
     pub retroactive: bool,
@@ -182,7 +184,12 @@ fn passed(step: &str, own: &[&Statement], passes: usize, facts: &Facts<'_>) -> (
     let mut off = None;
     let base = match step {
         "plan-approval" => plan_approval(facts, &mut caveats),
-        "test-first" => test_first(facts, &mut caveats),
+        "test-first" => {
+            if facts.test_first_off {
+                off = Some("Off for this run; the builder wrote the tests at build".to_string());
+            }
+            test_first(facts, &mut caveats)
+        }
         "base-proof" => base_proof(facts),
         "build" | "static-checks" => {
             let runs = if passes > 1 {
@@ -556,6 +563,7 @@ mod tests {
             express_approved: false,
             github_approved: false,
             no_test_proof: false,
+            test_first_off: false,
             config_only_no_test: false,
             preserved_behaviour_no_test: false,
             retroactive: false,
@@ -679,6 +687,17 @@ mod tests {
                     "mutation",
                     Mark::Off,
                     "Off for this run; no mutant tested the tests",
+                )],
+            ),
+            (
+                "a test-first pass with test-first off is off",
+                vec![pass("test-first", json!({}))],
+                vec![],
+                |facts| facts.test_first_off = true,
+                vec![(
+                    "test-first",
+                    Mark::Off,
+                    "Off for this run; the builder wrote the tests at build",
                 )],
             ),
             (

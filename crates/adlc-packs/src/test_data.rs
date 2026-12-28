@@ -416,6 +416,21 @@ pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
     packs.iter().any(|pack| pack.is_test(path)) || data.is_test(path) || data.covers(path)
 }
 
+/// Whether `diff` changes a test: a pack test file, a test file by `test.files` or covered test
+/// data that the diff does not delete, or a file whose inline test modules changed. The code
+/// around the modules may change too (contract §6, "Test-first: off").
+pub fn changes_a_test(diff: &Diff, packs: &[Pack], data: &TestData) -> bool {
+    diff.files.iter().any(|file| {
+        file.status != Status::Deleted
+            && (is_test_or_data(packs, data, &file.path)
+                || crate::test_modules::modules_changed(
+                    &file.path,
+                    file.old.as_deref().map(str::as_bytes),
+                    file.new.as_deref().map(str::as_bytes),
+                ))
+    })
+}
+
 /// The diff with the test data of the run base dropped and the inline test module lines
 /// removed from both sides of each file that a `testModules` rule covers.
 ///
