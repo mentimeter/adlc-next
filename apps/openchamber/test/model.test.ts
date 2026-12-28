@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
+import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -208,6 +208,17 @@ describe('parity after the kit v1.0.1 sync', () => {
 });
 
 describe('All chats cards', () => {
+  test('the board opens on All chats and keeps a saved scope', () => {
+    for (const [stored, scope] of [
+      [null, 'chats'],
+      [undefined, 'chats'],
+      ['other', 'chats'],
+      ['chats', 'chats'],
+      ['runs', 'runs'],
+    ] as const) {
+      expect(boardScopeOf(stored)).toBe(scope);
+    }
+  });
   const chat = { id: 'ses_1', title: 'Fix the login page', activity: 'idle' as const, outcome: 'completed' as const, updatedAt: NOW - 5 * 60000 };
   test('each chat state maps to a column and a plain reason', () => {
     for (const [patch, column, reason] of [

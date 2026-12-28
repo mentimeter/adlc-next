@@ -25,6 +25,8 @@ ADLC.
 
 ## What it does
 
+- **All chats** is the default board: every OpenChamber chat, with the ADLC runs among them.
+  Switch to **ADLC** for ADLC runs only.
 - **Board** (default), **List**, and phone columns with tabs.
   Columns: **Needs you**, **Failed** (with **Stalled** cards), **Working**, **Done**, **Stopped**, **Abandoned**
   when it has runs.
