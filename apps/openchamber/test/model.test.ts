@@ -267,6 +267,11 @@ describe('cli holder chat target', () => {
     expect(model.targetId).toBe('ses_root');
     expect(model.title).toBe('Root chat title');
   });
+  test('a run whose holder is cli skips invalid chat ids in its sessions', () => {
+    const run = { ...base, title: 'Root chat title', session: { open: 'cli', holder: 'cli' }, sessions: ['cli', '-bad', 'bad id'] };
+    expect(chatSessionOf(run)).toBe('cli');
+    expect(chatSessionOf({ ...run, sessions: ['cli', '-bad', 'bad id', 'ses_root'] })).toBe('ses_root');
+  });
 });
 
 describe('shared chat cards', () => {

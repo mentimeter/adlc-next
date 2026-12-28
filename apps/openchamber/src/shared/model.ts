@@ -139,6 +139,11 @@ export function runReason(run: AdlcRun, state: string, questionText?: string | n
   }
 }
 
+/** Whether a chat id is safe to use in a URL path, matching the dashboard's plain id rule. */
+function plainChatId(id: string): boolean {
+  return id.length > 0 && id.length <= 512 && !id.startsWith('-') && /^[A-Za-z0-9_-]+$/.test(id);
+}
+
 /** The chat to open for a run: the chat holding an open prompt while the run waits for you,
  *  else the run's leader chat while it waits for you (the leader shows the owner's prompt),
  *  else the run's own chat. */
@@ -152,7 +157,7 @@ export function chatSessionOf(
   }
   const open = run.session?.open ?? '';
   if (open && open !== 'cli') return open;
-  const fallback = run.sessions?.find((id) => typeof id === 'string' && id && id !== 'cli');
+  const fallback = run.sessions?.find((id) => typeof id === 'string' && id !== 'cli' && plainChatId(id));
   return fallback ?? open;
 }
 
