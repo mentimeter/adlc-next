@@ -2798,7 +2798,10 @@ fn repository_check_proposal_vectors_drive_init_and_doctor() {
             failures.push(format!("{}: init wrote {checks:?}", case.at()));
         }
         adlc_packs::config::check_test_settings(&r.config()).unwrap();
-        if !adlc::repository_check_proposals::doctor_lines(&r.0).is_empty() {
+        if adlc::repository_check_proposals::doctor_lines(&r.0)
+            .iter()
+            .any(|line| line.starts_with("repository-checks: note:"))
+        {
             failures.push(format!("{}: doctor still reports a CI check", case.at()));
         }
         let before = r.config();

@@ -409,6 +409,155 @@ fn samples(top: &Path, paths: Option<&[String]>, tracked: &[String]) -> Vec<Stri
         .collect()
 }
 
+/// Whether `command` has an unquoted standalone `{files}` word.
+fn uses_files(command: &str) -> bool {
+    adlc_ticket::program::words(command).is_ok_and(|words| {
+        words
+            .iter()
+            .any(|word| word.unquoted && word.text == "{files}")
+    })
+}
+
+/// The command with each unquoted standalone `{files}` word removed, so it runs on the whole
+/// tree as the repository's own script does.
+fn without_files(command: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for character in command.chars() {
+        if let Some(delimiter) = quote {
+            current.push(character);
+            if character == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                current.push(character);
+            }
+            c if c.is_whitespace() => {
+                if !current.is_empty() {
+                    if current != "{files}" {
+                        words.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() && current != "{files}" {
+        words.push(current);
+    }
+    words.join(" ")
+}
+
+/// The extension of `path`'s file name, or `None` when the name has no dot.
+fn extension(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map(|(_, extension)| extension)
+}
+
+/// The tracked files that the repository's ignore files match, though git still tracks them.
+fn git_ignored_files(top: &Path) -> std::collections::HashSet<String> {
+    std::process::Command::new("git")
+        .args(["ls-files", "-ci", "--exclude-standard", "-z"])
+        .current_dir(top)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One tracked file for the `{files}` ignored sample. It is a file the tool often ignores
+/// (one matched by a git ignore file, in a hidden folder or run data), or a file type that
+/// the main format samples do not cover.
+fn ignored_sample(
+    top: &Path,
+    paths: Option<&[String]>,
+    tracked: &[String],
+    main: &[String],
+) -> Option<String> {
+    let main_extensions: std::collections::HashSet<Option<&str>> =
+        main.iter().map(|path| extension(path)).collect();
+    let matches = |path: &str| paths.is_none_or(|globs| adlc_paths::glob::any_match(globs, path));
+    let usable = |path: &str| {
+        !main.iter().any(|sample| sample == path)
+            && matches(path)
+            && std::fs::symlink_metadata(top.join(path)).is_ok_and(|meta| meta.is_file())
+    };
+    let ignored_by_git = git_ignored_files(top);
+    if let Some(path) = tracked
+        .iter()
+        .find(|path| usable(path) && ignored_by_git.contains(path.as_str()))
+    {
+        return Some(path.clone());
+    }
+    if let Some(path) = tracked.iter().find(|path| {
+        usable(path)
+            && (path.split('/').any(|part| part.starts_with('.')) || adlc_signals::ignored(path))
+    }) {
+        return Some(path.clone());
+    }
+    tracked
+        .iter()
+        .find(|path| usable(path) && !main_extensions.contains(&extension(path)))
+        .cloned()
+}
+
+/// What the ignored sample test showed.
+enum SampleVerdict {
+    Passed,
+    Failed { sample: String },
+    Skipped,
+}
+
+/// Runs `command` with `{files}` set to one extra sample: a tracked file the tool may ignore
+/// or a file type that its paths would not match. A check without `{files}` is not run.
+fn test_ignored_sample(
+    top: &Path,
+    command: &str,
+    paths: Option<&[String]>,
+    tracked: &[String],
+) -> SampleVerdict {
+    if !uses_files(command) {
+        return SampleVerdict::Passed;
+    }
+    let main = samples(top, paths, tracked);
+    let Some(sample) = ignored_sample(top, paths, tracked, &main) else {
+        return SampleVerdict::Skipped;
+    };
+    let Ok(bytes) = std::fs::read(top.join(&sample)) else {
+        return SampleVerdict::Skipped;
+    };
+    let (folder, name) = match sample.rsplit_once('/') {
+        Some((folder, name)) => (format!("{folder}/"), name),
+        None => (String::new(), sample.as_str()),
+    };
+    let relative = format!("{folder}{}", crate::format_probe::unique_name(name));
+    let Ok(_probe) = crate::format_probe::ProbeFile::create(top, &relative, &bytes) else {
+        return SampleVerdict::Skipped;
+    };
+    match crate::format_probe::run(top, command, &relative) {
+        crate::format_probe::Ran::Passed => SampleVerdict::Passed,
+        crate::format_probe::Ran::NotRun(_) => SampleVerdict::Skipped,
+        crate::format_probe::Ran::NamedFile | crate::format_probe::Ran::FailedElsewhere => {
+            SampleVerdict::Failed { sample }
+        }
+    }
+}
+
 /// The result of the format check test over the samples: `Ok` when one sample shows a format
 /// check, or else why the check gets no `kind`.
 pub fn test_format(
@@ -495,7 +644,7 @@ fn proposal_line(entry: &Value, from: &str, note: Option<&str>) -> String {
 /// The instruction for the agent about one CI step that the rules cannot sort.
 pub fn agent_line(step: &PullRequestStep) -> String {
     format!(
-        "agent: init cannot sort CI step {} of job {} in {}, which runs {}. If it runs a formatter or a linter, write {{\"repositoryChecks\": [...]}} with one entry {{name, command, kind \"format\" or \"lint\", optional paths}} to a file and run adlc-next init --agent-checks <file>; otherwise propose nothing",
+        "agent: init cannot sort CI step {} of job {} in {}, which runs {}. If it runs a formatter or a linter, prefer the repository's own check script that runs on the whole tree in a few seconds, such as pnpm format:check or pnpm lint, because it matches CI; otherwise write {{\"repositoryChecks\": [...]}} with one entry {{name, command, kind \"format\" or \"lint\", optional paths}} to a file and run adlc-next init --agent-checks <file>; otherwise propose nothing",
         step.step,
         step.job,
         step.file,
@@ -517,13 +666,37 @@ pub fn proposals(
     let mut result = Proposals::default();
     for candidate in found.candidates {
         let name = unique_name(&candidate.name, &taken);
-        taken.push(name.clone());
-        let mut entry = json!({"name": name, "command": candidate.command});
+        let mut command = candidate.command.clone();
         let mut note = None;
+        if let SampleVerdict::Failed { sample } = test_ignored_sample(top, &command, None, &tracked)
+        {
+            let stripped = without_files(&command);
+            if !stripped.is_empty() && runnable(&stripped) {
+                command = stripped;
+                note = Some(format!(
+                    "its {{files}} form failed on the tracked sample {sample}, so it runs on the whole tree without {{files}}"
+                ));
+            }
+        }
+        if result.entries.iter().any(|proposal| {
+            proposal.entry["command"]
+                .as_str()
+                .is_some_and(|other| normal(other) == normal(&command))
+        }) {
+            continue;
+        }
+        taken.push(name.clone());
+        let mut entry = json!({"name": name, "command": command});
         match candidate.kind {
-            Some(Kind::Format) => match test_format(top, &candidate.command, None, &tracked) {
+            Some(Kind::Format) => match test_format(top, &command, None, &tracked) {
                 Ok(()) => entry["kind"] = json!("format"),
-                Err(why) => note = Some(format!("no kind \"format\": {why}")),
+                Err(why) => {
+                    let format_note = format!("no kind \"format\": {why}");
+                    note = Some(match note {
+                        Some(note) => format!("{note}; {format_note}"),
+                        None => format_note,
+                    });
+                }
             },
             Some(kind) => entry["kind"] = json!(kind.as_str()),
             None => {}
@@ -604,6 +777,19 @@ fn agent_proposals(
             ));
             continue;
         }
+        if let SampleVerdict::Failed { sample } =
+            test_ignored_sample(top, &check.command, check.paths.as_deref(), tracked)
+        {
+            result.lines.push(refusal(
+                index,
+                &format!(
+                    "`{}` failed the ignored sample test on the tracked file {sample}: its {{files}} form fails when a change touches only a file the tool ignores or does not support.",
+                    check.command
+                ),
+                "run the repository's script on the whole tree without {files}, or add paths that leave out the files the tool ignores, then run adlc-next init --agent-checks <file> again.",
+            ));
+            continue;
+        }
         taken.push(check.name.clone());
         result.entries.push(Proposal {
             line: proposal_line(&entry, "the agent", None),
@@ -612,8 +798,9 @@ fn agent_proposals(
     }
 }
 
-/// `doctor`'s notes: each CI step of a pull-request job that the rules sort as a format or
-/// lint check, and that no pack check and no repository check covers.
+/// `doctor`'s lines: a note for each CI step of a pull-request job that the rules sort as a
+/// format or lint check and that no pack check and no repository check covers, and a warning
+/// for each configured check that uses `{files}` without `paths`.
 pub fn doctor_lines(top: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(top.join(".adlc/config.json")).ok();
     let config: Value = text
@@ -622,7 +809,7 @@ pub fn doctor_lines(top: &Path) -> Vec<String> {
         .unwrap_or_else(|| json!({}));
     let test = config["test"]["command"].as_str();
     let covered = covered_commands(top, &config);
-    crate::ci_tests::pull_request_steps(top, test)
+    let mut lines: Vec<String> = crate::ci_tests::pull_request_steps(top, test)
         .iter()
         .filter(|step| !step.runs_tests)
         .filter(|step| !covered.iter().any(|check| covers(check, step.script.trim())))
@@ -637,7 +824,22 @@ pub fn doctor_lines(top: &Path) -> Vec<String> {
                 kind.as_str()
             )
         })
-        .collect()
+        .collect();
+    if let Some(text) = text.as_deref()
+        && let Ok(checks) = adlc_packs::config::repository_checks_from(text)
+    {
+        for check in checks {
+            if check.paths.is_none() && uses_files(&check.command) {
+                lines.push(format!(
+                    "repository-checks: warning: repository check repository/{} runs {} with {{files}} and no paths, so a change that touches only files the tool ignores or does not support can fail it. Fix: add \"paths\" to repository/{} in .adlc/config.json to pass only the file types it supports, or run the repository's script on the whole tree without {{files}}",
+                    check.name,
+                    json!(check.command),
+                    check.name
+                ));
+            }
+        }
+    }
+    lines
 }
 
 #[cfg(test)]
