@@ -71,7 +71,7 @@ const allowedNetworkLines = [
     `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
   // gate.yml: picks the newest published release that has the Linux archive across all release
   // pages. Drafts are left out; prereleases are kept.
-  `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases --jq '[.[][] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')`,
+  `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')`,
   // gate.yml: downloads the release archive and its checksum file.
   `gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS`,
   // gate.yml: looks up attestations for the archive digest.
