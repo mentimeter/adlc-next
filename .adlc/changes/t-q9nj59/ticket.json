@@ -63,6 +63,13 @@
       "id": "D9",
       "question": "Needs-you reason text",
       "specSection": null
+    },
+    {
+      "answer": "Board data only",
+      "by": "owner",
+      "id": "D10",
+      "question": "The board does not get four parts of the agreed bottom row today: the R2 mark for a reopened step, the slow-step amber time, check and comment counts on the pull request chip, and the change size on Done cards. ADLC knows them, but its run list for the board does not send them. How should this change handle them?",
+      "specSection": "Out of scope"
     }
   ],
   "id": "T-01MAZBF0AXD0SZTARV60Q9NJ59",

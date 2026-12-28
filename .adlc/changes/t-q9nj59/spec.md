@@ -25,7 +25,7 @@ Board cards in the OpenChamber extension are busy. Each card should show only wh
 ## Out of scope
 
 - The Work Status line.
-- The R2 mark, the slow-step amber time, check and comment counts, and the change size. The board does not get this data today (question D10).
+- Board data only: cards use only the data the board gets today. The R2 mark, the slow-step amber time, check and comment counts, and the change size come in a later change. This change does not add them to ADLC's run list.
 
 ## Changed tests
 
