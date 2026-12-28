@@ -1,0 +1,39 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "dismissed",
+      "reason": "At the spec's baseline, the board passed the snooze option to the kit, but the app built every section with snooze: false and preserved that flag. The baseline README explicitly says the ADLC sections hide the control. The model and menu tests passed, including the no-snooze section check. Adding a menu item would introduce an action, not restore one; the menu has no snooze action to dispatch today.",
+      "checked": {
+        "paths": [".adlc/changes/t-q9nj59/spec.md", "apps/openchamber/README.md", "apps/openchamber/src/shared/board-view.ts", "apps/openchamber/src/shared/app.ts", "apps/openchamber/src/shared/model.ts", "apps/openchamber/src/shared/card-view.ts", "apps/openchamber/src/shared/card-menu.ts", "apps/openchamber/kit/card.ts", "apps/openchamber/test/model.test.ts", "apps/openchamber/test/card-menu.test.ts"],
+        "commands": [
+          {"command": "git grep -n -E 'snooze:|buildSections\\(|renderBoardColumns\\(' 13e1ad4400ced063e7d92f718edbc054e95dbb3b -- apps/openchamber/src/shared/app.ts apps/openchamber/src/shared/board-view.ts apps/openchamber/src/shared/model.ts", "exit": 0},
+          {"command": "git grep -n -A 8 -e 'function sections' -e 'Snoozing, stats' 13e1ad4400ced063e7d92f718edbc054e95dbb3b -- apps/openchamber/src/shared/app.ts apps/openchamber/README.md", "exit": 0},
+          {"command": "bun test apps/openchamber/test/model.test.ts apps/openchamber/test/card-menu.test.ts", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-correctness-2",
+      "verdict": "confirmed",
+      "reason": "Done-when item 7 applies to any Needs-you card. Both waiting chat activities map to needs, but chatModel sets timeTone to null and the chat renderer never adds adlc-time-amber, the class that sets the warning color. The focused tests passed because the chat cases expect null even while waiting, and the amber markup check covers only a run. Setting the chat time tone from waiting and consuming it on the time span can reuse the existing CSS without changing the label or needing more data.",
+      "checked": {
+        "paths": [".adlc/changes/t-q9nj59/spec.md", ".adlc/changes/t-q9nj59/ticket.json", "apps/openchamber/src/shared/card-view.ts", "apps/openchamber/src/shared/model.ts", "apps/openchamber/src/shared/app.ts", "apps/openchamber/test/model.test.ts"],
+        "commands": [
+          {"command": "bun test apps/openchamber/test/model.test.ts apps/openchamber/test/card-menu.test.ts", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-correctness-3",
+      "verdict": "confirmed",
+      "reason": "Done-when item 8 refers to the agreed order, and ticket decision D9 specifies the first question's text, else the count. In the questions branch, firstQuestionText uses find, so an ID-only first entry followed by a text-bearing second entry yields the second entry's text instead of Answer 2 plan questions. The focused tests passed but cover only first-entry text and all entries missing text, not this mixed case. Checking questions[0]?.text for nonblank text in that branch alone would preserve the other reasons' behavior.",
+      "checked": {
+        "paths": [".adlc/changes/t-q9nj59/spec.md", ".adlc/changes/t-q9nj59/ticket.json", "apps/openchamber/src/shared/model.ts", "apps/openchamber/test/model.test.ts"],
+        "commands": [
+          {"command": "bun test apps/openchamber/test/model.test.ts apps/openchamber/test/card-menu.test.ts", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
