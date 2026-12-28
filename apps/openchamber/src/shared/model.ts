@@ -2,6 +2,17 @@
 import type { Section } from '../../kit/columns.ts';
 import type { CardModel, StateId, Tone } from '../../kit/types.ts';
 
+export type WhySpec = { path?: string; url?: string };
+
+/** The run's spec link from the Why reply, when the path and an https URL are both present. */
+export function specChipOf(why: { spec?: WhySpec | null } | null | undefined): { label: string; path: string; url: string } | null {
+  const path = why?.spec?.path;
+  const url = why?.spec?.url;
+  if (typeof path !== 'string' || path.length === 0 || typeof url !== 'string' || !url.startsWith('https://')) return null;
+  const label = path.split('/').filter(Boolean).pop();
+  return { label: label || 'spec.md', path, url };
+}
+
 export type AdlcRun = {
   run: string;
   title?: string | null;

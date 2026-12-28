@@ -1493,6 +1493,9 @@ fn why_json(row: &Row) -> Value {
             .unwrap_or_default();
         reply["step"] = json!({"id": step.id, "label": step.label, "why": why});
     }
+    if let Some(spec) = spec_of(row, &dir) {
+        reply["spec"] = spec;
+    }
     let signals = crate::signals::load(&dir)
         .ok()
         .flatten()
@@ -1519,6 +1522,26 @@ fn why_json(row: &Row) -> Value {
         .collect();
     reply["rounds"] = json!(rounds);
     reply
+}
+
+/// The run's spec file in its worktree and its GitHub page, when origin names a GitHub repository.
+/// The path is relative to the repository root.
+fn spec_of(row: &Row, dir: &Path) -> Option<Value> {
+    if row.eval {
+        return None;
+    }
+    let top = row.folder.as_deref()?;
+    let folder = crate::state::folder_in_dir(dir, &row.run);
+    let path = format!(".adlc/changes/{folder}/spec.md");
+    if !top.join(&path).is_file() {
+        return None;
+    }
+    let branch = row.branch.as_deref().filter(|branch| !branch.is_empty())?;
+    let slug = super::github_slug(&row.common_dir)?;
+    Some(json!({
+        "path": path,
+        "url": crate::openchamber::spec_link(&slug, branch, &folder),
+    }))
 }
 
 fn find(shared: &Shared, run: Option<&String>) -> Option<Row> {

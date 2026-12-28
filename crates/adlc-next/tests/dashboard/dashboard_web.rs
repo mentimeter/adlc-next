@@ -1964,6 +1964,31 @@ fn why_and_feedback_reach_the_dashboard_server() {
     let dir = state::run_dir(&common, RUN_1);
     st.branch_pushed = Some("b".repeat(40));
     state::save_atomic(&dir, &st).unwrap();
+    support::git(&path, &["commit", "--allow-empty", "-qm", "Synthetic base"]);
+    support::git(
+        &path,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/adlc.git",
+        ],
+    );
+    let worktree = path.join("topic");
+    support::git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "topic",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let spec_path = format!(".adlc/changes/{RUN_1}/spec.md");
+    let spec = worktree.join(&spec_path);
+    std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
+    std::fs::write(&spec, "# Synthetic spec\n").unwrap();
     std::fs::write(
         dir.join("signals.json"),
         json!({
@@ -2004,6 +2029,14 @@ fn why_and_feedback_reach_the_dashboard_server() {
     assert_eq!(body["ok"], true, "{body}");
     assert_eq!(body["run"], RUN_1);
     assert!(body["step"]["why"].is_string(), "{body}");
+    assert_eq!(body["spec"]["path"], json!(spec_path), "{body}");
+    assert_eq!(
+        body["spec"]["url"],
+        json!(format!(
+            "https://github.com/acme/adlc/blob/topic/{spec_path}"
+        )),
+        "{body}"
+    );
     assert_eq!(body["signals"][0]["id"], "behavior-change", "{body}");
     assert_eq!(body["signals"][0]["reason"], "Changes behavior.", "{body}");
     assert_eq!(
@@ -2012,6 +2045,13 @@ fn why_and_feedback_reach_the_dashboard_server() {
     );
     assert_eq!(body["rounds"][0]["round"], 1, "{body}");
     assert_eq!(body["rounds"][0]["items"], json!(["R1"]), "{body}");
+
+    // A run without its spec file in the worktree has no spec link.
+    std::fs::remove_file(&spec).unwrap();
+    let why = web.api(&token, "GET", &format!("/api/why?run={RUN_1}"), None);
+    assert_eq!(why.status, 200, "{}", why.text());
+    let body = why.json();
+    assert!(body.get("spec").is_none(), "{body}");
 
     // No pull request record: the feedback endpoint returns the refusal JSON.
     let feedback = web.api(&token, "GET", &format!("/api/feedback?run={RUN_1}"), None);

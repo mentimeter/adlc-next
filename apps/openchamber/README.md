@@ -39,7 +39,8 @@ ADLC.
   replay as a JSON file in Downloads, or in the home folder when there is no Downloads folder, and shows
   the path with a copy button.
 - **Why** (card icon): why the run is at its open step, its recorded signals with their reasons, the
-  signals and approvals added after approval, and its feedback rounds, from ADLC's `/api/why`.
+  signals and approvals added after approval, and its feedback rounds, from ADLC's `/api/why`. When the run's spec
+  file exists in its worktree and origin is GitHub, a `spec.md` chip beside Open step opens its GitHub page.
 - **PR activity** (run details): the pull request's state, conflict and pending checks, and its feedback grouped as
   checks (with a failing check's excerpt), reviews, bots, run findings and outside comments, from ADLC's
   `/api/feedback`. Run findings have checkboxes, and **Fix picked** opens the run's chat with

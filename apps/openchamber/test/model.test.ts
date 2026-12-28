@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
+import { badgeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -302,5 +302,18 @@ describe('chat target for led runs', () => {
     expect(chatSessionOf({ ...led, state: 'working' })).toBe('ses_child');
     expect(chatSessionOf({ ...led, state: 'done' })).toBe('ses_child');
     expect(runModel({ ...base, ...led }, 'Approve?', NOW).targetId).toBe('ses_leader');
+  });
+});
+
+describe('Why spec chip', () => {
+  test('names the spec file and needs an https URL', () => {
+    expect(specChipOf({ spec: { path: '.adlc/changes/t-8m4q2x/spec.md', url: 'https://github.com/acme/app/blob/topic/.adlc/changes/t-8m4q2x/spec.md' } })).toEqual({
+      label: 'spec.md',
+      path: '.adlc/changes/t-8m4q2x/spec.md',
+      url: 'https://github.com/acme/app/blob/topic/.adlc/changes/t-8m4q2x/spec.md',
+    });
+    expect(specChipOf({ spec: { path: 'spec.md', url: 'http://example.invalid/spec.md' } })).toBeNull();
+    expect(specChipOf({ spec: { path: '', url: 'https://example.invalid/spec.md' } })).toBeNull();
+    expect(specChipOf({})).toBeNull();
   });
 });

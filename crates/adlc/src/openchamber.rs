@@ -24,6 +24,15 @@ fn url_piece(text: &str, allow_slash: bool) -> String {
     out
 }
 
+/// The https link of the spec file in run folder `folder` on `branch` of `slug`.
+pub(crate) fn spec_link(slug: &str, branch: &str, folder: &str) -> String {
+    format!(
+        "https://github.com/{slug}/blob/{}/.adlc/changes/{}/spec.md",
+        url_piece(branch, true),
+        url_piece(folder, false),
+    )
+}
+
 /// The https link of the run's spec on its branch. Stable while the branch is pushed: the link
 /// names the branch, so a later edit of the spec shows under the same address.
 pub(crate) fn spec_url(repo: &Repo, st: &RunState) -> Option<String> {
@@ -32,12 +41,7 @@ pub(crate) fn spec_url(repo: &Repo, st: &RunState) -> Option<String> {
     }
     let slug = crate::named_issue::origin(&repo.top)?;
     let branch = st.branch.as_deref().filter(|branch| !branch.is_empty())?;
-    let folder = st.folder();
-    Some(format!(
-        "https://github.com/{slug}/blob/{}/.adlc/changes/{}/spec.md",
-        url_piece(branch, true),
-        url_piece(folder, false),
-    ))
+    Some(spec_link(&slug, branch, st.folder()))
 }
 
 /// The OpenChamber tool call that links `url` to the chat.
