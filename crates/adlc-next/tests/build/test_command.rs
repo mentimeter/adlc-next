@@ -35,7 +35,7 @@ impl Run {
         let scratch = support::scratch_repo("test-command");
         let top = scratch.path.clone();
         fs::create_dir(top.join(".adlc")).unwrap();
-        let mut config = json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true}});
+        let mut config = json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true},"testFirst":{"mode":"on"}});
         if let Some(test) = test {
             config["test"] = test;
         }
@@ -55,7 +55,12 @@ impl Run {
             _scratch: scratch,
         };
         run.commit(".");
-        let start = run.ask("start", json!({"request":"Export rows as readable text","capabilities":{"approvalPrompt":true}}));
+        // Without a config, only the owner's words keep test-first on.
+        let start = if has_config {
+            run.ask("start", json!({"request":"Export rows as readable text","capabilities":{"approvalPrompt":true}}))
+        } else {
+            run.ask("start", json!({"request":"Export rows as readable text with test-first","capabilities":{"approvalPrompt":true},"overrides":[{"key":"testFirst.mode","value":"on","quote":"with test-first"}]}))
+        };
         run.id = start["run"]
             .as_str()
             .unwrap_or_else(|| panic!("{start}"))
@@ -554,7 +559,7 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     let config: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         config,
-        json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true},"test":{"command":"npm test"}})
+        json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true},"testFirst":{"mode":"on"},"test":{"command":"npm test"}})
     );
     assert!(
         text.find("\"signing\"") < text.find("\"test\"")

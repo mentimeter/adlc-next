@@ -352,12 +352,13 @@ impl Run {
             );
         }
         setup(&repo);
-        // These runs prove mutation through the gate, so mutation is on.
+        // These runs prove mutation and test-first through the gate, so both are on.
         let mut config = json!({
             "signing":{"mode":"git","emailDomain":"example.org"},
             "test":test,
             "staticChecks":static_checks,
-            "mutation":{"mode":"on"}
+            "mutation":{"mode":"on"},
+            "testFirst":{"mode":"on"}
         });
         EXTRA_CONFIG.with(|extra| {
             for (key, value) in extra.borrow().iter() {

@@ -89,9 +89,9 @@ impl Model {
         std::fs::write(
             repo.join(".adlc/config.json"),
             if table == "planning" {
-                r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#
+                r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"testFirst":{"mode":"on"}}"#
             } else {
-                r#"{"signing":{"mode":"unsigned"}}"#
+                r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"}}"#
             },
         )
         .unwrap();

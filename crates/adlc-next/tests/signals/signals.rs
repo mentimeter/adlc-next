@@ -375,7 +375,7 @@ impl Run {
         std::fs::create_dir(self.repo.join(".adlc")).unwrap();
         std::fs::write(
             self.repo.join(".adlc/config.json"),
-            r#"{"test":{"command":"git status --short"}}"#,
+            r#"{"test":{"command":"git status --short"},"testFirst":{"mode":"on"}}"#,
         )
         .unwrap();
         self.commit_all();
@@ -6271,7 +6271,7 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"node --test test/retry.test.mjs"},"staticChecks":{"typescript/typecheck":"node --check {files}"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"node --test test/retry.test.mjs"},"staticChecks":{"typescript/typecheck":"node --check {files}"},"testFirst":{"mode":"on"}}"#,
     )
     .unwrap();
     std::fs::write(

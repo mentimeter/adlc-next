@@ -3,8 +3,8 @@
 //! test-first on.
 
 /// The settings that can turn test-first off: the owner's words for the run, the personal
-/// setting or the repository setting. The default and an eval run keep it on.
-pub const SOURCES: &[&str] = &["run", "personal", "repository"];
+/// setting, the repository setting or the default. An eval run keeps it on.
+pub const SOURCES: &[&str] = &["run", "personal", "repository", "default"];
 
 /// Where the trusted base forces test-first on, if it does.
 #[derive(Clone, Debug, PartialEq, Eq)]

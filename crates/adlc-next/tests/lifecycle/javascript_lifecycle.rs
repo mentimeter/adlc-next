@@ -11,7 +11,7 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
     model.replay(vec![
         Call::write(
             ".adlc/config.json",
-            json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/fee.test.mjs"}})
+            json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/fee.test.mjs"},"testFirst":{"mode":"on"}})
                 .to_string(),
         ),
         Call::write(

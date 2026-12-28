@@ -645,17 +645,17 @@ fn definitions() -> Vec<Definition> {
             key: "testFirst.mode",
             title: "🧪 Test first",
             meaning: "Should a builder write a failing test before the code changes, or write the tests with the code at build? A run keeps the mode it has at plan approval.",
-            default: json!("on"),
+            default: json!("off"),
             options: vec![
-                option(
-                    json!("on"),
-                    "On",
-                    "A builder writes a failing test first. ADLC proves that it fails before the build.",
-                ),
                 option(
                     json!("off"),
                     "Off",
                     "No failing test first. The builder writes the tests at build. Build refuses a behaviour change without a changed test.",
+                ),
+                option(
+                    json!("on"),
+                    "On",
+                    "A builder writes a failing test first. ADLC proves that it fails before the build.",
                 ),
             ],
         },
@@ -2114,7 +2114,7 @@ fn missing_mutation_notice(choice: &crate::state::MutationChoice) -> String {
 /// The test-first mode that a new run fixes (contract §6, "Test-first: off"). An eval run
 /// keeps test-first on. A run base `testFirst.mode` of `on` keeps it on, because the gate
 /// refuses `off` there. Otherwise the personal value wins over a run base `off`, and the
-/// default is `on`. The working tree never changes it.
+/// default is `off`. The working tree never changes it.
 pub(crate) fn run_test_first(
     personal: Option<adlc_packs::config::TestFirstMode>,
     repo: &crate::git::Repo,
@@ -2135,7 +2135,7 @@ pub(crate) fn run_test_first(
     }
     Ok(match repository {
         Some(mode) => TestFirstChoice::new(mode, "repository"),
-        None => TestFirstChoice::new(TestFirstMode::On, "default"),
+        None => TestFirstChoice::new(TestFirstMode::Off, "default"),
     })
 }
 

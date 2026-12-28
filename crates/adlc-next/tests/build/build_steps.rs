@@ -202,9 +202,9 @@ fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
                 (
                     ".adlc/config.json",
                     if policy {
-                        "{\"test\":{\"command\":\"sh check.sh\"},\"humanGates\":{\"level\":\"autonomous\",\"onPersonNeeded\":\"stop\"}}"
+                        "{\"test\":{\"command\":\"sh check.sh\"},\"testFirst\":{\"mode\":\"on\"},\"humanGates\":{\"level\":\"autonomous\",\"onPersonNeeded\":\"stop\"}}"
                     } else {
-                        "{\"test\":{\"command\":\"sh check.sh\"}}"
+                        "{\"test\":{\"command\":\"sh check.sh\"},\"testFirst\":{\"mode\":\"on\"}}"
                     },
                 ),
                 ("check.sh", "#!/bin/sh\ntouch check-ran\nexit 1\n"),

@@ -4139,7 +4139,7 @@ With `off`, the builder writes the tests with the code at `build`.
 | `run` | `off` or `on` from the owner's words or `--set` for this run (§12, "Settings for one run"), until the plan approval is recorded |
 | `personal` | The personal `testFirst.mode`, when it is set: `on` or `off`. Unset gives no value. |
 | `repository` | `off`, when `testFirst.mode` at the run base is `off` |
-| `default` | `on` |
+| `default` | `off` |
 
 - Run state keeps the mode and its source in `testFirstMode`, as `{mode, source}`. A later change of the settings or
   of the config does not change it, unless the owner removes the run override with `normal`.
@@ -4156,7 +4156,7 @@ With `off`, `test-first` stays in the run's schedule. It writes no test and runs
 - ADLC records a passing `test-first` statement with `no-test-proof` evidence of kind `off`:
   `{"schema":"adlc.no-test-proof/1","kind":"off","reason":"…","head":"…","source":"…"}`. The reason is
   `Test-first was off for this run (testFirst.mode from <source>). The builder writes the tests at build.`
-- `source` is the source of the mode: `run`, `personal` or `repository`. ADLC refuses to record such a statement
+- `source` is the source of the mode: `run`, `personal`, `repository` or `default`. ADLC refuses to record such a statement
   with `evidence` when the run's mode is not `off`, when its source differs, or in an eval run.
 - The `build` brief changes one sentence. In place of the sentence on a test that the run wrote at `test-first`, it
   says: `This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside
@@ -28792,7 +28792,7 @@ for a pass.
 (§6, "Test-first: off"). The gate reports the first of these findings that applies:
 
 1. The statement lacks the required signature or the explicit `run` actor, it is an eval statement, or the record's
-   `source` is not `run`, `personal` or `repository`. The finding says that the test-first-off evidence, actor or
+   `source` is not `run`, `personal`, `repository` or `default`. The finding says that the test-first-off evidence, actor or
    signature is invalid.
 2. The base `testFirst.mode` or the policy `lock["testFirst.mode"]` is invalid. The finding names the base file.
 3. The trusted base forces test-first on: the organisation policy `lock["testFirst.mode"]` is `on`, or the policy
@@ -35021,7 +35021,7 @@ Examples for each level:
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
-| `testFirst.mode` | `on`, `off` | `on` |
+| `testFirst.mode` | `on`, `off` | `off` |
 | `mutation.mode` | `off`, `on` | `off` |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` |
 | `planReview.showSpec` | `off`, `chat`, `file`, `both` | `off` |
@@ -35039,7 +35039,7 @@ Examples for each level:
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.
 - `testFirst.mode`: whether a builder writes a failing test before the code changes (§6, "Test-first: off"). In the
-  file, it is `{"testFirst":{"mode":"off"}}`. Unset, the run base's `testFirst.mode` applies, then `on`. A run base
+  file, it is `{"testFirst":{"mode":"off"}}`. Unset, the run base's `testFirst.mode` applies, then `off`. A run base
   `on` wins over a personal `off`.
 - `mutation.mode`: whether the mutation step runs mutants (§6, "Mutation: off"). Unset, the run base's
   `mutation.mode` applies, then `off`.

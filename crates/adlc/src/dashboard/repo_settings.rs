@@ -272,7 +272,7 @@ const KNOWN: &[Known] = &[
         "review",
         "🧪 Test first",
         "Whether a builder writes a failing test before the code changes.",
-        "on",
+        "off",
         &["test", "tdd", "failing"],
     ),
     known(
@@ -1004,17 +1004,17 @@ fn control(key: &str) -> Value {
             ],
         )),
         "testFirst.mode" => personal(options(
-            json!("on"),
+            json!("off"),
             vec![
-                choice(
-                    json!("on"),
-                    "On",
-                    "Every run writes a failing test first. A person's own setting cannot turn it off.",
-                ),
                 choice(
                     json!("off"),
                     "Off",
                     "The builder writes the tests at build, unless a person's own setting turns test-first on.",
+                ),
+                choice(
+                    json!("on"),
+                    "On",
+                    "Every run writes a failing test first. A person's own setting cannot turn it off.",
                 ),
             ],
         )),

@@ -31,7 +31,7 @@ impl Repo {
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();
         std::fs::write(
             repo.0.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
+            r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"}}"#,
         )
         .unwrap();
         std::fs::write(repo.0.join(".gitignore"), ".adlc/*\n").unwrap();

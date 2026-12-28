@@ -318,8 +318,9 @@ impl Run {
         let mut config = json!({
             "signing":{"mode":"git","emailDomain":"example.org"}, "test":test,
             "staticChecks":{"rust/check":"git --version"},
-            // These runs prove each step, mutation included, so mutation is on.
-            "mutation":{"mode":"on"}
+            // These runs prove each step, mutation and test-first included, so both are on.
+            "mutation":{"mode":"on"},
+            "testFirst":{"mode":"on"}
         });
         if practice {
             config["packs"] =
