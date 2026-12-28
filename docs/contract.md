@@ -11429,7 +11429,7 @@ tree (§12, "Proxy answers").
 | Line | When |
 |---|---|
 | `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` | The base allows proxy answers. |
-| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |
+| `proxy-answers: off on <ref>` | The base sets `off`. |
 | `proxy-answers: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |
 | `proxy-answers: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |
 | `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
@@ -15111,9 +15111,9 @@ approval. A run that has commits cannot move to a newer base, so the only fix is
 
 - `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
   no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
-  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: allow
-  `humanGates.promptApproval` on the default branch. And it names a third fix: remove `humanGates.chatApproval: off` from the
-  default branch. The command line and the `adlc_next` MCP tool check for a cloud session. The JSON-lines server does
+  default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: remove
+  `humanGates.promptApproval: off` from the default branch. And it names a third fix: remove `humanGates.chatApproval: off`
+  from the default branch. The command line and the `adlc_next` MCP tool check for a cloud session. The JSON-lines server does
   not.
 - `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
   number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
@@ -16991,7 +16991,7 @@ holds when the run's question level is `default` (§12, `questions.level`).
   that answers them, as before:
   - the run is an eval run;
   - no `plan-approval` step comes after `questions`;
-  - the run base has a `humanGates` section, or it allows proxy answers;
+  - the run base has a `humanGates` section;
   - the run is retroactive, so a GitHub approval can settle its plan approval (§6, "Who settles `plan-approval`");
   - the personal setting `owner.away` is not `off`, or the personal settings cannot be read;
   - the run's question level is `close-calls` or `every-choice`. The owner sets it in the personal settings, or for
@@ -22368,10 +22368,10 @@ The binding of answers never signs a plan approval:
 ##### Plan approval through the prompt
 
 An owner with no terminal and no signing key, such as one who uses the Claude app on a phone, can approve a plan in the
-native question prompt. This is off by default. It needs all of these:
+native question prompt. This is on by default. It needs all of these:
 
-- The run's trusted base sets `humanGates.promptApproval` to `allowed`, no file of the base sets it to `off`, and
-  `humanGates.remoteApproval` is not `required` (§12). ADLC reads the base, never the working tree.
+- No file of the run's trusted base sets `humanGates.promptApproval` to `off`, and `humanGates.remoteApproval` is not
+  `required` (§12). ADLC reads the base, never the working tree.
 - The adapter reported `nativeQuestion`, the run is open and outside eval mode, and the open step is `plan-approval`
   with the approval question of the current covered plan open.
 
@@ -28370,9 +28370,9 @@ signature is judged as for any statement (§9.3). The
 
 #### Prompt approvals
 
-A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base allows prompt approvals: its
-effective `humanGates.promptApproval` is `allowed` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The
-finding names the statement and `humanGates.promptApproval`.
+A plan approval with `Adlc-Approval-Source: prompt` holds unless a file of the trusted base sets
+`humanGates.promptApproval` to `off` (§12). Otherwise it is a violation, in `warn` and in `enforce`. The finding names
+the statement and `humanGates.promptApproval`.
 
 - A prompt approval is not a remote approval. When the trusted base sets `humanGates.remoteApproval` to `required`, a
   prompt approval is a violation too, and ADLC offers no approval prompt.
@@ -28387,7 +28387,8 @@ finding names the statement and `humanGates.promptApproval`.
 - The source is a record of how ADLC signed, not a proof of a person. A process in the agent's container that the
   guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
   `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
-  plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
+  plan approval, so prompt approvals give that process a route. Set `humanGates.promptApproval` to `off` where that
+  risk is not acceptable.
 - The [gate test](../crates/adlc-gate/tests/it/gate.rs)
   `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 
@@ -34272,10 +34273,10 @@ optional.
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 | `ownerCountersign` | `off` or `required`. `required` lets the gate certify a chain only with the owner's countersignature of its closing statement, and counts only remote decisions as a person's statements (§10, "Owner countersignature"). It also requires remote approvals, as `remoteApproval: required` does. Either file can require it, and `off` in the other file does not turn it off | `off` |
-| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
+| `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds unless a file sets `off`, so the organisation policy can forbid it | `allowed` |
 | `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
-| `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
-| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds as `promptApproval` does | `off` |
+| `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `allowed` |
+| `leaderAnswers` | `off` or `allowed`. `allowed` lets the owner let a leader chat answer the planner questions, plan approval, handovers, not-run questions and stop of a child run ("Leader answers" below). A leader approval never counts as a person's. It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `chatApproval` | `off` or `allowed`. Chat approval lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds unless a file of the base or the organisation policy sets `off`, and never where `remoteApproval` or `ownerCountersign` is `required` | `allowed` |
 
 Values, from the most to the least supervised:
@@ -34479,8 +34480,8 @@ The `gates.proxy-answers-*` vectors pin `proxyAnswers`. The `gates.leader-answer
 A **proxy answer** is an answer that a relayed proxy gives in place of the owner, such as an advisor session in an
 unattended dogfood run. It is never the owner's answer. ADLC accepts one only when all of these hold:
 
-- The run's trusted base sets `humanGates.proxyAnswers` to `allowed`, and no file of the base sets it to `off`. ADLC
-  reads it only from the trusted base, never from the working tree. Eval runs never take one.
+- No file of the run's trusted base sets `humanGates.proxyAnswers` to `off`. ADLC reads it only from the trusted base,
+  never from the working tree. Eval runs never take one.
 - The request is `answer` with `source: proxy` and `proxy`: the proxy's name, one line of 1 to 100 characters.
 - The request has no `reply`. `reply` holds only the owner's own words, and a proxy is not the owner.
 - The request may have `proxyNote`: the proxy's own note on its answer, such as a condition that it adds to an

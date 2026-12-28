@@ -1322,7 +1322,8 @@ fn a_session_whose_permission_mode_is_unknown_gets_no_prompt() {
 
 #[test]
 fn the_approval_notice_shows_only_while_the_session_is_attended() {
-    let (mut model, _run, reply) = prompt_approval_model("approval-notice-mode", json!({}));
+    let (mut model, _run, reply) =
+        prompt_approval_model("approval-notice-mode", json!({"promptApproval":"off"}));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     assert_eq!(reply["nativeQuestion"]["answeredBy"], "agent", "{reply}");
     attend(&model, "bypassPermissions");
@@ -5488,18 +5489,26 @@ fn answers_of(model: &Model, run: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_proxy_answer_is_refused_without_the_base_opt_in() {
+fn a_proxy_answer_follows_the_base_setting_and_never_the_working_tree() {
+    // Proxy answers are allowed by default, including with a humanGates section that does not name the key.
     for (label, gates) in [
-        ("proxy-off-missing", None),
-        ("proxy-off-no-key", Some(json!({"level":"strict"}))),
-        ("proxy-off-off", Some(json!({"proxyAnswers":"off"}))),
+        ("proxy-default-missing", None),
+        ("proxy-default-no-key", Some(json!({"level":"strict"}))),
+        ("proxy-allowed", Some(json!({"proxyAnswers":"allowed"}))),
     ] {
         let (mut model, run) = proxy_model(label, gates, two_formats());
-        assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
-        assert!(answers_of(&model, &run).is_empty(), "{label}");
+        assert_eq!(proxy_answer(&mut model, "D1", "CSV")["ok"], true, "{label}");
+        assert_eq!(answers_of(&model, &run)[0]["by"], "proxy", "{label}");
     }
-    // The opt-in on the run branch is the agent's own tree, not the trusted base.
-    let (mut model, run) = proxy_model("proxy-off-working-tree", None, two_formats());
+    // Off in the trusted base refuses the answer.
+    let (mut model, run) = proxy_model(
+        "proxy-off",
+        Some(json!({"proxyAnswers":"off"})),
+        two_formats(),
+    );
+    assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
+    assert!(answers_of(&model, &run).is_empty());
+    // The setting on the run branch is the agent's own tree, not the trusted base.
     let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":{"proxyAnswers":"allowed"}});
     std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");

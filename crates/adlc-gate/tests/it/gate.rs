@@ -5966,19 +5966,21 @@ fn a_person_approval_with_a_gate_record_shows_counts() {
 /// stands for a person.
 #[test]
 fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
-    // (count field, base key, report words, violation)
-    for (field, key, words, violation) in [
+    // (count field, base key, report words, violation, allowed without the key)
+    for (field, key, words, violation, default_allowed) in [
         (
             "proxy",
             "proxyAnswers",
             "answered by a proxy",
             "- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n",
+            true,
         ),
         (
             "leader",
             "leaderAnswers",
             "answered by a leader chat",
             "- A leader chat answered a decision of this run, but the trusted base does not allow leader answers (humanGates.leaderAnswers); the owner must answer in a new run.\n",
+            false,
         ),
     ] {
         let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,field:1},"decisions":[]});
@@ -5998,13 +6000,29 @@ fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
         let off = format!(
             r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"humanGates":{{"level":"standard","{key}":"off"}}}}"#
         );
-        // A base with no humanGates section allows neither.
-        for config in [POLICY_SIGNED, STANDARD, off.as_str()] {
+        // An unset key follows its default: proxy answers are on and leader answers are off.
+        for config in [POLICY_SIGNED, STANDARD] {
             for mode in [Mode::Warn, Mode::Enforce] {
                 let report = policy_report(config, "person", Some(record.clone()), mode);
-                assert_eq!(report.verdict, Verdict::Fail, "{field} {mode:?}");
-                assert!(report.text.contains(violation), "{field} {mode:?}");
+                let pass = default_allowed;
+                assert_eq!(
+                    report.verdict == Verdict::Pass,
+                    pass,
+                    "{field} {mode:?}: {}",
+                    report.text
+                );
+                assert_eq!(
+                    !report.text.contains(violation),
+                    pass,
+                    "{field} {mode:?}: {}",
+                    report.text
+                );
             }
+        }
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = policy_report(off.as_str(), "person", Some(record.clone()), mode);
+            assert_eq!(report.verdict, Verdict::Fail, "{field} {mode:?}");
+            assert!(report.text.contains(violation), "{field} {mode:?}");
         }
     }
     // A leader's plan approval: `Adlc-Actor: leader`, never a person's. It passes only where the
@@ -9159,23 +9177,20 @@ fn approval_report(approver: &str, gates: serde_json::Value) -> Report {
 
 #[test]
 fn a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract() {
-    let allowed = approval_report(
-        "prompt",
-        json!({"level":"strict","promptApproval":"allowed"}),
-    );
-    assert_eq!(allowed.verdict, Verdict::Pass, "{}", allowed.text);
     for gates in [
         json!({"level":"strict"}),
-        json!({"level":"strict","promptApproval":"off"}),
+        json!({"level":"strict","promptApproval":"allowed"}),
     ] {
-        let refused = approval_report("prompt", gates);
-        assert_eq!(refused.verdict, Verdict::Fail, "{}", refused.text);
-        assert!(
-            refused.text.contains("humanGates.promptApproval"),
-            "{}",
-            refused.text
-        );
+        let allowed = approval_report("prompt", gates);
+        assert_eq!(allowed.verdict, Verdict::Pass, "{}", allowed.text);
     }
+    let refused = approval_report("prompt", json!({"level":"strict","promptApproval":"off"}));
+    assert_eq!(refused.verdict, Verdict::Fail, "{}", refused.text);
+    assert!(
+        refused.text.contains("humanGates.promptApproval"),
+        "{}",
+        refused.text
+    );
     // A base that requires remote approvals accepts no prompt approval.
     let remote_only = approval_report(
         "prompt",
