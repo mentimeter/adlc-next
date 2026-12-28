@@ -12,6 +12,7 @@ mod check_files;
 pub mod check_tool;
 pub mod command;
 pub mod config;
+pub mod done_when;
 pub mod existing_test_change;
 pub mod external;
 pub mod failed_tests;

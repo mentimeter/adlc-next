@@ -224,6 +224,45 @@ fn a_failed_check_that_shows_a_missing_tool_names_it_and_asks_for_a_report() {
     }
 }
 
+/// A Done-when check whose runner reports zero tests refuses `build` with its cause and
+/// next action, and the selected test command does not start.
+#[cfg(unix)]
+#[test]
+fn build_refuses_a_done_when_check_that_runs_no_test() {
+    let s = Scenario::new("check-ran-no-test", false, "test -f Cargo.toml");
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' 'running 0 tests' '' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'\n",
+        0o755,
+    );
+    s.spec(
+        "./cargo test missing_filter",
+        &support::file_check("Cargo.lock"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected a refusal, got {verdict:?}");
+    };
+    assert!(
+        message.contains("Check 1 (`./cargo test missing_filter`) exited 0")
+            && message.contains("no test ran"),
+        "{message}"
+    );
+    assert!(
+        next.contains("Fix the filter of Check 1 (`./cargo test missing_filter`)")
+            && next.contains("runs the test that proves Done-when line 1"),
+        "{next}"
+    );
+    assert!(
+        trace
+            .causes
+            .contains(&adlc_packs::done_when::CHECK_RAN_NO_TEST_CAUSE),
+        "{:?}",
+        trace.causes
+    );
+}
+
 struct Scenario {
     top: PathBuf,
     state: PathBuf,

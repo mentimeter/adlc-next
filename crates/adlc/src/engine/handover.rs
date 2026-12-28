@@ -27,6 +27,7 @@ pub(crate) const CHECK_CAUSES: &[&str] = &[
     "test-failed",
     "test-failed-outside-run",
     "check-failed",
+    adlc_packs::done_when::CHECK_RAN_NO_TEST_CAUSE,
     "static-check-failed",
     "static-failed",
     "lint-failed",
@@ -99,7 +100,7 @@ pub(crate) fn settle(
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 23] = [
+const CAUSES: [(&str, &str); 24] = [
     // The build checks passed, and only the proof files do not match the approved records.
     (
         crate::file_reconcile::CAUSE,
@@ -152,6 +153,10 @@ const CAUSES: [(&str, &str); 23] = [
     ("test-failed", "the test command failed"),
     ("static-check-failed", "a static check failed"),
     ("check-failed", "a done-when check failed"),
+    (
+        adlc_packs::done_when::CHECK_RAN_NO_TEST_CAUSE,
+        "a done-when check ran no test",
+    ),
     ("lint-failed", "the lint failed"),
     ("baseline-failed", "the test command fails without mutants"),
     (

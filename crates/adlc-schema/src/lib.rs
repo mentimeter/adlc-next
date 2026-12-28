@@ -5514,6 +5514,34 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/done-when.jsonl",
+        id_prefix: "done-when.",
+        fields: &[
+            req("command", Ty::NonEmptyStr),
+            opt("exit", Ty::Count),
+            opt("stop", Ty::OneOf(&["timeout", "signal"])),
+            req("output", Ty::Str),
+            opt("complete", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["passes-ran", "passes-vacuous", "fails", "no-verdict"]),
+            ),
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            if v.get("exit").is_some() && v.get("stop").is_some() {
+                return Err("a vector names either exit or stop, not both".into());
+            }
+            if (v.get("messageIncludes").is_some() || v.get("nextIncludes").is_some())
+                && v["expect"] != "passes-vacuous"
+            {
+                return Err("only a passes-vacuous vector pins the refusal text".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/pack-policy.jsonl",
         id_prefix: "pack-policy.",
         fields: &[

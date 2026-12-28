@@ -722,7 +722,12 @@ fn appendix_failed_this_round(dir: &Path, round: u64) -> bool {
             failed = false;
             continue;
         }
-        if started && entry["cause"] == "check-failed" {
+        if started
+            && matches!(
+                entry["cause"].as_str(),
+                Some("check-failed" | adlc_packs::done_when::CHECK_RAN_NO_TEST_CAUSE)
+            )
+        {
             failed = true;
         }
     }

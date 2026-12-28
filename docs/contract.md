@@ -5272,6 +5272,26 @@ defers checks.
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
+#### `build`: a Done-when check that runs no test
+
+A Done-when command check that exits 0 refuses `build` when its output shows that no test ran, such as a filter that
+matches no test. This rule does not refuse a check because it passes on the run base.
+
+- ADLC reads the result with the same rule as the base verdict: a test passes only when the output shows that it ran
+  and passed. A known test runner that reports passed tests is a pass. A known test runner that reports zero executed
+  tests refuses with cause `check-ran-no-test`.
+- A setup failure, a timeout, a signal, an unknown runner or a cut, late or unreadable output is `no-verdict`. It
+  never refuses.
+- The refusal names the check and its command, and says that no test ran. Next: "Fix the filter of Check N
+  (`<command>`) so that it runs the test that proves Done-when line N, then call done."
+- The refusal counts as a failed Done-when check, so the test commands after it do not start.
+- The rule applies only to Done-when command checks. It does not apply to selected test commands, evidence checks or
+  measurement checks.
+
+[done-when.jsonl](../conformance/vectors/packs/done-when.jsonl) pins the result kinds and refusal text. The behaviour
+test is `build_refuses_a_done_when_check_that_runs_no_test` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
 #### Build failure: static checks in the same refusal
 
 When `build` fails a check, ADLC also runs the static checks that apply to the changed files on that same tree,
