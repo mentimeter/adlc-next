@@ -49,6 +49,9 @@ ADLC.
   step and what the run waits for, and **Open run** opens the run's chat.
 - **JSON file** (chat menu): saves `opencode session export <chat>` as a JSON file in Downloads, or in the home folder
   when there is no Downloads folder, and shows the path with a copy button.
+- **Card menu**: a right-click, a long press on a phone, or the menu key or Shift+F10 on a focused card opens a menu
+  with **Export JSON** (the JSON file above) and **Copy session ID**. Both use the chat card's own chat, or the run's
+  own chat on a run card.
 - **Branch note**: while a run is open, its folder tells agents in other chats that the run owns the folder
   (`setInstructions`); the note is removed when the run finishes or stops. ADLC asks agents to link the spec and
   pull request to the run's chat.

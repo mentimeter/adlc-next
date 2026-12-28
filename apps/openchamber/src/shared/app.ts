@@ -9,6 +9,8 @@ import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
 import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from './model.ts';
 import type { ColumnId } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
+import { LONG_PRESS_MS, cardMenuSession, menuIndexAfter, menuPlacement, renderCardMenu, touchMoved } from './card-menu.ts';
+import type { CardMenuAct } from './card-menu.ts';
 import { emptyTransitionState, extendGhost, expireGhosts, ghostFor, markColumnSeen, markSeen, updateTransitions } from './transitions.ts';
 import type { BoardCardRef, TransitionState } from './transitions.ts';
 
@@ -326,13 +328,8 @@ export function boot(which: Surface): void {
   // Session actions run in a hidden frame; register before anything else.
   host.onAction(async (item) => {
     if (item.kind !== 'session' || item.action !== 'export-session-json') return;
-    const res = await api('POST', '/export-session', { sessionId: item.sessionId });
-    if (res.status === 200 && res.body?.ok) {
-      const path = String(res.body.path ?? '');
-      await host.toast({ kind: 'success', message: `Exported to ${path}`, copy: { text: path } });
-      return;
-    }
-    throw new Error(String(res.body?.error ?? 'The export did not answer.'));
+    const path = await exportSessionJson(item.sessionId);
+    await host.toast({ kind: 'success', message: `Exported to ${path}`, copy: { text: path } });
   });
   if (started) return;
   started = true;
@@ -371,7 +368,167 @@ export function boot(which: Surface): void {
   const refreshConnector = (): void => updateConnector();
   window.addEventListener('scroll', refreshConnector, true);
   window.addEventListener('resize', refreshConnector);
+  bindCardMenu();
   host.onReady(onReady);
+}
+
+/** Saves `opencode session export <id>` as a JSON file and returns its path. */
+async function exportSessionJson(sessionId: string): Promise<string> {
+  const res = await api('POST', '/export-session', { sessionId });
+  if (res.status === 200 && res.body?.ok) return String(res.body.path ?? '');
+  throw new Error(String(res.body?.error ?? 'The export did not answer.'));
+}
+
+// The open card menu. It lives outside the root, so a board redraw keeps it open.
+let cardMenu: HTMLElement | null = null;
+let cardMenuReturn: HTMLElement | null = null;
+let longPress: { timer: number; x: number; y: number; cardId: string } | null = null;
+// A long press ends with a click; that click must not also open the chat.
+let swallowClickUntil = 0;
+
+function bindCardMenu(): void {
+  root.addEventListener('contextmenu', (event) => {
+    const card = (event.target as HTMLElement | null)?.closest<HTMLElement>('.ct-card[data-card-id]');
+    if (!card) return;
+    event.preventDefault();
+    cancelLongPress();
+    // A keyboard menu key reports no pointer position; place the menu under the card.
+    const fromKey = event.clientX === 0 && event.clientY === 0;
+    openCardMenuFor(card, fromKey ? undefined : { x: event.clientX, y: event.clientY });
+  });
+  root.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'touch') return;
+    const target = event.target as HTMLElement | null;
+    const card = target?.closest<HTMLElement>('.ct-card[data-card-id]');
+    if (!card || target?.closest('[data-act]')) return;
+    cancelLongPress();
+    const { clientX: x, clientY: y } = event;
+    const cardId = card.dataset.cardId as string;
+    const timer = window.setTimeout(() => {
+      longPress = null;
+      const live = root.querySelector<HTMLElement>(`.ct-card[data-card-id="${CSS.escape(cardId)}"]`);
+      if (!live) return;
+      swallowClickUntil = Date.now() + 800;
+      openCardMenuFor(live, { x, y });
+    }, LONG_PRESS_MS);
+    longPress = { timer, x, y, cardId };
+  });
+  root.addEventListener('pointermove', (event) => {
+    if (longPress && touchMoved(event.clientX - longPress.x, event.clientY - longPress.y)) cancelLongPress();
+  });
+  root.addEventListener('pointerup', cancelLongPress);
+  root.addEventListener('pointercancel', cancelLongPress);
+  // A press outside the menu, a scroll, a resize or leaving the window closes it.
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (cardMenu && !cardMenu.contains(event.target as Node)) closeCardMenu(false);
+    },
+    true,
+  );
+  window.addEventListener('scroll', () => closeCardMenu(false), true);
+  window.addEventListener('resize', () => closeCardMenu(false));
+  window.addEventListener('blur', () => closeCardMenu(false));
+}
+
+function cancelLongPress(): void {
+  if (!longPress) return;
+  clearTimeout(longPress.timer);
+  longPress = null;
+}
+
+function openCardMenuFor(card: HTMLElement, at?: { x: number; y: number }): void {
+  closeCardMenu(false);
+  const cardId = card.dataset.cardId as string;
+  const sessionId = cardMenuSession(cardId, cardId.startsWith('chat:') ? null : runById(cardId));
+  const holder = document.createElement('div');
+  holder.innerHTML = renderCardMenu(cardId, sessionId);
+  const menu = holder.firstElementChild as HTMLElement;
+  menu.style.visibility = 'hidden';
+  document.body.appendChild(menu);
+  const rect = card.getBoundingClientRect();
+  const point = at ?? { x: rect.left, y: rect.bottom + 4 };
+  const place = menuPlacement(point.x, point.y, { width: menu.offsetWidth, height: menu.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
+  menu.style.left = `${place.left}px`;
+  menu.style.top = `${place.top}px`;
+  menu.style.visibility = '';
+  menu.addEventListener('click', (event) => {
+    const item = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-menu-act]');
+    if (item) void runCardMenuItem(item);
+  });
+  cardMenu = menu;
+  cardMenuReturn = card;
+  menu.querySelector<HTMLElement>('[data-menu-act]')?.focus();
+}
+
+function closeCardMenu(returnFocus: boolean): void {
+  if (!cardMenu) return;
+  cardMenu.remove();
+  cardMenu = null;
+  const back = cardMenuReturn;
+  cardMenuReturn = null;
+  if (!returnFocus || !back) return;
+  // A redraw may have replaced the card; focus the one that shows now.
+  const id = back.dataset.cardId ?? '';
+  const live = back.isConnected ? back : root.querySelector<HTMLElement>(`.ct-card[data-card-id="${CSS.escape(id)}"]`);
+  live?.focus();
+}
+
+async function runCardMenuItem(item: HTMLElement): Promise<void> {
+  const sessionId = cardMenu?.dataset.session ?? '';
+  const act = item.dataset.menuAct as CardMenuAct;
+  if (!sessionId) {
+    closeCardMenu(true);
+    toast('This run has no chat in OpenChamber.');
+    render();
+    return;
+  }
+  closeCardMenu(true);
+  if (act === 'copy-session-id') {
+    try {
+      await host.writeClipboard(sessionId);
+      toast(`Copied ${sessionId}`);
+    } catch {
+      toast(`Could not copy. Session ID: ${sessionId}`);
+    }
+    render();
+    return;
+  }
+  try {
+    const path = await exportSessionJson(sessionId);
+    try {
+      await host.toast({ kind: 'success', message: `Exported to ${path}`, copy: { text: path } });
+    } catch {
+      toast(`Exported to ${path}`);
+      render();
+    }
+  } catch (error) {
+    toast(error instanceof Error && error.message ? error.message : 'Could not export the chat.');
+    render();
+  }
+}
+
+/** Keys while the card menu is open. Returns true when the menu took the key. */
+function cardMenuKey(event: KeyboardEvent): boolean {
+  if (!cardMenu) return false;
+  const items = [...cardMenu.querySelectorAll<HTMLElement>('[data-menu-act]')];
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    event.preventDefault();
+    closeCardMenu(true);
+    return true;
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    const item = items.find((el) => el === document.activeElement);
+    if (!item) return false;
+    event.preventDefault();
+    void runCardMenuItem(item);
+    return true;
+  }
+  const next = menuIndexAfter(event.key, items.indexOf(document.activeElement as HTMLElement), items.length);
+  if (next === null) return false;
+  event.preventDefault();
+  items[next]?.focus();
+  return true;
 }
 
 function setShift(next: boolean): void {
@@ -405,6 +562,13 @@ function syncArchiveButtons(): void {
 }
 
 const ADLC_CSS = `
+.adlc-cmenu { position: fixed; z-index: 70; min-width: 13rem; padding: 0.285714rem; display: flex; flex-direction: column; background: var(--ct-panel); color: var(--ct-fg); border: 0.071429rem solid var(--ct-border); border-radius: 0.857143rem; box-shadow: 0 0.571429rem 1.714286rem rgba(0, 0, 0, .5); font-family: var(--ct-font); }
+.adlc-cmenu-item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 0.714286rem; width: 100%; padding: 0.5rem 0.714286rem; border-radius: 0.5rem; cursor: pointer; font-size: 0.928571rem; white-space: nowrap; }
+.adlc-cmenu-item .ct-i { width: 1.142857rem; height: 1.142857rem; color: var(--ct-muted); flex: none; }
+.adlc-cmenu-item:hover, .adlc-cmenu-item:focus-visible, .adlc-cmenu-item:focus { background: var(--ct-card2); outline: none; }
+.adlc-cmenu-item[aria-disabled="true"] { color: var(--ct-muted); cursor: default; }
+.adlc-cmenu-item[aria-disabled="true"]:hover { background: transparent; }
+.ct-card { -webkit-touch-callout: none; }
 .adlc-replay { list-style: none; margin: 0.714286rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.428571rem; }
 .adlc-replay li { display: grid; grid-template-columns: 4.571429rem 1.285714rem 1fr; gap: 0.571429rem; align-items: start; font-size: 0.892857rem; padding: 0.428571rem 0.142857rem; border-bottom: 0.071429rem solid var(--ct-border); }
 .adlc-replay li:last-child { border-bottom: 0; }
@@ -2960,6 +3124,11 @@ function syncStoppingButtons(): void {
 function onClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   if (!target) return;
+  if (Date.now() < swallowClickUntil) {
+    swallowClickUntil = 0;
+    event.preventDefault();
+    return;
+  }
   const actEl = target.closest<HTMLElement>('[data-act]');
   const card = target.closest<HTMLElement>('[data-card-id]');
   if (
@@ -3604,6 +3773,16 @@ async function activateSelected(): Promise<void> {
 function onKeydown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null;
   const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+  if (cardMenuKey(event)) return;
+  // The menu key or Shift+F10 on a focused card opens its menu.
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    const card = target?.closest<HTMLElement>('.ct-card[data-card-id]');
+    if (card) {
+      event.preventDefault();
+      openCardMenuFor(card);
+      return;
+    }
+  }
   // While the review dialog is open, Tab stays inside it.
   if (event.key === 'Tab' && sheet?.kind === 'review') {
     const dialog = root.querySelector<HTMLElement>('.ct-sheet');
