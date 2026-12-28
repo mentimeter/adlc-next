@@ -1,0 +1,50 @@
+{
+  "decisions": [
+    {
+      "answer": "when a newer run uses the same chat, hide the older stopped or done run from the board (newest by times.started wins).",
+      "answeredAt": 1798479089479,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Which run does the board show when several runs share one chat?",
+      "source": "context"
+    },
+    {
+      "answer": "prefer the open run, else the newest one.",
+      "answeredAt": 1798479089479,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Which run do chat lookups use?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798479317097,
+      "id": "approval-7dd70d6094e3",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1798480909531,
+      "id": "stop",
+      "kind": "stop",
+      "reason": "The owner stopped this run.",
+      "source": "owner",
+      "step": "test-first"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "final": "full",
+    "start": "light"
+  },
+  "run": "T-01MAYVA2G5TFX0A6TQFJM13VKP",
+  "schema": "adlc.run-record/1"
+}
