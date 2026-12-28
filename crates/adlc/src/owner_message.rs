@@ -507,9 +507,10 @@ pub(crate) fn headline_for_cause(cause: Option<&str>) -> &'static str {
             | "static-failed-on-base",
         ) => "ADLC stopped the run: the static checks failed.",
         Some("lint-failed" | "format-failed") => "ADLC stopped the run: the style checks failed.",
-        Some("mutants-survived" | "mutants-pending" | "baseline-failed" | "check-failed") => {
-            "ADLC stopped the run: the extra checks failed."
-        }
+        Some(
+            "mutants-survived" | "mutants-pending" | "baseline-failed" | "check-failed"
+            | "check-ran-no-test",
+        ) => "ADLC stopped the run: the extra checks failed.",
         Some("base-proof-base-red") => "ADLC needs your decision: the base tests fail.",
         Some("evidence") => "ADLC stopped the run: publishing failed.",
         Some("plan-rules") => "ADLC needs your decision: the plan fails.",
@@ -541,7 +542,7 @@ pub(crate) fn cause_line(cause: Option<&str>) -> &'static str {
             | "static-failed-on-base",
         ) => "The static checks still fail without your change.",
         Some("lint-failed" | "format-failed") => "The style checks still fail.",
-        Some("mutants-survived" | "mutants-pending" | "baseline-failed") => {
+        Some("mutants-survived" | "mutants-pending" | "baseline-failed" | "check-ran-no-test") => {
             "The extra checks did not pass."
         }
         Some("base-proof-base-red") => "The tests fail without your change.",
@@ -757,6 +758,7 @@ mod tests {
             Some("mutants-pending"),
             Some("baseline-failed"),
             Some("check-failed"),
+            Some("check-ran-no-test"),
             Some("base-proof-base-red"),
             Some("evidence"),
             Some("plan-rules"),

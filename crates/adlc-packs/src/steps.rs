@@ -4087,6 +4087,27 @@ fn flaky_log(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
     )
 }
 
+/// The kind of the result of the Done-when check `command`, from its output log.
+fn check_kind(
+    ctx: &Ctx,
+    step: &str,
+    id: &str,
+    command: &str,
+    ran: &command::Ran,
+) -> crate::done_when::CheckKind {
+    let log = std::fs::read(log_path(ctx, step, id))
+        .ok()
+        .filter(|bytes| bytes.len() < command::LOG_BYTES);
+    let complete = matches!(ran.exit, Exit::Code(_))
+        && !ran.late_output
+        && ran.stderr.is_some()
+        && log.is_some();
+    let output = log.map_or_else(String::new, |bytes| {
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    crate::done_when::classify(command, ran.exit, &output, complete)
+}
+
 /// The whole output of a check from its log, or its tail when the log is missing or cut at
 /// its size limit.
 fn full_output(ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> String {
@@ -4295,6 +4316,8 @@ fn run_checks_with(
     let mut real_failure = false;
     // The result of each done-when check, for a refusal at the time limit.
     let mut check_results = Vec::new();
+    // Done-when checks whose command exited 0 but ran no test.
+    let mut vacuous_checks: Vec<(usize, String)> = Vec::new();
     // The failed tests that failed at `test-first` too, and whether every failed command
     // failed only in such tests (contract §6, "Tests that failed before the change").
     let mut before_change: Vec<String> = Vec::new();
@@ -4495,6 +4518,16 @@ fn run_checks_with(
         match result {
             Ok(ran) if ran.passed() => {
                 if appendix {
+                    let kind = check_kind(ctx, step, &check.id, command, &ran);
+                    if kind == crate::done_when::CheckKind::PassesVacuous {
+                        let number = check_number.unwrap_or_default();
+                        failures.push(crate::done_when::vacuous_message(number, command));
+                        check_results.push(format!("{label} (`{command}`) ran no test."));
+                        vacuous_checks.push((number, command.clone()));
+                        check_failed = true;
+                        crate::trace::cause(crate::done_when::CHECK_RAN_NO_TEST_CAUSE);
+                        continue;
+                    }
                     check_results.push(format!("{label} (`{command}`) passed."));
                 }
                 if reused_test.is_none()
@@ -5025,6 +5058,18 @@ fn run_checks_with(
         }
         if missing_tools {
             next.push_str(crate::check_tool::MISSING_NEXT);
+        }
+        if !vacuous_checks.is_empty() {
+            next = vacuous_checks
+                .iter()
+                .map(|(number, command)| crate::done_when::vacuous_next(*number, command))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if failures.len() > vacuous_checks.len() {
+                next.push_str(
+                    " Dispatch the builder to fix every other failed check, then call done.",
+                );
+            }
         }
         if let Some(setup) = setup_error {
             failures.push(setup.message);
