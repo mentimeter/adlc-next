@@ -3075,7 +3075,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder committed and clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when ADLC names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; ADLC keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
-| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then ADLC locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` |
+| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then ADLC locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` and "Test-first: off" |
 | `base-proof` | Calls `done`; writes the planned repair tests, then calls done | The base passes, then fails with the branch's changed tests, or the approved config-only or preserved-behaviour route applies; planned repair tests exist at HEAD and pass there; then ADLC locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | No changed image or recording file that the plan does not name; the premortem cover record is valid; the test command and every done-when check pass; ADLC checks that the tests of test-first ran (§11.1); the changed proof files match the approved records of each practice that has `files` and a `plan` section (§11.2, "Proof files and the inventory") | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the practices that measure `at` `static-checks` (§11.2, "The `measure` step"); a passing static check from an earlier step on the same tree is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
@@ -3476,6 +3476,8 @@ names the builder (§7.4, §13). Every check is the same as for two dispatches.
 
 A signal found in the diff at `build` only adds its steps and reviewers. It does not undo the join, also when it is a
 split signal. The builder still hands back before review.
+
+With test-first off ("Test-first: off"), `test-first` dispatches no builder. The builder starts at `build`.
 
 #### Retroactive mode
 
@@ -4095,6 +4097,10 @@ round. Review and mutation fixes are checked as in any run.
 
 Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test.
 
+With test-first off ("Test-first: off"), a pass after a `build` that changed no production code still has kind
+`no-production-change`. After a `build` that changed production code, the late `test-first` runs no test command and
+passes with kind `off`. It makes the changed-test check of `build` itself, before it records the pass.
+
 When `build` passed a test command on the same code, the failure-at-HEAD check uses that passing result and does not
 run the command again. The comparison ignores the run's own recognized data files under `.adlc/changes/<folder>/`. A
 change to a test file or a source file since the passing result makes the command run again.
@@ -4116,6 +4122,98 @@ no production code, the build may change production code: the build's tests, `mu
 gate accepts the `test-first` statement without a changed test only with a person's certified approval of a plan
 that holds the reason.
 
+An approved reason wins over test-first off ("Test-first: off"): the pass has kind `approved`, and the run needs no
+changed test.
+
+#### Test-first: off
+
+The **test-first mode** says whether a builder writes a failing test before the code changes. It is `on` or `off`.
+With `off`, the builder writes the tests with the code at `build`.
+
+`start` chooses the mode from the first of these that gives a value:
+
+| Source | Value |
+|---|---|
+| `eval` | `on`. An eval run reads no other source. |
+| `repository` | `on`, when `testFirst.mode` in `.adlc/config.json` at the run base is `on`. No later source turns it off. |
+| `run` | `off` or `on` from the owner's words or `--set` for this run (§12, "Settings for one run"), until the plan approval is recorded |
+| `personal` | The personal `testFirst.mode`, when it is set: `on` or `off`. Unset gives no value. |
+| `repository` | `off`, when `testFirst.mode` at the run base is `off` |
+| `default` | `on` |
+
+- Run state keeps the mode and its source in `testFirstMode`, as `{mode, source}`. A later change of the settings or
+  of the config does not change it, unless the owner removes the run override with `normal`.
+- A run without a recorded mode, such as a run that an older core started, has test-first on.
+- The mode changes only a run that has a `test-first` step. A retroactive run has `base-proof` in its place.
+- With `on`, the step runs as the other `test-first` sections say.
+
+With `off`, `test-first` stays in the run's schedule. It writes no test and runs no test command:
+
+- The step's packet has no dispatch. Its instruction says that test-first is off and that the orchestrator calls
+  `done`. A builder that holds the run in its own session calls `done` too. The instruction is
+  `TEST_FIRST_OFF_INSTRUCTION` in [`build_steps.rs`](../crates/adlc/src/build_steps.rs).
+- `done` needs the ticket to match its seal, and locks it. It runs none of the other `test-first` checks.
+- ADLC records a passing `test-first` statement with `no-test-proof` evidence of kind `off`:
+  `{"schema":"adlc.no-test-proof/1","kind":"off","reason":"…","head":"…","source":"…"}`. The reason is
+  `Test-first was off for this run (testFirst.mode from <source>). The builder writes the tests at build.`
+- `source` is the source of the mode: `run`, `personal` or `repository`. ADLC refuses to record such a statement
+  with `evidence` when the run's mode is not `off`, when its source differs, or in an eval run.
+- The `build` brief changes one sentence. In place of the sentence on a test that the run wrote at `test-first`, it
+  says: `This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside
+  the code; done refuses a build that changes no test file.` ADLC uses this brief when the run's `no-test-proof`
+  record has kind `off`.
+
+A `test-first` that passes without a failing test takes the first kind that applies:
+
+| Kind | When |
+|---|---|
+| `approved` | A person approved a `- No new test:` reason ("No new test") |
+| `no-production-change` | The `test-first` comes after a `build` that changed no production code ("`test-first` after `build`") |
+| `off` | The run's mode is `off` |
+
+Only kind `off` needs a changed test. A **changed test** is one of these in the diff from the run base to the
+checked commit, when the diff does not delete it:
+
+- a file that a pack's `testFiles` globs or `test.files` name;
+- a `test.dataFiles` file;
+- a file whose inline test modules changed (§11.1, "Inline test modules"). The code around the modules may change
+  too.
+
+[`changes_a_test`](../crates/adlc-packs/src/test_data.rs) and
+[`modules_changed`](../crates/adlc-packs/src/test_modules.rs) hold the rule. The engine and the gate both use them.
+
+`build` refuses at `done` when all of these hold:
+
+- the run's `no-test-proof` record has kind `off`;
+- the run needs tests, by ADLC's verified `tests_required` context;
+- the diff from the run base to HEAD holds no changed test.
+
+The refusal says `Test-first is off for this run, and the change has no test: no test file, test data file or inline
+test module changed since the run started.` Its next action is `Write tests that cover the change and each Check N in
+the Appendix, commit them, then call done.`
+
+The gate accepts a passing `test-first` statement of kind `off` without a failing test (§10, "Test-first off"). It
+needs a signed run statement and a trusted base that does not force test-first on. For a run with `behavior-change`,
+it also needs a changed test from the merge-base to the head.
+
+The trusted base forces test-first on in these cases:
+
+- the organisation policy locks `testFirst.mode` to `on`;
+- the policy holds no lock of `testFirst.mode`, and the base `.adlc/config.json` sets `testFirst.mode` to `on`.
+
+A lock of `off` wins over a base config `on`. A base that sets neither does not force test-first on. `start` reads no
+policy lock (§12, "Repository defaults and organisation locks"), so only the gate applies a lock of `on` to a run.
+
+The pinning tests are:
+
+- `test_first_off_builds_with_tests_and_passes_verify` in
+  [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs),
+- the `testFirst.mode` row of `owner_words_change_settings_for_one_run` in
+  [`run_settings.rs`](../crates/adlc-next/tests/lifecycle/run_settings.rs),
+- the [test-first-off vectors](../conformance/vectors/gate/test-first-off.jsonl), which
+  [`test_first_off.rs`](../crates/adlc-gate/tests/it/test_first_off.rs) runs, and
+- the `modulesChanged` field of the [test-module vectors](../conformance/vectors/packs/test-modules.jsonl).
+
 #### `test-first`: outside states
 
 Before `test-first` can pass, and on a `light` run before `review` can open when the run has no `test-first`,
@@ -4126,6 +4224,9 @@ each state in `## Outside states` must do one of these:
 
 The refusal lists the uncovered states. The next action: write the tests, or give a reason in the plan and get it
 approved. This check matches files only. The `tests` reviewer checks the tests against the listed states.
+
+With test-first off ("Test-first: off"), no test exists at `test-first`, so the check runs before `build` can pass
+instead. A `test-first` after `build` keeps the check.
 
 #### `test-first`: format checks
 
@@ -4440,7 +4541,7 @@ the ticket that waives tests, before it can use a cache or a skip.
 The run's checks read the test commands and the checks from `.adlc/config.json` at the run's **config commit**
 (`At::Run` in [`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree. The config commit
 also gives `test.budgetSeconds`, `test.ownerAfterSeconds`, `test.onFailure`, `test.selection` and `mutation.runawayMinutes`. The mutation mode comes from the run
-base only, when `start` fixes it (§6, "Mutation: off").
+base only, when `start` fixes it (§6, "Mutation: off"). So does the test-first mode (§6, "Test-first: off").
 
 - The config commit starts as the run base.
 - The run follows origin's default branch. At each `next` and `done`, before any check, ADLC reads the
@@ -5242,6 +5343,10 @@ files" in §4). An image or recording file ends in `.png`, `.jpg`, `.jpeg`, `.gi
 visual snapshot, counts as named. The refusal names the files, and its next action removes them with
 `git rm -- <paths>`. A review fix runs `build` again, so the rule holds for every later commit too. A retroactive run
 checks commits that it did not write, so the rule does not apply to it.
+
+Also before step 1, at `done`, `build` checks the run's `no-test-proof` record. It refuses a production change after a
+pass of kind `no-production-change` ("`test-first` after `build`"). Then it refuses a run of kind `off` that needs
+tests and changed none ("Test-first: off").
 
 With a related build, ADLC selects the tests before step 1. With `"related"`, when it needs an agent's plan, no
 done-when check and no test command runs until the plan is accepted. The done-when checks are the same for every
@@ -14822,6 +14927,8 @@ stdin and stdout must be terminals.
   The move then can keep no test, and its record sets `noTestProof`. It holds the build work back as for any other
   `test-first`. On the newer base, the owner approves the plan again, and `test-first` passes again only with the
   same rule.
+- The move treats a last passing `test-first` whose `no-test-proof` evidence has kind `off` (§6, "Test-first: off")
+  as one of kind `approved`.
 
 ADLC checks every input before it asks the owner and before its first write. It refuses, in this order:
 
@@ -14836,7 +14943,7 @@ ADLC checks every input before it asks the owner and before its first write. It 
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
 | `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
 | `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
-| `move-no-test-first` | The open step is `build` or later, the run is no light run, and that part of the chain holds no passing `test-first`. ADLC also refuses it after `move-too-many`, when the `test-first` commit holds more than 2000 test files that the move can keep, or none and the `test-first` statement holds no `no-test-proof` evidence of kind `approved` (§6, "No new test"). |
+| `move-no-test-first` | The open step is `build` or later, the run is no light run, and that part of the chain holds no passing `test-first`. ADLC also refuses it after `move-too-many`, when the `test-first` commit holds more than 2000 test files that the move can keep, or none and the `test-first` statement holds no `no-test-proof` evidence of kind `approved` (§6, "No new test") or `off` (§6, "Test-first: off"). |
 | `move-test-first-twice` | That part of the chain holds more than one passing `test-first`. |
 | `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
 | `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. Before the first `test-first`, the branch no longer holds the run base. See "A rebase by hand" below. |
@@ -19034,13 +19141,14 @@ uses the step before the open step in its schedule. A subagent's own dispatch ha
 | Back to P1 at `plan-approval` | `**P1 Plan again:** a new signal needs your approval of the plan.` |
 | Back to P1 at another step | `**P1 Plan again:** checking the plan after a new signal.` |
 | Into P3 | `**P3 Test:** writing the tests that will prove the change, failing for now.` |
+| Into P3, with test-first off (§6, "Test-first: off") | `**P3 Test:** off for this run. The builder writes the tests in P4.` |
 | Into P4 from P1 or P3, or a start in P4, when the schedule has `plan` | `**P4 Build:** implementing the plan, then running automated checks.` |
 | A start in P4 with no `plan` in the schedule, such as a quick run | `**P4 Build:** making the change, then running automated checks.` |
 | Back to P4 from P5, in a resolution round | `**P4 Build again:** re-checking the merge resolution.` |
 | Back to P4 from P5, any other reason | `**P4 Build again:** fixing the flagged findings, then re-checking.` |
 | Into P5 | `**P5 Review:** reviewers check the diff before the pull request.` |
 
-The lines are `line` in [`phase_intro.rs`](../crates/adlc/src/phase_intro.rs).
+The lines are `line` and `TEST_FIRST_OFF` in [`phase_intro.rs`](../crates/adlc/src/phase_intro.rs).
 
 #### Packet field: `nextStep`
 
@@ -27767,7 +27875,9 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
 - A `test-first` statement with `no-test-proof` evidence adds a status comment line: `test-first passed without a
-  failing test:` and its reason. The run report marks the step `pass, no failing test needed`.
+  failing test:` and its reason. The run report marks the step `pass, no failing test needed`. For valid evidence of
+  kind `off` (§6, "Test-first: off"), the `test-first` row of the status comment is ⚪ with the details
+  `Off for this run; the builder wrote the tests at build`.
 - A run with a signal needs a certificate and no `minimal` statement, also when its signals keep the `minimal` path,
   as `dependency-change` does.
 - A run whose ticket records `build` needs a certificate and no `minimal` statement, also when its signals derive no
@@ -28666,6 +28776,25 @@ finding that names the base file. A malformed or missing record gives a finding,
 mutation testing was off. It trusts the authorized signer to record the run's mode truthfully, as it trusts that signer
 for a pass.
 
+**Test-first off.** A latest passing `test-first` whose `no-test-proof` evidence has kind `off` needs no failing test
+(§6, "Test-first: off"). The gate reports the first of these findings that applies:
+
+1. The statement lacks the required signature or the explicit `run` actor, it is an eval statement, or the record's
+   `source` is not `run`, `personal` or `repository`. The finding says that the test-first-off evidence, actor or
+   signature is invalid.
+2. The base `testFirst.mode` or the policy `lock["testFirst.mode"]` is invalid. The finding names the base file.
+3. The trusted base forces test-first on: the organisation policy `lock["testFirst.mode"]` is `on`, or the policy
+   holds no such lock and `testFirst.mode` in the base `.adlc/config.json` is `on`. The finding names the base config
+   or policy as the source.
+4. The chain holds `behavior-change`, and the diff from the merge-base to the head holds no changed test. The finding
+   starts `No changed test in this run.`
+
+A valid lock wins over the base config, so a lock of `off` does not force test-first on. A valid lock never hides an
+invalid base config value. A base that sets neither does not force test-first on.
+
+The [test-first-off vectors](../conformance/vectors/gate/test-first-off.jsonl) pin the findings and their order. The
+function is `problem` in [`test_first_off.rs`](../crates/adlc-gate/src/test_first_off.rs).
+
 #### Approved checks
 
 Plan approval records the Appendix checks (§4, "Appendix checks at build"). The gate reads the latest passing
@@ -28772,6 +28901,8 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
 - When the run needs a test and the step changed none, the gate reports the finding "No changed test at {step}; write
   the failing test and restart the run." `test-first` always needs one. `base-proof` needs one when the chain holds
   `behavior-change`, unless the config-only exception applies.
+- A `test-first` whose `no-test-proof` evidence has kind `off` does not get this finding. Its changed test can come
+  in any commit up to the head ("Test-first off").
 - A commit after `F` can change such a test. That is never a finding, in any chain. The status comment names each such
   test in one line: "Tests changed after test-first: `<path>`. Review them with the change."
 - The gate reads every commit after `F` up to the head, except the commits that `F` or the base contains. A change on
@@ -28821,8 +28952,8 @@ current default branch, and start a new run on that branch with the same request
   it. The record has no `testFirst` exactly when no `test-first` passed there. Then its `boundary` is its replayed tip,
   and it lists no frozen tests.
 - The record lists at least one frozen test, unless it sets `noTestProof`. It sets `noTestProof` only when that
-  `test-first` statement holds valid `no-test-proof` evidence of kind `approved` (§6, "No new test"). The gate reads
-  that evidence from the run's evidence ref, as for the move record.
+  `test-first` statement holds valid `no-test-proof` evidence of kind `approved` (§6, "No new test") or `off` (§6,
+  "Test-first: off"). The gate reads that evidence from the run's evidence ref, as for the move record.
 
 The [base-move vectors](../conformance/vectors/gate/base-move.jsonl) pin the `testFirst` and `noTestProof` rules. The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs).
@@ -34873,6 +35004,7 @@ Examples for each level:
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
+| `testFirst.mode` | `on`, `off` | `on` |
 | `mutation.mode` | `off`, `on` | `off` |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` |
 | `planReview.showSpec` | `off`, `chat`, `file`, `both` | `off` |
@@ -34889,6 +35021,9 @@ Examples for each level:
 - `approval.express`: ADLC may approve a plan without risk (§6).
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.
+- `testFirst.mode`: whether a builder writes a failing test before the code changes (§6, "Test-first: off"). In the
+  file, it is `{"testFirst":{"mode":"off"}}`. Unset, the run base's `testFirst.mode` applies, then `on`. A run base
+  `on` wins over a personal `off`.
 - `mutation.mode`: whether the mutation step runs mutants (§6, "Mutation: off"). Unset, the run base's
   `mutation.mode` applies, then `off`.
 
@@ -34906,7 +35041,7 @@ Each setting also carries the fields that a settings view uses. The skill flow d
 | `placeholders` | The placeholder tokens of a template setting as `{token, hint}`. Empty for a setting with no template |
 | `agentic` | `true` when the agent fills the template, `false` when ADLC fills it |
 | `summary` | What the setting does at its default, in one to three sentences. A view shows it in place of `meaning`, which stays the question that the settings flow asks |
-| `experimental` | `true` for a setting whose options and effect may change in a later version: `mutation.mode` and `task.nameRule` |
+| `experimental` | `true` for a setting whose options and effect may change in a later version: `mutation.mode`, `testFirst.mode` and `task.nameRule` |
 | `phase` | When the setting acts: `{short, label, steps}`. For steps, the phase comes from the step-to-phase table ("Phases in titles"), such as `P5` and `P5 • Review`, or `P1–P5` and `P1 • Plan to P5 • Review` across phases. A setting that acts mostly in some phases adds where else it acts to the label, as `humanGates.level` with `P1 • Plan, and handovers in any phase`. A setting that acts as the run starts has `P0` (`P0 • Start`); one that affects only the app UI or notifications has `UI`; one that acts in any phase has `Any`. Those have no steps |
 
 The top-level `groups` lists each group as `{id, title, keys}`, in the order that a view shows them. `keys` lists the
@@ -34924,8 +35059,14 @@ Sources are `default`, `repository`, `personal` and `organisation`, in increasin
   for the working tree's config, and `start` and review refuse for the run base's config.
 - It may also set `{"mutation":{"mode":"off"}}` or `"on"`, the team default of `mutation.mode`. A personal `off` or
   `on` wins. Another value refuses `settings` for the working tree's config and `start` for the run base's config.
+- It may also set `{"testFirst":{"mode":"off"}}` or `"on"`, the team default of `testFirst.mode` (§6, "Test-first:
+  off"). A personal value wins over `off`. A repository `on` wins over a personal `off`, and `settings` then shows
+  source `repository`. Another value refuses `config`: `settings` for the working tree's config, and `start` for the
+  run base's config.
 - Its `policy` key names a repository-relative JSON object. In it, `{"lock":{"worktree.mode":"off"}}` locks that
   choice.
+- In the policy object at the base, `{"lock":{"testFirst.mode":"on"}}` also gives a gate finding for a run with
+  test-first off (§10, "Test-first off").
 - `lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`.
 - Locked settings stay in the list. They are omitted from both `questions.select` and `questions.ask`.
 
@@ -34979,11 +35120,15 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 | `planReview.team` | `true` | the plan approval is recorded |
 | `review.autofix` | `high`, `medium`, `low` | `review` opens |
 | `mutation.mode` | `off` | the plan approval is recorded |
+| `testFirst.mode` | `off`, `on` | the plan approval is recorded |
 | `notify.waiting` | `true`, `false` | the run ends |
 
 The value `normal` removes the run's value of a key, so the key takes its value without the run's change. To turn
 mutation on, set `mutation.mode` in personal or repository settings. A run can only turn it off or remove its `off`
 override with `normal`.
+
+While the run base's config sets `testFirst.mode` to `on`, a run value of `testFirst.mode` changes nothing (§6,
+"Test-first: off"). ADLC drops it as a value that the run uses now.
 
 ADLC drops a change, without a chat line, when:
 
