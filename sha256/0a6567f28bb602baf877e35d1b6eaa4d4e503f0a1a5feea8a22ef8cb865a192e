@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["crates/adlc-gate/src/policy.rs","crates/adlc-gate/tests/it/gate.rs"],"schema":"adlc.fix-paths/1"}
