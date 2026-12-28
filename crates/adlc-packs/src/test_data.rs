@@ -420,8 +420,20 @@ pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
 /// data that the diff does not delete, or a file whose inline test modules changed. The code
 /// around the modules may change too (contract §6, "Test-first: off").
 pub fn changes_a_test(diff: &Diff, packs: &[Pack], data: &TestData) -> bool {
+    // A diff without rename detection shows a move as a deleted and an added file. An added
+    // file with the bytes of a deleted one is that move, not a changed test.
+    let deleted: std::collections::HashSet<&str> = diff
+        .files
+        .iter()
+        .filter(|file| file.status == Status::Deleted)
+        .filter_map(|file| file.old.as_deref())
+        .collect();
     diff.files.iter().any(|file| {
         file.status != Status::Deleted
+            && !file.same_bytes
+            && !file.symlink_changed
+            && !file.new_link
+            && !file.new.as_deref().is_some_and(|new| deleted.contains(new))
             && ((is_test_or_data(packs, data, &file.path) && adds_content(file))
                 || crate::test_modules::modules_changed(
                     &file.path,
@@ -434,9 +446,6 @@ pub fn changes_a_test(diff: &Diff, packs: &[Pack], data: &TestData) -> bool {
 /// Whether a change to a file adds content: a line that the old side does not have, or new
 /// bytes in a binary file. A pure move or a change that only removes lines adds none.
 fn adds_content(file: &FileChange) -> bool {
-    if file.same_bytes || file.symlink_changed || file.new_link {
-        return false;
-    }
     if file.binary {
         return !file.same_bytes;
     }

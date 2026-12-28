@@ -4176,9 +4176,13 @@ checked commit, when the diff does not delete it:
 
 - a file that a pack's `testFiles` globs or `test.files` name, or a `test.dataFiles` file, that gains content: a
   nonblank line that the old side does not have, or new bytes in a binary file. A pure move, a mode change, a
-  symbolic link and a change that only removes lines are no changed test;
-- a file whose inline test modules changed (§11.1, "Inline test modules"), and that still has a test module. Only
-  the bytes of the modules count. The code around the modules may change too.
+  symbolic link and a change that only removes lines are no changed test. The diff has no rename detection, so an
+  added file with the bytes of a deleted file in the same diff is a move. A copy of a test that stays counts;
+- a file whose inline test modules (§11.1, "Inline test modules") gain a nonblank line that they did not have.
+  Only the lines of the modules count, so a blank line or a removed test in a module is no changed test. The code
+  around the modules may change too.
+
+A symbolic link is never a changed test.
 
 [`changes_a_test`](../crates/adlc-packs/src/test_data.rs) and
 [`modules_changed`](../crates/adlc-packs/src/test_modules.rs) hold the rule. The engine and the gate both use them.
@@ -4191,6 +4195,8 @@ checked commit, when the diff does not delete it:
 
 A late `test-first`, after `minimal` or after a `build` (§6, "`test-first` after `build`"), passes the same way. A
 `build` always follows it, and that `build` needs the changed test.
+
+`static-checks` makes the same check, so a fix there cannot take away the test that `build` needed.
 
 The refusal says `Test-first is off for this run, and the change has no test: no test file, test data file or inline
 test module changed since the run started.` Its next action is `Write tests that cover the change and each Check N in
@@ -4214,7 +4220,7 @@ The pinning tests are:
 
 - `test_first_off_builds_with_tests_and_passes_verify` in
   [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs),
-- the `testFirst.mode` row of `owner_words_change_settings_for_one_run` in
+- the `testFirst.mode` rows of `owner_words_change_settings_for_one_run` in
   [`run_settings.rs`](../crates/adlc-next/tests/lifecycle/run_settings.rs),
 - the [test-first-off vectors](../conformance/vectors/gate/test-first-off.jsonl), which
   [`test_first_off.rs`](../crates/adlc-gate/tests/it/test_first_off.rs) runs, and
@@ -28798,7 +28804,10 @@ for a pass.
    starts `No changed test in this run.`
 
 A valid lock wins over the base config, so a lock of `off` does not force test-first on. A valid lock never hides an
-invalid base config value. A base that sets neither does not force test-first on.
+invalid base config value. A `lock` that is not an object is invalid. A base that sets neither does not force
+test-first on.
+
+The status comment shows the `test-first` row of an accepted claim as off for this run. A refused claim fails the row.
 
 The [test-first-off vectors](../conformance/vectors/gate/test-first-off.jsonl) pin the findings and their order. The
 function is `problem` in [`test_first_off.rs`](../crates/adlc-gate/src/test_first_off.rs).
@@ -35136,7 +35145,8 @@ mutation on, set `mutation.mode` in personal or repository settings. A run can o
 override with `normal`.
 
 While the run base's config sets `testFirst.mode` to `on`, a run value of `testFirst.mode` changes nothing (§6,
-"Test-first: off"). ADLC drops it as a value that the run uses now.
+"Test-first: off"). ADLC keeps no override and posts one line: `This run: testFirst.mode stays on: .adlc/config.json
+at the run base sets it to on.`
 
 ADLC drops a change, without a chat line, when:
 

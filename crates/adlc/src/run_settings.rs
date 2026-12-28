@@ -538,7 +538,12 @@ fn change_one(
     store(repo, &mut next, &change.key, Some(&change.value))?;
     // A run base `testFirst.mode` of `on` keeps test-first on: the change changes nothing.
     if change.key == "testFirst.mode" && effective(repo, &next, &change.key)? == from {
-        return Ok(None);
+        return Ok(Some((
+            "kept",
+            Some(format!(
+                "This run: testFirst.mode stays {from}: .adlc/config.json at the run base sets it to on."
+            )),
+        )));
     }
     *st = next;
     Ok(Some((

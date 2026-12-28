@@ -76,6 +76,8 @@ pub(crate) struct Facts<'a> {
     pub no_test_proof: bool,
     /// The latest `test-first` passed with test-first off, and the gate accepts its evidence.
     pub test_first_off: bool,
+    /// The latest `test-first` claims test-first off, and the gate refused its evidence.
+    pub test_first_off_refused: bool,
     pub config_only_no_test: bool,
     pub preserved_behaviour_no_test: bool,
     pub retroactive: bool,
@@ -185,6 +187,12 @@ fn passed(step: &str, own: &[&Statement], passes: usize, facts: &Facts<'_>) -> (
     let base = match step {
         "plan-approval" => plan_approval(facts, &mut caveats),
         "test-first" => {
+            if facts.test_first_off_refused {
+                return (
+                    Mark::Fail,
+                    "Claims test-first off, but the gate refused the claim".into(),
+                );
+            }
             if facts.test_first_off {
                 off = Some("Off for this run; the builder wrote the tests at build".to_string());
             }
@@ -564,6 +572,7 @@ mod tests {
             github_approved: false,
             no_test_proof: false,
             test_first_off: false,
+            test_first_off_refused: false,
             config_only_no_test: false,
             preserved_behaviour_no_test: false,
             retroactive: false,
@@ -698,6 +707,17 @@ mod tests {
                     "test-first",
                     Mark::Off,
                     "Off for this run; the builder wrote the tests at build",
+                )],
+            ),
+            (
+                "a refused test-first off claim fails",
+                vec![pass("test-first", json!({}))],
+                vec![],
+                |facts| facts.test_first_off_refused = true,
+                vec![(
+                    "test-first",
+                    Mark::Fail,
+                    "Claims test-first off, but the gate refused the claim",
                 )],
             ),
             (

@@ -52,11 +52,13 @@ fn owner_words_change_settings_for_one_run() {
         held: bool,
         /// The refusal code of `next`, when it refuses.
         refused: Option<&'static str>,
-        /// The `mutation.mode` of the run base's config, and of the personal settings.
+        /// The `mode` of the run base's config, and of the personal settings, in `section`.
         repository: Option<&'static str>,
         personal: Option<&'static str>,
-        /// The run's `mutationMode` at the end of the row, when the row checks it.
+        /// The run's mode at the end of the row, when the row checks it.
         mode: Value,
+        /// The section of `repository`, `personal` and `mode`: `mutation` when unset.
+        section: Option<&'static str>,
     }
     let rows = [
         Row {
@@ -201,6 +203,42 @@ fn owner_words_change_settings_for_one_run() {
             ),
             next_values: json!({}),
             next_lines: &[&["This run: testFirst.mode", "went back from off", "to on"]],
+            ..Default::default()
+        },
+        Row {
+            name: "a repository on keeps test-first on over a personal off",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            repository: Some("on"),
+            personal: Some("off"),
+            section: Some("testFirst"),
+            mode: json!({"mode":"on","source":"repository"}),
+            ..Default::default()
+        },
+        Row {
+            name: "a personal on wins over a repository off",
+            request: "Export rows",
+            start: json!([]),
+            start_values: json!({}),
+            next_values: json!({}),
+            repository: Some("off"),
+            personal: Some("on"),
+            section: Some("testFirst"),
+            mode: json!({"mode":"on","source":"personal"}),
+            ..Default::default()
+        },
+        Row {
+            name: "the owner's words cannot turn off a repository on",
+            request: "Export rows without test-first",
+            start: json!([{"key":"testFirst.mode","value":"off","quote":"without test-first"}]),
+            start_values: json!({}),
+            start_lines: &[&["This run: testFirst.mode stays on", "sets it to on"]],
+            next_values: json!({}),
+            repository: Some("on"),
+            section: Some("testFirst"),
+            mode: json!({"mode":"on","source":"repository"}),
             ..Default::default()
         },
         Row {
@@ -441,7 +479,7 @@ fn owner_words_change_settings_for_one_run() {
             let config = model.repo.join(".adlc/config.json");
             let mut value: Value =
                 serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
-            value["mutation"] = json!({"mode": mode});
+            value[row.section.unwrap_or("mutation")] = json!({"mode": mode});
             std::fs::write(&config, value.to_string()).unwrap();
             for args in [
                 vec!["add", ".adlc/config.json"],
@@ -459,7 +497,9 @@ fn owner_words_change_settings_for_one_run() {
         if let Some(mode) = row.personal {
             let settings = model.repo.join(".git/personal/settings.json");
             std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-            std::fs::write(&settings, json!({"mutation": {"mode": mode}}).to_string()).unwrap();
+            let mut personal = json!({});
+            personal[row.section.unwrap_or("mutation")] = json!({"mode": mode});
+            std::fs::write(&settings, personal.to_string()).unwrap();
             model = model.with_personal_settings();
         }
         let reply = model.one(Call::send_with(
@@ -538,7 +578,11 @@ fn owner_words_change_settings_for_one_run() {
             assert!(read.contains(body), "{}: {read}", row.name);
         }
         if !row.mode.is_null() {
-            assert_eq!(state()["mutationMode"], row.mode, "{}", row.name);
+            let key = match row.section {
+                Some("testFirst") => "testFirstMode",
+                _ => "mutationMode",
+            };
+            assert_eq!(state()[key], row.mode, "{}", row.name);
         }
         if let Some(dropped) = row.dropped {
             let log = model.log(&run);

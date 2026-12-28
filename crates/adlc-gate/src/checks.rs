@@ -2011,6 +2011,7 @@ pub(crate) fn check(
     let mut changed_tests = Vec::new();
     let mut no_test_proof = None;
     let mut test_first_off = false;
+    let mut test_first_off_refused = false;
     for statement in latest.values() {
         // Waivers and the statements they waive were checked with their waiver.
         if statement.predicate.step == adlc_evidence::WAIVER_STEP
@@ -2138,6 +2139,7 @@ pub(crate) fn check(
                         };
                         if let Some(problem) = crate::test_first_off::problem(&facts) {
                             findings.push(problem);
+                            test_first_off_refused = true;
                         } else {
                             test_first_off = true;
                         }
@@ -2567,6 +2569,7 @@ pub(crate) fn check(
             }),
             no_test_proof: no_test_proof.is_some(),
             test_first_off,
+            test_first_off_refused,
             config_only_no_test,
             preserved_behaviour_no_test,
             retroactive: existing,

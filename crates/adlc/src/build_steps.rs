@@ -473,7 +473,8 @@ pub(crate) fn builder_packet(
         return HAND_BACK.into();
     }
     let brief = match step {
-        "test-first" if test_first_off(ctx).is_some() => {
+        // The same order as the `test-first` check: an approved reason wins over the mode.
+        "test-first" if test_first_off(ctx).is_some() && approved_no_test(ctx).is_none() => {
             return "Continue as the builder in this session; do not dispatch. Test-first is off for this run: call done to record it.".into();
         }
         "test-first" => test_first_brief(joined, test_at_start),
@@ -1216,6 +1217,10 @@ fn static_checks_unreconciled(
     plan: Option<&adlc_packs::related_plan::Plan>,
 ) -> Outcome {
     if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
+    // A fix at `static-checks` must not take away the test that `build` needed.
+    if let Some(refused) = tests_at_build_guard(ctx) {
         return refused;
     }
     if ctx.on_done {

@@ -256,6 +256,8 @@ fn a_changed_test_adds_test_content() {
         bool,
     );
     let with_macros = format!("#[macro_use]\nextern crate log;\n{module}");
+    let two_tests = module.replace("fn t() {}\n", "fn t() {}\n    #[test]\n    fn u() {}\n");
+    let blank_inside = module.replace("mod tests {\n", "mod tests {\n\n");
     let rows: &[Row<'_>] = &[
         (
             "tests/a.rs",
@@ -322,6 +324,31 @@ fn a_changed_test_adds_test_content() {
             false,
             false,
         ),
+        // A blank line or a removed test inside a module adds no test.
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(&two_tests),
+            Some(module),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&blank_inside),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&two_tests),
+            false,
+            true,
+        ),
         // A mode change keeps the bytes.
         (
             "tests/a.rs",
@@ -356,4 +383,52 @@ fn a_changed_test_adds_test_content() {
             "{path} {status:?} {old:?} -> {new:?}"
         );
     }
+    // A diff without rename detection shows a move as a deleted and an added file. Each row:
+    // the old path and text, the new path and text, and whether it counts.
+    let file = |path: &str, status: Status, old: Option<&str>, new: Option<&str>| FileChange {
+        path: path.into(),
+        status,
+        old: old.map(str::to_string),
+        new: new.map(str::to_string),
+        binary: false,
+        mode_changed: false,
+        symlink_changed: false,
+        old_link: false,
+        new_link: false,
+        generated: false,
+        same_bytes: false,
+    };
+    let test = "#[test]\nfn t() {}\n";
+    let grown = "#[test]\nfn t() {}\n#[test]\nfn u() {}\n";
+    for (from, old, to, new, want) in [
+        ("tests/a.rs", test, "tests/b.rs", test, false),
+        ("src/a.rs", module, "src/b.rs", module, false),
+        ("tests/a.rs", test, "tests/b.rs", grown, true),
+    ] {
+        let diff = Diff {
+            files: vec![
+                file(from, Status::Deleted, Some(old), None),
+                file(to, Status::Added, None, Some(new)),
+            ],
+            ..Diff::default()
+        };
+        assert_eq!(
+            adlc_packs::test_data::changes_a_test(&diff, packs, &TestData::none()),
+            want,
+            "{from} -> {to}"
+        );
+    }
+    // A symbolic link whose target text looks like a test module is no changed test.
+    let mut link = file("src/fake.rs", Status::Added, None, Some(module));
+    link.new_link = true;
+    link.symlink_changed = true;
+    let diff = Diff {
+        files: vec![link],
+        ..Diff::default()
+    };
+    assert!(!adlc_packs::test_data::changes_a_test(
+        &diff,
+        packs,
+        &TestData::none()
+    ));
 }

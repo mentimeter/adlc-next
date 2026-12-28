@@ -321,6 +321,15 @@ impl BasePolicy {
             }
             // As for mutation, a valid lock wins and never hides an invalid base value.
             if base_test_first.is_ok()
+                && let Some(lock) = org.get("lock")
+                && !lock.is_object()
+            {
+                base_test_first = Err(error(
+                    format!("Fix lock in the trusted base policy {path}: lock must be an object."),
+                    "Set lock to an object in the base policy, then retry verify.",
+                ));
+            }
+            if base_test_first.is_ok()
                 && let Some(lock) = org.get("lock").and_then(Value::as_object)
                 && let Some(value) = lock.get("testFirst.mode")
             {
