@@ -14,6 +14,10 @@ const NOT_APPLIED: &str = "The exempt path rule (gate.exemptPaths) did not apply
 
 /// A host that reports no pull request facts; the rule never reads them.
 struct NoHost;
+thread_local! {
+    /// The body of the last status comment that the gate created.
+    static POSTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
 impl Comments for NoHost {
     fn author(&self) -> Result<Option<String>, Error> {
         Ok(Some("synthetic-gate".into()))
@@ -21,7 +25,8 @@ impl Comments for NoHost {
     fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
         Ok(vec![])
     }
-    fn create(&self, _: u64, _: &str) -> Result<(), Error> {
+    fn create(&self, _: u64, body: &str) -> Result<(), Error> {
+        POSTED.with(|posted| *posted.borrow_mut() = body.into());
         Ok(())
     }
     fn edit(&self, _: u64, _: &str) -> Result<(), Error> {
@@ -70,6 +75,14 @@ fn a_pull_request_of_only_exempt_paths_passes_without_a_run_contract() {
     let report = verify_change(LISTED, &[DOCS]);
     assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
     assert!(report.text.contains(PASSED), "{}", report.text);
+    // The comment is a Markdown pass with one line of reason and no step table.
+    let posted = POSTED.with(|posted| posted.borrow().clone());
+    assert!(
+        posted.starts_with("<!-- adlc-next:verify -->\n### 🧭 ADLC PR gate\n\n✅ **Passed**\n\n"),
+        "{posted}"
+    );
+    assert!(!posted.contains("| Check |"), "{posted}");
+    assert!(posted.contains("gate.exemptPaths"), "{posted}");
 }
 
 #[test]

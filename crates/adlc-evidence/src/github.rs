@@ -113,6 +113,15 @@ impl GitHub {
     pub fn repository(&self) -> &str {
         &self.repo
     }
+    /// The address of the host's web pages, derived from the API address: `api.github.com`
+    /// serves `github.com`, and an enterprise `host/api/v3` serves `host`. `None` for an
+    /// address that has no such page, such as a loopback test server.
+    pub fn web_url(&self) -> Option<String> {
+        let (scheme, rest) = self.api.split_once("://")?;
+        let host = rest.split('/').next()?;
+        let host = host.strip_prefix("api.").unwrap_or(host);
+        (scheme == "https" && host.contains('.')).then(|| format!("https://{host}"))
+    }
     /// Shared GitHub transport. Credentials and JSON travel only over stdin. A `DELETE`
     /// answers `null`.
     pub fn api_call(

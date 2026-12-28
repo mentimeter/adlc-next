@@ -354,7 +354,7 @@ fn families(statement: &Statement, redactor: &Secret) -> Vec<String> {
 /// A line when the latest `mutation` statement passes and its pinned `mutation` evidence
 /// records 0 selected mutants: the step checked no test against a mutant. Evidence that
 /// is missing or not readable gives no line; it proves nothing either way.
-fn no_mutants(
+pub(crate) fn no_mutants(
     reader: &dyn git::GitRead,
     top: &Path,
     run: &str,

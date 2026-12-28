@@ -15,6 +15,11 @@ pub trait Comments {
     fn list(&self, pr: u64) -> Result<Vec<Comment>, Error>;
     fn create(&self, pr: u64, body: &str) -> Result<(), Error>;
     fn edit(&self, id: u64, body: &str) -> Result<(), Error>;
+    /// The web address of the file `path` at the full commit id `commit`, for a link in the
+    /// comment. A host that has no web address for files gets a comment without the link.
+    fn file_url(&self, _commit: &str, _path: &str) -> Option<String> {
+        None
+    }
     /// The author, head and commits of the pull request, as the host reports them.
     /// A host that cannot report them keeps the normal rules.
     fn pull_request(&self, _pr: u64) -> Result<crate::bots::PullRequest, Error> {
@@ -189,6 +194,23 @@ impl Comments for GitHubComments {
             .map_err(comment_error)?;
         Ok(())
     }
+    fn file_url(&self, commit: &str, path: &str) -> Option<String> {
+        // A link holds only plain path characters, so a path cannot break out of it.
+        let plain = |text: &str| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+        };
+        if !plain(path) || !plain(commit) || !plain(self.0.repository()) {
+            return None;
+        }
+        Some(format!(
+            "{}/{}/blob/{commit}/{path}",
+            self.0.web_url()?,
+            self.0.repository()
+        ))
+    }
     fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
         crate::bots::read_github(&self.0, pr)
     }
@@ -256,6 +278,44 @@ mod tests {
         let error = call(&client);
         server.join().unwrap();
         error
+    }
+
+    #[test]
+    fn file_links_name_the_web_page_of_the_host() {
+        let token = ["synthetic", "-value"].concat();
+        let comments = |api: &str, repo: &str| {
+            GitHubComments(
+                GitHub::new(api.into(), repo.into(), Secret::new(token.clone())).unwrap(),
+            )
+        };
+        let sha = "0ae00ea0ae00ea0ae00ea0ae00ea0ae00ea0ae0";
+        let spec = ".adlc/changes/one/spec.md";
+        for (api, path, expected) in [
+            (
+                "https://api.github.com",
+                spec,
+                Some(format!(
+                    "https://github.com/example/synthetic/blob/{sha}/{spec}"
+                )),
+            ),
+            (
+                "https://git.example.org/api/v3",
+                spec,
+                Some(format!(
+                    "https://git.example.org/example/synthetic/blob/{sha}/{spec}"
+                )),
+            ),
+            // A path with a character that could end the link gives no link.
+            ("https://api.github.com", "a b)/spec.md", None),
+            // A loopback test server has no web page.
+            ("http://127.0.0.1:1", spec, None),
+        ] {
+            assert_eq!(
+                comments(api, "example/synthetic").file_url(sha, path),
+                expected,
+                "{api} {path}"
+            );
+        }
     }
 
     #[test]

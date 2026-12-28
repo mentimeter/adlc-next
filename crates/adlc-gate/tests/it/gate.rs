@@ -1211,7 +1211,7 @@ fn gate_refuses_an_eval_certificate() {
         let entries = f.comments.entries.borrow();
         assert_eq!(entries.len(), 1);
         assert!(
-            entries[0].body.contains("verify: Refused"),
+            entries[0].body.contains("❌ **Refused**"),
             "{}",
             entries[0].body
         );
@@ -1253,7 +1253,11 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
     assert!(!report.text.contains("certified"), "{}", report.text);
     // A failed eval chain still updates the status comment.
     assert_eq!(f.comments.entries.borrow().len(), 1);
-    assert!(f.comments.entries.borrow()[0].body.contains("verify: Fail"));
+    assert!(
+        f.comments.entries.borrow()[0]
+            .body
+            .contains("❌ **Failed**")
+    );
     let calls_before_eval = f.comments.calls.borrow().len();
     git(
         &f.repo.0,
@@ -1288,7 +1292,11 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
     assert!(!report.text.contains("certified"), "{}", report.text);
     // An eval verdict never posts or edits a status comment.
     assert_eq!(f.comments.calls.borrow().len(), calls_before_eval);
-    assert!(f.comments.entries.borrow()[0].body.contains("verify: Fail"));
+    assert!(
+        f.comments.entries.borrow()[0]
+            .body
+            .contains("❌ **Failed**")
+    );
 }
 
 #[test]
@@ -3286,13 +3294,16 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     .unwrap();
     let report = f.report(Mode::Enforce);
     if report.verdict != Verdict::Refused {
+        // The comment is the Markdown matrix of the report, not its plain text.
+        let heading = format!("{}\n### 🧭 ADLC PR gate\n", adlc_gate::comment::MARKER);
         assert!(
             f.comments
                 .entries
                 .borrow()
                 .iter()
-                .any(|comment| comment.body == report.text)
+                .any(|comment| comment.body.starts_with(&heading))
         );
+        assert!(!report.text.contains("### 🧭"), "{}", report.text);
     }
     report
 }
@@ -4198,8 +4209,8 @@ fn hidden_author_edits_last_bot_marker_on_second_run() {
     assert_eq!(f.report(Mode::Enforce).verdict, Verdict::Pass);
     assert_eq!(*f.comments.calls.borrow(), ["PATCH", "PATCH"]);
     let entries = f.comments.entries.borrow();
-    assert!(entries[0].body.contains("verify: Pass"));
-    assert!(entries[1].body.contains("verify: Pass"));
+    assert!(entries[0].body.contains("✅ **Passed**"));
+    assert!(entries[1].body.contains("✅ **Passed**"));
 }
 
 #[test]

@@ -14,6 +14,10 @@ const NOT_APPLIED: &str = "The bot account rule (gate.botAccounts) did not apply
 
 /// The host's view of the pull request. `None` is a host that cannot report it.
 struct FakeHost(Option<PullRequest>);
+thread_local! {
+    /// The body of the last status comment that the gate created.
+    static POSTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
 impl Comments for FakeHost {
     fn author(&self) -> Result<Option<String>, Error> {
         Ok(Some("synthetic-gate".into()))
@@ -21,7 +25,8 @@ impl Comments for FakeHost {
     fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
         Ok(vec![])
     }
-    fn create(&self, _: u64, _: &str) -> Result<(), Error> {
+    fn create(&self, _: u64, body: &str) -> Result<(), Error> {
+        POSTED.with(|posted| *posted.borrow_mut() = body.into());
         Ok(())
     }
     fn edit(&self, _: u64, _: &str) -> Result<(), Error> {
@@ -123,6 +128,14 @@ fn a_listed_bot_passes_a_dependency_only_pull_request_without_a_run_contract() {
         "{}",
         report.text
     );
+    // The comment is a Markdown pass with one line of reason and no step table.
+    let posted = POSTED.with(|posted| posted.borrow().clone());
+    assert!(
+        posted.starts_with("<!-- adlc-next:verify -->\n### 🧭 ADLC PR gate\n\n✅ **Passed**\n\n"),
+        "{posted}"
+    );
+    assert!(!posted.contains("| Check |"), "{posted}");
+    assert!(posted.contains("gate.botAccounts"), "{posted}");
 }
 
 #[test]
