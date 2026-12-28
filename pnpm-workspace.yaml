@@ -9,6 +9,13 @@ packages:
 # Astro pulls it through svgo and css-select, which still ask for css-what ^7. Version 8 drops the CommonJS build,
 # and Node 24 can require() an ES module. Version 8.1.0 also parses selectors more strictly. Remove this override
 # when svgo allows css-what 8.1.0 or later.
+#
+# domutils below 4.1.0 has security advisories (GHSA-pvqx-4ghw-x6gp, GHSA-5pwf-qwq7-cwxj, GHSA-f3vc-4w2g-4762,
+# GHSA-qx47-vpjg-465w, GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr). Astro pulls domutils 3 through svgo and
+# css-select 6. css-select 7 asks for domutils 4, and css-select 6 needs the type guards that domutils 4 removed,
+# so both move together. Remove these overrides when svgo allows css-select 7 and domutils 4.1.2 or later.
 overrides:
   sharp: "-"
   "css-what@<8.1.0": "8.1.0"
+  "css-select@<7.0.0": "7.0.0"
+  "domutils@<4.1.0": "4.1.2"
