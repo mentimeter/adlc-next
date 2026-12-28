@@ -45,6 +45,35 @@ export type AdlcRun = {
   harness?: string | null;
 };
 
+export type TranscriptHit = { snippet: string; matchCount: number };
+
+type RunChats = { session?: AdlcRun['session']; sessions?: readonly string[] };
+
+/** The chats of a run: its open chat, its holder and the chats in its sessions list. */
+export function runSessions(run: RunChats): string[] {
+  const ids: string[] = [];
+  if (run.session?.open) ids.push(run.session.open);
+  if (run.session?.holder) ids.push(run.session.holder);
+  if (Array.isArray(run.sessions)) for (const id of run.sessions) if (typeof id === 'string') ids.push(id);
+  return [...new Set(ids)];
+}
+
+/** The transcript match for a run: a hit on any of its chats counts, with counts added. Null when
+ *  no chat of the run matches. The hits map is keyed by top-level chat. */
+export function runTranscriptHit(run: RunChats, hits: ReadonlyMap<string, TranscriptHit>): TranscriptHit | null {
+  let snippet = '';
+  let matchCount = 0;
+  let found = false;
+  for (const id of runSessions(run)) {
+    const hit = hits.get(id);
+    if (!hit) continue;
+    found = true;
+    matchCount += hit.matchCount;
+    if (!snippet) snippet = hit.snippet;
+  }
+  return found ? { snippet, matchCount } : null;
+}
+
 /** ADLC's own states, on top of the kit's five. Same shape as kit/states.json. */
 export const ADLC_STATES: Record<string, { label: string; icon: string; tone: Tone }> = {
   needs: { label: 'Needs you', icon: 'question-line', tone: 'warning' },

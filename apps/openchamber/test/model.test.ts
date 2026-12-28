@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
+import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runSessions, runTitle, runTranscriptHit, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -313,6 +313,31 @@ describe('chat target for led runs', () => {
     expect(chatSessionOf({ ...led, state: 'working' })).toBe('ses_child');
     expect(chatSessionOf({ ...led, state: 'done' })).toBe('ses_child');
     expect(runModel({ ...base, ...led }, 'Approve?', NOW).targetId).toBe('ses_leader');
+  });
+});
+
+describe('run transcript hits', () => {
+  const hits = new Map([
+    ['ses_open', { snippet: 'open hit', matchCount: 2 }],
+    ['ses_holder', { snippet: 'holder hit', matchCount: 1 }],
+    ['ses_child', { snippet: 'child hit', matchCount: 4 }],
+    ['ses_other', { snippet: 'other hit', matchCount: 1 }],
+  ]);
+  test.each([
+    ['the open chat matches', { session: { open: 'ses_open' } }, { snippet: 'open hit', matchCount: 2 }],
+    ['the holder chat matches', { session: { open: 'ses_none', holder: 'ses_holder' } }, { snippet: 'holder hit', matchCount: 1 }],
+    ['a listed session matches', { session: { open: 'ses_none' }, sessions: ['ses_child'] }, { snippet: 'child hit', matchCount: 4 }],
+    ['hits on several chats of one run add up', { session: { open: 'ses_open', holder: 'ses_holder' } }, { snippet: 'open hit', matchCount: 3 }],
+    ['a chat of another run does not match', { session: { open: 'ses_other2' } }, null],
+    ['a run with no chats has no hit', { session: null }, null],
+  ] as const)('%s', (_name, run, want) => {
+    expect(runTranscriptHit(run, hits)).toEqual(want);
+  });
+  test.each([
+    ['open, holder and listed chats are unique', { session: { open: 'ses_a', holder: 'ses_b' }, sessions: ['ses_b', 'ses_c'] }, ['ses_a', 'ses_b', 'ses_c']],
+    ['a run without chats has none', { session: null }, []],
+  ] as const)('run sessions: %s', (_name, run, want) => {
+    expect(runSessions(run)).toEqual([...want]);
   });
 });
 

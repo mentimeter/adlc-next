@@ -15,6 +15,8 @@ const ADLC_TOKEN = 'adlc-test-token';
 let callback: ReturnType<typeof Bun.serve>;
 let adlc: ReturnType<typeof Bun.serve>;
 let opencode: ReturnType<typeof Bun.serve>;
+let index: ReturnType<typeof Bun.serve>;
+const indexCalls: URLSearchParams[] = [];
 let child: ChildProcess;
 let base = '';
 let dir = '';
@@ -156,6 +158,27 @@ beforeAll(async () => {
       return Response.json({ data: { id: 'ses_done' } });
     },
   });
+  // A stand-in for OpenChamber's message index; the query picks the answer.
+  index = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== '/api/openchamber/message-search/sessions') return new Response('no', { status: 404 });
+      indexCalls.push(url.searchParams);
+      const q = url.searchParams.get('q');
+      if (q === 'down') return new Response('busy', { status: 503 });
+      if (q === 'ab') return Response.json({ status: 'query-too-short' });
+      return Response.json({
+        status: 'ok',
+        hits: [
+          { sessionId: 'ses_hit1', snippet: 'the \uE000login\uE001  page', matchCount: 3 },
+          { sessionId: '../x', snippet: 'bad id', matchCount: 1 },
+        ],
+        next: null,
+      });
+    },
+  });
   mkdirSync(join(dir, '.local', 'state', 'opencode'), { recursive: true });
   writeFileSync(
     join(dir, '.local', 'state', 'opencode', 'service.json'),
@@ -239,6 +262,7 @@ beforeAll(async () => {
       OPENCHAMBER_SERVICE_TOKEN: TOKEN,
       OPENCHAMBER_SERVICE_DATA_DIR: join(dir, 'data'),
       OPENCHAMBER_HOST_CALLBACK_URL: `http://127.0.0.1:${callback.port}`,
+      OPENCHAMBER_DESKTOP_PORT: String(index.port),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -260,6 +284,7 @@ afterAll(() => {
   callback?.stop(true);
   adlc?.stop(true);
   opencode?.stop(true);
+  index?.stop(true);
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -267,6 +292,7 @@ describe('ADLC extension service', () => {
   test('auth is required on every route, including health', async () => {
     expect((await api('GET', '/health', undefined, false)).status).toBe(401);
     expect((await api('GET', '/snapshot', undefined, false)).status).toBe(401);
+    expect((await api('GET', '/search?q=login', undefined, false)).status).toBe(401);
     expect((await api('POST', '/action', { action: 'stop', runs: ['run1'] }, false)).status).toBe(401);
     expect((await api('GET', '/health')).body).toEqual({ ok: true });
   });
@@ -580,6 +606,19 @@ describe('ADLC extension service', () => {
     const gone = await api('POST', '/done/delete', { run: 'missing' });
     expect(gone.status).toBe(200);
     expect(gone.body).toMatchObject({ ok: true, gone: true });
+  });
+
+  test.each([
+    ['matches come from active chats, with plain snippets and bad ids dropped', 'login', { available: true, hits: [{ sessionId: 'ses_hit1', snippet: 'the login page', matchCount: 3 }] }],
+    ['a query the index finds too short has no hits', 'ab', { available: true, hits: [] }],
+    ['an index that does not answer is unavailable', 'down', { available: false, hits: [] }],
+    ['an empty query asks nothing', '', { available: true, hits: [] }],
+  ] as const)('transcript search: %s', async (_name, q, want) => {
+    const before = indexCalls.length;
+    expect((await api('GET', `/search?q=${encodeURIComponent(q)}`)).body).toEqual({ ok: true, query: q, ...want });
+    const asked = indexCalls.slice(before);
+    expect(asked.length).toBe(q ? 1 : 0);
+    if (q) expect([asked[0]!.get('lifecycle'), asked[0]!.get('limit')]).toEqual(['active', '100']);
   });
 
   test('a failed run sends one alert, not one per poll', async () => {

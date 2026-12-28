@@ -6,12 +6,12 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
-import type { ColumnId } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runSessions, runTitle, runTranscriptHit, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
+import type { ColumnId, TranscriptHit } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
 import type { CardMenuAct } from './card-menu.ts';
-import { emptyTransitionState, extendGhost, expireGhosts, ghostFor, markColumnSeen, markSeen, updateTransitions } from './transitions.ts';
+import { emptyTransitionState, extendGhost, expireGhosts, ghostFor, markColumnSeen, markSeen, updateTransitions, visibleTransitions } from './transitions.ts';
 import type { BoardCardRef, TransitionState } from './transitions.ts';
 
 export type Surface = 'page' | 'panel';
@@ -680,6 +680,15 @@ const ADLC_CSS = `
 .adlc-diff .rem { color:var(--ct-err); }
 .ct-note.ct-note-err { color:var(--ct-err); border-color:color-mix(in srgb, var(--ct-err) 45%, var(--ct-border)); background:color-mix(in srgb, var(--ct-err) 10%, transparent); }
 .adlc-panel-top.adlc-scope-row { display:flex; }
+/* The search spinner takes the place of the browser's clear button at the input's end, so
+   showing it moves nothing. */
+.adlc-searchbox { position:relative; display:inline-flex; flex:1; min-width:10rem; }
+.adlc-searchbox .ct-search { flex:1; min-width:0; width:100%; }
+.adlc-search-spin { position:absolute; right:0.642857rem; top:50%; transform:translateY(-50%); display:inline-flex; color:var(--ct-muted); pointer-events:none; opacity:0; transition:opacity .12s ease; }
+.adlc-search-spin .ct-i { width:0.928571rem; height:0.928571rem; }
+.adlc-searching .adlc-search-spin { opacity:1; }
+/* The spinner stands in for the browser's clear button while it shows. */
+.adlc-searching .ct-search::-webkit-search-cancel-button { visibility:hidden; }
 .adlc-scope-ask { display:inline-flex; color:var(--ct-warn); }
 /* The board switch sets the height; the Unread chip matches it. */
 .adlc-scope-row { display:inline-flex; align-items:stretch; gap:0.428571rem; }
@@ -1091,8 +1100,10 @@ function projectRepoKey(directory: string): string {
   return projectCommonDirs.get(directory) || directory;
 }
 
-/** The chats for the All chats board: top-level, not archived, and not the chats of an ADLC run. */
-function listedChats(anyScope = false): Array<{ session: GuestSessionRecord; project: { id: string; name: string; directory: string } }> {
+/** The chats for the All chats board: top-level, not archived, and not the chats of an ADLC run.
+ *  Idle chats older than a week stay off unless Older runs is on, or their transcript matches
+ *  (`also`). */
+function listedChats(anyScope = false, also: ReadonlyMap<string, TranscriptHit> = new Map()): Array<{ session: GuestSessionRecord; project: { id: string; name: string; directory: string } }> {
   if (boardScope !== 'chats' && !anyScope) return [];
   const runChats = new Set<string>();
   for (const run of allRuns()) for (const id of runSessions(run)) runChats.add(id);
@@ -1105,24 +1116,120 @@ function listedChats(anyScope = false): Array<{ session: GuestSessionRecord; pro
       // The card follows the chat's subagents and child runs too, so it stays out of Done while they work.
       const session = { ...listed, activity: treeActivity(listed.id, everySession) };
       const idle = session.activity === 'idle' || session.activity === 'unknown';
-      if (idle && !olderRuns && !sessionUnread(session) && now - session.updatedAt > CHAT_RECENT_MS) continue;
+      if (idle && !olderRuns && !also.has(session.id) && !sessionUnread(session) && now - session.updatedAt > CHAT_RECENT_MS) continue;
       out.push({ session, project });
     }
   }
   return out;
 }
 
-function chatModels(repo = '', searchText = search): CardModel[] {
+function chatModels(repo = '', searchText = shownQuery()): CardModel[] {
   const query = searchText.trim().toLowerCase();
+  const hits = query ? transcriptHitsFor(searchText) : new Map<string, TranscriptHit>();
   const colors = repoColorMap(runRepos());
-  return listedChats()
-    .filter(({ project }) => !repo || projectRepoKey(project.directory) === repo)
-    .map(({ session, project }) => {
-      const model = chatModel({ ...session, unread: sessionUnread(session) }, project.name);
-      const color = colors.get(projectRepoKey(project.directory));
-      return color ? { ...model, metaIconColor: color } : model;
-    })
-    .filter((m) => !query || `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(query));
+  const out: CardModel[] = [];
+  for (const { session, project } of listedChats(false, hits)) {
+    if (repo && projectRepoKey(project.directory) !== repo) continue;
+    const model = chatModel({ ...session, unread: sessionUnread(session) }, project.name);
+    const color = colors.get(projectRepoKey(project.directory));
+    let card: CardModel = color ? { ...model, metaIconColor: color } : model;
+    if (query && !`${card.title} ${card.meta} ${card.reason}`.toLowerCase().includes(query)) {
+      // Only the transcript matches: the reason line shows where.
+      const hit = hits.get(session.id);
+      if (!hit) continue;
+      card = { ...card, reason: hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`, reasonTone: 'muted' };
+    }
+    out.push(card);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ transcript search
+
+// The last answer from OpenChamber's message index, for one query. `available` is false when the
+// index cannot be reached; search then matches titles only.
+let transcript: { query: string; hits: Map<string, TranscriptHit>; available: boolean } = { query: '', hits: new Map(), available: true };
+let transcriptTimer: number | null = null;
+let transcriptAsked = '';
+
+/** OpenChamber searches only a query with a word of three or more characters. */
+function searchableQuery(text: string): boolean {
+  return text.trim().split(/\s+/).some((word) => Array.from(word).length >= 3);
+}
+
+/** The transcript hits for the query on screen, keyed by top-level chat. */
+function transcriptHitsFor(text: string): Map<string, TranscriptHit> {
+  return transcript.query === text.trim() ? transcript.hits : new Map();
+}
+
+/** A hit in a subagent's session counts for the chat that started it. */
+function topLevelChat(sessionId: string): string {
+  const parents = new Map<string, string | null>();
+  for (const list of chatSessions.values()) for (const s of list) parents.set(s.id, s.parentId ?? null);
+  let id = sessionId;
+  for (let depth = 0; depth < 20; depth++) {
+    const parent = parents.get(id);
+    if (!parent) return id;
+    id = parent;
+  }
+  return id;
+}
+
+// The query the cards follow. While a message search runs, the board keeps the last finished
+// results, so cards do not jump on every keystroke; the search box shows a spinner instead.
+let lastShownQuery = '';
+
+function shownQuery(): string {
+  // Like OpenChamber's own search, a query filters once a word has three characters, so the first
+  // letters typed never empty the board.
+  if (!searchableQuery(search)) {
+    lastShownQuery = '';
+    return '';
+  }
+  if (transcriptPending()) return lastShownQuery;
+  lastShownQuery = search;
+  return search;
+}
+
+/** Whether the message search for the query on screen has not answered yet. */
+function transcriptPending(): boolean {
+  const query = search.trim();
+  return serviceOnline && searchableQuery(query) && transcript.query !== query;
+}
+
+/** Ask the service for transcript matches once typing pauses. */
+function scheduleTranscriptSearch(): void {
+  if (transcriptTimer != null) clearTimeout(transcriptTimer);
+  const query = search.trim();
+  if (!searchableQuery(query)) {
+    transcriptAsked = '';
+    transcript = { query: '', hits: new Map(), available: transcript.available };
+    return;
+  }
+  transcriptTimer = window.setTimeout(() => {
+    transcriptTimer = null;
+    void runTranscriptSearch(query);
+  }, 250);
+}
+
+async function runTranscriptSearch(query: string): Promise<void> {
+  transcriptAsked = query;
+  const res = await api('GET', `/search?q=${encodeURIComponent(query)}`);
+  // A newer query was typed meanwhile: drop this answer.
+  if (transcriptAsked !== query || search.trim() !== query) return;
+  const hits = new Map<string, TranscriptHit>();
+  const available = res.status === 200 && res.body?.available === true;
+  if (available && Array.isArray(res.body.hits)) {
+    for (const hit of res.body.hits as Array<{ sessionId?: unknown; snippet?: unknown; matchCount?: unknown }>) {
+      if (typeof hit.sessionId !== 'string') continue;
+      const id = topLevelChat(hit.sessionId);
+      const prior = hits.get(id);
+      const matchCount = (typeof hit.matchCount === 'number' ? hit.matchCount : 1) + (prior?.matchCount ?? 0);
+      hits.set(id, { snippet: prior?.snippet || (typeof hit.snippet === 'string' ? hit.snippet : ''), matchCount });
+    }
+  }
+  transcript = { query, hits, available };
+  render();
 }
 
 function repoNumberFocused(): boolean {
@@ -1191,14 +1298,6 @@ function targetSessionOf(run: AdlcRun): string {
   return chatSessionOf(run, questionFor(run)?.sessionId ?? null);
 }
 
-function runSessions(run: AdlcRun & { sessions?: string[] }): string[] {
-  const ids: string[] = [];
-  if (run.session?.open) ids.push(run.session.open);
-  if (run.session?.holder) ids.push(run.session.holder);
-  if (Array.isArray(run.sessions)) for (const id of run.sessions) if (typeof id === 'string') ids.push(id);
-  return [...new Set(ids)];
-}
-
 /** An archived or deleted card stays off the board: a finished run while it does not work again,
  *  a live run while it keeps the state it had when it was archived. */
 function isHiddenDone(run: AdlcRun): boolean {
@@ -1237,7 +1336,9 @@ function runRepos(): Array<{ key: string; name: string }> {
     if (key && !names.has(key)) names.set(key, repoNameOf(run) || key);
   }
   // In All chats, the projects that have a chat on the board are choices too.
-  for (const { project } of listedChats()) {
+  const shown = shownQuery();
+  const also = shown.trim().toLowerCase() ? transcriptHitsFor(shown) : new Map<string, TranscriptHit>();
+  for (const { project } of listedChats(false, also)) {
     const key = projectRepoKey(project.directory);
     if (!names.has(key)) names.set(key, project.name);
   }
@@ -1249,24 +1350,28 @@ function activeRepoFilter(): string {
   return repoFilter && runRepos().some((r) => r.key === repoFilter) ? repoFilter : '';
 }
 
-function allModels(repo = '', searchText = search): CardModel[] {
+function allModels(repo = '', searchText = shownQuery()): CardModel[] {
   const runs = listedRuns().filter((run) => !repo || runRepoKey(run) === repo);
   const colors = repoColorMap(runRepos());
   const query = searchText.trim().toLowerCase();
-  return runs
-    .map((run) => {
-      const q = questionFor(run);
-      const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null);
-      const color = colors.get(runRepoKey(run));
-      const colored = color ? { ...model, metaIconColor: color } : model;
-      // A run whose chat OpenChamber marks unread carries the Unread chip, like a plain chat.
-      return runUnread(run) ? { ...colored, chips: [...(colored.chips ?? []), { kind: 'unread', label: 'Unread' }] } : colored;
-    })
-    .filter((m) => {
-      if (!query) return true;
-      return `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(query);
-    })
-    .map((m) => (m.archive ? { ...m, archive: { ...m.archive, armed: shiftHeld } } : m));
+  const hits = query ? transcriptHitsFor(searchText) : new Map<string, TranscriptHit>();
+  const out: CardModel[] = [];
+  for (const run of runs) {
+    const q = questionFor(run);
+    const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null);
+    const color = colors.get(runRepoKey(run));
+    const colored = color ? { ...model, metaIconColor: color } : model;
+    // A run whose chat OpenChamber marks unread carries the Unread chip, like a plain chat.
+    let card: CardModel = runUnread(run) ? { ...colored, chips: [...(colored.chips ?? []), { kind: 'unread', label: 'Unread' }] } : colored;
+    card = card.archive ? { ...card, archive: { ...card.archive, armed: shiftHeld } } : card;
+    if (query && !`${card.title} ${card.meta} ${card.reason}`.toLowerCase().includes(query)) {
+      const hit = runTranscriptHit(run, hits);
+      if (!hit) continue;
+      card = { ...card, reason: hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`, reasonTone: 'muted' };
+    }
+    out.push(card);
+  }
+  return out;
 }
 
 /** Whether OpenChamber marks one of the run's chats unread. */
@@ -1298,8 +1403,7 @@ function sections(models: CardModel[]): Section[] {
 
 /** The cards of the current view, as the page and the side panel both show them. */
 function panelModels(): CardModel[] {
-  const q = search.trim().toLowerCase();
-  return boardModels(activeRepoFilter()).filter((m) => !q || `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(q));
+  return boardModels(activeRepoFilter());
 }
 
 /** Archive, or delete, the chats of every card in one column of the view the person sees. */
@@ -1740,6 +1844,7 @@ function onHoverOut(event: MouseEvent): void {
 }
 
 function offlineNote(): string {
+  if (serviceOnline && !transcript.available && searchableQuery(search)) return `<div class="ct-note ct-note-warn">OpenChamber's message search does not answer, so search matches titles only.</div>`;
   if (!serviceOnline) return `<div class="ct-note ct-note-warn">Service not running. Retry from the board. <button type="button" class="ct-btn ct-btn-sm ct-ghost" data-act="retry">Retry</button></div>`;
   if (reply.snapshot && reply.snapshot.opencodeConnected === false) {
     return `<div class="ct-note ct-note-warn">ADLC cannot reach its OpenCode server (OpenChamber may be running its own). Runs still show, but chat titles, busy state and opening a chat may not work.</div>`;
@@ -1780,12 +1885,13 @@ async function setOlderRuns(on: boolean, save = true): Promise<void> {
 
 /** What the board shows when it has no card: why, and what to do next. */
 function emptyBoard(): string {
-  const filtered = !!search.trim() || !!activeRepoFilter();
+  const query = shownQuery().trim();
+  const filtered = !!query || !!activeRepoFilter();
   if (unreadActive() && !filtered) {
     return `<div class="adlc-empty"><span class="adlc-empty-ico">${icon('sparkles')}</span><b>All caught up</b><span>Nothing unread.</span><div class="adlc-empty-acts"><button type="button" class="ct-btn ct-btn-sm" data-act="unread-only">Show everything</button></div></div>`;
   }
   if (filtered) {
-    return `<div class="adlc-empty"><b>No run matches</b><span>${search.trim() ? `Nothing matches “${esc(search.trim())}”` : 'Nothing in this repository'}${olderRuns ? '' : ' among the current runs'}.</span><div class="adlc-empty-acts"><button type="button" class="ct-btn ct-btn-sm" data-act="clear-filters">Clear filters</button>${olderRuns ? '' : `<button type="button" class="ct-btn ct-btn-sm ct-ghost" data-act="older-runs" ${olderRunsBusy ? 'disabled' : ''}>Show older runs</button>`}</div></div>`;
+    return `<div class="adlc-empty"><b>No run matches</b><span>${query ? `Nothing matches “${esc(query)}”` : 'Nothing in this repository'}${olderRuns ? '' : ' among the current runs'}.</span><div class="adlc-empty-acts"><button type="button" class="ct-btn ct-btn-sm" data-act="clear-filters">Clear filters</button>${olderRuns ? '' : `<button type="button" class="ct-btn ct-btn-sm ct-ghost" data-act="older-runs" ${olderRunsBusy ? 'disabled' : ''}>Show older runs</button>`}</div></div>`;
   }
   if (boardScope === 'chats') {
     return `<div class="adlc-empty"><span class="adlc-empty-ico">${icon('chat-1-line')}</span><b>No chats yet</b><span>Start a chat in any project, or describe a change with <code>/adlc-next</code>.</span><div class="adlc-empty-acts">${olderRuns ? '' : `<button type="button" class="ct-btn ct-btn-sm ct-ghost" data-act="older-runs" ${olderRunsBusy ? 'disabled' : ''}>Show older chats</button>`}</div></div>`;
@@ -1808,7 +1914,7 @@ function renderPage(): string {
   if (reply.error && !reply.snapshot) {
     body = `<div class="ct-empty">${esc(reply.error)}</div>`;
   } else if (view === 'board') {
-    body = renderBoardColumns(sections(models), { transitions, now: Date.now(), selected }) + (models.length ? '' : emptyBoard());
+    body = renderBoardColumns(sections(models), { transitions: visibleTransitions(transitions, new Set(models.map((m) => m.id))), now: Date.now(), selected }) + (models.length ? '' : emptyBoard());
   } else {
     body = renderList(sections(models)) + (models.length ? '' : emptyBoard());
   }
@@ -1821,7 +1927,7 @@ function renderPage(): string {
   <div class="ct-bar">
     <span class="adlc-scope-row">${scopeSwitch()}${unreadChip(repo)}</span>
     ${repoFilterPicker()}
-    <input class="ct-input ct-search" type="search" data-input="search" placeholder="Search runs, branches, requests…" aria-label="Search runs" value="${esc(search)}">
+    <span class="adlc-searchbox${transcriptPending() ? ' adlc-searching' : ''}"><input class="ct-input ct-search" type="search" data-input="search" placeholder="Search runs, branches, requests and messages…" aria-label="Search runs and messages" aria-busy="${transcriptPending()}" value="${esc(search)}"><span class="adlc-search-spin" aria-hidden="true">${icon('loader-4-line', 'ct-spin')}</span></span>
     <label class="ct-lbl" title="Also show older finished and stopped runs"><input type="checkbox" data-input="older-runs" ${olderRuns ? 'checked' : ''} ${olderRunsBusy ? 'disabled' : ''}>Older runs</label>
   </div>
   ${offlineNote()}
@@ -1856,7 +1962,9 @@ function boardModels(repo = '', unreadFilter = true): CardModel[] {
     started.set(run.run, run.times?.started ?? 0);
     updated.set(run.run, run.times?.lastEvent ?? 0);
   }
-  for (const { session } of listedChats()) {
+  const shown = shownQuery();
+  const hits = shown.trim().toLowerCase() ? transcriptHitsFor(shown) : new Map<string, TranscriptHit>();
+  for (const { session } of listedChats(false, hits)) {
     const createdAt = (session as { createdAt?: number }).createdAt;
     started.set(`chat:${session.id}`, typeof createdAt === 'number' ? createdAt : 0);
     updated.set(`chat:${session.id}`, session.updatedAt ?? 0);
@@ -3007,6 +3115,7 @@ function onInput(event: Event): void {
   }
   if (el.dataset.input === 'search') {
     search = el.value;
+    if (view !== 'settings') scheduleTranscriptSearch();
     render();
   }
 }
@@ -3233,12 +3342,15 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
   switch (act) {
     case 'view': {
       userPickedView = true;
+      const previous = view;
       view = (el.dataset.view as typeof view) ?? 'board';
       if (view === 'settings') {
         settingsData = null;
         repoView = null;
         repoViewRepo = null;
         openSettings.clear();
+      } else if (previous === 'settings') {
+        scheduleTranscriptSearch();
       }
       render();
       return;
@@ -3636,6 +3748,7 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
     }
     case 'clear-filters': {
       search = '';
+      scheduleTranscriptSearch();
       repoFilter = '';
       if (unreadOnly) void setUnreadOnly(false);
       void host.storage.set(REPO_FILTER_KEY, '' as never).catch(() => {});
@@ -3846,6 +3959,7 @@ function onKeydown(event: KeyboardEvent): void {
       }
       if (search) {
         search = '';
+        scheduleTranscriptSearch();
         render();
         return;
       }

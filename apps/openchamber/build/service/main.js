@@ -746,6 +746,44 @@ async function markChatRead(sessionId) {
   const viewed = await opencodeRequest("POST", `${path}/view`, { idle });
   return !!viewed && viewed.status >= 200 && viewed.status < 300;
 }
+var SEARCH_LIMIT = 100;
+function openchamberOrigin() {
+  const port = (process.env.OPENCHAMBER_DESKTOP_PORT ?? "").trim() || (() => {
+    try {
+      const settings = JSON.parse(readFileSync(join(homedir(), ".config", "openchamber", "settings.json"), "utf8"));
+      return String(settings.desktopLocalPort ?? "");
+    } catch {
+      return "";
+    }
+  })();
+  return /^\d{2,5}$/.test(port) ? `http://127.0.0.1:${port}` : null;
+}
+async function searchTranscripts(query) {
+  const origin = openchamberOrigin();
+  if (!origin)
+    return { available: false, hits: [] };
+  try {
+    const params = new URLSearchParams({ q: query, lifecycle: "active", limit: String(SEARCH_LIMIT) });
+    const res = await fetch(`${origin}/api/openchamber/message-search/sessions?${params}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok)
+      return { available: false, hits: [] };
+    const body = await res.json();
+    if (body.status === "query-too-short")
+      return { available: true, hits: [] };
+    if (body.status !== "ok" || !Array.isArray(body.hits))
+      return { available: false, hits: [] };
+    const hits = [];
+    for (const raw of body.hits) {
+      if (typeof raw.sessionId !== "string" || !/^ses_[A-Za-z0-9]+$/.test(raw.sessionId))
+        continue;
+      const snippet = typeof raw.snippet === "string" ? raw.snippet.replace(/[\uE000\uE001]/g, "").replace(/\s+/g, " ").trim().slice(0, 300) : "";
+      hits.push({ sessionId: raw.sessionId, snippet, matchCount: typeof raw.matchCount === "number" ? raw.matchCount : 1 });
+    }
+    return { available: true, hits };
+  } catch {
+    return { available: false, hits: [] };
+  }
+}
 async function syncInstructions(runs) {
   const next = new Map;
   for (const run of runs) {
@@ -1344,6 +1382,11 @@ var server = createServer(async (req, res) => {
         return;
       }
       send(res, res2.status, res2.body ?? { ok: false });
+      return;
+    }
+    if (method === "GET" && path === "/search") {
+      const query = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
+      send(res, 200, { ok: true, query, ...query ? await searchTranscripts(query) : { available: true, hits: [] } });
       return;
     }
     if (method === "POST" && path === "/export-session") {
