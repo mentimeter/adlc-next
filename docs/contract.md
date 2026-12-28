@@ -13831,7 +13831,7 @@ server it reads answered on the last pass, else `false`. `POST
 /api/idle` with `{"idle": true|false}` lets the caller slow the background collection to one pass every 15 seconds
 while no view is open; `false` collects at once again. `GET /api/settings?repo=<common dir>` returns the personal
 settings view of that registered repository's checkout, so the Repository and Locked labels name that repository; a
-folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` of the pull request that the run opened: its draft before review when it has one, else the value that run state keeps for the run (the same `pullRequest` that its run record holds), or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A `pr` entry is at the opening of the draft before review, with the text `Draft pull request #<number> opened`, or at the `pull-request` step when the run has no draft, with the text `Pull request #<number> opened`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
+folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors, root chat and children), and `pullRequest`, the `{url, number}` of the pull request that the run opened: its draft before review when it has one, else the value that run state keeps for the run (the same `pullRequest` that its run record holds), or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A `pr` entry is at the opening of the draft before review, with the text `Draft pull request #<number> opened`, or at the `pull-request` step when the run has no draft, with the text `Pull request #<number> opened`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
 pull request as `adlc-next feedback --json` does (§6, "`pull-request`: feedback"), including `pullRequest.conflict`,
 `pullRequest.pending` and each check's `excerpt`; a run without a recorded pull request or without GitHub read access
 returns the refusal JSON. `GET /api/why?run=<id>` returns `{ok, run, step, signals, addedAfterApproval, reapprovals,
@@ -14380,8 +14380,10 @@ The fields follow these rules:
   `harness_name`. It is `claude-code` when the session has a session-start record (§8), and `opencode` for any other
   start with a harness report. A run file from an older core has none. Then the row is `claude-code` when the holder
   session has a session-start record, else `opencode`. An unreadable `state.json` gives null.
-- `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session. For a Claude
-  Code run, a child session `<session_id>:<agent_id>` then becomes `<session_id>`.
+- `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session. When the end
+  of the chain is `cli`, it becomes `root_session`, or `start_session` when that is a plain id other than `cli`; if
+  neither is a plain id other than `cli`, it stays `cli`. For a Claude Code run, a child session
+  `<session_id>:<agent_id>` then becomes `<session_id>`.
 - `session.leader` is the recorded leader chat of `session.open` (or of the holder) when one exists and differs from
   `session.open`. It is omitted otherwise. While a led run waits for the owner, the owner's prompt shows in
   `session.leader`.
@@ -14440,7 +14442,8 @@ unknown. The dashboard then works as without a server.
 - A session is busy when its entry has `type` `busy` or `retry`, and idle when the `type` is `idle`. A missing entry or
   any other `type` says nothing.
 - A run can work in sessions other than the one that `--open` opens. So the dashboard also watches the other sessions
-  of the run: the holder and its recorded parents, and the child, builder and planner sessions that the run recorded.
+  of the run: the holder and its recorded parents, the root chat, and the child, builder and planner sessions that the
+  run recorded.
 - `busy` is true when the opened session or a watched session is busy. Otherwise it is false when one of them is idle.
   Otherwise it is null. `gone` comes from the opened session only.
 - It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
@@ -22659,6 +22662,9 @@ later shell commands of the session.
 - `ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.
   The project folder is `CLAUDE_PROJECT_DIR`, or the hook's folder when that is unset.
 - With `ADLC_NEXT_HARNESS=claude-code`, the command line uses `ADLC_NEXT_SESSION` when `--session` is absent.
+- Without `--session` and without a Claude Code session, the command line uses `OPENCODE_SESSION_ID` under OpenCode
+  when it is set and not blank. Otherwise the session is `cli`. A session taken from the environment is not a
+  `--session` value, so `stop` keeps its terminal rules.
 - `start` then reports the Claude Code capabilities. `start` and `next` report the `harness` object.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
 - Without `CLAUDE_ENV_FILE`, the context tells the agent to pass `--session` with its session id.

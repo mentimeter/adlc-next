@@ -894,9 +894,13 @@ var STATE_TONE = {
   done: "success",
   abandoned: "muted"
 };
+function preferredRun(runs, matches) {
+  const matched = runs.filter(matches);
+  return matched.find((run) => run.status === "open") ?? matched.find((run) => run.status !== "finished") ?? matched[0];
+}
 function statusView(snapshot, sessionId, question) {
   const runs = snapshot?.runs ?? [];
-  const run = sessionId ? runs.find((r) => runSessions(r).includes(sessionId)) : undefined;
+  const run = sessionId ? preferredRun(runs, (r) => runSessions(r).includes(sessionId)) : undefined;
   if (!run) {
     return { rows: [{ kind: "note", id: "none", text: "No ADLC run for this chat.", tone: "muted" }] };
   }
@@ -938,7 +942,7 @@ function shownRun(run) {
 function runForSession(sessionId) {
   if (!sessionId)
     return;
-  return (state.snapshot?.runs ?? []).find((r) => shownRun(r) && runSessions(r).includes(sessionId));
+  return preferredRun(state.snapshot?.runs ?? [], (r) => shownRun(r) && runSessions(r).includes(sessionId));
 }
 var WAIT_TERMINAL = new Set(["waiting", "failed", "stalled", "done", "stopped", "abandoned"]);
 async function readFeedback(run) {

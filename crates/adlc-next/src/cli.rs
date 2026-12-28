@@ -683,6 +683,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
+    if !explicit_session
+        && claude
+            .as_ref()
+            .and_then(|claude| claude.session.as_deref())
+            .is_none()
+        && let Some(id) = std::env::var("OPENCODE_SESSION_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    {
+        session = id;
+    }
     // Under Claude Code, a verb that changes run state runs only in the repository that the
     // session was started for, wherever the shell line ran it from (contract §8).
     if let Some(claude) = &claude

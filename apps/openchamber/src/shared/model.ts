@@ -82,7 +82,29 @@ export function repoNameOf(run: Pick<AdlcRun, 'repo' | 'commonDir'>): string {
   return cd.split('/').filter(Boolean).pop()?.replace(/\.git$/, '') ?? '';
 }
 
-export function runTitle(run: Pick<AdlcRun, 'title' | 'request' | 'run'>): string {
+type TitleRun = Pick<AdlcRun, 'run'> &
+  Partial<Pick<AdlcRun, 'title' | 'request' | 'state' | 'status' | 'session' | 'sessions'>>;
+
+function finishedRun(run: Pick<TitleRun, 'state' | 'status'>): boolean {
+  return run.status === 'finished' || (run.status === undefined && run.state === 'done');
+}
+
+function openRun(run: Pick<TitleRun, 'state' | 'status'>): boolean {
+  return run.status === 'open' || (run.status === undefined && !['done', 'stopped', 'abandoned'].includes(run.state ?? ''));
+}
+
+function sharesChatWithOpenRun(run: TitleRun, runs: TitleRun[]): boolean {
+  const chat = run.session?.open;
+  if (!chat || !finishedRun(run)) return false;
+  return runs.some((other) => {
+    if (other.run === run.run || !openRun(other)) return false;
+    if (other.session?.open === chat) return true;
+    return Array.isArray(other.sessions) && other.sessions.some((id) => id === chat);
+  });
+}
+
+export function runTitle(run: TitleRun, runs: TitleRun[] = []): string {
+  if (sharesChatWithOpenRun(run, runs)) return (run.request || run.run || 'Untitled run').toString();
   return (run.title || run.request || run.run || 'Untitled run').toString();
 }
 
@@ -121,18 +143,27 @@ export function runReason(run: AdlcRun, state: string, questionText?: string | n
  *  else the run's leader chat while it waits for you (the leader shows the owner's prompt),
  *  else the run's own chat. */
 export function chatSessionOf(
-  run: Pick<AdlcRun, 'state' | 'session'>,
+  run: Pick<AdlcRun, 'state' | 'session' | 'sessions'>,
   questionSessionId?: string | null,
 ): string {
   if (run.state === 'waiting') {
     if (questionSessionId) return questionSessionId;
     if (run.session?.leader) return run.session.leader;
   }
-  return run.session?.open ?? '';
+  const open = run.session?.open ?? '';
+  if (open && open !== 'cli') return open;
+  const fallback = run.sessions?.find((id) => typeof id === 'string' && id && id !== 'cli');
+  return fallback ?? open;
 }
 
 /** One card for a run. `questionText` is the title of the open approval or question form, when there is one. */
-export function runModel(run: AdlcRun, questionText?: string | null, now = Date.now(), questionSessionId?: string | null): CardModel {
+export function runModel(
+  run: AdlcRun,
+  questionText?: string | null,
+  now = Date.now(),
+  questionSessionId?: string | null,
+  runs: TitleRun[] = [],
+): CardModel {
   const mapped = mappedState(run);
   const { reason, tone } = runReason(run, mapped.state as string, questionText);
   const age = run.times?.lastEvent ? formatAge(now - run.times.lastEvent) : null;
@@ -169,7 +200,7 @@ export function runModel(run: AdlcRun, questionText?: string | null, now = Date.
     stateLabel: mapped.info.label,
     tone: mapped.info.tone,
     icon: mapped.info.icon,
-    title: runTitle(run),
+    title: runTitle(run, runs),
     meta,
     ...(repo ? { metaIcon: 'folder-line' } : {}),
     reason,

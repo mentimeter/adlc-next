@@ -773,6 +773,20 @@ pub(crate) fn row(
         }
         open_session = parent;
     }
+    if open_session == "cli" {
+        let fallback = st
+            .root_session
+            .as_deref()
+            .filter(|id| *id != "cli" && opencode::plain_id(id))
+            .or_else(|| {
+                st.start_session
+                    .as_deref()
+                    .filter(|id| *id != "cli" && opencode::plain_id(id))
+            });
+        if let Some(id) = fallback {
+            open_session = id.to_owned();
+        }
+    }
     let claude = match st.harness_name.as_deref() {
         Some(crate::claude_code::HARNESS) => true,
         Some(_) => false,
@@ -798,6 +812,12 @@ pub(crate) fn row(
         ..Session::default()
     };
     if !claude {
+        if let Some(root) = st.root_session.as_deref()
+            && !root.is_empty()
+            && !session.watch.iter().any(|id| id == root)
+        {
+            session.watch.push(root.to_owned());
+        }
         let children = crate::dispatch_state::snapshot(dir)
             .and_then(|record| record.child)
             .into_iter()

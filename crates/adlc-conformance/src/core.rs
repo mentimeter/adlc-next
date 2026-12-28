@@ -116,6 +116,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "CLAUDECODE",
         "CLAUDE_CODE_REMOTE",
         "CLAUDE_CODE_SESSION_ID",
+        "OPENCODE_SESSION_ID",
         // Inside OpenChamber, ADLC leaves the worktree of a hand-off to OpenChamber.
         "OPENCHAMBER_RUNTIME",
         // A developer may share one Cargo target folder outside the checkout. Fixture repositories

@@ -650,9 +650,14 @@ const STATE_TONE: Record<string, string> = {
   abandoned: 'muted',
 };
 
+function preferredRun(runs: AdlcRun[], matches: (run: AdlcRun) => boolean): AdlcRun | undefined {
+  const matched = runs.filter(matches);
+  return matched.find((run) => run.status === 'open') ?? matched.find((run) => run.status !== 'finished') ?? matched[0];
+}
+
 function statusView(snapshot: Snapshot | null, sessionId: string | null, question: OpenQuestion | null): Record<string, unknown> {
   const runs = snapshot?.runs ?? [];
-  const run = sessionId ? runs.find((r) => runSessions(r).includes(sessionId)) : undefined;
+  const run = sessionId ? preferredRun(runs, (r) => runSessions(r).includes(sessionId)) : undefined;
   if (!run) {
     return { rows: [{ kind: 'note', id: 'none', text: 'No ADLC run for this chat.', tone: 'muted' }] };
   }
@@ -692,7 +697,7 @@ function shownRun(run: AdlcRun): boolean {
 
 function runForSession(sessionId: string | null): AdlcRun | undefined {
   if (!sessionId) return undefined;
-  return (state.snapshot?.runs ?? []).find((r) => shownRun(r) && runSessions(r).includes(sessionId));
+  return preferredRun(state.snapshot?.runs ?? [], (r) => shownRun(r) && runSessions(r).includes(sessionId));
 }
 
 // ------------------------------------------------------------------ waits and feedback

@@ -1014,7 +1014,7 @@ function allModels(repo = ''): CardModel[] {
   return runs
     .map((run) => {
       const q = questionFor(run);
-      const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null);
+      const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null, runs);
       const color = colors.get(runRepoKey(run));
       const colored = color ? { ...model, metaIconColor: color } : model;
       // A run whose chat OpenChamber marks unread carries the Unread chip, like a plain chat.
@@ -1557,7 +1557,7 @@ function renderReplay(runId: string): string {
     replay && !replay.loading && !replay.error
       ? `<div class="adlc-replay-foot"><span>${replay.entries.length} ${replay.entries.length === 1 ? 'event' : 'events'} · oldest first</span><button type="button" class="ct-btn" data-act="export-replay" data-run="${esc(runId)}"${replayExporting ? ' disabled' : ''}>${DOWNLOAD_ICON}<span>${replayExporting ? 'Exporting…' : 'Export JSON'}</span></button></div>`
       : '';
-  return sheetFrame(`<h2>${icon('time-line')}Replay · ${esc(run ? runTitle(run) : 'Run')}</h2><div class="ct-sheet-sub">The run's steps, oldest first.</div>${body}${foot}`);
+  return sheetFrame(`<h2>${icon('time-line')}Replay · ${esc(run ? runTitle(run, allRuns()) : 'Run')}</h2><div class="ct-sheet-sub">The run's steps, oldest first.</div>${body}${foot}`);
 }
 
 async function openReplay(runId: string): Promise<void> {
@@ -1577,7 +1577,7 @@ async function openReplay(runId: string): Promise<void> {
 
 function renderWhy(runId: string): string {
   const run = runById(runId);
-  const title = run ? runTitle(run) : 'Run';
+  const title = run ? runTitle(run, allRuns()) : 'Run';
   let body: string;
   if (!whyData || whyData.loading) body = `<div class="ct-empty">Reading why the run is here…</div>`;
   else if (whyData.error) body = `<div class="ct-pre">${esc(whyData.error)}</div>`;
