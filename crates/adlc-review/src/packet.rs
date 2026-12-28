@@ -17,6 +17,11 @@ const NO_PLAN_SPEC: &str = "This run took the minimal path, so it has no plan an
 
 pub const MAX_PACKET_BYTES: usize = 512 * 1024;
 pub const MAX_EARLIER_DIFF_BYTES: usize = 128 * 1024;
+/// A data file whose diff is over this size shows as a stub (contract §6, "Review: large data
+/// files").
+pub const MAX_FILE_DIFF_BYTES: usize = 128 * 1024;
+/// Changed lines of JavaScript or CSS whose mean length is over this many bytes are minified.
+const MINIFIED_LINE_BYTES: usize = 500;
 /// The review marker that replaces a gateway key value (`AI_GATEWAY_API_KEY` or
 /// `ADLC_JUDGE_API_KEY`).
 const GATEWAY_KEY_MARKER: &str = "<redacted:gateway-key>";
@@ -388,6 +393,21 @@ pub struct Packet {
     /// in the instructions, so the packet data does not hold them.
     #[serde(skip)]
     pub(crate) practice_reviewers: Vec<crate::external::PracticeReviewer>,
+    /// The data files whose diff is over [`MAX_FILE_DIFF_BYTES`], so the packet shows a stub.
+    /// The packet manifest records them. Never serialized: each stub names its file.
+    #[serde(skip)]
+    pub stubbed: Vec<StubbedFile>,
+    /// The other files whose diff is over [`MAX_FILE_DIFF_BYTES`], largest first. A reviewer
+    /// reads them in full, so a packet over [`MAX_PACKET_BYTES`] names them.
+    #[serde(skip)]
+    oversized: Vec<StubbedFile>,
+}
+
+/// A file whose diff is over [`MAX_FILE_DIFF_BYTES`], with the size of its diff in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StubbedFile {
+    pub path: String,
+    pub bytes: usize,
 }
 
 /// One design change of `review` in a `second-opinion` packet (contract §6, "Review: design
@@ -615,6 +635,53 @@ fn reviewed_diff(
         "{path} is a binary file: its changed lines hold a NUL byte or bytes that are not UTF-8. The diff is mostly unreadable, so its {} bytes are left out. To raise a finding on this file, cite line 1.\n",
         raw.len()
     ))
+}
+/// Whether the packet may show a stub for this oversized diff: a data file, or JavaScript or CSS
+/// whose changed lines are minified. A file that a built-in pack owns and a protected path keep
+/// their diff, so a reviewer never skips a large change to code or to the rules. A documentation
+/// file is never a data file.
+fn stub_allowed(
+    packs: &[adlc_pack_model::manifest::Pack],
+    repo: &adlc_signals::RepoRules,
+    path: &str,
+    diff: &str,
+) -> bool {
+    if packs.iter().any(|pack| pack.owns(path)) || adlc_signals::protected_path(path, repo) {
+        return false;
+    }
+    if adlc_signals::data_file(path) {
+        return true;
+    }
+    let bundle = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, ext)| {
+            ["js", "mjs", "cjs", "css"].contains(&ext.to_ascii_lowercase().as_str())
+        });
+    let (lines, bytes) = changed_bytes(diff.as_bytes())
+        .filter(|line| !line.is_empty())
+        .fold((0, 0), |(lines, bytes), line| {
+            (lines + 1, bytes + line.len())
+        });
+    bundle && lines > 0 && bytes / lines > MINIFIED_LINE_BYTES
+}
+/// The stub of a data file whose diff is over [`MAX_FILE_DIFF_BYTES`]: its path, the size of its
+/// diff and the counts of its added and removed lines.
+fn data_stub(path: &str, diff: &str) -> String {
+    let (mut added, mut removed) = (0, 0);
+    for line in diff.lines().skip_while(|line| !line.starts_with("@@ ")) {
+        match line.as_bytes().first() {
+            Some(b'+') => added += 1,
+            Some(b'-') => removed += 1,
+            _ => {}
+        }
+    }
+    format!(
+        "{path} is a data file, and its diff of {} bytes is over the review limit of {} KiB for one file, so it is left out. The diff adds {added} lines and removes {removed} lines. Review the source or script that writes this file. To raise a finding on this file, cite line 1.\n",
+        diff.len(),
+        MAX_FILE_DIFF_BYTES / 1024
+    )
 }
 /// The tree that the last passing mutation started from and the tree it passed on.
 /// Mutation starts from the last passing static-checks, build or minimal tree.
@@ -1325,6 +1392,14 @@ impl Packet {
             check_path(path)?;
         }
         let mut diffs = plain.diffs(from, to, &paths)?;
+        // The base's protected paths keep their diff. An unreadable config protects only the
+        // built-in paths; the run refuses that config elsewhere.
+        let repo_rules = base_text(top, base, ".adlc/config.json")
+            .ok()
+            .flatten()
+            .and_then(|text| adlc_signals::RepoRules::from_config_json(Some(&text)).ok())
+            .unwrap_or_default();
+        let (mut stubbed, mut oversized) = (vec![], vec![]);
         for path in paths {
             let raw = match diffs.remove(&path) {
                 Some(raw) => raw,
@@ -1340,6 +1415,17 @@ impl Packet {
                     diff.len()
                 );
                 lint_lines.clear();
+            } else if diff.len() > MAX_FILE_DIFF_BYTES {
+                let file = StubbedFile {
+                    path: path.clone(),
+                    bytes: diff.len(),
+                };
+                if stub_allowed(builtin, &repo_rules, &path, &diff) {
+                    diff = data_stub(&path, &diff);
+                    stubbed.push(file);
+                } else {
+                    oversized.push(file);
+                }
             }
             let mut lines = changed_lines(&diff)?;
             // A diff without a hunk still needs a line that a finding can cite: a stub, a
@@ -1464,6 +1550,11 @@ impl Packet {
             lint,
             inactive_packs,
             practice_reviewers: crate::external::practice_reviewers(&choice.external),
+            stubbed,
+            oversized: {
+                oversized.sort_by_key(|file: &StubbedFile| std::cmp::Reverse(file.bytes));
+                oversized
+            },
         })
     }
     pub fn render(&self) -> Result<String> {
@@ -1492,7 +1583,24 @@ impl Packet {
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
-            return Err("Review packet exceeds 512 KiB. Split the change into smaller runs; ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).".into());
+            let named = if self.oversized.is_empty() {
+                String::new()
+            } else {
+                let files: Vec<_> = self
+                    .oversized
+                    .iter()
+                    .take(5)
+                    .map(|file| format!("{} ({} bytes)", file.path, file.bytes))
+                    .collect();
+                format!(
+                    " These diffs are over {} KiB, and a reviewer must read them in full because they are not data files: {}.",
+                    MAX_FILE_DIFF_BYTES / 1024,
+                    files.join(", ")
+                )
+            };
+            return Err(format!(
+                "Review packet exceeds 512 KiB.{named} Split the change into smaller runs; ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`)."
+            ));
         }
         Ok(rendered)
     }
@@ -1511,9 +1619,12 @@ impl Packet {
         let rendered = self.render_for(reviewer)?;
         // A rebuild of `packetHash` needs the same gateway key when it was scrubbed.
         let gateway_key_scrubbed = rendered.contains(GATEWAY_KEY_MARKER);
-        Ok(
-            json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"rulesFrom":self.rules_from.as_deref().unwrap_or(&self.from),"scrubVersion":SCRUB_VERSION,"gatewayKeyScrubbed":gateway_key_scrubbed,"packetHash":hash(rendered.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()}),
-        )
+        let mut manifest = json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"rulesFrom":self.rules_from.as_deref().unwrap_or(&self.from),"scrubVersion":SCRUB_VERSION,"gatewayKeyScrubbed":gateway_key_scrubbed,"packetHash":hash(rendered.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()});
+        // Only a packet with a stub records the list, so other manifests keep their shape.
+        if !self.stubbed.is_empty() {
+            manifest["stubbed"] = json!(self.stubbed);
+        }
+        Ok(manifest)
     }
 }
 pub fn changed_lines(diff: &str) -> Result<BTreeSet<u32>> {

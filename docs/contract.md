@@ -8756,13 +8756,43 @@ A code file is a path that a built-in pack's `files` globs match, or a path with
 [removal.rs](../crates/adlc-signals/src/rules/removal.rs).
 
 A finding cites a changed line of a file in the packet. A file whose diff shows no hunk has line 1 as its anchor. Such
-a file is a binary stub, a generated-file stub, a mode-only change or an empty file.
+a file is a binary stub, a generated-file stub, a data-file stub, a mode-only change or an empty file.
 [`DELETION_RULE`](../crates/adlc-review/src/findings.rs) tells each reviewer.
 
 The lint of the packet (§11.3, "Lint in the review packet") still reads the changed lines of a file that shows a
 binary stub.
 
 The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
+
+#### Review: large data files
+
+One large file diff must not refuse the whole review. So the packet has a limit for the diff of one file:
+[`MAX_FILE_DIFF_BYTES`](../crates/adlc-review/src/packet.rs), 128 KiB.
+
+| File whose diff is over 128 KiB | The packet |
+| --- | --- |
+| A data file | A stub. The stub names the file, the size of its diff and the counts of its added and removed lines. |
+| JavaScript or CSS whose changed lines have a mean length over 500 bytes | A stub, as for a data file. |
+| A file that a built-in pack owns | The full diff. |
+| A protected path (§5), for example a trust root | The full diff. |
+| A documentation file, such as `.md`, `.mdx`, `.rst`, `.adoc` or `.txt` | The full diff. |
+| Any other file | The full diff. |
+
+- A **data file** is JSON, JSON lines, YAML, CSV, TSV, a lockfile, a source map, or JavaScript or CSS whose name ends
+  in `.min`, `.bundle` or `.chunk` before the file type. [`data_file`](../crates/adlc-signals/src/rules.rs) holds the
+  list. A documentation file is never a data file.
+- A file that a built-in pack owns and a protected path keep their full diff, also when they are data files. So a
+  reviewer never skips a large change to code or to the rules.
+- ADLC does not mark or change the file. The run can still edit it.
+- A generated path keeps its generated-file stub (§5, "Generated files").
+- The lint of the packet still reads the changed lines of a file that shows a data-file stub.
+- The review packet manifest records each stubbed file in `stubbed`, a list of `{path, bytes}`. `bytes` is the size of
+  the diff that the stub leaves out. A manifest without a stub has no `stubbed` field.
+- The packet limit of 512 KiB stays. A packet over it refuses. The refusal names the largest files whose diff is over
+  128 KiB and that the packet shows in full, with the size of each diff.
+
+The pinning test is `an_oversized_diff_shows_a_stub_only_for_a_data_file` in
+[`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
 
 #### Review: the `tests` reviewer
 

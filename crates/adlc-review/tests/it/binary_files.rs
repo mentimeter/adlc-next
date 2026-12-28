@@ -259,3 +259,132 @@ fn a_text_file_that_is_mostly_unreadable_still_gets_a_stub() {
         );
     }
 }
+
+/// One line of synthetic data that is about 560 bytes long.
+fn data_line(n: usize) -> String {
+    format!(
+        "{{\"id\":{n},\"name\":\"event {n}\",\"note\":\"{}\"}}\n",
+        "x".repeat(520)
+    )
+}
+
+#[test]
+fn an_oversized_diff_shows_a_stub_only_for_a_data_file() {
+    // Each row: name, path, line kind, lines, whether the packet stubs the file, whether it
+    // renders. 300 data lines or 3000 code lines are over the cap for one file; 1000 data lines
+    // are over the packet limit.
+    let rows = [
+        (
+            "a JSON lines fixture",
+            "tests/fixtures/events.jsonl",
+            "data",
+            1000,
+            true,
+            true,
+        ),
+        (
+            "a YAML data file",
+            "content/items.yaml",
+            "data",
+            300,
+            true,
+            true,
+        ),
+        ("a lockfile", "Cargo.lock", "data", 300, true, true),
+        (
+            "a minified bundle",
+            "web/dist/app.js",
+            "minified",
+            300,
+            true,
+            true,
+        ),
+        (
+            "hand-written JavaScript",
+            "web/src/app.js",
+            "code",
+            3000,
+            false,
+            true,
+        ),
+        (
+            "a small data file",
+            "content/small.json",
+            "data",
+            10,
+            false,
+            true,
+        ),
+        (
+            "a protected workflow",
+            ".github/workflows/data.yml",
+            "data",
+            300,
+            false,
+            true,
+        ),
+        (
+            "pack-owned source code",
+            "src/big.rs",
+            "data",
+            1000,
+            false,
+            false,
+        ),
+        (
+            "a Markdown document",
+            "docs/guide.md",
+            "data",
+            1000,
+            false,
+            false,
+        ),
+    ];
+    let line = |kind: &str, n: usize| match kind {
+        "minified" => format!("var a{n}={};\n", "b".repeat(600)),
+        "code" => format!("export const value{n} = compute({n}, \"synthetic\");\n"),
+        _ => data_line(n),
+    };
+    for (name, path, kind, count, stub, renders) in rows {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "changed\n");
+        repo.write(path, &(0..count).map(|n| line(kind, n)).collect::<String>());
+        let packet = packet(&repo);
+        let file = packet.files.iter().find(|f| f.path == path).unwrap();
+        assert_eq!(
+            file.diff.contains("is a data file"),
+            stub,
+            "{name}: {}",
+            &file.diff[..200.min(file.diff.len())]
+        );
+        let source = packet.files.iter().find(|f| f.path == "src/a.rs").unwrap();
+        assert!(source.diff.contains("\n+changed\n"), "{name}");
+        let rendered = packet.render();
+        assert_eq!(rendered.is_ok(), renders, "{name}");
+        if stub {
+            assert!(file.diff.starts_with(path), "{name}: {}", file.diff);
+            assert!(
+                file.diff.contains(&format!("adds {count} lines")),
+                "{name}: {}",
+                file.diff
+            );
+            assert_eq!(file.changed_lines, [1].into(), "{name}");
+            assert!(cites(&packet, path, 1), "{name}");
+            let manifest = packet.manifest().unwrap();
+            assert_eq!(manifest["stubbed"][0]["path"], path, "{name}");
+            assert!(
+                manifest["stubbed"][0]["bytes"].as_u64().unwrap()
+                    > adlc_review::packet::MAX_FILE_DIFF_BYTES as u64,
+                "{name}"
+            );
+        } else if renders {
+            assert!(
+                packet.manifest().unwrap().get("stubbed").is_none(),
+                "{name}"
+            );
+        } else {
+            let error = rendered.unwrap_err();
+            assert!(error.contains(&format!("{path} (")), "{name}: {error}");
+        }
+    }
+}
