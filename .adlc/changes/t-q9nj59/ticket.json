@@ -1,0 +1,128 @@
+{
+  "decisions": [
+    {
+      "answer": "every card's only button is the ⋯ menu button; Stop, Resume, Replay, Why, Archive and Delete move into the menu, along with the actions it already has.",
+      "by": "context",
+      "id": "D1",
+      "question": "Card buttons besides the card menu",
+      "specSection": null
+    },
+    {
+      "answer": "remove both. A four-segment phase rail (Plan, Test, Build, Review) replaces them.",
+      "by": "context",
+      "id": "D2",
+      "question": "Progress bar and percentage on ADLC run cards",
+      "specSection": null
+    },
+    {
+      "answer": "show what the agent is doing in words (such as \"Writing code\"), or the question or failure.",
+      "by": "context",
+      "id": "D3",
+      "question": "Reason line on Working run cards",
+      "specSection": null
+    },
+    {
+      "answer": "rail + \"Phase · time\", the same on every card. Colour shows state: amber needs you, red failed, grey stalled, green done. A hover tooltip gives the full meaning. The time turns amber when the run is in a step much longer than usual. A reopened step shows R2 above its segment. Once a PR exists, a second row shows the PR chip with checks and comments; on Done cards it shows the change size too.",
+      "by": "context",
+      "id": "D4",
+      "question": "Bottom row on ADLC run cards",
+      "specSection": null
+    },
+    {
+      "answer": "drop the \"last activity\" dot.",
+      "by": "context",
+      "id": "D5",
+      "question": "Dropped signal",
+      "specSection": null
+    },
+    {
+      "answer": "no rail. The bottom row is always there: chat icon + \"Label · time\", e.g. Permission · 3m, Working · 2m, Failed · 5m, Done · 2h or Unread · 2h. The meta line shows only the repository. On Working cards the reason line shows the current tool and its target.",
+      "by": "context",
+      "id": "D6",
+      "question": "Plain chat cards",
+      "specSection": null
+    },
+    {
+      "answer": "every card is at least as tall as a run card with a title, a meta line and a bottom row.",
+      "by": "context",
+      "confirms": true,
+      "id": "D7",
+      "question": "Card height",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "use a line icon instead of the hourglass emoji, keep the full amber border, and make only the time amber (Plan · 12m).",
+      "by": "context",
+      "id": "D8",
+      "question": "Less busy Needs-you card",
+      "specSection": null
+    },
+    {
+      "answer": "the run's own data wins over the chat form title. plan-approval says \"Approve the plan\". questions shows the first question's text, else \"Answer N plan questions\". Team review says \"Waiting for team review\". An engineer says \"Waiting for an engineer\". Anything else uses the run's question text, then the form title, then \"Waiting for you\".",
+      "by": "context",
+      "id": "D9",
+      "question": "Needs-you reason text",
+      "specSection": null
+    },
+    {
+      "answer": "Board data only",
+      "by": "owner",
+      "id": "D10",
+      "question": "The board does not get four parts of the agreed bottom row today: the R2 mark for a reopened step, the slow-step amber time, check and comment counts on the pull request chip, and the change size on Done cards. ADLC knows them, but its run list for the board does not send them. How should this change handle them?",
+      "specSection": "Out of scope"
+    }
+  ],
+  "id": "T-01MAZBF0AXD0SZTARV60Q9NJ59",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(openchamber): calm the board cards with a phase bar 🧭",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Rework the openchamber board cards in apps/openchamber as agreed in this chat: move the card buttons into the card menu, replace the progress bar and percentage on ADLC run cards with a phase rail and step time, give plain chat cards a matching bottom row and a minimum card height, and make Needs-you reason lines use the run's own wait instead of the chat form title."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "apps/openchamber/src/shared/model.ts",
+    "apps/openchamber/src/shared/card-view.ts",
+    "apps/openchamber/src/shared/card-menu.ts",
+    "apps/openchamber/src/shared/board-view.ts",
+    "apps/openchamber/src/shared/app.ts",
+    "apps/openchamber/README.md",
+    "apps/openchamber/test/model.test.ts",
+    "apps/openchamber/test/card-menu.test.ts"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Moves card actions into a menu, replaces progress UI with a phase rail, adds card content, and changes reason text precedence logic, so behavior changes beyond styling."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Calmer board cards with a phase bar"
+}

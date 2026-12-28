@@ -18,7 +18,7 @@ ADLC.
 
 - **The full board, list and settings** are on the **ADLC page** (sidebar → Pages → ADLC).
 - **The rail panel** shows every run section and the same card controls.
-- **Cards** carry icon buttons for **Replay**, **Why**, **Stop** and **Resume**.
+- **Cards** carry one button: the **⋯** card menu. It holds **Stop**, **Resume**, **Replay**, **Why**, **Rename**, **Export JSON**, **Copy session ID**, **Archive** and **Delete**.
 - **Clicking a card** on the ADLC page opens the chat in OpenChamber's side panel, so the page stays in view. Older hosts open the chat in the main area instead.
 - **Claude Code runs** are left out of this first version: they have no OpenChamber chat, and their sessions cannot
   be opened here.
@@ -30,10 +30,15 @@ ADLC.
 - **Board** (default), **List**, and phone columns with tabs.
   Columns: **Needs you**, **Failed** (with **Stalled** cards), **Working**, **Done**, **Stopped**, **Abandoned**
   when it has runs.
-- **Cards** use the kit: state icon, title, repo · run time, the reason (the question, the failure, or the
-  step and percentage), a progress bar on working, failed, stalled, stopped and done runs, a pull-request chip (from the run's recorded pull request;
-  a click opens it), **Stop** and **Resume**. Each repository's folder icon takes its own colour from a
-  rotating palette of twelve.
+- **Run cards** show the title, the repository and run time, the reason in words (such as **Writing code**),
+  and a bottom row with a four-segment phase rail (Plan, Test, Build, Review) and the phase and step time.
+  The rail is amber for **Needs you**, red for **Failed**, grey for **Stalled** and green for **Done**; a hover
+  tooltip gives the meaning. A **Needs you** card has an amber border, a line icon and an amber time. A run
+  with a pull request shows its chip on a second row. Each repository's folder icon takes its own colour
+  from a rotating palette of twelve.
+- **Chat cards** show the title, the repository and a bottom row with a chat icon, the state label and the
+  time (such as **Permission · 3m**). A working chat names the current tool and its target. Every card is
+  at least as tall as a run card with a title, a meta line and a bottom row.
 - **Search** matches a card's title, repository and reason as you type. From a word of three characters it also searches
   what was said in the chats, the way OpenChamber's own chat search does, through OpenChamber's message index. A
   chat or run that matches only in its transcript shows the matching passage on its card. Transcript matches include
@@ -41,11 +46,11 @@ ADLC.
   The search box shows a spinner while the message search runs, and the board keeps its last results.
 - **Clicking a card** opens the chat that needs you (else the run's main chat). If the chat is gone or cannot open, a
   readable message shows.
-- **Replay** (card icon): the run's timeline, oldest first — start, each step visit with its duration,
+- **Replay** (card menu): the run's timeline, oldest first — start, each step visit with its duration,
   the plan approval, the pull request and the end — from ADLC's `/api/replay`. **Export JSON** saves the
   replay as a JSON file in Downloads, or in the home folder when there is no Downloads folder, and shows
   the path with a copy button.
-- **Why** (card icon): why the run is at its open step, its recorded signals with their reasons, the
+- **Why** (card menu): why the run is at its open step, its recorded signals with their reasons, the
   signals and approvals added after approval, and its feedback rounds, from ADLC's `/api/why`. When the run's spec
   file exists in its worktree and origin is GitHub, a `spec.md` chip beside Open step opens its GitHub page.
 - **PR activity** (run details): the pull request's state, conflict and pending checks, and its feedback grouped as
@@ -57,11 +62,13 @@ ADLC.
   step and what the run waits for, and **Open run** opens the run's chat.
 - **JSON file** (chat menu): saves `opencode session export <chat>` as a JSON file in Downloads, or in the home folder
   when there is no Downloads folder, and shows the path with a copy button.
-- **Card menu**: a right-click, a long press on a phone, or the menu key or Shift+F10 on a focused card opens a menu
-  with **Rename**, **Export JSON**, **Copy session ID**, **Archive** and **Delete**, in that order. **Rename** asks for
-  a new chat title in OpenChamber and **Export JSON** saves the JSON file above. **Archive** and **Delete** archive or
-  delete the chat, like the card's archive button. A run without a chat leaves the board. The menu uses the chat
-  card's own chat, or the run's own chat on a run card.
+- **Card menu**: the card's **⋯** button, a right-click, a long press on a phone, or the menu key or Shift+F10
+  on a focused card opens a menu. On a run card it shows **Stop** and **Resume** when the run allows them, then
+  **Replay** and **Why**, then **Rename**, **Export JSON**, **Copy session ID**, **Archive** and **Delete**. A chat
+  card shows the last five items. **Stop** and **Resume** ask before they act. **Rename** asks for a new chat
+  title in OpenChamber and **Export JSON** saves the JSON file above. **Archive** and **Delete** archive or
+  delete the chat. A run without a chat leaves the board. The menu uses the chat card's own chat, or the run's
+  own chat on a run card.
 - **Branch note**: while a run is open, its folder tells agents in other chats that the run owns the folder
   (`setInstructions`); the note is removed when the run finishes or stops. ADLC asks agents to link the spec and
   pull request to the run's chat.
@@ -69,11 +76,11 @@ ADLC.
   short summary when the run's pull request gets a failing check, a merge conflict, a review or comment, or its
   checks settle. `adlc/child-run` wakes a leader chat when the child run needs the owner, finishes or fails. ADLC
   asks agents to start them after the pull request opens and in a leader chat's `status` reply.
-- **Cards of runs that no longer work archive or delete their chat** like OpenChamber's sidebar. This covers Done,
-  Stopped, Failed and Abandoned runs. The trailing button is an archive icon that archives the run's chat in OpenChamber
-  (OpenCode `PATCH /api/session/<id>` with `archived: true`); while Shift is held it turns into a red trash icon and
-  deletes the chat (`DELETE /api/session/<id>`). A run without a chat only leaves the board. The card is then hidden
-  from the ADLC views while the run does not work again. Working runs and runs that need you have no such button. Unarchiving the chat in OpenChamber's Archive page does not restore the card yet.
+- **Archive and Delete** in a card's menu archive or delete its chat like OpenChamber's sidebar. This covers Done,
+  Stopped, Failed and Abandoned runs. Archive archives the run's chat in OpenChamber (OpenCode `PATCH /api/session/<id>`
+  with `archived: true`); Delete, or Shift with the column bulk button, deletes the chat (`DELETE /api/session/<id>`). A run
+  without a chat only leaves the board. The card is then hidden from the ADLC views while the run does not work again.
+  Unarchiving the chat in OpenChamber's Archive page does not restore the card yet.
 - **Every chat of a run**: ADLC's `sessions` list (the open chat and the held, ancestor and child chats) lets Work
   Status find the run from any of them.
 - **Work Status**: the host draws the ADLC run of the open chat from the service's `/status` rows: state, progress

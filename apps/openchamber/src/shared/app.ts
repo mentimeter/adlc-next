@@ -1,13 +1,14 @@
 import { connectHost, type GuestItem, type GuestSessionRecord, type HostClient, type HostReadyContext } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import tokens from '../../kit/tokens.css' with { type: 'text' };
-import { renderList, sectionCount, type Section } from '../../kit/columns.ts';
-import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
+import { sectionCount, type Section } from '../../kit/columns.ts';
+import { toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
 import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, newestRunPerChat, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
-import type { ColumnId } from './model.ts';
+import type { BoardCardModel, ColumnId } from './model.ts';
+import { renderCardList, renderCardView } from './card-view.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
 import type { CardMenuAct } from './card-menu.ts';
@@ -443,8 +444,9 @@ function cancelLongPress(): void {
 function openCardMenuFor(card: HTMLElement, at?: { x: number; y: number }): void {
   closeCardMenu(false);
   const cardId = card.dataset.cardId as string;
-  const sessionId = cardMenuSession(cardId, cardId.startsWith('chat:') ? null : runById(cardId));
-  const menu = buildCardMenu(document, cardId, sessionId);
+  const run = cardId.startsWith('chat:') ? null : runById(cardId);
+  const sessionId = cardMenuSession(cardId, run);
+  const menu = buildCardMenu(document, cardId, sessionId, run ? { canStop: run.canStop === true, canResume: run.canResume === true } : null);
   menu.style.visibility = 'hidden';
   document.body.appendChild(menu);
   const rect = card.getBoundingClientRect();
@@ -475,10 +477,36 @@ function closeCardMenu(returnFocus: boolean): void {
   live?.focus();
 }
 
+function menuActionElement(act: string, cardId: string, confirm?: string): HTMLElement {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.dataset.act = act;
+  el.dataset.id = cardId;
+  if (confirm) el.dataset.confirm = confirm;
+  return el;
+}
+
 async function runCardMenuItem(item: HTMLElement): Promise<void> {
   const sessionId = cardMenu?.dataset.session ?? '';
   const cardId = cardMenu?.dataset.cardId ?? '';
   const act = item.dataset.menuAct as CardMenuAct;
+  if (act === 'stop' || act === 'resume') {
+    const el = menuActionElement(act, cardId, item.dataset.confirm);
+    if (!isConfirmArmed(act, cardId)) {
+      await handleAction(el);
+      item.dataset.armed = 'true';
+      item.setAttribute('aria-label', `${item.textContent ?? ''} — click again to confirm`);
+      return;
+    }
+    closeCardMenu(true);
+    await handleAction(el);
+    return;
+  }
+  if (act === 'replay' || act === 'why') {
+    closeCardMenu(true);
+    await handleAction(menuActionElement(act, cardId));
+    return;
+  }
   closeCardMenu(true);
   if (act === 'archive' || act === 'delete') {
     await archiveCard(cardId, sessionId, act === 'delete');
@@ -667,13 +695,6 @@ function setShift(next: boolean): void {
 
 function syncArchiveButtons(): void {
   if (!root) return;
-  for (const btn of root.querySelectorAll<HTMLButtonElement>('.ct-archivebtn')) {
-    const label = shiftHeld ? 'Delete chat' : 'Archive chat';
-    btn.classList.toggle('ct-delete-armed', shiftHeld);
-    btn.title = label;
-    btn.setAttribute('aria-label', label);
-    btn.innerHTML = icon(shiftHeld ? 'delete-bin-line' : 'archive-line');
-  }
   for (const btn of root.querySelectorAll<HTMLButtonElement>('.ct-col-bulk[data-act="bulk-archive"]')) {
     const head = btn.closest('.ct-col-title');
     const title = head?.querySelector('.ct-col-name')?.textContent ?? '';
@@ -701,6 +722,24 @@ const ADLC_CSS = `
 .adlc-cmenu-item[aria-disabled="true"]:hover { background: transparent; }
 .adlc-rename-input { width: 100%; box-sizing: border-box; margin-top: 0.428571rem; }
 .ct-card { -webkit-touch-callout: none; }
+/* Calm cards: one menu button, a bottom row on every card and a minimum height for the board. */
+.ct-card.adlc-card { -webkit-touch-callout: none; min-height: 7.25rem; display: flex; flex-direction: column; }
+.adlc-card-menu { all: unset; cursor: pointer; flex: none; width: 1.571429rem; height: 1.571429rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 0.428571rem; color: var(--ct-muted); font-size: 1rem; line-height: 1; }
+.adlc-card-menu:hover, .adlc-card-menu:focus-visible { background: var(--ct-card2); color: var(--ct-fg); }
+.adlc-card-menu:focus-visible { outline: 0.142857rem solid var(--ct-accent); outline-offset: 0.071429rem; }
+.ct-card.ct-card-needs { border-color: var(--ct-warn); }
+.adlc-card-bottom { display: flex; align-items: center; gap: 0.357143rem; margin-top: auto; padding-top: 0.428571rem; min-height: 1.428571rem; color: var(--ct-muted); font-size: 0.785714rem; }
+.adlc-needs-ico, .adlc-chat-ico { display: inline-flex; flex: none; color: var(--ct-muted); }
+.adlc-needs-ico { color: var(--ct-warn); }
+.adlc-needs-ico .ct-i, .adlc-chat-ico .ct-i { width: 0.928571rem; height: 0.928571rem; }
+.adlc-rail { display: inline-flex; align-items: center; gap: 0.142857rem; flex: none; }
+.adlc-seg { display: block; width: 0.857143rem; height: 0.285714rem; border-radius: 0.142857rem; background: currentColor; }
+.adlc-seg-pending { opacity: 0.32; }
+.adlc-seg-skipped { opacity: 0.2; }
+.adlc-bottom-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adlc-time-amber { color: var(--ct-warn); }
+.adlc-card-row2 { display: flex; align-items: center; gap: 0.357143rem; margin-top: 0.428571rem; min-height: 1.5rem; }
+.adlc-card-row2 .ct-chip { flex: none; }
 .adlc-replay { list-style: none; margin: 0.714286rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.428571rem; }
 .adlc-replay li { display: grid; grid-template-columns: 4.571429rem 1.285714rem 1fr; gap: 0.571429rem; align-items: start; font-size: 0.892857rem; padding: 0.428571rem 0.142857rem; border-bottom: 0.071429rem solid var(--ct-border); }
 .adlc-replay li:last-child { border-bottom: 0; }
@@ -1256,16 +1295,16 @@ function listedChats(anyScope = false, also: ReadonlyMap<string, TranscriptHit> 
   return out;
 }
 
-function chatModels(repo = '', searchText = shownQuery()): CardModel[] {
+function chatModels(repo = '', searchText = shownQuery()): BoardCardModel[] {
   const query = searchText.trim().toLowerCase();
   const hits = query ? transcriptHitsFor(searchText) : new Map<string, TranscriptHit>();
   const colors = repoColorMap(runRepos());
-  const out: CardModel[] = [];
+  const out: BoardCardModel[] = [];
   for (const { session, project } of listedChats(false, hits)) {
     if (repo && projectRepoKey(project.directory) !== repo) continue;
     const model = chatModel({ ...session, unread: sessionUnread(session) }, project.name);
     const color = colors.get(projectRepoKey(project.directory));
-    let card: CardModel = color ? { ...model, metaIconColor: color } : model;
+    let card: BoardCardModel = color ? { ...model, metaIconColor: color } : model;
     if (query && !`${card.title} ${card.meta} ${card.reason}`.toLowerCase().includes(query)) {
       // Only the transcript matches: the reason line shows where.
       const hit = hits.get(session.id);
@@ -1506,7 +1545,7 @@ function runTranscriptHit(run: AdlcRun, hits: ReadonlyMap<string, TranscriptHit>
   return undefined;
 }
 
-function allModels(repo = '', searchText = shownQuery()): CardModel[] {
+function allModels(repo = '', searchText = shownQuery()): BoardCardModel[] {
   const runs = listedRuns().filter((run) => !repo || runRepoKey(run) === repo);
   const colors = repoColorMap(runRepos());
   const query = searchText.trim().toLowerCase();
@@ -1515,7 +1554,7 @@ function allModels(repo = '', searchText = shownQuery()): CardModel[] {
     const q = questionFor(run);
     const model = runModel(run, q?.title ?? null, Date.now(), q?.sessionId ?? null);
     const color = colors.get(runRepoKey(run));
-    let card: CardModel = color ? { ...model, metaIconColor: color } : model;
+    let card: BoardCardModel = color ? { ...model, metaIconColor: color } : model;
     // A run whose chat OpenChamber marks unread carries the Unread chip, like a plain chat.
     if (runUnread(run)) card = { ...card, chips: [...(card.chips ?? []), { kind: 'unread', label: 'Unread' }] };
     if (query && !`${card.title} ${card.meta} ${card.reason}`.toLowerCase().includes(query)) {
@@ -1524,7 +1563,7 @@ function allModels(repo = '', searchText = shownQuery()): CardModel[] {
       if (!hit) return [];
       card = { ...card, reason: hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`, reasonTone: 'muted' };
     }
-    return [card.archive ? { ...card, archive: { ...card.archive, armed: shiftHeld } } : card];
+    return [card];
   });
 }
 
@@ -1547,7 +1586,7 @@ function bulkText(title: string, count: number, remove: boolean): { label: strin
 
 function sections(models: CardModel[]): Section[] {
   return buildSections(models, { selected }).map((section) => {
-    const count = section.models.filter((m) => m.archive).length;
+    const count = section.models.length;
     if (!count) return section;
     const unread = section.models.filter(isUnread).length;
     const read = unread ? [{ act: 'column-read', icon: 'check-line', label: `Mark ${unread} in ${section.title} as read` }] : [];
@@ -1556,7 +1595,7 @@ function sections(models: CardModel[]): Section[] {
 }
 
 /** The cards of the current view, as the page and the side panel both show them. */
-function panelModels(): CardModel[] {
+function panelModels(): BoardCardModel[] {
   const q = shownQuery().trim().toLowerCase();
   return boardModels(activeRepoFilter()).filter((m) => !q || `${m.title} ${m.meta} ${m.reason}`.toLowerCase().includes(q));
 }
@@ -1564,12 +1603,14 @@ function panelModels(): CardModel[] {
 /** Archive, or delete, the chats of every card in one column of the view the person sees. */
 async function bulkArchive(column: string, remove: boolean): Promise<void> {
   const section = sections(panelModels()).find((s) => s.id === column);
-  const targets = (section?.models ?? []).filter((m) => m.archive);
+  const targets = section?.models ?? [];
   if (!targets.length) return;
   let done = 0;
   let failed = 0;
   for (const model of targets) {
-    const act = model.archive?.act;
+    const isChat = model.id.startsWith('chat:');
+    const run = isChat ? undefined : runById(model.id);
+    const act = isChat ? 'archive-chat' : run?.session?.open && run.session.gone !== true ? 'archive-run' : 'hide-run';
     if (act === 'hide-run') {
       hiddenDone.add(hiddenKey(model.id));
       done++;
@@ -2072,7 +2113,7 @@ function renderPage(): string {
   } else if (view === 'board') {
     body = renderBoardColumns(sections(models), { transitions: visibleTransitions(transitions, new Set(models.map((m) => m.id))), now: Date.now(), selected }) + (models.length ? '' : emptyBoard());
   } else {
-    body = renderList(sections(models)) + (models.length ? '' : emptyBoard());
+    body = renderCardList(sections(models), { selected }) + (models.length ? '' : emptyBoard());
   }
   return `<div class="ct-app ct-surface-page" data-surface="page">
   <header class="ct-top">
@@ -2111,7 +2152,7 @@ function chatNeedsYou(): boolean {
 
 /** The cards of the board: runs, and chats in All chats. Working keeps a stable order by start
  *  time so progress ticks never move cards; other columns show the most recent update first. */
-function boardModels(repo = '', unreadFilter = true): CardModel[] {
+function boardModels(repo = '', unreadFilter = true): BoardCardModel[] {
   const started = new Map<string, number>();
   const updated = new Map<string, number>();
   for (const run of allRuns()) {
@@ -2190,7 +2231,7 @@ function renderPanel(): string {
     ? list
         .map((section) => {
           const spin = section.id === 'working' && section.models.length > 0 ? ' ct-spin' : '';
-          return `<section class="ct-next-sec" data-col="${esc(section.id)}"><h3 class="ct-col-title"><span class="ct-col-ico ${toneClass(section.tone ?? 'muted')}">${icon(section.icon ?? '', spin)}</span><span class="ct-col-name">${esc(section.title)}</span>${sectionCount(section, section.models.length)}</h3>${section.models.map((m) => renderCompact(m)).join('')}</section>`;
+          return `<section class="ct-next-sec" data-col="${esc(section.id)}"><h3 class="ct-col-title"><span class="ct-col-ico ${toneClass(section.tone ?? 'muted')}">${icon(section.icon ?? '', spin)}</span><span class="ct-col-name">${esc(section.title)}</span>${sectionCount(section, section.models.length)}</h3>${section.models.map((m) => renderCompact(m as BoardCardModel)).join('')}</section>`;
         })
         .join('')
     : unreadActive()
@@ -2208,8 +2249,8 @@ function renderPanel(): string {
 </div>`;
 }
 
-function renderCompact(m: CardModel): string {
-  return renderCard(m, { compact: true, selected: selected === m.id, snooze: false });
+function renderCompact(m: BoardCardModel): string {
+  return renderCardView(m, { compact: true, selected: selected === m.id });
 }
 
 function overlays(): string {
@@ -3507,6 +3548,14 @@ async function openSession(sessionId: string): Promise<boolean> {
 async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> {
   const act = el.dataset.act as string;
   switch (act) {
+    case 'card-menu': {
+      const card = el.closest<HTMLElement>('.ct-card[data-card-id]');
+      if (card) {
+        const rect = el.getBoundingClientRect();
+        openCardMenuFor(card, { x: rect.left, y: rect.bottom + 4 });
+      }
+      return;
+    }
     case 'view': {
       userPickedView = true;
       view = (el.dataset.view as typeof view) ?? 'board';
@@ -3669,6 +3718,7 @@ async function handleAction(el: HTMLElement, event?: MouseEvent): Promise<void> 
       return;
     }
     case 'open-url': {
+      event?.preventDefault();
       const url = el.dataset.url;
       if (url) void host.openUrl(url).catch(() => {});
       return;

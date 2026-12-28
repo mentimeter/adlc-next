@@ -31,7 +31,9 @@ export type AdlcRun = {
   runTime?: string | null;
   inStep?: string | null;
   step?: { index?: number; id?: string; label?: string } | null;
+  steps?: string[] | null;
   questions?: Array<{ id?: string; text?: string }>;
+  planReview?: { state?: string | null; number?: number | null; url?: string | null } | null;
   times?: { waitingSince?: number | null; lastEvent?: number | null; started?: number | null; finished?: number | null };
   session?: { open?: string | null; holder?: string | null; leader?: string | null; gone?: boolean | null } | null;
   sessions?: string[];
@@ -44,6 +46,16 @@ export type AdlcRun = {
   headSha?: string | null;
   harness?: string | null;
 };
+
+export type RailPhase = 'plan' | 'test' | 'build' | 'review';
+export type RailSegmentState = 'done' | 'current' | 'pending' | 'skipped';
+export type RailSegment = { phase: RailPhase; label: string; state: RailSegmentState; tone: Tone };
+export type PhaseRail = { tone: Tone; tooltip: string; segments: RailSegment[] };
+export type RunBottomRow = { kind: 'run'; rail: PhaseRail; phase: string; time: string; timeTone: 'amber' | null; icon?: string };
+export type ChatBottomRow = { kind: 'chat'; icon: string; label: string; time: string; timeTone: 'amber' | null };
+export type BottomRow = RunBottomRow | ChatBottomRow;
+export type PrChip = { kind: 'change'; label: string; url: string };
+export type BoardCardModel = CardModel & { bottom: BottomRow; prChip?: PrChip };
 
 /** ADLC's own states, on top of the kit's five. Same shape as kit/states.json. */
 export const ADLC_STATES: Record<string, { label: string; icon: string; tone: Tone }> = {
@@ -120,12 +132,131 @@ export function formatAge(ms: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+const PHASE_ORDER: RailPhase[] = ['plan', 'test', 'build', 'review'];
+const PHASE_LABEL: Record<RailPhase, string> = { plan: 'Plan', test: 'Test', build: 'Build', review: 'Review' };
+const PHASE_BY_NUMBER: Record<string, RailPhase> = { '1': 'plan', '3': 'test', '4': 'build', '5': 'review' };
+const STEP_PHASE: Record<string, RailPhase> = {
+  plan: 'plan',
+  questions: 'plan',
+  'plan-approval': 'plan',
+  premortem: 'plan',
+  'test-first': 'test',
+  'base-proof': 'test',
+  minimal: 'build',
+  build: 'build',
+  'static-checks': 'build',
+  'removal-check': 'build',
+  'advisory-check': 'build',
+  mutation: 'build',
+  review: 'review',
+  'second-opinion': 'review',
+  measure: 'review',
+  'pull-request': 'review',
+};
+const STEP_WORDS: Record<string, string> = {
+  plan: 'Planning',
+  questions: 'Asking questions',
+  'plan-approval': 'Waiting for plan approval',
+  premortem: 'Checking the plan',
+  'test-first': 'Writing tests',
+  'base-proof': 'Checking the base',
+  minimal: 'Writing code',
+  build: 'Writing code',
+  'static-checks': 'Running checks',
+  'removal-check': 'Removing dead code',
+  'advisory-check': 'Checking dependencies',
+  mutation: 'Testing the tests',
+  review: 'Reviewing the change',
+  'second-opinion': 'Getting a second opinion',
+  measure: 'Measuring the result',
+  'pull-request': 'Opening the pull request',
+};
+const RAIL_TONE_BY_STATE: Record<string, Tone> = {
+  needs: 'warning',
+  failed: 'error',
+  stalled: 'muted',
+  done: 'success',
+  working: 'info',
+  stopped: 'muted',
+  abandoned: 'muted',
+};
+const RAIL_MEANING: Record<string, string> = {
+  needs: 'Needs you: amber, the run waits for you',
+  failed: 'Failed: red, the run stopped with an error',
+  stalled: 'Stalled: grey, no progress for a while',
+  done: 'Done: green, the run finished',
+  working: 'Working: blue, the agent is working on this phase',
+  stopped: 'Stopped: grey, the run was stopped',
+  abandoned: 'Abandoned: grey, the run was abandoned',
+};
+
+function firstQuestionText(run: AdlcRun): string | null {
+  const text = run.questions?.find((question) => typeof question.text === 'string' && question.text.trim())?.text;
+  return text ? String(text).slice(0, 120) : null;
+}
+
+function needsReason(run: AdlcRun, questionText?: string | null): string {
+  if (run.planReview?.state === 'waiting') return 'Waiting for team review';
+  if (run.waitingFor === 'engineer') return 'Waiting for an engineer';
+  const step = run.step?.id;
+  if (step === 'plan-approval') return 'Approve the plan';
+  if (step === 'questions') {
+    const first = run.questions?.[0]?.text;
+    const text = typeof first === 'string' && first.trim() ? first.slice(0, 120) : null;
+    if (text) return text;
+    return `Answer ${run.questions?.length ?? 0} plan questions`;
+  }
+  const text = firstQuestionText(run);
+  if (text) return text;
+  const form = typeof questionText === 'string' ? questionText.trim() : '';
+  if (form) return form.slice(0, 120);
+  return 'Waiting for you';
+}
+
+function currentPhaseOf(run: AdlcRun): RailPhase | null {
+  const id = run.step?.id;
+  if (id && STEP_PHASE[id]) return STEP_PHASE[id]!;
+  for (const label of [run.phase, run.phaseName]) {
+    if (!label) continue;
+    const match = /^P([1-5])\b/.exec(label.trim());
+    if (match && PHASE_BY_NUMBER[match[1]!]) return PHASE_BY_NUMBER[match[1]!]!;
+  }
+  return null;
+}
+
+function railFor(run: AdlcRun, state: string): PhaseRail {
+  const tone = RAIL_TONE_BY_STATE[state] ?? 'muted';
+  const current = currentPhaseOf(run) ?? 'plan';
+  const currentIndex = PHASE_ORDER.indexOf(current);
+  const hasTestSteps = Array.isArray(run.steps) && run.steps.some((step) => STEP_PHASE[step] === 'test');
+  const segments = PHASE_ORDER.map((phase, index): RailSegment => {
+    const label = PHASE_LABEL[phase];
+    if (phase === 'test' && Array.isArray(run.steps) && !hasTestSteps) return { phase, label, state: 'skipped', tone: 'muted' };
+    if (state === 'done') return { phase, label, state: 'done', tone: 'success' };
+    if (index < currentIndex) return { phase, label, state: 'done', tone: 'success' };
+    if (index === currentIndex) return { phase, label, state: 'current', tone };
+    return { phase, label, state: 'pending', tone: 'muted' };
+  });
+  const phaseName = state === 'done' ? 'Done' : PHASE_LABEL[current];
+  const meaning = RAIL_MEANING[state] ?? state;
+  return { tone, tooltip: `${phaseName} · ${meaning}`, segments };
+}
+
+function phaseTextFor(run: AdlcRun, state: string): string {
+  if (state === 'done') return 'Done';
+  const phase = currentPhaseOf(run);
+  if (phase) return PHASE_LABEL[phase];
+  const phaseName = run.phaseName?.replace(/^P\d+\s*/i, '').trim();
+  if (phaseName) return phaseName;
+  const stepLabel = run.step?.label?.replace(/^P\d+\s*/i, '').trim();
+  return stepLabel || 'Start';
+}
+
 /** The reason line and its tone for a run, from its state and its first open question. */
 export function runReason(run: AdlcRun, state: string, questionText?: string | null): { reason: string; tone: CardModel['reasonTone'] } {
-  const qText = questionText ?? run.questions?.[0]?.text ?? null;
   switch (state) {
     case 'needs':
-      return { reason: qText ? String(qText).slice(0, 120) : 'Waiting for you', tone: 'warning' };
+      return { reason: needsReason(run, questionText), tone: 'warning' };
     case 'failed':
       return { reason: 'The run failed. Open the chat to see why.', tone: 'error' };
     case 'stalled':
@@ -136,6 +267,12 @@ export function runReason(run: AdlcRun, state: string, questionText?: string | n
       return { reason: '', tone: 'default' };
     case 'abandoned':
       return { reason: 'Abandoned', tone: 'muted' };
+    case 'working': {
+      const words = run.step?.id ? STEP_WORDS[run.step.id] : undefined;
+      if (words) return { reason: words, tone: 'default' };
+      const text = firstQuestionText(run) ?? (typeof questionText === 'string' && questionText.trim() ? questionText.trim().slice(0, 120) : null);
+      return text ? { reason: text, tone: 'warning' } : { reason: 'Working', tone: 'default' };
+    }
     default:
       return { reason: '', tone: 'default' };
   }
@@ -156,36 +293,26 @@ export function chatSessionOf(
 }
 
 /** One card for a run. `questionText` is the title of the open approval or question form, when there is one. */
-export function runModel(run: AdlcRun, questionText?: string | null, now = Date.now(), questionSessionId?: string | null): CardModel {
+export function runModel(run: AdlcRun, questionText?: string | null, now = Date.now(), questionSessionId?: string | null): BoardCardModel {
   const mapped = mappedState(run);
-  const { reason, tone } = runReason(run, mapped.state as string, questionText);
+  const state = mapped.state as string;
+  const { reason, tone } = runReason(run, state, questionText);
   const age = run.times?.lastEvent ? formatAge(now - run.times.lastEvent) : null;
   const repo = repoNameOf(run);
   const meta = [repo, run.runTime ?? age].filter(Boolean).join(' · ') || run.run;
   const targetId = chatSessionOf(run, questionSessionId);
-  const actions: NonNullable<CardModel['actions']> = [
-    { act: 'replay', label: 'Replay', icon: 'time-line' },
-    { act: 'why', label: 'Why', icon: 'question-line' },
-  ];
-  if (run.canResume) actions.push({ act: 'resume', label: 'Resume', icon: 'play-circle-line', tone: 'positive', confirm: 'Resume this run?' });
-  if (run.canStop) actions.push({ act: 'stop', label: 'Stop', icon: 'stop-circle-line', tone: 'destructive', confirm: 'Stop this run?' });
-  const chips: NonNullable<CardModel['chips']> = [];
-  if (run.pullRequest?.url) chips.push({ kind: 'change', label: `#${run.pullRequest.number ?? ''}`.trim(), url: String(run.pullRequest.url) });
-  const done = (mapped.state as string) === 'done';
-  const stopped = (mapped.state as string) === 'stopped';
-  const progress = done ? 100 : typeof run.percent === 'number' ? run.percent : null;
-  const stoppedEarly = stopped && (progress === null || progress <= 0);
-  const percent = stoppedEarly ? 1 : progress;
-  const showProgress = percent !== null && ['needs', 'failed', 'stalled', 'working', 'stopped', 'done'].includes(mapped.state as string);
-  const progressPhase = stoppedEarly
-    ? 'P0 Start'
-    : (run.phaseName ?? (done ? run.step?.label : null) ?? (stopped ? 'Start' : null));
-  // A run that no longer works offers archive, or delete while Shift is held: its chat when it
-  // has one, else only its card.
-  // Every card offers archive: a run's chat when it has one, else the card only leaves the board.
-  const archive = run.session?.open && run.session.gone !== true
-      ? { label: 'Archive chat', deleteLabel: 'Delete chat', act: 'archive-run' }
-      : { label: 'Remove from board', deleteLabel: 'Remove from board', act: 'hide-run' };
+  const prChip: PrChip | undefined = run.pullRequest?.url
+    ? { kind: 'change', label: `#${run.pullRequest.number ?? ''}`.trim(), url: String(run.pullRequest.url) }
+    : undefined;
+  const time = state === 'done' ? (run.runTime ?? run.inStep ?? age ?? '') : (run.inStep ?? age ?? '');
+  const bottom: RunBottomRow = {
+    kind: 'run',
+    rail: railFor(run, state),
+    phase: phaseTextFor(run, state),
+    time,
+    timeTone: state === 'needs' ? 'amber' : null,
+    ...(state === 'needs' ? { icon: 'hourglass' } : {}),
+  };
   return {
     id: run.run,
     targetId,
@@ -198,10 +325,8 @@ export function runModel(run: AdlcRun, questionText?: string | null, now = Date.
     ...(repo ? { metaIcon: 'folder-line' } : {}),
     reason,
     reasonTone: tone,
-    ...(showProgress ? { contextPct: percent, contextLabel: null, live: progressPhase ? `${percent}% · ${progressPhase}` : `${percent}%` } : {}),
-    ...(actions.length ? { actions } : {}),
-    ...(chips.length ? { chips } : {}),
-    ...(archive ? { archive } : {}),
+    bottom,
+    ...(prChip ? { prChip } : {}),
   };
 }
 
@@ -277,21 +402,34 @@ export function treeActivity(rootId: string, sessions: ReadonlyArray<{ id: strin
 }
 
 /** A chat's card in plain words: its column from its live state, and what it does now. */
-export function chatModel(session: ChatSession, projectName: string, now = Date.now()): CardModel {
+export function chatModel(session: ChatSession, projectName: string, now = Date.now()): BoardCardModel {
   const waiting = session.activity === 'waiting-question' || session.activity === 'waiting-permission';
   const running = session.activity === 'running' || session.activity === 'retrying';
   const key = waiting ? 'needs' : running ? 'working' : session.outcome === 'failed' ? 'failed' : 'done';
   const info = ADLC_STATES[key]!;
+  const tool = session.tool;
+  const toolText = tool?.name ? `${tool.name}${tool.target ? ` ${tool.target}` : ''}` : null;
   const reason = waiting
     ? session.activity === 'waiting-permission'
       ? 'Waiting for your permission.'
       : 'Waiting for your answer.'
     : running
-      ? 'Working…'
+      ? toolText ? `Working · ${toolText}` : 'Working…'
       : key === 'failed'
         ? 'The last turn failed. Open the chat to see why.'
         : '';
   const age = session.updatedAt ? formatAge(now - session.updatedAt) : null;
+  const label = waiting
+    ? session.activity === 'waiting-permission'
+      ? 'Permission'
+      : 'Question'
+    : running
+      ? 'Working'
+      : key === 'failed'
+        ? 'Failed'
+        : session.unread
+          ? 'Unread'
+          : 'Done';
   return {
     id: `chat:${session.id}`,
     targetId: session.id,
@@ -300,13 +438,12 @@ export function chatModel(session: ChatSession, projectName: string, now = Date.
     tone: info.tone,
     icon: info.icon,
     title: session.title || 'Untitled chat',
-    meta: [projectName, age].filter(Boolean).join(' · '),
+    meta: projectName,
     ...(projectName ? { metaIcon: 'folder-line' } : {}),
     reason,
     reasonTone: key === 'failed' ? 'error' : waiting ? 'warning' : 'muted',
+    bottom: { kind: 'chat', icon: 'chat-1-line', label, time: age ?? '', timeTone: waiting ? 'amber' : null },
     ...(session.unread ? { chips: [{ kind: 'unread', label: 'Unread' }] } : {}),
-    // Every chat offers archive, or delete while Shift is held, like the sidebar.
-    archive: { label: 'Archive chat', deleteLabel: 'Delete chat', act: 'archive-chat' },
   };
 }
 

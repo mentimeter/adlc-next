@@ -1,11 +1,12 @@
 // Directional board rendering: repo accents, the Just arrived shelf, Earlier divider and ghost stubs.
-import { renderCard, toneClass } from '../../kit/card.ts';
+import { toneClass } from '../../kit/card.ts';
 import { sectionTitle } from '../../kit/columns.ts';
 import type { Section } from '../../kit/columns.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import type { CardModel } from '../../kit/types.ts';
+import { renderCardView } from './card-view.ts';
 import { COLUMN_META, formatAge } from './model.ts';
-import type { ColumnId } from './model.ts';
+import type { BoardCardModel, ColumnId } from './model.ts';
 import {
   GHOST_TTL_MS,
   arrivalPillText,
@@ -23,9 +24,8 @@ export type BoardRenderOptions = {
 };
 
 function cardHtml(model: CardModel, section: Section, options: BoardRenderOptions): string {
-  return renderCard(model, {
+  return renderCardView(model as BoardCardModel, {
     selected: options.selected === model.id,
-    snooze: section.snooze !== false,
     showIcon: section.cardIcon === true,
   });
 }

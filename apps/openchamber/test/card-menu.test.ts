@@ -19,7 +19,7 @@ describe('card menu', () => {
     ['without a chat', '', true],
   ] as const)('draws the five items in order %s', (_name, sessionId, disabled) => {
     const doc = new Window().document as unknown as Document;
-    const menu = buildCardMenu(doc, 'T-1', sessionId);
+    const menu = buildCardMenu(doc, 'chat:ses_card', sessionId);
     expect(menu.getAttribute('role')).toBe('menu');
     expect(menu.getAttribute('data-session')).toBe(sessionId);
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
@@ -34,6 +34,40 @@ describe('card menu', () => {
     for (const item of items) {
       const needsChat = chatActs.has(item.getAttribute('data-menu-act') ?? '');
       expect(item.getAttribute('aria-disabled')).toBe(needsChat && disabled ? 'true' : null);
+    }
+  });
+
+  test('card menu lists run actions', () => {
+    const doc = new Window().document as unknown as Document;
+    const labels = (menu: HTMLElement): Array<[string, string]> =>
+      [...menu.querySelectorAll('[role="menuitem"]')].map((item) => [item.getAttribute('data-menu-act') ?? '', item.textContent ?? '']);
+    const tail: Array<[string, string]> = [
+      ['rename', 'Rename'],
+      ['export-json', 'Export JSON'],
+      ['copy-session-id', 'Copy session ID'],
+      ['archive', 'Archive'],
+      ['delete', 'Delete'],
+    ];
+    const cases: Array<[{ canStop?: boolean; canResume?: boolean }, Array<[string, string]>]> = [
+      [{ canStop: true, canResume: false }, [['stop', 'Stop'], ['replay', 'Replay'], ['why', 'Why']]],
+      [{ canStop: false, canResume: true }, [['resume', 'Resume'], ['replay', 'Replay'], ['why', 'Why']]],
+      [{ canStop: true, canResume: true }, [['stop', 'Stop'], ['resume', 'Resume'], ['replay', 'Replay'], ['why', 'Why']]],
+      [{}, [['replay', 'Replay'], ['why', 'Why']]],
+    ];
+    for (const [abilities, head] of cases) {
+      const menu = buildCardMenu(doc, 'T-1', 'ses_run', abilities);
+      expect(labels(menu)).toEqual([...head, ...tail]);
+    }
+    // Chat card menus do not change.
+    expect(labels(buildCardMenu(doc, 'chat:ses_chat', 'ses_chat', { canStop: true, canResume: true }))).toEqual(tail);
+    // Stop and Resume ask before they act, and run actions need no chat.
+    const confirm = buildCardMenu(doc, 'T-1', '', { canStop: true, canResume: true });
+    const byAct = new Map([...confirm.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => [item.dataset.menuAct, item]));
+    expect(byAct.get('stop')?.dataset.confirm).toBe('Stop this run?');
+    expect(byAct.get('resume')?.dataset.confirm).toBe('Resume this run?');
+    for (const [act, item] of byAct) {
+      const needsChat = ['rename', 'export-json', 'copy-session-id'].includes(act ?? '');
+      expect(item.getAttribute('aria-disabled')).toBe(needsChat ? 'true' : null);
     }
   });
 
