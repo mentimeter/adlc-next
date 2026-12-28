@@ -1476,6 +1476,27 @@ fn producer_disclosure_warns_or_fails_from_base_policy() {
                 report.text
             );
         }
+        let comment = f
+            .comments
+            .entries
+            .borrow()
+            .first()
+            .map(|comment| comment.body.clone())
+            .unwrap_or_default();
+        if row.name.starts_with("tag at another commit") {
+            assert!(
+                comment.contains(
+                    "Producer disclosure: this is not the published `v1.2.3` release build"
+                ),
+                "{}: {comment}",
+                row.name
+            );
+            assert!(
+                !comment.contains(PRODUCER_SHA) && !comment.contains(PRODUCER_OTHER_SHA),
+                "{}: {comment}",
+                row.name
+            );
+        }
     }
 }
 
@@ -3700,7 +3721,7 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     let report = f.report(Mode::Enforce);
     if report.verdict != Verdict::Refused {
         // The comment is the Markdown matrix of the report, not its plain text.
-        let heading = format!("{}\n### 🧭 ADLC PR gate\n", adlc_gate::comment::MARKER);
+        let heading = format!("{}\n### 🧭 ADLC gate\n", adlc_gate::comment::MARKER);
         assert!(
             f.comments
                 .entries
@@ -6878,7 +6899,7 @@ fn broad_tests_report(
     record: Option<serde_json::Value>,
     reported: Option<&[(&str, CiState)]>,
     mode: Mode,
-) -> Report {
+) -> (Report, String, String) {
     let mut f = Fixture::new(config);
     let evidence = record.map(|record| {
         let mut entry = put_evidence(
@@ -6912,7 +6933,15 @@ fn broad_tests_report(
             st.predicate.evidence.push(evidence.clone());
         }
     });
-    f.report(mode)
+    let report = f.report(mode);
+    let comment = f
+        .comments
+        .entries
+        .borrow()
+        .first()
+        .map(|comment| comment.body.clone())
+        .unwrap_or_default();
+    (report, comment, f.head.clone())
 }
 
 #[test]
@@ -6927,7 +6956,7 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
         ("tests (ubuntu-latest)", Passed),
         ("tests (windows-latest)", Passed),
     ];
-    // (case, base config, evidence, host report, finding or `None` for a pass, report line)
+    // (case, base config, evidence, host report, report finding or `None` for a pass, report line, comment finding)
     type Case<'a> = (
         &'a str,
         &'a str,
@@ -6935,6 +6964,7 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
         Option<&'a [(&'a str, CiState)]>,
         Option<&'a str>,
         &'a str,
+        Option<&'a str>,
     );
     let cases: &[Case] = &[
         (
@@ -6944,6 +6974,7 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
             Some(&both),
             None,
             "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
+            None,
         ),
         (
             "no evidence keeps today's result",
@@ -6954,6 +6985,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` did not run on the certified commit",
             ),
             "; run it on that commit, then rerun the gate.",
+            Some(
+                "- The CI check `tests (ubuntu-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
+            ),
         ),
         (
             "no evidence with both checks passed passes",
@@ -6962,6 +6996,7 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
             Some(&both),
             None,
             "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
+            None,
         ),
         (
             "no evidence with one failed check fails",
@@ -6975,8 +7010,19 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
             ),
             "; fix the broad tests in a new run, then certify again.",
+            Some(
+                "- The CI check `tests (ubuntu-latest)` failed on the certified commit. Fix the broad tests in a new run, then certify again.",
+            ),
         ),
-        ("no evidence on a local base", LOCAL, None, None, None, ""),
+        (
+            "no evidence on a local base",
+            LOCAL,
+            None,
+            None,
+            None,
+            "",
+            None,
+        ),
         (
             "one did not run",
             CI,
@@ -6986,6 +7032,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
             ),
             "; run it on that commit, then rerun the gate.",
+            Some(
+                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
+            ),
         ),
         (
             "one is pending",
@@ -6999,6 +7048,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` has not finished on the certified commit",
             ),
             "; wait for it to finish, then rerun the gate.",
+            Some(
+                "- The CI check `tests (windows-latest)` has not finished on the certified commit. Wait for it to finish, then rerun the gate.",
+            ),
         ),
         (
             "one failed",
@@ -7012,6 +7064,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
             ),
             "; fix the broad tests in a new run, then certify again.",
+            Some(
+                "- The CI check `tests (ubuntu-latest)` failed on the certified commit. Fix the broad tests in a new run, then certify again.",
+            ),
         ),
         (
             "a pass on another commit does not count",
@@ -7025,6 +7080,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
             ),
             "",
+            Some(
+                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
+            ),
         ),
         (
             "the base names the checks, not the evidence",
@@ -7035,6 +7093,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
             ),
             "",
+            Some(
+                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
+            ),
         ),
         (
             "the host cannot report checks",
@@ -7045,6 +7106,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the gate cannot read the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` on the certified commit",
             ),
             ": The host did not report CI checks. Rerun the job.",
+            Some(
+                "- The gate cannot read the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` on the certified commit: The host did not report CI checks. Rerun the job.",
+            ),
         ),
         (
             "the base runs the broad tests locally",
@@ -7055,6 +7119,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.",
             ),
             "",
+            Some(
+                "- The certificate expects CI to run the broad tests, but the trusted base runs them locally (test.broadTests is not \"ci\"). Run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.",
+            ),
         ),
         (
             "unknown evidence schema",
@@ -7065,6 +7132,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but its broad-tests evidence has an unknown schema or mode; publish the run's original evidence ref, then retry verify.",
             ),
             "",
+            Some(
+                "- The certificate expects CI to run the broad tests, but its broad-tests evidence has an unknown schema or mode. Publish the run's original evidence ref, then retry verify.",
+            ),
         ),
         (
             "invalid base config",
@@ -7075,11 +7145,14 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 "- The certificate leaves the broad tests to CI, but the base config cannot name its CI checks: .adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing.",
             ),
             "",
+            Some(
+                "- The base config cannot name its CI checks: .adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing.",
+            ),
         ),
     ];
-    for (case, config, record, reported, finding, line) in cases {
+    for (case, config, record, reported, finding, line, comment_finding) in cases {
         for mode in [Mode::Warn, Mode::Enforce] {
-            let r = broad_tests_report(config, record.clone(), *reported, mode);
+            let (r, comment, head) = broad_tests_report(config, record.clone(), *reported, mode);
             let expected = match (finding, mode) {
                 (None, _) => Verdict::Pass,
                 (Some(_), Mode::Warn) => Verdict::Warn,
@@ -7100,6 +7173,16 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                 assert!(!r.text.contains("Broad tests"), "{case}: {}", r.text);
             }
             assert!(r.text.contains(line), "{case}: {}", r.text);
+            if let Some(comment_finding) = comment_finding {
+                assert!(
+                    comment.contains(comment_finding),
+                    "{case}: missing {comment_finding:?}: {comment}"
+                );
+                assert!(
+                    !comment.contains(&head),
+                    "{case}: comment names the commit: {comment}"
+                );
+            }
         }
     }
 }

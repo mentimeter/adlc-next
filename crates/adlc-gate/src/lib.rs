@@ -121,6 +121,11 @@ fn verify_scoped(
     let mut exempted = false;
     let mut exempt_note = None;
     let mut broad_tests = None;
+    let mut comment_producer_warnings: Vec<String> = Vec::new();
+    let mut comment_producer_violations: Vec<String> = Vec::new();
+    let mut producer_violation_count = 0usize;
+    let mut comment_broad_findings: Vec<String> = Vec::new();
+    let mut broad_finding_count = 0usize;
     let checked = (|| {
         let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
@@ -199,23 +204,38 @@ fn verify_scoped(
             comments,
             input.redactor,
         );
-        checked.producer_warnings.extend(producer.warnings);
-        checked.violations.extend(producer.violations);
+        producer_violation_count = producer.violations.len();
+        for notice in producer.warnings {
+            checked.producer_warnings.push(notice.report);
+            comment_producer_warnings.push(notice.comment);
+        }
+        for notice in producer.violations {
+            checked.violations.push(notice.report);
+            comment_producer_violations.push(notice.comment);
+        }
         // A run that started on a parent branch passes only after its parent merged (§10,
         // "Runs on a parent branch").
         if let Some(finding) = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)? {
             checked.findings.push(finding);
         }
         // Broad tests that CI runs need their CI checks on the certified commit (contract §10).
-        broad_tests = crate::broad_tests::check(
-            &view,
-            &id,
-            git,
-            comments,
-            input.redactor,
-            &mut checked.findings,
-            checked.preserved_ci,
-        );
+        let before_broad = checked.findings.len();
+        {
+            let mut findings = crate::broad_tests::Findings {
+                report: &mut checked.findings,
+                comment: &mut comment_broad_findings,
+            };
+            broad_tests = crate::broad_tests::check(
+                &view,
+                &id,
+                git,
+                comments,
+                input.redactor,
+                &mut findings,
+                checked.preserved_ci,
+            );
+        }
+        broad_finding_count = checked.findings.len() - before_broad;
         Ok(checked)
     })();
     // Eval refusal fails even in warn mode.
@@ -494,7 +514,12 @@ fn verify_scoped(
         ));
     }
     if !producer_warnings.is_empty() {
-        for warning in &producer_warnings {
+        let lines = if comment_producer_warnings.len() == producer_warnings.len() {
+            &comment_producer_warnings
+        } else {
+            &producer_warnings
+        };
+        for warning in lines {
             notes.push(warning.clone());
         }
     }
@@ -536,7 +561,35 @@ fn verify_scoped(
         (None, true) => Some("Every changed path matches `gate.exemptPaths` of the trusted base, so the gate required no run.".to_string()),
         (None, false) => None,
     };
-    let blocking: Vec<String> = violations.iter().chain(&findings).cloned().collect();
+    let comment_violations: Vec<String> = if comment_producer_violations.len()
+        == producer_violation_count
+        && violations.len() >= producer_violation_count
+    {
+        let split = violations.len() - producer_violation_count;
+        violations[..split]
+            .iter()
+            .cloned()
+            .chain(comment_producer_violations.iter().cloned())
+            .collect()
+    } else {
+        violations.clone()
+    };
+    let comment_findings: Vec<String> = if comment_broad_findings.len() == broad_finding_count
+        && findings.len() >= broad_finding_count
+    {
+        let split = findings.len() - broad_finding_count;
+        findings[..split]
+            .iter()
+            .cloned()
+            .chain(comment_broad_findings.iter().cloned())
+            .collect()
+    } else {
+        findings.clone()
+    };
+    let blocking: Vec<String> = comment_violations
+        .into_iter()
+        .chain(comment_findings)
+        .collect();
     let body = input.redactor.scrub(&matrix::comment(&matrix::Parts {
         verdict: &verdict,
         blocking: &blocking,
@@ -544,6 +597,7 @@ fn verify_scoped(
             .spec
             .as_deref()
             .and_then(|path| comments.file_url(&view.head, path)),
+        commit_url: comments.commit_url(&view.head),
         matrix: &matrix,
         human_gates: gate_record
             .as_ref()

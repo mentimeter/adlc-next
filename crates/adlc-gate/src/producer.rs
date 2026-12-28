@@ -9,11 +9,27 @@ use adlc_evidence::{
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+pub(crate) struct Notice {
+    /// The line in the plain-text report.
+    pub report: String,
+    /// The line in the pull request status comment.
+    pub comment: String,
+}
+
+impl Notice {
+    fn same(text: String) -> Self {
+        Self {
+            comment: text.clone(),
+            report: text,
+        }
+    }
+}
+
 pub(crate) struct ProducerCheck {
     /// Lines that warn without changing the verdict.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Notice>,
     /// Lines that fail the gate in every mode.
-    pub violations: Vec<String>,
+    pub violations: Vec<Notice>,
 }
 
 struct BuildParts<'a> {
@@ -175,7 +191,7 @@ pub(crate) fn check(
     let mut seen_versions: Vec<String> = Vec::new();
     let mut lookups: BTreeMap<String, Result<Option<String>, Error>> = BTreeMap::new();
     let name = |value: &str| report::name(&redactor.scrub(value));
-    let report_issue = |out: &mut ProducerCheck, message: String| {
+    let report_issue = |out: &mut ProducerCheck, message: Notice| {
         if require_official {
             out.violations.push(message);
         } else {
@@ -202,7 +218,7 @@ pub(crate) fn check(
                         name(&tool.version)
                     )
                 };
-                report_issue(&mut out, message);
+                report_issue(&mut out, Notice::same(message));
             }
             Some(build) => match parse_build(build).filter(|parsed| parsed.version == tool.version)
             {
@@ -220,7 +236,7 @@ pub(crate) fn check(
                             name(&tool.version)
                         )
                     };
-                    report_issue(&mut out, message);
+                    report_issue(&mut out, Notice::same(message));
                 }
                 Some(parsed) => {
                     let lookup = lookups
@@ -240,25 +256,35 @@ pub(crate) fn check(
                                     name(build)
                                 )
                             };
-                            report_issue(&mut out, message);
+                            report_issue(&mut out, Notice::same(message));
                         }
                         Ok(Some(commit)) if commit == parsed.commit => {}
                         Ok(Some(commit)) => {
                             let tag = name(&format!("v{}", redactor.scrub(&tool.version)));
                             let message = if require_official {
-                                format!(
-                                    "Producer disclosure: build {} is not the commit of release tag {} ({}) (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
-                                    name(build),
-                                    tag,
-                                    name(commit)
-                                )
+                                Notice {
+                                    report: format!(
+                                        "Producer disclosure: build {} is not the commit of release tag {} ({}) (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
+                                        name(build),
+                                        tag,
+                                        name(commit)
+                                    ),
+                                    comment: format!(
+                                        "Producer disclosure: this is not the published {tag} release build (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run."
+                                    ),
+                                }
                             } else {
-                                format!(
-                                    "Producer disclosure: build {} is not the commit of release tag {} ({}); a local or fork build may have written the statement.",
-                                    name(build),
-                                    tag,
-                                    name(commit)
-                                )
+                                Notice {
+                                    report: format!(
+                                        "Producer disclosure: build {} is not the commit of release tag {} ({}); a local or fork build may have written the statement.",
+                                        name(build),
+                                        tag,
+                                        name(commit)
+                                    ),
+                                    comment: format!(
+                                        "Producer disclosure: this is not the published {tag} release build; a local or fork build may have written the statement."
+                                    ),
+                                }
                             };
                             report_issue(&mut out, message);
                         }
@@ -276,7 +302,7 @@ pub(crate) fn check(
                                     name(&tool.version)
                                 )
                             };
-                            report_issue(&mut out, message);
+                            report_issue(&mut out, Notice::same(message));
                         }
                     }
                 }
@@ -296,7 +322,7 @@ pub(crate) fn check(
                     name(&tool.version),
                     name(min)
                 );
-                report_issue(&mut out, message);
+                report_issue(&mut out, Notice::same(message));
             }
         }
     }

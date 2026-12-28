@@ -425,6 +425,8 @@ pub(crate) struct Parts<'a> {
     pub matrix: &'a Matrix,
     /// The web address of `spec.md`, when the host gives one.
     pub spec_url: Option<String>,
+    /// The web address of the certified commit, when the host gives one.
+    pub commit_url: Option<String>,
     pub human_gates: Option<String>,
     /// The extra bullets that apply to the run: stacked, unsigned, retroactive and so on.
     pub notes: Vec<String>,
@@ -437,6 +439,30 @@ fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
+/// The certificate off the head commit as a link when the host gives one.
+fn certificate(detail: &str, url: Option<&str>) -> String {
+    let Some(url) = url else {
+        return detail.to_string();
+    };
+    let Some(start) = detail.find('`') else {
+        return detail.to_string();
+    };
+    let Some(length) = detail[start + 1..].find('`') else {
+        return detail.to_string();
+    };
+    let end = start + 1 + length;
+    let short = &detail[start + 1..end];
+    if short.is_empty() {
+        return detail.to_string();
+    }
+    format!(
+        "{}[{}]({url}){}",
+        &detail[..start],
+        short,
+        &detail[end + 1..]
+    )
+}
+
 /// The Markdown comment. Line 1 is the marker, so the next run edits the comment in place.
 pub(crate) fn comment(parts: &Parts<'_>) -> String {
     use crate::Verdict;
@@ -447,38 +473,39 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
         Verdict::Refused => "❌ **Refused**",
     };
     let mut out = format!(
-        "{}\n### 🧭 ADLC PR gate\n\n{verdict}\n",
+        "{}\n### 🧭 ADLC gate\n\n{verdict}\n",
         crate::comment::MARKER
     );
     if let Some(line) = &parts.no_run {
         let _ = write!(out, "\n{line}\n");
     }
-    if !parts.blocking.is_empty() {
-        out.push('\n');
-        for finding in parts.blocking {
-            let _ = writeln!(out, "- {}", finding.replace('\n', " "));
-        }
-    }
-    let mut bullets = Vec::new();
-    if let Some(level) = &parts.matrix.level {
-        let dots = match level.as_str() {
+    let level = parts.matrix.level.as_ref().map(|level| {
+        let filled = match level.as_str() {
             "quick" => 1,
             "light" => 2,
             "full" => 3,
             _ => 4,
         };
+        let dots = format!("{}{}", "●".repeat(filled), "○".repeat(4 - filled));
         let spec = match (&parts.matrix.spec, &parts.spec_url) {
             (Some(_), Some(url)) => format!(" · [Spec]({url})"),
             _ => String::new(),
         };
-        bullets.push(format!("**Level:** {level} {}{spec}", "●".repeat(dots)));
-    }
+        format!("**Level:** {level} {dots}{spec}")
+    });
+    let mut bullets = Vec::new();
     if let Some(gates) = &parts.human_gates {
         bullets.push(format!("**Human gates:** {gates}"));
     }
     bullets.extend(parts.notes.iter().cloned());
-    if !bullets.is_empty() {
+    if level.is_some() || !parts.blocking.is_empty() || !bullets.is_empty() {
         out.push('\n');
+        if let Some(level) = level {
+            let _ = writeln!(out, "- {level}");
+        }
+        for finding in parts.blocking {
+            let _ = writeln!(out, "- {}", finding.replace('\n', " "));
+        }
         for bullet in bullets {
             let _ = writeln!(out, "- {bullet}");
         }
@@ -486,12 +513,18 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
     if !parts.matrix.rows.is_empty() {
         out.push_str("\n| Check | Result | Details |\n| --- | :---: | --- |\n");
         for row in &parts.matrix.rows {
+            let detail =
+                if row.step == "certificate" && matches!(row.mark, Mark::Pass | Mark::Caveat) {
+                    certificate(&row.detail, parts.commit_url.as_deref())
+                } else {
+                    row.detail.clone()
+                };
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
                 row.step,
                 row.mark.symbol(),
-                cell(&row.detail)
+                cell(&detail)
             );
         }
     }
@@ -797,6 +830,7 @@ mod tests {
             blocking,
             matrix,
             spec_url: Some("https://example.org/spec.md".into()),
+            commit_url: None,
             human_gates: Some("4 decided by a person, 0 by policy".into()),
             notes: vec![],
             no_run: None,
@@ -833,7 +867,7 @@ mod tests {
                 &matrix,
                 None,
                 vec![
-                    "<!-- adlc-next:verify -->\n### 🧭 ADLC PR gate\n\n✅ **Passed**\n",
+                    "<!-- adlc-next:verify -->\n### 🧭 ADLC gate\n\n✅ **Passed**\n",
                     "- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)",
                     "- **Human gates:** 4 decided by a person, 0 by policy",
                     table,
@@ -852,7 +886,7 @@ mod tests {
                 &matrix,
                 None,
                 vec![
-                    "❌ **Failed**\n\n- Missing passing build statement.\n",
+                    "❌ **Failed**\n\n- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)\n- Missing passing build statement.\n",
                     table,
                 ],
                 vec![],
@@ -897,5 +931,30 @@ mod tests {
                 assert!(!body.contains(text), "{text}\n{body}");
             }
         }
+        let light = Matrix {
+            rows: vec![Row {
+                step: "certificate".into(),
+                mark: Mark::Pass,
+                detail: "Valid on `0ae00ea` (carried through conflict resolution)".into(),
+            }],
+            level: Some("light".into()),
+            spec: None,
+        };
+        let mut linked = parts(&Verdict::Warn, &findings, &light);
+        linked.commit_url = Some("https://example.org/example/synthetic/commit/0ae00ea1234".into());
+        let body = comment(&linked);
+        let level = "- **Level:** light ●●○○\n";
+        let finding = "- Missing passing build statement.\n";
+        assert!(body.contains(level), "{body}");
+        assert!(
+            body.find(level).unwrap() < body.find(finding).unwrap(),
+            "{body}"
+        );
+        assert!(
+            body.contains(
+                "| `certificate` | ✅ | Valid on [0ae00ea](https://example.org/example/synthetic/commit/0ae00ea1234) (carried through conflict resolution) |"
+            ),
+            "{body}"
+        );
     }
 }

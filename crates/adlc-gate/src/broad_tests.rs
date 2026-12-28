@@ -32,6 +32,19 @@ const CHECKS_NEXT: &str =
 /// The finding prefix of every broad tests finding.
 const LEAVES: &str = "The certificate leaves the broad tests to CI";
 
+/// Where the check records each finding: the plain-text report line and the status comment line.
+pub(crate) struct Findings<'a> {
+    pub report: &'a mut Vec<String>,
+    pub comment: &'a mut Vec<String>,
+}
+
+impl Findings<'_> {
+    fn push(&mut self, report: String, comment: String) {
+        self.report.push(report);
+        self.comment.push(comment);
+    }
+}
+
 /// Adds a finding for each CI check of the trusted base that did not pass on the certified
 /// commit. The trusted base decides the requirement: when it names CI checks, the gate checks
 /// them whether or not the certificate has `broad-tests` evidence. Returns the report line
@@ -44,7 +57,7 @@ pub(crate) fn check(
     reader: &dyn git::GitRead,
     host: &dyn Comments,
     redactor: &Secret,
-    findings: &mut Vec<String>,
+    findings: &mut Findings<'_>,
     preserved_ci: Option<bool>,
 ) -> Option<String> {
     let top = view.path.as_path();
@@ -70,31 +83,51 @@ pub(crate) fn check(
                 return None;
             }
             if let Err(why) = evidence(reader, top, run, certificate) {
-                findings.push(format!(
-                    "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
-                ));
+                findings.push(
+                    format!(
+                        "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
+                    ),
+                    format!(
+                        "The certificate expects CI to run the broad tests, but its broad-tests evidence {why}. Publish the run's original evidence ref, then retry verify."
+                    ),
+                );
                 return None;
             }
-            findings.push(format!(
-                "{LEAVES}, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch."
-            ));
+            findings.push(
+                format!(
+                    "{LEAVES}, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch."
+                ),
+                "The certificate expects CI to run the broad tests, but the trusted base runs them locally (test.broadTests is not \"ci\"). Run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.".into(),
+            );
             return None;
         }
         Err(e) => {
             if preserved_ci.is_none() {
-                findings.push(format!(
-                    "{LEAVES}, but the base config cannot name its CI checks: {} {}",
-                    redactor.scrub(&e.message),
-                    redactor.scrub(&e.next)
-                ));
+                findings.push(
+                    format!(
+                        "{LEAVES}, but the base config cannot name its CI checks: {} {}",
+                        redactor.scrub(&e.message),
+                        redactor.scrub(&e.next)
+                    ),
+                    format!(
+                        "The base config cannot name its CI checks: {} {}",
+                        redactor.scrub(&e.message),
+                        redactor.scrub(&e.next)
+                    ),
+                );
             }
             return None;
         }
     };
     if has_evidence && let Err(why) = evidence(reader, top, run, certificate) {
-        findings.push(format!(
-            "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
-        ));
+        findings.push(
+            format!(
+                "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
+            ),
+            format!(
+                "The certificate expects CI to run the broad tests, but its broad-tests evidence {why}. Publish the run's original evidence ref, then retry verify."
+            ),
+        );
         return None;
     }
     // The chain checks report a certificate without one change subject.
@@ -123,15 +156,22 @@ pub(crate) fn check(
     let reported = match reported {
         Ok(reported) => reported,
         Err(e) => {
-            findings.push(format!(
-                "{LEAVES}, but the gate cannot read the CI checks {listed} on the certified commit {shown}: {}. {}",
-                redactor.scrub(e.message.trim_end_matches('.')),
-                redactor.scrub(&e.next)
-            ));
+            findings.push(
+                format!(
+                    "{LEAVES}, but the gate cannot read the CI checks {listed} on the certified commit {shown}: {}. {}",
+                    redactor.scrub(e.message.trim_end_matches('.')),
+                    redactor.scrub(&e.next)
+                ),
+                format!(
+                    "The gate cannot read the CI checks {listed} on the certified commit: {}. {}",
+                    redactor.scrub(e.message.trim_end_matches('.')),
+                    redactor.scrub(&e.next)
+                ),
+            );
             return None;
         }
     };
-    let before = findings.len();
+    let before = findings.report.len();
     for name in &names {
         let states: Vec<&CiState> = reported
             .iter()
@@ -140,20 +180,35 @@ pub(crate) fn check(
             .collect();
         let check = report::name(&redactor.scrub(name));
         if states.is_empty() {
-            findings.push(format!(
-                "{LEAVES}, but the CI check {check} did not run on the certified commit {shown}; run it on that commit, then rerun the gate."
-            ));
+            findings.push(
+                format!(
+                    "{LEAVES}, but the CI check {check} did not run on the certified commit {shown}; run it on that commit, then rerun the gate."
+                ),
+                format!(
+                    "The CI check {check} did not run on the certified commit. Run it on that commit, then rerun the gate."
+                ),
+            );
         } else if states.contains(&&CiState::Failed) {
-            findings.push(format!(
-                "{LEAVES}, but the CI check {check} failed on the certified commit {shown}; fix the broad tests in a new run, then certify again."
-            ));
+            findings.push(
+                format!(
+                    "{LEAVES}, but the CI check {check} failed on the certified commit {shown}; fix the broad tests in a new run, then certify again."
+                ),
+                format!(
+                    "The CI check {check} failed on the certified commit. Fix the broad tests in a new run, then certify again."
+                ),
+            );
         } else if states.contains(&&CiState::Pending) {
-            findings.push(format!(
-                "{LEAVES}, but the CI check {check} has not finished on the certified commit {shown}; wait for it to finish, then rerun the gate."
-            ));
+            findings.push(
+                format!(
+                    "{LEAVES}, but the CI check {check} has not finished on the certified commit {shown}; wait for it to finish, then rerun the gate."
+                ),
+                format!(
+                    "The CI check {check} has not finished on the certified commit. Wait for it to finish, then rerun the gate."
+                ),
+            );
         }
     }
-    (findings.len() == before).then(|| {
+    (findings.report.len() == before).then(|| {
         format!("Broad tests: the CI checks {listed} passed on the certified commit {shown}.")
     })
 }
