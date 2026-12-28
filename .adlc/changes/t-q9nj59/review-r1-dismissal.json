@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-correctness-1","upheld":false,"reason":"The diff removes the snooze option, which previously defaulted to enabled. It does not show how sections are built, so it cannot confirm the verifier's claim that every section passed snooze: false."}]}
