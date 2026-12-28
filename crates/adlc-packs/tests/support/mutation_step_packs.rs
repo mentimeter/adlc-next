@@ -3457,7 +3457,9 @@ fn counts_add_up_when_a_call_reuses_outcomes_of_the_same_build() {
 /// for its mutants, and the covered files keep their scopes.
 #[test]
 fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests() {
-    const FULL: &str = "pnpm run test:affected";
+    // A root script that runs every package: rule 7 derives package scopes only for a
+    // `test.command` that does not limit itself to the change.
+    const FULL: &str = "pnpm run test:all";
     const ALPHA: &str = "pnpm --silent --filter alpha test";
     const BETA: &str = "pnpm --silent --filter beta test";
     const DERIVED: &str = "pnpm --silent --filter alpha test && pnpm --silent --filter beta test";
@@ -3565,9 +3567,13 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
         for (path, text) in [
             (
                 "package.json",
-                r#"{"name":"root","scripts":{"test":"vitest run","test:affected":"turbo run test --affected"}}"#.to_owned(),
+                r#"{"name":"root","scripts":{"test":"vitest run","test:all":"turbo run test"}}"#
+                    .to_owned(),
             ),
-            ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n".to_owned()),
+            (
+                "pnpm-workspace.yaml",
+                "packages:\n  - 'packages/*'\n".to_owned(),
+            ),
             (
                 "packages/alpha/package.json",
                 r#"{"name":"alpha","scripts":{"test":"vitest run"}}"#.to_owned(),
@@ -3580,8 +3586,14 @@ fn the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests()
                 "packages/gamma/package.json",
                 r#"{"name":"gamma","scripts":{"build":"tsc"}}"#.to_owned(),
             ),
-            ("packages/alpha/src/value.ts", "export const value = 1;\n".to_owned()),
-            ("packages/beta/src/value.ts", "export const value = 1;\n".to_owned()),
+            (
+                "packages/alpha/src/value.ts",
+                "export const value = 1;\n".to_owned(),
+            ),
+            (
+                "packages/beta/src/value.ts",
+                "export const value = 1;\n".to_owned(),
+            ),
             (GAMMA_FILE, "export const value = 1;\n".to_owned()),
             ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n".to_owned()),
             (".adlc/config.json", json!({"test":test}).to_string()),

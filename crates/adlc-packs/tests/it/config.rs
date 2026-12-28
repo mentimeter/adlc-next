@@ -1464,4 +1464,166 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             assert!(selected.derived, "{row}");
         }
     }
+
+    // 3. `test.command` is a root script that runs `turbo run test --affected --only`, so rule
+    // 7 derives nothing for it. With `broadTests: "ci"`, when a scope covers part of the
+    // change, the other packages run as explicit turbo targets instead of the whole affected
+    // set. Any file that maps to no package runs `test.command` as before. ADLC reads no
+    // workspace package on Windows.
+    if cfg!(windows) {
+        return;
+    }
+    let web = "pnpm --filter @repo/web exec vitest run";
+    let admin = "pnpm exec turbo run test --filter=@repo/admin --only";
+    let page = "apps/web/src/page.ts";
+    let form = "apps/admin/src/form.ts";
+    // Each row: name, broadTests, changed files, commands, uncovered files, kept entries.
+    type Mixed<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let rows: [Mixed; 9] = [
+        (
+            "a CI-only file needs no target",
+            "ci",
+            &[page, form, ".github/workflows/ci.yml"],
+            &[web, admin],
+            &[],
+            &[],
+        ),
+        (
+            "a file of another package",
+            "ci",
+            &[page, form],
+            &[web, admin],
+            &[],
+            &[],
+        ),
+        (
+            "files of two other packages",
+            "ci",
+            &[page, form, "apps/docs/src/intro.ts"],
+            &[
+                web,
+                "pnpm exec turbo run test --filter=@repo/admin --filter=@repo/docs --only",
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "a document needs no target",
+            "ci",
+            &[page, form, "guide.md"],
+            &[web, admin],
+            &[],
+            &[],
+        ),
+        (
+            "a root file maps to no package",
+            "ci",
+            &[page, form, "tsconfig.base.json"],
+            &["pnpm test"],
+            &[form, "tsconfig.base.json"],
+            &[web],
+        ),
+        (
+            "a package without the task",
+            "ci",
+            &[page, "apps/notest/src/util.ts"],
+            &["pnpm test"],
+            &["apps/notest/src/util.ts"],
+            &[web],
+        ),
+        (
+            "no scope covers a file",
+            "ci",
+            &[form],
+            &["pnpm test"],
+            &[form],
+            &[],
+        ),
+        (
+            "broad tests run locally",
+            "local",
+            &[page, form],
+            &["pnpm test"],
+            &[form],
+            &[web],
+        ),
+        (
+            "the scope covers every file",
+            "ci",
+            &[page],
+            &[web],
+            &[],
+            &[],
+        ),
+    ];
+    for (row, broad, files, commands, uncovered, partial) in rows {
+        let top = support::scratch(&format!("mixed-{}", row.replace(' ', "-")));
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(top.join("pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n").unwrap();
+        std::fs::write(
+            top.join("package.json"),
+            json!({"name":"root","private":true,"scripts":{"test":"TURBO_SCM_BASE=origin/main turbo run test --affected --only"}}).to_string(),
+        )
+        .unwrap();
+        for (dir, manifest) in [
+            (
+                "apps/web",
+                json!({"name":"@repo/web","scripts":{"test":"vitest run"}}),
+            ),
+            (
+                "apps/admin",
+                json!({"name":"@repo/admin","scripts":{"test":"vitest run"}}),
+            ),
+            (
+                "apps/docs",
+                json!({"name":"@repo/docs","scripts":{"test":"jest"}}),
+            ),
+            (
+                "apps/notest",
+                json!({"name":"@repo/notest","scripts":{"build":"tsc"}}),
+            ),
+        ] {
+            std::fs::create_dir_all(top.join(dir)).unwrap();
+            std::fs::write(top.join(dir).join("package.json"), manifest.to_string()).unwrap();
+        }
+        let mut test = json!({
+            "command": "pnpm test",
+            "broadTests": broad,
+            "scopes": [{"paths": ["apps/web/**"], "command": web}],
+        });
+        if broad == "ci" {
+            test["ciChecks"] = json!(["tests"]);
+            test["ciOnlyPaths"] = json!([".github/**"]);
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        support::commit(&top);
+        let state = top.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        changes::record_base(&top, &state).unwrap();
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        for at in [At::Worktree, At::Run(&state)] {
+            let selected = select_test_command(&top, at, &files).unwrap().unwrap();
+            let mut ran = selected.commands();
+            ran.sort_unstable();
+            assert_eq!(ran, commands, "{row}");
+            assert_eq!(selected.uncovered, uncovered, "{row}");
+            let kept: Vec<&str> = selected
+                .partial
+                .iter()
+                .map(|scope| scope.command.as_str())
+                .collect();
+            assert_eq!(kept, partial, "{row}");
+        }
+    }
 }

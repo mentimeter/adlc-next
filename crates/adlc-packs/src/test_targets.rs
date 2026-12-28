@@ -384,9 +384,10 @@ fn js_test_targets_why(
 }
 
 /// The `turbo run` options that a narrowed turbo command keeps. `--affected` is left out: the
-/// filter names the package.
+/// filter names the package. `--only` stays, so the narrowed run still skips the tasks that
+/// the task depends on.
 fn kept_turbo_option(word: &str) -> bool {
-    word == "--continue"
+    matches!(word, "--continue" | "--only")
         || ["--output-logs=", "--log-order=", "--concurrency=", "--ui="]
             .iter()
             .any(|prefix| word.starts_with(prefix))
@@ -487,37 +488,7 @@ fn turbo_test_targets_why(
     if files.is_empty() {
         return Err(NarrowFallback::FileCategory);
     }
-    let (program, task, kept) = match turbo_run(command, true) {
-        Some(found) => found,
-        None => {
-            // A root script that runs turbo. The narrowed command starts turbo through the
-            // same package manager.
-            let runner_form = || NarrowFallback::RunnerForm;
-            let script = crate::test_proof::script_of(command).ok_or_else(runner_form)?;
-            if script.file != "package.json" || script.pass_through().is_none() {
-                return Err(runner_form());
-            }
-            let root = read_manifest(top, "package.json").ok_or_else(runner_form)?;
-            let text = root
-                .get("scripts")
-                .and_then(|scripts| scripts.get(&script.name))
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(runner_form)?;
-            let (_, task, kept) = turbo_run(text, false).ok_or_else(runner_form)?;
-            let start: &[&str] = match script.manager.as_str() {
-                "pnpm" => &["pnpm", "exec", "turbo"],
-                "yarn" => &["yarn", "turbo"],
-                "npm" => &["npx", "--no-install", "turbo"],
-                "bun" => &["bunx", "turbo"],
-                _ => return Err(runner_form()),
-            };
-            (
-                start.iter().map(|word| (*word).to_owned()).collect(),
-                task,
-                kept,
-            )
-        }
-    };
+    let (program, task, kept) = turbo_parts(top, command)?;
     let groups = crate::mutation::workspace::file_packages(top, &files)
         .ok_or(NarrowFallback::NotOnePackage)?;
     let one = groups.len() == 1;
@@ -575,6 +546,74 @@ fn turbo_test_targets_why(
     let narrowed = narrowed.join(" ");
     crate::command::parse(&narrowed).map_err(|_| NarrowFallback::Unquotable)?;
     Ok(narrowed)
+}
+
+/// The words that start turbo, the task and the kept options of a `turbo run <task>` command,
+/// directly or through a root `package.json` script. A script starts turbo through its
+/// package manager.
+fn turbo_parts(
+    top: &Path,
+    command: &str,
+) -> Result<(Vec<String>, String, Vec<String>), NarrowFallback> {
+    match turbo_run(command, true) {
+        Some(found) => Ok(found),
+        None => {
+            // A root script that runs turbo. The narrowed command starts turbo through the
+            // same package manager.
+            let runner_form = || NarrowFallback::RunnerForm;
+            let script = crate::test_proof::script_of(command).ok_or_else(runner_form)?;
+            if script.file != "package.json" || script.pass_through().is_none() {
+                return Err(runner_form());
+            }
+            let root = read_manifest(top, "package.json").ok_or_else(runner_form)?;
+            let text = root
+                .get("scripts")
+                .and_then(|scripts| scripts.get(&script.name))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(runner_form)?;
+            let (_, task, kept) = turbo_run(text, false).ok_or_else(runner_form)?;
+            let start: &[&str] = match script.manager.as_str() {
+                "pnpm" => &["pnpm", "exec", "turbo"],
+                "yarn" => &["yarn", "turbo"],
+                "npm" => &["npx", "--no-install", "turbo"],
+                "bun" => &["bunx", "turbo"],
+                _ => return Err(runner_form()),
+            };
+            Ok((
+                start.iter().map(|word| (*word).to_owned()).collect(),
+                task,
+                kept,
+            ))
+        }
+    }
+}
+
+/// `command` limited to the workspace packages that hold `files`, any files, when it runs
+/// `turbo run <task>` as [`turbo_test_targets`] reads it: `turbo run <task> --filter=<package>`
+/// for each package, with the kept options and no file list (contract §11.1, "Broad tests in
+/// CI"). Each file must be in one workspace package other than the root, with a plain name
+/// and a `<task>` script. `None` when ADLC cannot prove that.
+pub(crate) fn turbo_package_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    let (program, task, kept) = turbo_parts(top, command).ok()?;
+    let groups = crate::mutation::workspace::file_packages(top, files)?;
+    let mut words = program;
+    words.push("run".into());
+    words.push(task.clone());
+    for (folder, name, _) in &groups {
+        read_manifest(top, &format!("{folder}/package.json"))?
+            .get("scripts")
+            .and_then(|scripts| scripts.get(&task))
+            .and_then(serde_json::Value::as_str)?;
+        words.push(format!("--filter={name}"));
+    }
+    words.extend(kept);
+    let narrowed = words
+        .iter()
+        .map(|word| crate::mutation::related::literal(word))
+        .collect::<Option<Vec<String>>>()?
+        .join(" ");
+    crate::command::parse(&narrowed).ok()?;
+    Some(narrowed)
 }
 
 /// The `package.json` at `relative` from `top`, when it is a plain file that ADLC reads.
@@ -5576,7 +5615,7 @@ mod tests {
         // holds the changed test files. Any doubt keeps the configured command.
         std::fs::write(
             top.join("package.json"),
-            r#"{"scripts":{"all":"turbo run test --affected","affected":"TURBO_SCM_BASE=${TURBO_SCM_BASE:-origin/main} turbo run test --affected --continue","chained":"turbo run test --affected && echo done","other":"NODE_ENV=test turbo run test --affected","lint":"turbo run lint --affected"}}"#,
+            r#"{"scripts":{"all":"turbo run test --affected","affected":"TURBO_SCM_BASE=${TURBO_SCM_BASE:-origin/main} turbo run test --affected --continue","chained":"turbo run test --affected && echo done","other":"NODE_ENV=test turbo run test --affected","lint":"turbo run lint --affected","only":"turbo run test --affected --only --continue"}}"#,
         )
         .unwrap();
         std::fs::write(
@@ -5616,6 +5655,28 @@ mod tests {
                     None
                 } else {
                     Some("npx --no-install turbo run test --filter=@repo/web -- src/page.test.ts")
+                },
+            ),
+            (
+                "--only stays, so dependency tasks still do not run",
+                "turbo run test --affected --only",
+                &web[..],
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some("turbo run test --filter=@repo/web --only -- src/page.test.ts")
+                },
+            ),
+            (
+                "--only in a root script",
+                "pnpm run only",
+                &["apps/web/src/page.test.ts", "apps/api/src/list.test.ts"][..],
+                if cfg!(windows) {
+                    None
+                } else {
+                    Some(
+                        "pnpm exec turbo run test --filter=@repo/web --filter=@repo/api --only --continue",
+                    )
                 },
             ),
             (

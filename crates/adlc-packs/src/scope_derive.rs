@@ -120,8 +120,11 @@ pub struct DerivedCoverage {
     pub remaining: Vec<String>,
 }
 
-/// Whether `command` already limits itself to affected packages or related tests
+/// Whether the words of `command` limit it to affected packages or related tests
 /// (`--affected`, `--filter "[...]"`, `nx affected`, `vitest related`, `--findRelatedTests`).
+/// It reads only the words, so it fits the commands that ADLC derives itself. For a
+/// configured command, rule 7 resolves package scripts and wrappers first
+/// ([`crate::auto_selection::limits_to_changes`]).
 pub fn is_affected_command(command: &str) -> bool {
     let words = command::words(command);
     let bracketed = |value: &str| {
@@ -209,7 +212,7 @@ pub fn derive_for_uncovered(
     if uncovered.is_empty() {
         return DerivedCoverage::default();
     }
-    if is_affected_command(test_command) {
+    if crate::auto_selection::limits_to_changes(top, base, test_command) {
         return DerivedCoverage {
             scopes: Vec::new(),
             remaining: uncovered.iter().map(|path| (*path).to_owned()).collect(),
@@ -303,6 +306,50 @@ pub fn derive_for_uncovered(
     DerivedCoverage {
         scopes: derived,
         remaining,
+    }
+}
+
+/// `derived` with explicit package targets for a mixed change, when `test.broadTests` is
+/// `"ci"` (contract §11.1, "Broad tests in CI"). Rule 7 derives nothing for a `test.command`
+/// that limits itself to the change, so rule 8 would run it for the files that no entry
+/// covers, and it would read the whole branch diff again, also the files that `test.scopes`
+/// covers (`some_covered`). When `test.command` runs `turbo run <task>` and each remaining
+/// file that is not inert is in a workspace package with that task, the task of only those
+/// packages replaces it ([`crate::test_targets::turbo_package_targets`]). In any other case
+/// `derived` stays as it is.
+pub(crate) fn with_explicit_targets(
+    top: &Path,
+    at: crate::config::At<'_>,
+    base: Option<&str>,
+    test_command: &str,
+    some_covered: bool,
+    derived: DerivedCoverage,
+) -> DerivedCoverage {
+    if !some_covered
+        || all_inert(&derived.remaining)
+        || !matches!(crate::config::ci_checks(top, at), Ok(Some(_)))
+        || !crate::auto_selection::limits_to_changes(top, base, test_command)
+    {
+        return derived;
+    }
+    let files: Vec<&str> = derived
+        .remaining
+        .iter()
+        .map(String::as_str)
+        .filter(|file| !is_inert(file))
+        .collect();
+    let Some(command) = crate::test_targets::turbo_package_targets(top, test_command, &files)
+    else {
+        return derived;
+    };
+    let mut scopes = derived.scopes;
+    scopes.push(DerivedScope {
+        command,
+        paths: files.iter().map(|file| (*file).to_owned()).collect(),
+    });
+    DerivedCoverage {
+        scopes,
+        remaining: Vec::new(),
     }
 }
 
@@ -1290,7 +1337,7 @@ fn relative_file_args(dir: Option<&str>, files: &[&str]) -> Option<Vec<String>> 
 /// Derive `<pm> run test:affected` (or `check:affected`) when root `package.json` defines it
 /// and `test_command` is a plain non-affected package-manager test command at repo root.
 fn derive_root_affected(top: &Path, base: Option<&str>, test_command: &str) -> Option<String> {
-    if is_affected_command(test_command) {
+    if crate::auto_selection::limits_to_changes(top, base, test_command) {
         return None;
     }
     let pm = plain_root_pm_test_command(test_command)?;

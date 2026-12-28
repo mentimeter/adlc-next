@@ -29911,9 +29911,10 @@ commands from its checked tree:
    wins. Stop when every file is covered. Run the selected commands in config order, each once. Each selected
    configured entry also selects the entries it names in `dependents`, transitively. Each entry is selected at
    most once.
-7. When uncovered files remain and `test.command` does not already limit itself to affected packages or related tests
-   (`--affected`, `--filter "[...]"`, `nx affected`, `vitest related` or `--findRelatedTests`), ADLC tries fixed
-   safe templates in order:
+7. When uncovered files remain and `test.command` does not already limit itself to the change, ADLC tries fixed safe
+   templates in order. A command **limits itself to the change** when its resolved form ("Affected-style runners")
+   is one of the forms that the table there marks so, such as `turbo run test --affected` through a package script.
+   The templates are:
    - workspace sub-package scopes (`pnpm-workspace.yaml`, root `package.json` `workspaces`, Cargo workspace members);
    - related-test commands (`vitest related <files...> --run` or `jest --findRelatedTests <files...>`) for TypeScript
      or JavaScript pack files when `test.command` runs Vitest or Jest directly or through an unchanged `package.json`
@@ -29923,7 +29924,8 @@ commands from its checked tree:
    When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
 8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
    cover. The selection keeps these uncovered files, also when the config has no `test.scopes`. `build` does not run
-   `test.command` for an inert file (see below).
+   `test.command` for an inert file (see below). With `test.broadTests: "ci"`, explicit package targets can replace an
+   affected-style `test.command` for a change that entries cover in part ("Broad tests in CI").
    - An **inert file** is a changed document or image, by its extension, that no built-in pack owns or calls a test
      ([`is_inert`](../crates/adlc-packs/src/scope_derive.rs)). It changes no test result by itself.
    - An **uncovered code file** is an uncovered file that exists, that a pack owns, that its owning pack does not call
@@ -30625,12 +30627,14 @@ the root package. So the pack narrows such a command to the workspace packages t
 - The command is `turbo run <task>`, directly or after `npx`, `pnpm`, `pnpm exec`, `yarn` or `bunx`. Or it runs a
   script of the root `package.json` through npm, pnpm, Yarn or Bun, and the script is such a command, after only
   `TURBO_*` variable assignments.
-- Its only options are `--affected`, `--continue`, `--output-logs=`, `--log-order=`, `--concurrency=` and `--ui=`.
+- Its only options are `--affected`, `--only`, `--continue`, `--output-logs=`, `--log-order=`, `--concurrency=` and
+  `--ui=`.
 - Each changed test file is in one workspace package other than the root, and each such package has a plain package
   name ([`file_packages`](../crates/adlc-packs/src/mutation/workspace.rs)).
 - The `<task>` script of each such package is a plain `vitest run` or `jest` command.
 
-The narrowed command leaves out `--affected` and the variable assignments, and keeps the other options. A script
+The narrowed command leaves out `--affected` and the variable assignments, and keeps the other options. So `--only`
+stays: the narrowed run still skips the tasks that `<task>` depends on, such as `dependsOn: ["^test"]`. A script
 starts turbo through its package manager: `pnpm exec turbo`, `yarn turbo`, `npx --no-install turbo` or `bunx turbo`.
 With one package, the files are relative to the package folder, after `--` and `--runTestsByPath` for Jest. With
 several packages, the command has one `--filter=<package>` per package and no file list, because a file filter of one
@@ -30716,6 +30720,10 @@ that a change affects. ADLC finds it with
 [`affected_runner`](../crates/adlc-packs/src/auto_selection.rs). It decides from the command that runs, not from the
 name of a script.
 
+Rule 7 of "Scoped test commands" reads the same resolved form
+([`limits_to_changes`](../crates/adlc-packs/src/auto_selection.rs)). So both rules agree on a command that runs a
+package script, an environment assignment or a wrapper.
+
 ADLC resolves a command to its **resolved form**:
 
 1. Split the words with `crate::command::words`. Drop any leading `NAME=value` assignment, upper case or lower
@@ -30725,25 +30733,32 @@ ADLC resolves a command to its **resolved form**:
    `pnpm dlx`, `yarn exec`, `bunx`, `bun x`, or `npm exec` (with `--no` and `--`). The program is the file name of
    the next word. `program_name` strips `.cmd` and `.exe`, so `./turbo` counts as `turbo`, as `turbo_run` does.
 3. When the command runs a `package.json` script (`crate::test_proof::script_of`), read that `package.json` at the
-   run base (`team_rules::base_text`, the same file rule as "Package scripts"). Take the script text and resolve it
+   run base (`team_rules::base_text`, the same file rule as "Package scripts"), or from the working tree when the
+   reader has no run base, as `doctor` and the planning steps. Take the script text and resolve it
    again from step 1. Words passed through after a script name (for npm, after `--`) are kept with the script text
    before it is classified. A script text with `&&`, `||` or `;` resolves each part; empty parts are ignored and any
    affected part makes the command affected. Follow at most 3 scripts deep. A bare name (`pnpm turbo …`,
    `yarn nx …`) with no script of that name resolves as the program of that name. A nested `pnpm --dir <folder>`
    inside a script is read from the root `package.json` of the run base, not from `<folder>`.
 4. An unreadable `package.json`, a missing script, a text that does not split, or a deeper chain gives no runner.
+5. ADLC does not read a shell script. A command or a package script that starts one, such as `bash scripts/test.sh`,
+   resolves to the shell program. It gives no runner and does not limit itself to the change, whatever its
+   arguments are. So ADLC keeps the rules for a plain command there.
 
-The runner id comes from the resolved form:
+The runner id and rule 7 come from the resolved form:
 
-| Resolved form | Runner id |
-|---|---|
-| program `turbo` (any task, with or without `--affected`, `run` or shorthand) | `turbo` |
-| program `nx` (any command: `affected`, `run-many`, `run`, `<target> <project>`) | `nx` |
-| program `lerna` with `run` | `lerna` |
-| program `pnpm` with a `--filter`/`-F`/`--filter=`/`-F=` value that holds `[...]` (Git ref selector); `yarn workspaces foreach` with `--since` | `changed-packages` |
-| program `vitest` with `--changed` or `--changed=<ref>` | `vitest-changed` |
-| program `jest` with `-o`, `--onlyChanged`, `--changedSince`, `--changedSince=<ref>` or `--lastCommit` | `jest-changed` |
-| anything else, including `vitest related …` and `jest --findRelatedTests …` (ADLC's own derived forms, rule 7), Cargo, pytest | none |
+| Resolved form | Runner id | Limits itself to the change (rule 7) |
+|---|---|---|
+| program `turbo` with `--affected` | `turbo` | yes |
+| program `turbo` without `--affected` (any task, `run` or shorthand) | `turbo` | no |
+| program `nx` with `affected`, or with `--affected` | `nx` | yes |
+| program `nx`, any other command (`run-many`, `run`, `<target> <project>`) | `nx` | no |
+| program `lerna` with `run` | `lerna` | no |
+| program `pnpm` with a `--filter`/`-F`/`--filter=`/`-F=` value that holds `[...]` (Git ref selector); `yarn workspaces foreach` with `--since` | `changed-packages` | yes |
+| program `vitest` with `--changed` or `--changed=<ref>` | `vitest-changed` | yes |
+| program `jest` with `-o`, `--onlyChanged`, `--changedSince`, `--changedSince=<ref>` or `--lastCommit` | `jest-changed` | yes |
+| `vitest related …` and `jest --findRelatedTests …` (ADLC's own derived forms, rule 7) | none | yes |
+| anything else, such as a shell program, Cargo, pytest or `bun test` | none | no |
 
 - Derived scopes count by their resolved form too: a rule-8 derived `pnpm run test:affected` whose script is
   `turbo run test --affected` is `turbo`; a script named `test:affected` whose text is `vitest run` is none.
@@ -30931,6 +30946,23 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   whose package ADLC cannot read.
 - A command that runs as configured because it covers a changed test data file records the entry `data-file:<path>` in
   `testNarrowFallback` ([`for_changed_tests_with_data_at`](../crates/adlc-packs/src/test_targets.rs)).
+- **Explicit targets for a mixed change.** Rule 7 of "Scoped test commands" derives nothing for a `test.command` that
+  limits itself to the change, so rule 8 runs it for the uncovered files. Such a command reads the whole branch
+  diff, also the files that `test.scopes` covers. So with `ci`, when `test.scopes` entries cover some changed files
+  (a templated entry counts with its captured values), ADLC runs explicit targets for the rest instead, when all of
+  these hold
+  ([`with_explicit_targets`](../crates/adlc-packs/src/scope_derive.rs)):
+  - `test.command` limits itself to the change, and it runs `turbo run <task>` in the form that the pack narrows
+    ("Supported narrowing"), such as `turbo run test --affected` through a root script.
+  - Each uncovered file that is not inert is in a workspace package other than the root, with a plain package name
+    and a `<task>` script.
+
+  The explicit target is `turbo run <task>` with one `--filter=<package>` per package and the kept options, such as
+  `--only`, as a derived entry ([`turbo_package_targets`](../crates/adlc-packs/src/test_targets.rs)). It covers the
+  uncovered files, and an inert file needs no target. In any other case, such as a root file, a package without the
+  task or another runner, rule 8 runs `test.command` as before. A change that no entry covers runs `test.command`,
+  because it reads only the changed files then. A file that `test.ciOnlyPaths` matches has already left the changed
+  list (rule 3), so it needs no target.
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
   entries that cover the other files instead, and limits them as above. With no such entry, `build` runs no test
   command. CI runs the tests for the inert files. `local` follows the same rule, because an inert file changes no
@@ -31003,7 +31035,9 @@ build passed through a flaky rerun, the round selects from the run base as befor
 The checks are `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
 `the_mutation_baseline_runs_the_selected_scopes_when_ci_runs_the_broad_tests` in
-[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs). The
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs). The mixed-change rows of
+`core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected` in
+[`config.rs`](../crates/adlc-packs/tests/it/config.rs) pin the explicit targets. The
 standalone and unclassified rows of
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
