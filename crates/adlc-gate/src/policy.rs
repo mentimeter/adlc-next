@@ -3,12 +3,27 @@ use crate::{
     git::{self, HISTORY_NEXT, error},
 };
 use adlc_evidence::{Error, Settings, signing_settings};
+use adlc_pack_model::config::MutationMode;
 use adlc_signals::{
     RepoRules,
     gates::{Effective, HumanGates, effective},
 };
 use serde_json::Value;
 use std::path::{Component, Path};
+
+/// Where the trusted base sets the mutation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutationModeSource {
+    Config,
+    Policy,
+}
+
+/// The mutation mode that the trusted base config and organisation policy resolve to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseMutationMode {
+    pub mode: MutationMode,
+    pub source: Option<MutationModeSource>,
+}
 
 pub struct BasePolicy {
     pub allow_eval: bool,
@@ -31,6 +46,9 @@ pub struct BasePolicy {
     /// The `test.dataFiles` of the base config: data that freezes with the tests
     /// (contract §6, "Test data files").
     pub test_data: adlc_packs::test_data::TestData,
+    /// The `mutation.mode` that the base config and organisation policy resolve to. An invalid
+    /// value or policy lock is an error for the gate to report as a finding.
+    pub mutation_mode: Result<BaseMutationMode, Error>,
 }
 fn human_gates(value: &Value, file: &str) -> Result<Option<HumanGates>, Error> {
     HumanGates::from_config(value).map_err(|e| {
@@ -180,6 +198,20 @@ impl BasePolicy {
             )
         })?;
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
+        let mut base_mutation = match adlc_packs::config::mutation_mode(&config) {
+            Ok(Some(mode)) => Ok(BaseMutationMode {
+                mode,
+                source: Some(MutationModeSource::Config),
+            }),
+            Ok(None) => Ok(BaseMutationMode {
+                mode: MutationMode::Off,
+                source: None,
+            }),
+            Err(message) => Err(error(
+                format!("Fix mutation.mode in the trusted base .adlc/config.json: {message}"),
+                "Set mutation.mode to \"off\" or \"on\" in .adlc/config.json at the base branch, then retry verify.",
+            )),
+        };
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
         let mut bots = bot_accounts(&config)?.unwrap_or_default();
@@ -211,6 +243,36 @@ impl BasePolicy {
             })?;
             let org = parse(&bytes)?;
             selected = mode(&org)?.unwrap_or(selected);
+            // A valid policy lock wins over the base config setting, but it never hides an
+            // invalid base config setting.
+            if base_mutation.is_ok() {
+                base_mutation = match org.get("lock") {
+                    None => base_mutation,
+                    Some(lock) => match lock.as_object() {
+                        None => Err(error(
+                            format!(
+                                "Fix lock in the trusted base policy {path}: lock must be an object."
+                            ),
+                            "Set lock to an object in the base policy, then retry verify.",
+                        )),
+                        Some(lock) => match lock.get("mutation.mode") {
+                            None => base_mutation,
+                            Some(value) => match value.as_str().and_then(MutationMode::parse) {
+                                Some(mode) => Ok(BaseMutationMode {
+                                    mode,
+                                    source: Some(MutationModeSource::Policy),
+                                }),
+                                None => Err(error(
+                                    format!(
+                                        "Fix lock[\"mutation.mode\"] in the trusted base policy {path}: {value}. Use \"off\" or \"on\"."
+                                    ),
+                                    "Set lock[\"mutation.mode\"] to \"off\" or \"on\" in the base policy, then retry verify.",
+                                )),
+                            },
+                        },
+                    },
+                };
+            }
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
             express = allow_express(&org)?.unwrap_or(express);
             bots = bot_accounts(&org)?.unwrap_or(bots);
@@ -265,6 +327,7 @@ impl BasePolicy {
             }),
             rules,
             test_data,
+            mutation_mode: base_mutation,
         })
     }
 }

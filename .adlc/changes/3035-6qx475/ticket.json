@@ -1,0 +1,62 @@
+{
+  "decisions": [
+    {
+      "answer": "Merge check only",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today a personal setting or the owner's words for one run can turn mutant testing off, even when the base config sets it on. The merge check then passes. The issue asks the merge check to accept \"off\" only when the base config or organisation policy says off. Such runs will then fail the merge check. What should change?",
+      "noChange": true,
+      "specSection": null
+    }
+  ],
+  "id": "T-01MAYP8NTA6DQJV0ZSK06QX475",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3035",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(gate): require broad tests and mutation from base policy 🛡️",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3035"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3035"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-gate/src/broad_tests.rs",
+    "crates/adlc-gate/src/checks.rs",
+    "crates/adlc-gate/src/policy.rs",
+    "crates/adlc-gate/tests/it/gate.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes gate behavior: base policy will require broad-test checks even without certificate evidence, and mutation-off evidence will be rejected unless base and organisation policy resolve "
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Base policy sets what a pull request must prove"
+}

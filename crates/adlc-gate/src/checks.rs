@@ -3,6 +3,7 @@ use crate::{
     policy::BasePolicy,
 };
 use adlc_evidence::{Error, HostVerifier, Secret, Signer, Statement, StepResult, Verify};
+use adlc_pack_model::config::MutationMode;
 use adlc_signals::{Signal, SignalId, SignalSet, Source, Status};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -188,6 +189,8 @@ pub(crate) struct Checked {
     pub config_only_no_test: bool,
     /// The person-approved preserved-behaviour base proof passed the gate.
     pub preserved_behaviour_no_test: bool,
+    /// The preserved-behaviour route checked the base CI checks, and whether all passed.
+    pub preserved_ci: Option<bool>,
     /// The tests of `test-first` that a later commit changed. A notice; it never fails.
     pub changed_tests: Vec<String>,
     /// Each test at a retroactive run's recorded head that a later commit changed, with its
@@ -1799,7 +1802,9 @@ pub(crate) fn check(
     // A mutation step that ran no mutant because the run's mode was off (contract §6,
     // "Mutation: off"). Only the latest mutation statement counts.
     const INVALID_MUTATION_OFF: &str = "The mutation-off evidence, actor or signature is invalid. Publish the original signed statement and evidence, then retry verify.";
+    let mutation_off_base = mutation_off_base_finding(policy);
     let mut mutation_off_valid = None;
+    let mut mutation_off_reason: Option<String> = None;
     for (index, statement) in statements.iter().enumerate() {
         if !statement
             .predicate
@@ -1809,22 +1814,31 @@ pub(crate) fn check(
         {
             continue;
         }
-        let valid = report
+        let evidence_valid = report
             .signatures
             .commits
             .get(index)
             .is_some_and(|signature| signature.outcome == required_signature)
             && adlc_evidence::explicit_actor(top, &entries[index].0)? == Some(required_actor)
             && mutation_off(reader, top, id, statement);
+        let reason = if !evidence_valid {
+            Some(INVALID_MUTATION_OFF.to_owned())
+        } else if statement.predicate.eval {
+            None
+        } else {
+            mutation_off_base.clone()
+        };
+        let valid = reason.is_none();
         if latest_mutation == Some(index) {
             mutation_off_valid = Some(valid);
+            mutation_off_reason = reason.clone();
             if required.iter().any(|step| step == "mutation") {
                 // The required-step match below decides this receipt.
                 continue;
             }
         }
-        if !valid {
-            findings.push(INVALID_MUTATION_OFF.into());
+        if let Some(reason) = reason {
+            findings.push(reason);
         }
     }
     if existing && let Some(work) = ticket.get("retroactive") {
@@ -1871,7 +1885,11 @@ pub(crate) fn check(
             }
             Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_off_valid == Some(true) => {}
             Some(StepResult::NotRun { .. }) if step == "mutation" && mutation_off_valid == Some(false) => {
-                findings.push(INVALID_MUTATION_OFF.into());
+                findings.push(
+                    mutation_off_reason
+                        .clone()
+                        .unwrap_or_else(|| INVALID_MUTATION_OFF.into()),
+                );
             }
             Some(StepResult::NotRun { .. }) if waived.iter().any(|w| w.step == *step) => {}
             Some(StepResult::NotRun { .. }) => findings.push(format!(
@@ -2220,6 +2238,7 @@ pub(crate) fn check(
     findings.extend(branch_removals.findings);
     let mut config_only_no_test = false;
     let mut preserved_behaviour_no_test = false;
+    let mut preserved_ci = None;
     if let Some((subject, proof_statement)) = proof_subject {
         let mut frozen_subject = subject.clone();
         let mut config_only = false;
@@ -2395,9 +2414,12 @@ pub(crate) fn check(
                     findings.push(message);
                 }
             }
-            if !preserved_required_ci(top, base, &latest, clock, redactor, &mut findings) {
+            let required_ci =
+                preserved_required_ci(top, base, &latest, clock, redactor, &mut findings);
+            if !required_ci {
                 ok = false;
             }
+            preserved_ci = Some(required_ci);
             preserved_behaviour = ok;
         }
         let (skipped, changed) = test_first_tests(
@@ -2487,6 +2509,7 @@ pub(crate) fn check(
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
         preserved_behaviour_no_test,
+        preserved_ci,
         changed_tests,
         changed_branch_tests,
         removed_branch_tests,
@@ -4174,6 +4197,23 @@ fn mutation_tool_error(
         && packs
             .iter()
             .any(|pack| pack.id == record.pack && pack.rules.is_some() && !pack.grammars.is_empty())
+}
+
+/// The finding when the trusted base does not leave mutation testing off.
+fn mutation_off_base_finding(policy: &BasePolicy) -> Option<String> {
+    match &policy.mutation_mode {
+        Ok(base) if base.mode == MutationMode::Off => None,
+        Ok(base) => {
+            let source = match base.source {
+                Some(crate::policy::MutationModeSource::Policy) => "policy",
+                Some(crate::policy::MutationModeSource::Config) | None => "config",
+            };
+            Some(format!(
+                "The mutation-off evidence says mutation testing was off, but the trusted base {source} sets mutation.mode to \"on\"; run mutation in a new run, or set mutation.mode to \"off\" on the base branch."
+            ))
+        }
+        Err(error) => Some(format!("{} {}", error.message, error.next)),
+    }
 }
 
 /// Whether the `mutation-off` evidence of `statement` is readable and fits it.

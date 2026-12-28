@@ -8010,7 +8010,12 @@ changed tests and the static checks on changed files. Then it runs no mutant and
 
 The gate accepts a `notRun` mutation statement that has valid `mutation-off` evidence, with no waiver (§10). The
 evidence is valid when the statement has the signature and the actor of a run statement, the record fits the statement
-and its JSON is the object that ADLC writes. Invalid evidence on the latest mutation statement is a finding.
+and its JSON is the object that ADLC writes, and the trusted base leaves mutation testing off. The trusted base leaves
+mutation testing off when the organisation policy locks `mutation.mode` to `off`, or the base config sets
+`mutation.mode` to `off`, or neither sets it; the organisation policy lock wins over the base config. When the base
+sets `mutation.mode` to `on`, the finding names the base config or policy as the source. An invalid base `mutation.mode`
+or policy lock gives a finding that names the base file. Invalid evidence on the latest mutation statement is a
+finding.
 
 The pinning tests are:
 
@@ -27705,7 +27710,8 @@ Not built yet: this protection. The gate status comment reports it as not checke
 
 ## 10. The pull request gate
 
-`adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request. It does these
+`adlc-next verify` runs in CI from the trusted base branch. It never runs code from the pull request. The trusted base
+policy creates every requirement; a signed run record can meet a requirement but cannot remove one. It does these
 steps:
 
 1. Computes the signals from the diff.
@@ -28622,9 +28628,13 @@ the gate does not reproduce the failure. A later mutation statement replaces thi
 
 **Mutation off.** A latest `not-run` mutation after the base boundary needs no waiver when its signed `mutation-off`
 evidence is valid (§6, "Mutation: off"). The gate checks its blob digest and shape, the statement's tree, reason and
-evidence entries, and the statement's signature and explicit `run` actor, or the `eval` actor of an eval chain. A
-malformed or missing record gives a finding, not a pass. The gate comment says that mutation testing was off. It
-trusts the authorized signer to record the run's mode truthfully, as it trusts that signer for a pass.
+evidence entries, and the statement's signature and explicit `run` actor, or the `eval` actor of an eval chain. For a
+run statement, the trusted base must also leave mutation testing off: the organisation policy `lock["mutation.mode"]`,
+then `mutation.mode` in the base `.adlc/config.json`, then the default `off`. When the base sets `mutation.mode` to
+`on`, the finding names the base config or policy as the source. An invalid base `mutation.mode` or policy lock gives a
+finding that names the base file. A malformed or missing record gives a finding, not a pass. The gate comment says that
+mutation testing was off. It trusts the authorized signer to record the run's mode truthfully, as it trusts that signer
+for a pass.
 
 #### Approved checks
 
@@ -28883,14 +28893,19 @@ Tests were not written first. ADLC proved them against the base (base-proof).
 [Gate scenarios](../crates/adlc-gate/tests/it/retroactive.rs) pin the derived report and rebase checks.
 #### Broad tests in CI at the gate
 
-A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The gate then requires
-proof from CI.
+A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The trusted base decides
+whether the gate requires proof from CI: when `test.broadTests` is `ci` and `test.ciChecks` names checks, each named
+check must pass on the certified commit, whether or not the last certificate has a `broad-tests` entry.
 
-- The gate reads the `broad-tests` entry of the last `certificate` statement only. A certificate without the entry
-  keeps the gate result unchanged. The preserved-behaviour route also checks the base CI checks on the certified
-  commit from the trusted base config, even when the certificate has no `broad-tests` entry.
-- The CI check names come from `test.ciChecks` in `.adlc/config.json` of the trusted base, never from the head or the
-  evidence.
+- The gate reads the `broad-tests` entry of the last `certificate` statement only.
+- The gate reads `test.broadTests` and `test.ciChecks` from `.adlc/config.json` of the trusted base, never from the head
+  or the evidence.
+- When the trusted base names CI checks, the gate checks them whether or not the certificate has a `broad-tests` entry.
+  When the entry is present, the gate validates it.
+- When the trusted base runs the broad tests locally, a certificate without the entry adds no requirement; with the
+  entry, the gate gives the "runs them locally" finding.
+- The preserved-behaviour route also checks the base CI checks on the certified commit. The gate does not report one
+  missing check twice.
 - The certified commit is the commit of the certificate's `change` subject.
 - The gate asks the host for the latest result of each check run and commit status on that commit. A rerun replaces
   the earlier result of the same name.
@@ -28905,9 +28920,9 @@ the next action.
 | A named check has not finished | Wait for it to finish, then rerun the gate |
 | A named check finished with any result other than success | Fix the broad tests in a new run, then certify again |
 | The host cannot report the checks | The host's next action, for example a missing token permission |
-| The trusted base runs the broad tests locally (`test.broadTests` is not `ci`) | Run the broad tests in a new run, or set both keys on the base branch |
+| The trusted base runs the broad tests locally (`test.broadTests` is not `ci`), and the certificate has a `broad-tests` entry | Run the broad tests in a new run, or set both keys on the base branch |
 | The base config has invalid `test.broadTests` or `test.ciChecks` | Fix the base config (§11.1, "Broad tests in CI") |
-| The evidence is missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
+| The `broad-tests` entry is present but missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
 
 When every check passed, the report names the checks and the certified commit. On GitHub, the job token needs
 `checks: read` and `statuses: read`.

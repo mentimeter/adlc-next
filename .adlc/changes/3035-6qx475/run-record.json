@@ -1,0 +1,248 @@
+{
+  "decisions": [
+    {
+      "answer": "retry",
+      "answeredAt": 1798474181560,
+      "id": "handover-plan",
+      "kind": "handover",
+      "source": "owner"
+    },
+    {
+      "answer": "Merge check only",
+      "answeredAt": 1798474336953,
+      "askedAt": 1798474199044,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Merge check only",
+        "Also refuse at start",
+        "Keep today's behavior"
+      ],
+      "question": "Today a personal setting or the owner's words for one run can turn mutant testing off, even when the base config sets it on. The merge check then passes. The issue asks the merge check to accept \"off\" only when the base config or organisation policy says off. Such runs will then fail the merge check. What should change?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798474417146,
+      "id": "approval-29a194529000",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check that both routes use the same commit and checks, and that an invalid base check list still gives a finding.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "If the two routes differ, a pull request could pass the merge check without the base's CI checks passing on the signed commit.",
+      "line": 111,
+      "path": "crates/adlc-gate/src/broad_tests.rs",
+      "problem": "The gate may reuse another route's CI result and hide a base error, without proof both use the same commit and checks.",
+      "reviewer": "security",
+      "risk": "guard-delegation-unverified",
+      "severity": "low",
+      "step": "review",
+      "text": "When the preserved-behaviour route already ran, broad_tests::check trusts its preserved_ci result and returns a pass line without reading the CI checks itself. It also drops the 'cannot name its CI checks' finding when preserved_ci is Some. The packet does not show that preserved_required_ci (a) uses the same certified commit as the last certificate that broad_tests reads, (b) names the same base checks, or (c) reports a finding and returns false when the base CI check list is invalid. If the preserved route returns true or stays silent on an invalid base list, or uses a different commit, the gate could pass or lose a finding that the base enforced before this change. Verify those three points; the base logic for the second case lives in checks.rs preserved_required_ci, which is outside the diff."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "build",
+        "files": 4,
+        "from": "light",
+        "lightLines": 150,
+        "lines": 167,
+        "modules": 1,
+        "origin": "light line limit",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 4,
+      "lightLines": 150,
+      "lines": 171,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3040,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3040"
+  },
+  "run": "T-01MAYP8NTA6DQJV0ZSK06QX475",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The merge check rejects \"off\" when the base sets mutant testing on. Runs still start with a personal or one-run \"off\", and fail at the merge check.",
+            "label": "Merge check only"
+          },
+          {
+            "effect": "As above, and the run also refuses a personal or one-run \"off\" when the base sets mutant testing on. Larger change in the run settings.",
+            "label": "Also refuse at start"
+          },
+          {
+            "effect": "The merge check keeps accepting any valid \"off\" record. The issue's second point is not done.",
+            "label": "Keep today's behavior"
+          }
+        ],
+        "reason": "The issue asks for this change explicitly, and it is the smallest change that stops a record from removing a requirement.",
+        "recommended": "Merge check only",
+        "text": "Today a personal setting or the owner's words for one run can turn mutant testing off, even when the base config sets it on. The merge check then passes. The issue asks the merge check to accept \"off\" only when the base config or organisation policy says off. Such runs will then fail the merge check. What should change?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that an invalid base setting still fails when the organisation policy supplies a valid lock.",
+          "impact": "A malformed base configuration can pass the merge check instead of requiring correction.",
+          "line": 258,
+          "path": "crates/adlc-gate/src/policy.rs",
+          "problem": "An invalid base setting is accepted when the organisation policy locks the setting off.",
+          "risk": "invalid-config-accepted",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When the base config contains an invalid mutation.mode, base_mutation is set to an error, but a valid organisation lock replaces it with Ok. With an off lock and valid mutation-off evidence, the gate passes despite the specification requiring an invalid base mutation.mode to produce a finding. Preserve or separately report the config error even when a valid lock is present."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that both routes use the same commit and checks, and that an invalid base check list still gives a finding.",
+          "impact": "If the two routes differ, a pull request could pass the merge check without the base's CI checks passing on the signed commit.",
+          "line": 111,
+          "path": "crates/adlc-gate/src/broad_tests.rs",
+          "problem": "The gate may reuse another route's CI result and hide a base error, without proof both use the same commit and checks.",
+          "risk": "guard-delegation-unverified",
+          "severity": "low",
+          "tag": null,
+          "text": "When the preserved-behaviour route already ran, broad_tests::check trusts its preserved_ci result and returns a pass line without reading the CI checks itself. It also drops the 'cannot name its CI checks' finding when preserved_ci is Some. The packet does not show that preserved_required_ci (a) uses the same certified commit as the last certificate that broad_tests reads, (b) names the same base checks, or (c) reports a finding and returns false when the base CI check list is invalid. If the preserved route returns true or stays silent on an invalid base list, or uses a different commit, the gate could pass or lose a finding that the base enforced before this change. Verify those three points; the base logic for the second case lives in checks.rs preserved_required_ci, which is outside the diff."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate not_run_step_without_a_waiver_fails_enforce_and_warns",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-gate/src/policy.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-packs/src/config.rs",
+              ".adlc/changes/3035-6qx475/spec.md",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The spec's Implementation choices and contract §10 both require an invalid base mutation.mode to yield a finding naming the base file. The config parser rejects the invalid value, and policy.rs:210–213 records that error, but policy.rs:246–271 replaces it with Ok(Off) for a valid off lock. The gate then gets no base finding and accepts otherwise valid mutation-off evidence (checks.rs:1805–1837, 1886–1892, 4202–4216). The focused integration test passed; its table covers invalid config without a lock and an off lock over valid config, but not both together. Preserving the config error when applying a valid lock works at policy load time, before receipt validation, and keeps the lock's precedence over valid settings. The existing table can exercise the combination and check for the config diagnostic.",
+          "tagVerdict": {
+            "reason": "This changes the merge check's documented enforce-mode result for an invalid trusted base setting, not just the wording of a diagnostic.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+commit.2d61ec55be5e9c4189a5ddfe4591da542e04f022",
+        "commitTime": 1798473272,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.90ea684b36264ad143a9b92246ad217869f1aac7",
+        "commitTime": 1798473293,
+        "step": "questions",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 15,
+      "unplanned": 1,
+      "unplannedPaths": [
+        "crates/adlc-gate/src/lib.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":20626,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":3,"otherChecks":0}},"ownerWaitMs":107661,"phase":1,"refusals":{"commit-subject":6,"plan-rules":1,"waiting-for-owner":1},"startedAt":1798473802081,"step":"plan","testMs":0,"usage":[{"costUsd":1.5946416000000003,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":53,"ms":298600,"tokens":26892},"tokens":{"cacheRead":2683838,"cacheWrite":103710,"input":126,"output":19579,"reasoning":7362}}],"wallMs":397061},
+      {"adlcMs":8176,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.7,"otherActive":3,"otherChecks":0}},"ownerWaitMs":142469,"phase":1,"startedAt":1798474199142,"step":"questions","testMs":0,"usage":[{"costUsd":0.3689896,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":7,"ms":182338,"tokens":5076},"tokens":{"cacheRead":262403,"cacheWrite":42985,"input":16,"output":4295,"reasoning":781}}],"wallMs":180716},
+      {"adlcMs":1017,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":3,"otherChecks":0}},"ownerWaitMs":39391,"phase":1,"startedAt":1798474379858,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.11471839999999998,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":2,"ms":35444,"tokens":988},"tokens":{"cacheRead":216717,"cacheWrite":9923,"input":10,"output":867,"reasoning":219}}],"wallMs":39391},
+      {"adlcMs":1052663,"buildMs":28154,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798474419249,"wallMs":1069965},{"startedAt":1798476219656,"wallMs":520486}],"step":"build","testMs":376232,"usage":[{"costUsd":0.19630194,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":6596485,"cacheWrite":3312,"input":141422,"output":62386}}],"wallMs":1590451},
+      {"adlcMs":169432,"buildMs":0,"conditions":{"start":{"loadPerCpu":3.9,"otherActive":1,"otherChecks":1}},"phase":4,"rounds":[{"startedAt":1798475489214,"wallMs":143908},{"startedAt":1798476740142,"wallMs":31078}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00136373,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":143885,"tokens":100},"tokens":{"cacheRead":208896,"input":877,"output":100}}],"wallMs":174986},
+      {"adlcMs":20251,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.7,"otherActive":0,"otherChecks":1}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798475633122,"wallMs":35693},{"startedAt":1798476771220,"wallMs":132751}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.0936334,"role":"main","tokens":{"cacheRead":772001,"cacheWrite":1895,"input":912,"output":775}},{"costUsd":0.00056712,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3592,"tokens":305},"tokens":{"cacheRead":25827,"cacheWrite":1246,"input":6,"output":305}}],"wallMs":168444},
+      {"adlcMs":263221,"buildMs":7460,"conditions":{"start":{"loadPerCpu":2.6,"otherActive":0,"otherChecks":1}},"phase":5,"refusals":{"reviewer-not-answered":1,"unclassified":1,"uncommitted-changes":3},"startedAt":1798475668815,"step":"review","testMs":196822,"usage":[{"costUsd":0.9645601,"role":"main","tokens":{"cacheRead":4205454,"cacheWrite":53939,"input":35379,"output":13733,"reasoning":511}},{"costUsd":0.042753150000000004,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":3,"ms":11528,"tokens":627},"tokens":{"cacheRead":56598,"cacheWrite":29329,"input":12,"output":650}},{"costUsd":0.01288413,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":36296,"tokens":8209},"tokens":{"cacheRead":88576,"input":16745,"output":8255}},{"costUsd":0.1567725,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":22613,"tokens":2619},"tokens":{"cacheRead":92050,"cacheWrite":48411,"input":10,"output":803,"reasoning":1849}},{"costUsd":0.2008734,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":3,"ms":34486,"tokens":1947},"tokens":{"cacheRead":62107,"input":37203,"output":1982}}],"wallMs":550841}
+    ]
+  }
+}
