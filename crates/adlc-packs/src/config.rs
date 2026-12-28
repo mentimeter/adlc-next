@@ -1216,6 +1216,14 @@ pub fn select_shared(
                 .copied()
                 .filter(|file| scopes.iter().any(|scope| covers(scope, file)))
                 .collect();
+            let derived = crate::scope_derive::with_explicit_targets(
+                top,
+                at,
+                base.as_deref(),
+                &test.command,
+                !covered_by_config.is_empty(),
+                derived,
+            );
             let mut picked: Vec<SelectedScope> = if covered_by_config.is_empty() {
                 Vec::new()
             } else {

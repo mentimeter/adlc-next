@@ -171,10 +171,27 @@ pub(crate) fn decide(facts: &Facts) -> Mode {
 /// The affected-style runner that `command` resolves to (contract §11.1, "Affected-style
 /// runners"). A package script is read from the run base `base`.
 pub fn affected_runner(top: &Path, base: &str, command: &str) -> Option<&'static str> {
-    resolve_runner(top, base, command, 0)
+    resolve_runner(top, Some(base), command, classify, 0)
 }
 
-fn resolve_runner(top: &Path, base: &str, command: &str, depth: usize) -> Option<&'static str> {
+/// Whether `command` already limits itself to the changed packages or the tests related to
+/// the changed files, by the same resolved form as [`affected_runner`] (contract §11.1,
+/// "Scoped test commands", rule 7, and "Affected-style runners"). A package script is read
+/// from `base`, or from the working tree without a base.
+pub fn limits_to_changes(top: &Path, base: Option<&str>, command: &str) -> bool {
+    resolve_runner(top, base, command, limits, 0).is_some()
+}
+
+/// How a resolved form is classified: [`classify`] or [`limits`].
+type Classify = fn(&[String]) -> Option<&'static str>;
+
+fn resolve_runner(
+    top: &Path,
+    base: Option<&str>,
+    command: &str,
+    kind: Classify,
+    depth: usize,
+) -> Option<&'static str> {
     let original = command::words(command);
     if original.is_empty() {
         return None;
@@ -187,9 +204,22 @@ fn resolve_runner(top: &Path, base: &str, command: &str, depth: usize) -> Option
         test_proof::script_of(command)
     };
     if let Some(script) = script {
-        return resolve_script(top, base, &script, &unwrapped, depth);
+        return resolve_script(top, base, &script, &unwrapped, kind, depth);
     }
-    classify(&unwrapped)
+    kind(&unwrapped)
+}
+
+/// The text of the `package.json` at `file`: at `base`, or in the working tree without one.
+/// `Err` when the file is not a regular UTF-8 file.
+fn package_text(top: &Path, base: Option<&str>, file: &str) -> Result<Option<String>, ()> {
+    match base {
+        Some(base) => team_rules::base_text(top, base, file).map_err(|_| ()),
+        None => match adlc_paths::config::read_regular_to_string(&top.join(file)) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        },
+    }
 }
 
 fn drop_wrapper(words: &[String]) -> Vec<String> {
@@ -281,16 +311,17 @@ fn is_name(name: &str) -> bool {
 
 fn resolve_script(
     top: &Path,
-    base: &str,
+    base: Option<&str>,
     script: &test_proof::Script,
     words: &[String],
+    kind: Classify,
     depth: usize,
 ) -> Option<&'static str> {
-    let text = match team_rules::base_text(top, base, &script.file) {
+    let text = match package_text(top, base, &script.file) {
         Ok(Some(text)) => text,
         Ok(None) => {
             return if script.bare {
-                bare_program(script, words)
+                bare_program(script, words, kind)
             } else {
                 None
             };
@@ -309,7 +340,7 @@ fn resolve_script(
         .and_then(Value::as_str);
     let Some(script_text) = script_text else {
         return if script.bare {
-            bare_program(script, words)
+            bare_program(script, words, kind)
         } else {
             None
         };
@@ -327,7 +358,7 @@ fn resolve_script(
         }
     }
     for part in parts {
-        if let Some(runner) = resolve_runner(top, base, &part, depth + 1) {
+        if let Some(runner) = resolve_runner(top, base, &part, kind, depth + 1) {
             return Some(runner);
         }
     }
@@ -366,11 +397,15 @@ fn shell_word(word: &str) -> String {
     }
 }
 
-fn bare_program(script: &test_proof::Script, words: &[String]) -> Option<&'static str> {
+fn bare_program(
+    script: &test_proof::Script,
+    words: &[String],
+    kind: Classify,
+) -> Option<&'static str> {
     let rest = script.rest.min(words.len());
     let mut resolved = vec![script.name.clone()];
     resolved.extend_from_slice(&words[words.len() - rest..]);
-    classify(&resolved)
+    kind(&resolved)
 }
 
 fn split_chain(text: &str) -> Option<Vec<String>> {
@@ -452,6 +487,29 @@ fn classify(words: &[String]) -> Option<&'static str> {
             Some("jest-changed")
         }
         _ => None,
+    }
+}
+
+/// The resolved forms that limit themselves to the change: `turbo` or `nx` with `--affected`,
+/// `nx affected`, `vitest related`, `jest --findRelatedTests`, and the `changed-packages`,
+/// `vitest-changed` and `jest-changed` forms of [`classify`]. Any other `turbo`, `nx` or
+/// `lerna` form runs every package that its own graph selects, so it does not count.
+fn limits(words: &[String]) -> Option<&'static str> {
+    let (first, args) = words.split_first()?;
+    let has = |option: &str| args.iter().any(|arg| arg == option);
+    match crate::mutation::related::program_name(first) {
+        "turbo" if has("--affected") => Some("turbo"),
+        "nx" if has("--affected") || args.first().is_some_and(|arg| arg == "affected") => {
+            Some("nx")
+        }
+        "vitest" if args.first().is_some_and(|arg| arg == "related") => Some("vitest-related"),
+        "jest" if has("--findRelatedTests") => Some("jest-related"),
+        _ => classify(words).filter(|runner| {
+            matches!(
+                *runner,
+                "changed-packages" | "vitest-changed" | "jest-changed"
+            )
+        }),
     }
 }
 
@@ -573,8 +631,22 @@ mod tests {
             )
             .unwrap();
             let base = adlc_conformance::test_env::git_in(top, &["rev-parse", "HEAD"]).unwrap();
-            let got = affected_runner(top, base.trim(), case.value["command"].as_str().unwrap());
+            let command = case.value["command"].as_str().unwrap();
+            let got = affected_runner(top, base.trim(), command);
             assert_eq!(got, case.value["runner"].as_str(), "{}", case.id());
+            let limited = case.value["limits"].as_bool().unwrap();
+            assert_eq!(
+                limits_to_changes(top, Some(base.trim()), command),
+                limited,
+                "{}: limits at the base",
+                case.id()
+            );
+            assert_eq!(
+                limits_to_changes(top, None, command),
+                limited,
+                "{}: limits in the working tree",
+                case.id()
+            );
         }
 
         let plan = |leaves_out_nothing, commands, after_scan, accepted| PlanFacts {

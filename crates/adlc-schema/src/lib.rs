@@ -6415,6 +6415,9 @@ pub const SPECS: &[Spec] = &[
             req("files", Ty::Obj),
             req("command", Ty::NonEmptyStr),
             req("runner", Ty::NonEmptyStrOrNull),
+            // Whether the command already limits itself to the change (rule 7 of
+            // "Scoped test commands"), by the same resolved form.
+            req("limits", Ty::Bool),
         ],
         check: |v| {
             if let Some(runner) = v["runner"].as_str()
