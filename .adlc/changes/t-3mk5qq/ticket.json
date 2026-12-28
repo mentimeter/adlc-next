@@ -1,0 +1,106 @@
+{
+  "decisions": [
+    {
+      "answer": "yes",
+      "by": "owner",
+      "id": "D1",
+      "question": "This branch has 1 commits that no run has checked:\n- `give card titles more room and calm the phase rail`\n\nThe agent reports that the chat agreed this:\n> `Make ADLC board cards in OpenChamber easier to read in a narrow window: the Unread marker should stop taking room from the card title, and the phase rail should look calm when a phase is skipped. The owner reviewed mockups in the chat and picked each option.`\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+      "specSection": "Intent"
+    }
+  ],
+  "id": "T-01MAZEZ1QESPTS208YE63MK5QQ",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(openchamber): give card titles more room and calm the phase rail 🪶",
+  "request": {
+    "source": {
+      "kind": "retroactive",
+      "ref": null
+    },
+    "text": "Check the 1 commits on this branch that no run has checked."
+  },
+  "retroactive": {
+    "base": "b57ed1b1efbf4caccb3b5caf6c67729d18847462",
+    "baseRef": "refs/remotes/origin/HEAD",
+    "commitCount": 1,
+    "commits": [
+      {
+        "sha": "8be53b1aa7b6c580f0df22a42437a2679f786fdc",
+        "subject": "fix(openchamber): give card titles more room and calm the phase rail"
+      }
+    ],
+    "head": "8be53b1aa7b6c580f0df22a42437a2679f786fdc",
+    "intent": {
+      "decision": "D1",
+      "source": "answer"
+    },
+    "owner": {
+      "head": "8be53b1aa7b6c580f0df22a42437a2679f786fdc",
+      "kind": "runner",
+      "readAt": "2026-12-28T23:15:08Z",
+      "reason": "no-open-pull-request"
+    },
+    "patchId": "9c762d16a409710e9b7a5958514e2be53c766c76"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "apps/openchamber/kit/card.ts",
+    "apps/openchamber/kit/tokens.css",
+    "apps/openchamber/src/shared/app.ts",
+    "apps/openchamber/src/shared/card-view.ts",
+    "apps/openchamber/src/shared/model.ts",
+    "apps/openchamber/ui/page/main.js",
+    "apps/openchamber/ui/panel/main.js",
+    "apps/openchamber/test/model.test.ts",
+    "apps/openchamber/test/kit.test.ts"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "apps/openchamber/kit/card.ts changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "diff",
+      "id": "removal",
+      "reason": "apps/openchamber/src/shared/model.ts no longer defines `RAIL_MEANING`."
+    },
+    {
+      "from": "branch",
+      "id": "retroactive",
+      "reason": "This branch already has committed work that no run has checked."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "base-proof",
+    "build",
+    "static-checks",
+    "removal-check",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Give card titles more room and calm the phase rail"
+}
