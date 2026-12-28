@@ -2821,9 +2821,13 @@ fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
             "mentimeter/adlc-next/.github/workflows/release.yml"
         };
         let log = r.0.join("gh.log");
+        let script_path = r.0.join("install.sh");
+        fs::write(&script_path, &script).unwrap();
         let output = Command::new("bash")
             .arg("-c")
-            .arg(&script)
+            .arg("bash \"$1\"")
+            .arg("bash")
+            .arg(&script_path)
             .current_dir(&r.0)
             .env(
                 "PATH",
