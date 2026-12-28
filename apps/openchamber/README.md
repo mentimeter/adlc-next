@@ -34,6 +34,11 @@ ADLC.
   step and percentage), a progress bar on working, failed, stalled, stopped and done runs, a pull-request chip (from the run's recorded pull request;
   a click opens it), **Stop** and **Resume**. Each repository's folder icon takes its own colour from a
   rotating palette of twelve.
+- **Search** matches a card's title, repository and reason as you type. From a word of three characters it also searches
+  what was said in the chats, the way OpenChamber's own chat search does, through OpenChamber's message index. A
+  chat or run that matches only in its transcript shows the matching passage on its card. Transcript matches include
+  idle chats older than a week, but not archived chats. A match in a subagent counts for the chat that started it.
+  The search box shows a spinner while the message search runs, and the board keeps its last results.
 - **Clicking a card** opens the chat that needs you (else the run's main chat). If the chat is gone or cannot open, a
   readable message shows.
 - **Replay** (card icon): the run's timeline, oldest first — start, each step visit with its duration,
@@ -95,7 +100,7 @@ ADLC.
   (finding the binary, passing `XDG_STATE_HOME` and `ADLC_NEXT_REPOS` when set), reads its `{url, token}` line, polls
   the snapshot every 3 seconds, sends alerts, draws `/status`, and proxies only what the frames need:
   snapshot, stop/resume/delete (allowlisted), settings, repository view and preview, a repository request
-  (preview first, then `new`), replay and replay export, why, the wait routes (`/waits/start`,
+  (preview first, then `new`), replay and replay export, why, transcript search, the wait routes (`/waits/start`,
   `/waits/check`, `/waits/stop`), and the Done-card chat archive/delete routes (`/done/archive`, `/done/delete`). The
   archive/delete routes call OpenCode's loopback v2 session API with the password from its registration file; the
   password never reaches the frames and is never logged. It tells ADLC to collect slowly (`/api/idle`) while no ADLC
@@ -117,6 +122,10 @@ ADLC.
 | `service` (`adlc-next` and `opencode` in `exec`) | The local service, always running for alerts and the status rows. It starts `adlc-next dashboard --serve`, and `opencode session export` for JSON file. |
 | `transcript` (`sessionEvents` with content) | Read a question or approval form ADLC asks, so the card reason and Work Status show it. |
 | `wake` (`waits`) | Let an agent wait on its pull request's feedback or on a child run; OpenChamber asks for it when you enable the extension. |
+
+Transcript search uses OpenChamber's message index, which the desktop app serves on loopback at the port in
+`desktopLocalPort` of `~/.config/openchamber/settings.json`. That index is not part of the extension SDK, so a new
+OpenChamber release can change it. When it does not answer, search matches card text only and the board says so.
 
 ## Settings
 
