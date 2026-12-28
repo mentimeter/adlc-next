@@ -322,6 +322,25 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             serde_json::json!({"test":{"command":"cargo test --offline","dataFiles":["data/**/*.jsonl"],"scopes":scopes}}),
         )
     };
+    let ci_config = |scopes: Vec<serde_json::Value>, globs: &[&str]| {
+        Some(serde_json::json!({"test":{
+            "command":"cargo test --offline",
+            "broadTests":"ci",
+            "ciChecks":["tests"],
+            "ciOnlyPaths":globs,
+            "scopes":scopes,
+        }}))
+    };
+    let data_ci_config = |scopes: Vec<serde_json::Value>, globs: &[&str]| {
+        Some(serde_json::json!({"test":{
+            "command":"cargo test --offline",
+            "broadTests":"ci",
+            "ciChecks":["tests"],
+            "ciOnlyPaths":globs,
+            "dataFiles":["data/**/*.jsonl"],
+            "scopes":scopes,
+        }}))
+    };
     let ok = |count: usize| {
         Some(format!(
             "mutation-scopes: ok ({count} test.scopes entries cover every code file and data file)"
@@ -386,6 +405,29 @@ fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
             Some(mixed_warning(
                 "1 code file and 1 data file, such as `c/src/lib.rs`, `data/vectors.jsonl`",
             )),
+            None,
+        ),
+        // A CI-only code file needs no scope; CI runs its tests.
+        (
+            "a code file that test.ciOnlyPaths matches needs no scope",
+            ci_config(vec![scope("a/**"), scope("b/**")], &["c/**"]),
+            ok(2),
+            None,
+        ),
+        (
+            "a CI-only code file does not hide an uncovered code file",
+            ci_config(vec![scope("a/**")], &["b/**"]),
+            Some(warning("1 code file, such as `c/src/lib.rs`")),
+            None,
+        ),
+        // Test data stays in the count, also when a CI-only glob matches it.
+        (
+            "test data that test.ciOnlyPaths matches still needs a scope",
+            data_ci_config(
+                vec![scope("a/**"), scope("b/**"), scope("c/src/**")],
+                &["data/**"],
+            ),
+            Some(data_warning("1 data file, such as `data/vectors.jsonl`")),
             None,
         ),
         (

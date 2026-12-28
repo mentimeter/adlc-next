@@ -1445,10 +1445,12 @@ fn lines_to_mutate<'a>(
     paths: &'a [String],
     marked: &BTreeSet<String>,
     support: &adlc_signals::RepoRules,
+    ci_only: &[String],
 ) -> Result<BTreeMap<&'a String, Option<BTreeSet<usize>>>, PackError> {
     let lines = paths
         .iter()
         .filter(|file| mutated(packs, marked, support, file))
+        .filter(|file| !ci_only.iter().any(|path| path == *file))
         .map(|file| Ok((file, changed.changed_lines(file)?)))
         .collect::<Result<BTreeMap<_, _>, PackError>>()?;
     only_since_line_base(ctx, lines)
@@ -3091,8 +3093,8 @@ pub fn recover_leftover(top: &Path, run_dir: &Path) -> Result<(), MutatorError> 
 pub fn totals(run_dir: &Path) -> Option<Value> {
     let totals: Value =
         serde_json::from_slice(&fs::read(run_dir.join("mutation/totals.json")).ok()?).ok()?;
-    // `cached`, `rechecked`, `new` and `classicReasons` are optional: a saved totals file from
-    // before they existed lacks them.
+    // `cached`, `rechecked`, `new`, `classicReasons` and `ciOnly` are optional: a saved totals
+    // file from before they existed lacks them.
     let optional = ["cached", "rechecked", "new"];
     let notice = totals.get("nothingToMutate");
     let present = optional
@@ -3100,8 +3102,13 @@ pub fn totals(run_dir: &Path) -> Option<Value> {
         .filter(|field| totals.get(**field).is_some())
         .collect::<Vec<_>>();
     let classic = totals.get("classicReasons").is_some();
+    let ci_only = totals.get("ciOnly").is_some();
     let fields = totals.as_object()?.len();
-    (fields == 5 + present.len() + usize::from(notice.is_some()) + usize::from(classic)
+    (fields
+        == 5 + present.len()
+            + usize::from(notice.is_some())
+            + usize::from(classic)
+            + usize::from(ci_only)
         && notice.is_none_or(Value::is_string)
         && ["selected", "run", "carriedOver", "ms"]
             .iter()
@@ -3111,6 +3118,10 @@ pub fn totals(run_dir: &Path) -> Option<Value> {
             || totals["classicReasons"]
                 .as_object()
                 .is_some_and(|reasons| reasons.values().all(Value::is_u64)))
+        && (!ci_only
+            || totals["ciOnly"]
+                .as_array()
+                .is_some_and(|paths| paths.iter().all(Value::is_string)))
         && totals["skipped"].as_object()?.values().all(Value::is_u64))
     .then_some(totals)
 }
@@ -3158,9 +3169,16 @@ pub(crate) fn report(result: &Value, run: usize) -> Value {
         .count();
     let cached = finished.saturating_sub(run);
     let (new, rechecked) = incremental::counts(mutants);
-    json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "cached":cached,
+    let mut totals = json!({"selected":mutants.len(), "run":run, "carriedOver":carried_over, "cached":cached,
         "rechecked":rechecked, "new":new, "skipped":skipped, "ms":result["ms"].as_u64().unwrap_or(0),
-        "classicReasons":classic_reason_counts(mutants)})
+        "classicReasons":classic_reason_counts(mutants)});
+    if let Some(paths) = result["ciOnly"]
+        .as_array()
+        .filter(|paths| !paths.is_empty())
+    {
+        totals["ciOnly"] = json!(paths);
+    }
+    totals
 }
 
 const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
@@ -3595,6 +3613,8 @@ pub(crate) struct Chosen {
     pub(crate) selection: Option<crate::related_selection::Reuse>,
     /// Why no kept selection applies, when the run selects related tests.
     pub(crate) selection_unavailable: Option<String>,
+    /// The changed files that `test.ciOnlyPaths` left to CI. Mutation gives them no mutants.
+    pub(crate) ci_only: Vec<String>,
 }
 
 /// Chooses the command of the mutants for the change snapshot `before`.
@@ -3630,7 +3650,11 @@ pub(crate) fn choose_command(
     } else {
         false
     };
-    let mutable = scope_fallback::uncovered_code(ctx.top, packs, &files);
+    let ci_only = selected.ci_only.clone();
+    let mutable = scope_fallback::uncovered_code(ctx.top, packs, &files)
+        .into_iter()
+        .filter(|file| !ci_only.contains(file))
+        .collect::<Vec<_>>();
     let choice = match &selection {
         Some(Ok(reuse)) => scope_fallback::Choice {
             command: command::chain(
@@ -3686,6 +3710,7 @@ pub(crate) fn choose_command(
         choice,
         selection: selection.and_then(Result::ok),
         selection_unavailable,
+        ci_only,
     })
 }
 
@@ -3697,12 +3722,13 @@ pub(crate) fn generate<'p, E>(
     packs: &'p [Pack],
     changed: &mut changes::ChangeSnapshot,
     base: &str,
+    ci_only: &[String],
     mut engine: impl FnMut(&'p Pack) -> Result<Mutator, E>,
 ) -> Result<Result<Generated, (&'p Pack, E)>, PackError> {
     let paths = changed.paths.clone();
     let marked = adlc_signals::generated_paths(ctx.top, base, &paths);
     let support = non_production_rules(ctx.top, base, &ctx.verification);
-    let lines = lines_to_mutate(ctx, packs, changed, &paths, &marked, &support)?;
+    let lines = lines_to_mutate(ctx, packs, changed, &paths, &marked, &support, ci_only)?;
     let mut generated = Generated::default();
     // A test file that code uses can hold code that no mutant checks.
     let tests: Vec<String> = paths
@@ -3718,6 +3744,8 @@ pub(crate) fn generate<'p, E>(
             Some(crate::test_imports::skipped(file, by))
         } else if is_test(packs, file) {
             Some(skipped_test(file))
+        } else if ci_only.iter().any(|path| path == file) {
+            Some(json!({"file":file,"reason":"ci only"}))
         } else if marked.contains(file) {
             Some(json!({"file":file,"reason":"generated"}))
         } else if support.is_verification(file) {
@@ -4017,6 +4045,7 @@ fn mutation_checked(
         choice,
         selection,
         selection_unavailable,
+        ci_only,
     } = choose_command(ctx, packs, &before)?;
     let command = choice.command.clone();
     // Reuse the integrity snapshot instead of repeating the Git setup and base
@@ -4030,6 +4059,7 @@ fn mutation_checked(
         watched: &watched,
         before: &before,
         base: &base,
+        ci_only: &ci_only,
         keeps_list,
     };
     let mut assets = Sha256::new();
@@ -4120,7 +4150,7 @@ fn mutation_checked(
             .with_cause("code-changed"));
         }
         let generation_started = adlc_base::clock::now();
-        let mut generated = match generate(ctx, packs, &mut changed, &base, |pack| {
+        let mut generated = match generate(ctx, packs, &mut changed, &base, &ci_only, |pack| {
             tool_error::twice(builtin, ctx.deadline, || {
                 load_staged(pack, |name| read(pack, name))
             })
@@ -4988,6 +5018,13 @@ fn mutation_checked(
             .map(Vec::as_slice)
             .unwrap_or_default(),
     );
+    if ci_only.is_empty() {
+        if let Some(object) = result.as_object_mut() {
+            object.remove("ciOnly");
+        }
+    } else {
+        result["ciOnly"] = json!(ci_only);
+    }
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     telemetry::record(
         ctx,

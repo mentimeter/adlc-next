@@ -747,6 +747,13 @@ pub fn test_scope_paths(top: &Path, at: At<'_>) -> Result<Vec<Vec<String>>, Pack
         .collect())
 }
 
+/// The globs of `test.ciOnlyPaths`. Empty without that setting.
+pub fn test_ci_only_paths(top: &Path, at: At<'_>) -> Result<Vec<String>, PackError> {
+    Ok(test_config(top, at)?
+        .map(|test| test.ci_only_paths)
+        .unwrap_or_default())
+}
+
 /// One configured `test.scopes` entry for test result reuse (contract §11.1, "Test results
 /// reuse"). `dependents` are indexes of entries that name this entry's command as a
 /// dependent, already resolved from names.
