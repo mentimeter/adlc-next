@@ -1,7 +1,7 @@
 // The card menu: which chat it acts on, what it draws, where it goes and how keys move in it.
 import { describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import { cardMenuSession, menuIndexAfter, menuPlacement, renderCardMenu, touchMoved } from '../src/shared/card-menu.ts';
+import { buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from '../src/shared/card-menu.ts';
 
 describe('card menu', () => {
   test.each([
@@ -18,9 +18,9 @@ describe('card menu', () => {
     ['with a chat', 'ses_x', false],
     ['without a chat', '', true],
   ] as const)('draws both items %s', (_name, sessionId, disabled) => {
-    const el = new Window().document.createElement('div');
-    el.innerHTML = renderCardMenu('T-1', sessionId);
-    const menu = el.querySelector('[role="menu"]')!;
+    const doc = new Window().document as unknown as Document;
+    const menu = buildCardMenu(doc, 'T-1', sessionId);
+    expect(menu.getAttribute('role')).toBe('menu');
     expect(menu.getAttribute('data-session')).toBe(sessionId);
     const items = [...menu.querySelectorAll('[role="menuitem"]')];
     expect(items.map((item) => [item.getAttribute('data-menu-act'), item.textContent])).toEqual([
