@@ -904,6 +904,12 @@ fn the_statement_binds_what_the_job_read_and_is_written_outside_the_checkout() {
     assert_eq!(predicate["ledger"], Value::Null, "the base has no ledger");
     assert_eq!(predicate["windowRuns"], 3);
     assert_eq!(predicate["countedRuns"], 3);
+    assert_eq!(predicate["tool"]["version"], adlc::version());
+    assert_eq!(
+        predicate["tool"]["build"],
+        adlc_evidence::binary_version(),
+        "the learn statement records its writing build"
+    );
     assert_eq!(
         predicate["proposal"]["branch"],
         reply["pullRequest"]["branch"]

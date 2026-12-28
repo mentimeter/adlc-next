@@ -253,11 +253,7 @@ fn close(
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence,
-            tool: Tool {
-                version: env!("CARGO_PKG_VERSION").into(),
-                policy: None,
-                build: None,
-            },
+            tool: Tool::this_build(),
             previous: None,
             time: time::now(),
         },

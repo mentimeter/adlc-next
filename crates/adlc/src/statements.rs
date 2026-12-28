@@ -3076,11 +3076,7 @@ fn record_inner(
             reviewers,
             missing_capabilities,
             evidence,
-            tool: Tool {
-                version: crate::version().into(),
-                policy: None,
-                build: None,
-            },
+            tool: Tool::this_build(),
             previous: None,
             time: adlc_evidence::timestamp(),
         },

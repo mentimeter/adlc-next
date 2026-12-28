@@ -12574,7 +12574,7 @@ The learn statement records what one proposal read. It follows the in-toto state
 | `predicate.windowRuns`, `predicate.countedRuns` | The runs of the window, and the runs that 2 or more people approved |
 | `predicate.inputDigest` | The input digest of the reply |
 | `predicate.proposal` | `{branch, files}`: the branch and the SHA-256 of the JSON object of each file's new contents, with `null` for a deleted file. `null` without learnings |
-| `predicate.tool` | `{version}` of adlc-next |
+| `predicate.tool` | `{version, build}` of adlc-next: its version and its build identity (§10, "Producer disclosure and tool versions") |
 
 - The stored bytes are compact JSON and one newline. The statement holds digests, ids and counts, never finding text.
 - `--statement FILE` writes the stored bytes to a new file. The file must not exist, and its folder must be outside
@@ -26059,8 +26059,10 @@ The shape follows the in-toto statement format, so standard tools can read it:
 
 #### Fields
 
-- `tool.build` is the build that wrote the statement, such as `<version>+commit.<sha>`. It is present only when the
-  writer records it, so an older statement keeps its exact bytes. A stored `build` of `null` is not canonical.
+- `tool.build` is the build that wrote the statement: `<version>+commit.<sha>` when the build has a commit, or
+  `<version>+binary.<hash>` when it has none. Every statement that adlc-next writes records it. A statement written
+  before the field existed has no `build` and keeps its exact bytes when it is re-encoded. A stored `build` of `null`
+  is not canonical.
 - `result` is `pass`, `fail`, `needs-attention` or `not-run`.
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
@@ -27802,12 +27804,14 @@ so its certificate does not carry. The check is
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 #### Producer disclosure and tool versions
 
-Each statement records the build that wrote it in `predicate.tool.build` as `<version>+commit.<sha>` when the writer
-is a release build. The gate calls this **producer disclosure**. It is not proof: a fork can write any value in the
-field. The statement signature binds the field to its signer, so a forged value is attributable to that signer.
+Each statement that adlc-next writes records the build that wrote it in `predicate.tool.build`. The value is the build
+identity: `<version>+commit.<sha>` for a build with a commit, such as a release build at its tag commit or a branch
+build at its commit, or `<version>+binary.<hash>` for a build without a commit. The gate calls this **producer
+disclosure**. It is not proof: a fork can write any value in the field. The statement signature binds the field to its
+signer, so a forged value is attributable to that signer.
 
 - The `version` is `predicate.tool.version`. A build value with another shape, another version or a short or uppercase
-  commit id is unofficial.
+  commit id is unofficial. A build without a commit writes `<version>+binary.<hash>`, which is not official.
 - An official build has a published, non-draft release `v<version>` of `mentimeter/adlc-next` that the release install
   rule accepts (`SHA256SUMS` and the Linux archive; [`release.rs`](../crates/adlc-evidence/src/release.rs)), and the
   release tag points at `<sha>`.
@@ -35563,7 +35567,7 @@ Each save of `state.json` records the adlc-next build that wrote it, in `writer`
 - `version`: the adlc-next version, such as `0.1.0-alpha.6`.
 - `build`: the build identity. It is the version plus the build commit (`+commit.<sha>`), or plus a fingerprint of the
   binary (`+binary.<hash>`) when the build has no commit. The mutation cache key uses the same identity
-  ([`binary_version`](../crates/adlc-packs/src/lib.rs)).
+  ([`binary_version`](../crates/adlc-evidence/src/build.rs)).
 - `commitTime`: the build commit time in Unix seconds. A branch build and a release build have it. A release
   build bakes the commit time of its tag and its tag commit (`ADLC_RELEASE_COMMIT`); its version line still prints
   `adlc-next <version>`.

@@ -2,6 +2,7 @@
 mod base_failures;
 mod base_move;
 mod batch;
+mod build;
 mod chain;
 mod close;
 mod continued_failure;
@@ -57,6 +58,7 @@ pub use base_move::{
     BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
     base_move_evidence, regular_blobs,
 };
+pub use build::binary_version;
 pub use continued_failure::{
     CONTINUED_FAILURE_EVIDENCE, CONTINUED_FAILURE_REPLY_BYTES, CONTINUED_FAILURE_SCHEMA,
     CONTINUED_FAILURE_STEPS, CONTINUED_FAILURE_SUMMARY_BYTES, CONTINUED_FAILURE_TESTS_LIMIT,
