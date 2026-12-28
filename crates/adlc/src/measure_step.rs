@@ -1623,6 +1623,7 @@ fn sign(
             tool: adlc_evidence::Tool {
                 version: env!("CARGO_PKG_VERSION").into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),
@@ -1691,6 +1692,7 @@ mod tests {
                 tool: Tool {
                     version: "0.0.0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: adlc_evidence::timestamp(),

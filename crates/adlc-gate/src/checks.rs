@@ -248,6 +248,8 @@ pub(crate) struct Checked {
     pub carried: Option<(String, &'static str)>,
     /// The rows of the pull request comment (contract §10, "The status comment").
     pub matrix: crate::matrix::Matrix,
+    /// Producer disclosure notices that warn without changing the verdict.
+    pub producer_warnings: Vec<String>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -2528,6 +2530,7 @@ pub(crate) fn check(
         countersigned,
         carried,
         matrix,
+        producer_warnings: Vec::new(),
     })
 }
 

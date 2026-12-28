@@ -34,6 +34,7 @@ mod usage_local_check {
                 tool: Tool {
                     version: "0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: "2026-01-01T00:00:00Z".into(),
@@ -837,6 +838,7 @@ fn eval_chain(
             tool: Tool {
                 version: "0".into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: "2026-01-01T00:00:00Z".into(),
@@ -1062,6 +1064,7 @@ fn verify_chain_accepts_retroactive_statement_kind() {
                 tool: Tool {
                     version: "0.0.0".into(),
                     policy: None,
+                    build: None,
                 },
                 previous: None,
                 time: "2026-01-01T00:00:00Z".into(),
@@ -1150,6 +1153,7 @@ fn verify_chain_never_prints_token() {
             tool: Tool {
                 version: "0.0.0".into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: "2026-01-01T00:00:00Z".into(),
@@ -1262,6 +1266,7 @@ fn signed_chain_uses_the_selected_api_and_host_bound_credential() {
             tool: Tool {
                 version: "0.0.0".into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: "2026-01-01T00:00:00Z".into(),
@@ -1620,6 +1625,7 @@ fn unsigned_verify_warn_succeeds_enforce_fails_without_token() {
             tool: Tool {
                 version: "0.0.0".into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: "2026-01-01T00:00:00Z".into(),

@@ -119,8 +119,12 @@ for (const [event, ref, full] of [
 }
 
 test('build takes its targets from plan', () => {
-  assert.match(job('build'), /^    needs: \[codeql-alerts, plan\]$/m);
-  assert.match(job('build'), /^        include: \$\{\{ fromJSON\(needs\.plan\.outputs\.targets\) \}\}$/m);
+  const build = job('build');
+  assert.match(build, /^    needs: \[codeql-alerts, plan\]$/m);
+  assert.match(build, /^        include: \$\{\{ fromJSON\(needs\.plan\.outputs\.targets\) \}\}$/m);
+  assert.match(build, /ADLC_RELEASE_COMMIT="\$\(git rev-parse HEAD\)"/);
+  assert.match(build, /export ADLC_BUILD_COMMIT_TIME ADLC_RELEASE_COMMIT/);
+  assert.doesNotMatch(build, /ADLC_BUILD_COMMIT=/);
 });
 
 function checksums(t, { targets, full, files }) {

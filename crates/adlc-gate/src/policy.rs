@@ -34,6 +34,10 @@ pub struct BasePolicy {
     /// `gate.exemptPaths`: path globs whose pull requests need no run (contract §10,
     /// "Exempt paths").
     pub exempt_paths: Vec<String>,
+    /// `gate.requireOfficialBuild`: fail statements whose build is absent or unofficial.
+    pub require_official_build: bool,
+    /// `gate.minToolVersion`: the oldest tool version the gate accepts.
+    pub min_tool_version: Option<String>,
     pub mode: Mode,
     pub signing: Settings,
     /// Whether the trusted base allows delegated run signers: neither the base config nor
@@ -69,6 +73,24 @@ fn gate_boolean(value: &Value, key: &str) -> Result<Option<bool>, Error> {
                     HISTORY_NEXT,
                 )
             })
+        })
+        .transpose()
+}
+
+fn min_tool_version(value: &Value) -> Result<Option<String>, Error> {
+    value
+        .get("gate")
+        .and_then(|g| g.get("minToolVersion"))
+        .map(|v| {
+            v.as_str()
+                .filter(|version| crate::producer::valid_min_version(version))
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    error(
+                        "Set gate.minToolVersion to a version such as \"0.2.0\" in the trusted base config or policy.",
+                        HISTORY_NEXT,
+                    )
+                })
         })
         .transpose()
 }
@@ -216,6 +238,8 @@ impl BasePolicy {
         let mut express = allow_express(&config)?.unwrap_or(false);
         let mut bots = bot_accounts(&config)?.unwrap_or_default();
         let mut exempt = exempt_paths(&config)?.unwrap_or_default();
+        let mut require_official = gate_boolean(&config, "requireOfficialBuild")?.unwrap_or(false);
+        let mut min_tool = min_tool_version(&config)?;
         let repository_gates = human_gates(&config, "config")?;
         let mut organisation_gates = None;
         if let Some(policy) = config.get("policy") {
@@ -277,6 +301,47 @@ impl BasePolicy {
             express = allow_express(&org)?.unwrap_or(express);
             bots = bot_accounts(&org)?.unwrap_or(bots);
             exempt = exempt_paths(&org)?.unwrap_or(exempt);
+            require_official =
+                gate_boolean(&org, "requireOfficialBuild")?.unwrap_or(require_official);
+            if let Some(version) = min_tool_version(&org)? {
+                min_tool = Some(version);
+            }
+            if let Some(lock) = org.get("lock") {
+                let lock = lock.as_object().ok_or_else(|| {
+                    error(
+                        format!(
+                            "Fix lock in the trusted base policy {path}: lock must be an object."
+                        ),
+                        "Set lock to an object in the base policy, then retry verify.",
+                    )
+                })?;
+                if let Some(value) = lock.get("gate.requireOfficialBuild") {
+                    require_official = value.as_bool().ok_or_else(|| {
+                        error(
+                            format!(
+                                "Fix lock[\"gate.requireOfficialBuild\"] in the trusted base policy {path}: {value}. Use true or false."
+                            ),
+                            "Set lock[\"gate.requireOfficialBuild\"] to true or false in the base policy, then retry verify.",
+                        )
+                    })?;
+                }
+                if let Some(value) = lock.get("gate.minToolVersion") {
+                    min_tool = Some(
+                        value
+                            .as_str()
+                            .filter(|version| crate::producer::valid_min_version(version))
+                            .ok_or_else(|| {
+                                error(
+                                    format!(
+                                        "Fix lock[\"gate.minToolVersion\"] in the trusted base policy {path}: {value}. Use a version such as \"0.2.0\"."
+                                    ),
+                                    "Set lock[\"gate.minToolVersion\"] to a version such as \"0.2.0\" in the base policy, then retry verify.",
+                                )
+                            })?
+                            .to_owned(),
+                    );
+                }
+            }
             organisation_gates = human_gates(&org, "policy")?;
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
@@ -314,6 +379,8 @@ impl BasePolicy {
             allow_express: express,
             bot_accounts: bots,
             exempt_paths: exempt,
+            require_official_build: require_official,
+            min_tool_version: min_tool,
             mode: selected,
             // On by default; `off` in the base config or the organisation policy wins.
             delegated_signers: adlc_evidence::delegated_signers_allowed(&delegated),

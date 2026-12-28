@@ -70,19 +70,37 @@ pub mod visual_capture;
 pub mod visual_check;
 pub mod whole_skip;
 
-/// The identity of this build, for cache keys: the crate version plus the
-/// build commit that a release build bakes in (`ADLC_BUILD_COMMIT`). Without a
-/// commit it is the crate version plus a fingerprint of the running binary. It never
-/// is the crate version alone, so a branch build or a local build does not
-/// share a cache with a release.
+/// The identity of this build, for cache keys and producer disclosure: the crate version plus
+/// the build commit. A branch build bakes its commit in `ADLC_BUILD_COMMIT`. A release build
+/// bakes its commit in `ADLC_RELEASE_COMMIT` so `--version` stays `adlc-next <version>`. Without
+/// a commit it is the crate version plus a fingerprint of the running binary. It never is the
+/// crate version alone, so a branch build or a local build does not share a cache with a release.
 pub fn binary_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(|| build_identity(option_env!("ADLC_BUILD_COMMIT"), hash_of_running_binary))
+    VERSION.get_or_init(|| {
+        build_identity(
+            option_env!("ADLC_BUILD_COMMIT"),
+            option_env!("ADLC_RELEASE_COMMIT"),
+            hash_of_running_binary,
+        )
+    })
 }
 
-fn build_identity(commit: Option<&str>, binary_hash: impl FnOnce() -> String) -> String {
+fn build_identity(
+    commit: Option<&str>,
+    release_commit: Option<&str>,
+    binary_hash: impl FnOnce() -> String,
+) -> String {
     let version = env!("CARGO_PKG_VERSION");
-    match commit.map(str::trim).filter(|commit| !commit.is_empty()) {
+    let commit = commit
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .or_else(|| {
+            release_commit
+                .map(str::trim)
+                .filter(|commit| !commit.is_empty())
+        });
+    match commit {
         Some(commit) => format!("{version}+commit.{commit}"),
         None => format!("{version}+binary.{}", binary_hash()),
     }
@@ -128,20 +146,29 @@ mod build_identity_tests {
 
     #[test]
     fn a_baked_commit_joins_the_version() {
-        let id = build_identity(Some("abc123"), || unreachable!());
-        assert_eq!(id, format!("{}+commit.abc123", env!("CARGO_PKG_VERSION")));
+        let version = env!("CARGO_PKG_VERSION");
+        for (commit, release, expected) in [
+            (Some("abc123"), None, "abc123"),
+            (None, Some("def456"), "def456"),
+            (Some("abc123"), Some("def456"), "abc123"),
+        ] {
+            let id = build_identity(commit, release, || unreachable!());
+            assert_eq!(id, format!("{version}+commit.{expected}"));
+        }
     }
 
     #[test]
     fn no_commit_falls_back_to_the_binary_hash_and_never_to_the_version_alone() {
         for none in [None, Some(""), Some("  ")] {
-            let id = build_identity(none, || "h1".into());
-            assert_eq!(id, format!("{}+binary.h1", env!("CARGO_PKG_VERSION")));
-            assert_ne!(id, env!("CARGO_PKG_VERSION"));
+            for release in [None, Some(""), Some("  ")] {
+                let id = build_identity(none, release, || "h1".into());
+                assert_eq!(id, format!("{}+binary.h1", env!("CARGO_PKG_VERSION")));
+                assert_ne!(id, env!("CARGO_PKG_VERSION"));
+            }
         }
         assert_ne!(
-            build_identity(None, || "h1".into()),
-            build_identity(None, || "h2".into())
+            build_identity(None, None, || "h1".into()),
+            build_identity(None, None, || "h2".into())
         );
     }
 

@@ -1,6 +1,7 @@
 {
   "gate": {
-    "mode": "warn"
+    "mode": "warn",
+    "requireOfficialBuild": false
   },
   "signals": {
     "levels": {

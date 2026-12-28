@@ -256,6 +256,7 @@ fn close(
             tool: Tool {
                 version: env!("CARGO_PKG_VERSION").into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: time::now(),

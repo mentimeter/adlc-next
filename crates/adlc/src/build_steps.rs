@@ -2961,6 +2961,7 @@ mod tests {
                     tool: adlc_evidence::Tool {
                         version: "fixture".into(),
                         policy: None,
+                        build: None,
                     },
                     previous: None,
                     time: adlc_evidence::timestamp(),

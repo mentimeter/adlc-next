@@ -46,6 +46,15 @@ pub trait Comments {
             "Run the gate with a host that reports CI checks, then rerun the job.",
         ))
     }
+    /// The commit that the published release tag `v<version>` points at, or `None` when
+    /// no published installable release has that tag. A host that cannot look it up
+    /// returns an error (contract §10, "Producer disclosure and tool versions").
+    fn release_tag_commit(&self, _version: &str) -> Result<Option<String>, Error> {
+        Err(error(
+            "The host did not look up the adlc-next release.",
+            "Run the gate with a host that can read the adlc-next releases, then rerun the job.",
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -216,6 +225,9 @@ impl Comments for GitHubComments {
     }
     fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
         crate::broad_tests::read_github(&self.0, commit)
+    }
+    fn release_tag_commit(&self, version: &str) -> Result<Option<String>, Error> {
+        crate::producer::release_tag_commit(&self.0, version)
     }
     fn created(&self, pr: u64) -> Result<String, Error> {
         let pull = self

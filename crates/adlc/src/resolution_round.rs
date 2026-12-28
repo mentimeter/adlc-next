@@ -137,6 +137,7 @@ pub(crate) fn start(repo: &git::Repo, run: &str, table: &StepTable) -> Result<bo
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
+                build: None,
             },
             previous: None,
             time: adlc_evidence::timestamp(),
