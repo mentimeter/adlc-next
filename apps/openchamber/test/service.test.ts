@@ -594,6 +594,12 @@ describe('ADLC extension service', () => {
     expect((await api('POST', '/chat/delete', { sessionId: 'ses_chat1' })).status).toBe(200);
     expect(opencodeCalls.some((c) => c.method === 'DELETE' && c.path === '/api/session/ses_chat1')).toBe(true);
     expect((await api('POST', '/chat/archive', { sessionId: '../x' })).status).toBe(400);
+    // A chat rename trims the title and writes it through the same session API.
+    const renamed = await api('POST', '/chat/rename', { sessionId: 'ses_chat1', title: '  New title  ' });
+    expect(renamed.body).toEqual({ ok: true, title: 'New title' });
+    expect(opencodeCalls.find((c) => c.method === 'PATCH' && c.path === '/api/session/ses_chat1' && c.body?.title)?.body).toEqual({ title: 'New title' });
+    expect((await api('POST', '/chat/rename', { sessionId: 'ses_chat1', title: '   ' })).status).toBe(400);
+    expect((await api('POST', '/chat/rename', { sessionId: '../x', title: 'x' })).status).toBe(400);
     // Mark read records a view at the last idle time, and only for a chat with an unseen turn.
     const readReply = await api('POST', '/chat/read', { sessionIds: ['ses_unread', 'ses_seen'] });
     expect(readReply.body).toEqual({ ok: true, read: 2, failed: 0 });
