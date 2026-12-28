@@ -1,0 +1,862 @@
+//! The pull request status comment: a short Markdown step matrix (contract §10, "The
+//! status comment"). The plain-text report keeps every audit line. The comment keeps one row
+//! for each step, the latest result of the step, and a caveat when the step passed with one.
+use crate::{checks::Waived, report};
+use adlc_evidence::{Secret, Statement, StepResult};
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+/// The most characters of an untrusted reason in a table cell.
+const REASON: usize = 120;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// The step passed with no caveat.
+    Pass,
+    /// The step passed, and a reader should look at a caveat.
+    Caveat,
+    /// The step is off, did not need to run, or a waiver covers it.
+    Off,
+    /// The step failed or is missing.
+    Fail,
+}
+
+impl Mark {
+    fn symbol(self) -> &'static str {
+        match self {
+            Mark::Pass => "✅",
+            Mark::Caveat => "⚠️",
+            Mark::Off => "⚪",
+            Mark::Fail => "❌",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub step: String,
+    pub mark: Mark,
+    pub detail: String,
+}
+
+/// What the matrix of a run that the gate checked holds. A pass without a run has none.
+#[derive(Default)]
+pub(crate) struct Matrix {
+    pub rows: Vec<Row>,
+    /// The recorded run level, such as `deep`.
+    pub level: Option<String>,
+    /// The repository path of `spec.md` at the head, when the file exists there.
+    pub spec: Option<String>,
+}
+
+/// Frozen test files that a passing step did not prove to run.
+pub(crate) struct Unproven {
+    pub step: String,
+    pub files: Vec<String>,
+    /// The plain-text report line.
+    pub line: String,
+}
+
+/// The facts of a checked run that the rows read, besides the statements.
+pub(crate) struct Facts<'a> {
+    /// The statements that count for the head, after a move onto a newer base.
+    pub statements: &'a [Statement],
+    pub required: &'a [String],
+    pub waived: &'a [Waived],
+    pub redactor: &'a Secret,
+    pub head: &'a str,
+    pub flaky: bool,
+    pub known_base: bool,
+    pub unproven: &'a [Unproven],
+    pub changed_tests: usize,
+    pub changed_checks: bool,
+    pub checks_not_frozen: bool,
+    pub express_approved: bool,
+    pub github_approved: bool,
+    pub no_test_proof: bool,
+    pub config_only_no_test: bool,
+    pub preserved_behaviour_no_test: bool,
+    pub retroactive: bool,
+    pub mutation_incomplete: bool,
+    pub mutation_off: bool,
+    pub zero_mutants: bool,
+    pub carried: bool,
+}
+
+/// The steps that the matrix shows, in the order of a run.
+const ORDER: &[&str] = &[
+    "plan-approval",
+    "test-first",
+    "base-proof",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion",
+    "visual-check",
+    "certificate",
+    "minimal",
+];
+
+/// One row for each step that the run required or recorded.
+pub(crate) fn rows(facts: &Facts<'_>) -> Vec<Row> {
+    ORDER
+        .iter()
+        .filter_map(|&step| {
+            let recorded = facts
+                .statements
+                .iter()
+                .any(|statement| statement.predicate.step == step);
+            let required = facts.required.iter().any(|name| name == step);
+            (recorded || required).then(|| row(step, facts))
+        })
+        .collect()
+}
+
+fn row(step: &str, facts: &Facts<'_>) -> Row {
+    let own: Vec<&Statement> = facts
+        .statements
+        .iter()
+        .filter(|statement| statement.predicate.step == step)
+        .collect();
+    let passes = own
+        .iter()
+        .filter(|statement| statement.predicate.result == StepResult::Pass)
+        .count();
+    let (mark, detail) = match own.last().map(|statement| &statement.predicate.result) {
+        None => (
+            Mark::Fail,
+            "Missing; run this step and publish its certificate".into(),
+        ),
+        Some(StepResult::Fail) => (Mark::Fail, "Failed".into()),
+        Some(StepResult::NeedsAttention) => (Mark::Fail, "Needs attention from a person".into()),
+        Some(StepResult::NotRun { reason }) => not_run(step, reason, facts),
+        Some(StepResult::Pass) => passed(step, &own, passes, facts),
+    };
+    Row {
+        step: step.into(),
+        mark,
+        detail,
+    }
+}
+
+fn not_run(step: &str, reason: &str, facts: &Facts<'_>) -> (Mark, String) {
+    if step == "mutation" {
+        if facts.mutation_incomplete {
+            return (
+                Mark::Caveat,
+                format!(
+                    "Did not complete: {}",
+                    adlc_evidence::MUTATION_TOOL_ERROR_REASON
+                ),
+            );
+        }
+        if facts.mutation_off {
+            return (
+                Mark::Off,
+                "Off for this run; no mutant tested the tests".into(),
+            );
+        }
+    }
+    let why = report::quoted(&facts.redactor.scrub(reason), REASON);
+    if let Some(waiver) = facts.waived.iter().find(|waiver| waiver.step == step) {
+        let by = if waiver.grant.is_some() {
+            "the human gate policy"
+        } else {
+            "a person"
+        };
+        return (Mark::Off, format!("Waived by {by}: {why}"));
+    }
+    if facts.required.iter().any(|name| name == step) {
+        (
+            Mark::Fail,
+            format!("Did not run and no one waived it: {why}"),
+        )
+    } else {
+        (Mark::Off, format!("Did not run: {why}"))
+    }
+}
+
+fn passed(step: &str, own: &[&Statement], passes: usize, facts: &Facts<'_>) -> (Mark, String) {
+    let mut caveats: Vec<String> = Vec::new();
+    let mut off = None;
+    let base = match step {
+        "plan-approval" => plan_approval(facts, &mut caveats),
+        "test-first" => test_first(facts, &mut caveats),
+        "base-proof" => base_proof(facts),
+        "build" | "static-checks" => {
+            let runs = if passes > 1 {
+                format!("Passed ({passes} runs)")
+            } else {
+                "Passed".into()
+            };
+            let files: BTreeSet<&String> = facts
+                .unproven
+                .iter()
+                .filter(|record| record.step == step)
+                .flat_map(|record| &record.files)
+                .collect();
+            if !files.is_empty() {
+                caveats.push(format!(
+                    "{} test-first {} ran by exit code only (no per-file report)",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" }
+                ));
+            }
+            if step == "build" {
+                if facts.flaky {
+                    caveats.push("a flaky test passed on a retry".into());
+                }
+                if facts.known_base {
+                    caveats.push("tests that fail on the run base also fail here".into());
+                }
+                if facts.changed_checks {
+                    caveats.push("the Appendix checks differ from the approved checks".into());
+                }
+            }
+            runs
+        }
+        "mutation" => {
+            if facts.zero_mutants {
+                off = Some("Passed with 0 mutants; no mutant tested the tests".to_string());
+            }
+            "Passed".into()
+        }
+        "review" | "second-opinion" => review(own, passes, facts, &mut caveats, &mut off),
+        "certificate" => {
+            let short = facts.head.get(..7).unwrap_or(facts.head);
+            if facts.carried {
+                format!("Valid on `{short}` (carried through conflict resolution)")
+            } else {
+                format!("Valid on `{short}`")
+            }
+        }
+        _ => "Passed".into(),
+    };
+    if let Some(detail) = off {
+        return (Mark::Off, detail);
+    }
+    if caveats.is_empty() {
+        (Mark::Pass, base)
+    } else {
+        (Mark::Caveat, format!("{base}, but {}", caveats.join("; ")))
+    }
+}
+
+fn plan_approval(facts: &Facts<'_>, caveats: &mut Vec<String>) -> String {
+    if facts.checks_not_frozen {
+        caveats
+            .push("the gate did not compare the Appendix checks with the approved checks".into());
+    }
+    if facts.express_approved {
+        caveats.push("no person approved the plan (express lane)".into());
+        "Approved".into()
+    } else if facts.github_approved {
+        caveats.push(
+            "the pull request author approved the plan automatically; no person approved it".into(),
+        );
+        "Approved".into()
+    } else {
+        "Approved by a person".into()
+    }
+}
+
+fn test_first(facts: &Facts<'_>, caveats: &mut Vec<String>) -> String {
+    if facts.changed_tests > 0 {
+        caveats.push(format!(
+            "{} {} changed after test-first; review with the change",
+            facts.changed_tests,
+            if facts.changed_tests == 1 {
+                "test"
+            } else {
+                "tests"
+            }
+        ));
+    }
+    if facts.no_test_proof {
+        "Passed; no failing test was needed".into()
+    } else if facts.config_only_no_test || facts.preserved_behaviour_no_test {
+        "No new test was needed for this approved change".into()
+    } else {
+        "Tests written before build".into()
+    }
+}
+
+fn base_proof(facts: &Facts<'_>) -> String {
+    if facts.config_only_no_test {
+        "No new test was needed for this approved config-only change".into()
+    } else if facts.preserved_behaviour_no_test {
+        "No new test was needed; the base tests ran for this approved change".into()
+    } else if facts.retroactive {
+        "Tests proved against the base".into()
+    } else {
+        "Passed".into()
+    }
+}
+
+fn review(
+    own: &[&Statement],
+    passes: usize,
+    facts: &Facts<'_>,
+    caveats: &mut Vec<String>,
+    off: &mut Option<String>,
+) -> String {
+    let passing: Vec<&&Statement> = own
+        .iter()
+        .filter(|statement| statement.predicate.result == StepResult::Pass)
+        .collect();
+    let (mut confirmed, mut dismissed, mut person, mut follow_ups) = (0u64, 0u64, 0u64, 0u64);
+    for reviewer in passing
+        .iter()
+        .flat_map(|statement| &statement.predicate.reviewers)
+    {
+        confirmed += u64::from(reviewer.confirmed);
+        dismissed += u64::from(reviewer.dismissed);
+        person += u64::from(reviewer.needs_person);
+        follow_ups += u64::from(reviewer.follow_ups);
+    }
+    let autofix = own.last().and_then(|statement| {
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .find_map(|entry| entry.name.strip_prefix(adlc_evidence::AUTOFIX_EVIDENCE))
+    });
+    let mut text = format!("{passes} {}", if passes == 1 { "round" } else { "rounds" });
+    if let Some(level) = autofix {
+        text.push_str(&format!(
+            " (autofix {})",
+            report::quoted(&facts.redactor.scrub(level), 40)
+        ));
+    }
+    if own
+        .iter()
+        .all(|statement| statement.predicate.reviewers.is_empty())
+    {
+        text.push_str(" · no reviewer listed");
+    } else {
+        let mut counts = vec![
+            format!("{confirmed} confirmed"),
+            format!("{dismissed} dismissed"),
+        ];
+        if person > 0 {
+            counts.push(format!("{person} need a person"));
+        }
+        if follow_ups > 0 {
+            counts.push(format!(
+                "{follow_ups} {}",
+                if follow_ups == 1 {
+                    "follow-up"
+                } else {
+                    "follow-ups"
+                }
+            ));
+        }
+        text.push_str(&format!(" · {}", counts.join(", ")));
+    }
+    let mut seen = BTreeSet::new();
+    for statement in &passing {
+        for value in &statement.predicate.missing_capabilities {
+            if !seen.insert(value.as_str()) {
+                continue;
+            }
+            match capability(value, facts) {
+                Capability::Routine => {}
+                Capability::Caveat(note) => caveats.push(note),
+                Capability::Skipped(note) => *off = Some(note),
+            }
+        }
+    }
+    text
+}
+
+enum Capability {
+    /// A virtual model alias or a harness route. The plain-text report keeps it.
+    Routine,
+    Caveat(String),
+    Skipped(String),
+}
+
+fn capability(value: &str, facts: &Facts<'_>) -> Capability {
+    match value {
+        "reviewer-family-proof" | "second-opinion-family-proof" | "reviewer-model-proof" => {
+            Capability::Routine
+        }
+        "reviewer-other-family" => {
+            Capability::Caveat("a reviewer used the builder's model family, or its model is unknown".into())
+        }
+        "second-opinion-third-family" => Capability::Caveat(
+            "the second opinion used a reviewer's model family, so it is not independent".into(),
+        ),
+        "fix-review" => Capability::Caveat("a fixer changed code after the last reviewer round".into()),
+        "fix-reverted" => Capability::Caveat(
+            "a review fix failed its checks and ADLC reverted it; the pull request lists its findings as not fixed".into(),
+        ),
+        "round-scoped" => Capability::Skipped(
+            "Skipped on this feedback round: the change was not deep and carried no risk; an earlier second opinion read the pull request".into(),
+        ),
+        other => Capability::Caveat(format!(
+            "unknown missing capability {}",
+            report::name(&facts.redactor.scrub(other))
+        )),
+    }
+}
+
+/// Everything that the comment shows besides the matrix.
+pub(crate) struct Parts<'a> {
+    pub verdict: &'a crate::Verdict,
+    /// Violations first, then findings.
+    pub blocking: &'a [String],
+    pub matrix: &'a Matrix,
+    /// The web address of `spec.md`, when the host gives one.
+    pub spec_url: Option<String>,
+    pub human_gates: Option<String>,
+    /// The extra bullets that apply to the run: stacked, unsigned, retroactive and so on.
+    pub notes: Vec<String>,
+    /// The one line that explains a pass without a run: a bot account or an exempt path.
+    pub no_run: Option<String>,
+}
+
+/// A table cell: untrusted text cannot break the row.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+/// The Markdown comment. Line 1 is the marker, so the next run edits the comment in place.
+pub(crate) fn comment(parts: &Parts<'_>) -> String {
+    use crate::Verdict;
+    let verdict = match parts.verdict {
+        Verdict::Pass | Verdict::Eval | Verdict::Off => "✅ **Passed**",
+        Verdict::Warn => "⚠️ **Passed with warnings**",
+        Verdict::Fail => "❌ **Failed**",
+        Verdict::Refused => "❌ **Refused**",
+    };
+    let mut out = format!(
+        "{}\n### 🧭 ADLC PR gate\n\n{verdict}\n",
+        crate::comment::MARKER
+    );
+    if let Some(line) = &parts.no_run {
+        let _ = write!(out, "\n{line}\n");
+    }
+    if !parts.blocking.is_empty() {
+        out.push('\n');
+        for finding in parts.blocking {
+            let _ = writeln!(out, "- {}", finding.replace('\n', " "));
+        }
+    }
+    let mut bullets = Vec::new();
+    if let Some(level) = &parts.matrix.level {
+        let dots = match level.as_str() {
+            "quick" => 1,
+            "light" => 2,
+            "full" => 3,
+            _ => 4,
+        };
+        let spec = match (&parts.matrix.spec, &parts.spec_url) {
+            (Some(_), Some(url)) => format!(" · [Spec]({url})"),
+            _ => String::new(),
+        };
+        bullets.push(format!("**Level:** {level} {}{spec}", "●".repeat(dots)));
+    }
+    if let Some(gates) = &parts.human_gates {
+        bullets.push(format!("**Human gates:** {gates}"));
+    }
+    bullets.extend(parts.notes.iter().cloned());
+    if !bullets.is_empty() {
+        out.push('\n');
+        for bullet in bullets {
+            let _ = writeln!(out, "- {bullet}");
+        }
+    }
+    if !parts.matrix.rows.is_empty() {
+        out.push_str("\n| Check | Result | Details |\n| --- | :---: | --- |\n");
+        for row in &parts.matrix.rows {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} |",
+                row.step,
+                row.mark.symbol(),
+                cell(&row.detail)
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Verdict;
+    use serde_json::{Value, json};
+
+    type Tweak = fn(&mut Facts<'_>);
+    type RowCase<'a> = (
+        &'a str,
+        Vec<Statement>,
+        Vec<&'a str>,
+        Tweak,
+        Vec<(&'a str, Mark, &'a str)>,
+    );
+    type LayoutCase<'a> = (
+        Verdict,
+        &'a [String],
+        &'a Matrix,
+        Option<&'a str>,
+        Vec<&'a str>,
+        Vec<&'a str>,
+    );
+
+    fn statement(step: &str, result: Value, extra: Value) -> Statement {
+        let mut predicate = json!({
+            "ticket": "t", "step": step, "signals": [], "reviewers": [],
+            "missingCapabilities": [], "evidence": [],
+            "tool": {"version": "0", "policy": null}, "previous": null,
+            "time": "2026-01-01T00:00:00Z",
+        });
+        for (key, value) in result
+            .as_object()
+            .unwrap()
+            .iter()
+            .chain(extra.as_object().unwrap())
+        {
+            predicate[key] = value.clone();
+        }
+        serde_json::from_value(json!({
+            "_type": "x", "subject": [], "predicateType": "x", "predicate": predicate,
+        }))
+        .unwrap()
+    }
+
+    fn pass(step: &str, extra: Value) -> Statement {
+        statement(step, json!({"result": "pass"}), extra)
+    }
+
+    fn reviewer(confirmed: u32, dismissed: u32, follow_ups: u32) -> Value {
+        json!({"id": "r", "model": "m/x", "confirmed": confirmed, "dismissed": dismissed,
+            "needsPerson": 0, "followUps": follow_ups})
+    }
+
+    fn facts<'a>(
+        statements: &'a [Statement],
+        required: &'a [String],
+        redactor: &'a Secret,
+    ) -> Facts<'a> {
+        Facts {
+            statements,
+            required,
+            waived: &[],
+            redactor,
+            head: "0ae00ea1234",
+            flaky: false,
+            known_base: false,
+            unproven: &[],
+            changed_tests: 0,
+            changed_checks: false,
+            checks_not_frozen: false,
+            express_approved: false,
+            github_approved: false,
+            no_test_proof: false,
+            config_only_no_test: false,
+            preserved_behaviour_no_test: false,
+            retroactive: false,
+            mutation_incomplete: false,
+            mutation_off: false,
+            zero_mutants: false,
+            carried: false,
+        }
+    }
+
+    /// Each case: the statements, a change to the facts, and the rows that the matrix shows.
+    #[test]
+    fn rows_summarise_each_step_once() {
+        let redactor = Secret::new(String::new());
+        let autofix = json!({"evidence": [{"name": "review-autofix:medium", "digest": "d"}]});
+        let rounds = |step: &str| {
+            (0..3)
+                .map(|_| {
+                    pass(
+                        step,
+                        json!({"reviewers": [reviewer(3, 1, 1)], "evidence": autofix["evidence"]}),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let unproven = vec![
+            Unproven {
+                step: "build".into(),
+                files: vec!["a".into(), "b".into(), "c".into()],
+                line: String::new(),
+            },
+            Unproven {
+                step: "build".into(),
+                files: vec!["a".into(), "b".into(), "c".into()],
+                line: String::new(),
+            },
+        ];
+        let cases: Vec<RowCase> = vec![
+            (
+                "six builds with unproven files make one row",
+                (0..6).map(|_| pass("build", json!({}))).collect(),
+                vec![],
+                |_| {},
+                vec![(
+                    "build",
+                    Mark::Caveat,
+                    "Passed (6 runs), but 3 test-first files ran by exit code only (no per-file report)",
+                )],
+            ),
+            (
+                "three review rounds make one row",
+                rounds("review"),
+                vec![],
+                |_| {},
+                vec![(
+                    "review",
+                    Mark::Pass,
+                    "3 rounds (autofix `medium`) · 9 confirmed, 3 dismissed, 3 follow-ups",
+                )],
+            ),
+            (
+                "a missing required step fails",
+                vec![pass("build", json!({}))],
+                vec!["build", "review"],
+                |_| {},
+                vec![
+                    ("build", Mark::Pass, "Passed"),
+                    (
+                        "review",
+                        Mark::Fail,
+                        "Missing; run this step and publish its certificate",
+                    ),
+                ],
+            ),
+            (
+                "a failed step fails",
+                vec![statement("build", json!({"result": "fail"}), json!({}))],
+                vec![],
+                |_| {},
+                vec![("build", Mark::Fail, "Failed")],
+            ),
+            (
+                "a virtual alias is routine; a same-family reviewer is a caveat",
+                vec![pass(
+                    "review",
+                    json!({"reviewers": [reviewer(1, 0, 0)],
+                    "missingCapabilities": ["reviewer-family-proof", "reviewer-model-proof", "reviewer-other-family"]}),
+                )],
+                vec![],
+                |_| {},
+                vec![(
+                    "review",
+                    Mark::Caveat,
+                    "1 round · 1 confirmed, 0 dismissed, but a reviewer used the builder's model family, or its model is unknown",
+                )],
+            ),
+            (
+                "a round-scoped second opinion is off",
+                vec![pass(
+                    "second-opinion",
+                    json!({"reviewers": [reviewer(0, 0, 0)], "missingCapabilities": ["round-scoped"]}),
+                )],
+                vec![],
+                |_| {},
+                vec![(
+                    "second-opinion",
+                    Mark::Off,
+                    "Skipped on this feedback round: the change was not deep and carried no risk; an earlier second opinion read the pull request",
+                )],
+            ),
+            (
+                "mutation off and zero mutants are off",
+                vec![statement(
+                    "mutation",
+                    json!({"result": "not-run", "reason": "r"}),
+                    json!({}),
+                )],
+                vec![],
+                |facts| facts.mutation_off = true,
+                vec![(
+                    "mutation",
+                    Mark::Off,
+                    "Off for this run; no mutant tested the tests",
+                )],
+            ),
+            (
+                "a pass with zero mutants is off",
+                vec![pass("mutation", json!({}))],
+                vec![],
+                |facts| facts.zero_mutants = true,
+                vec![(
+                    "mutation",
+                    Mark::Off,
+                    "Passed with 0 mutants; no mutant tested the tests",
+                )],
+            ),
+            (
+                "a flaky pass and changed tests are caveats",
+                vec![pass("test-first", json!({})), pass("build", json!({}))],
+                vec![],
+                |facts| {
+                    facts.flaky = true;
+                    facts.changed_tests = 2;
+                },
+                vec![
+                    (
+                        "test-first",
+                        Mark::Caveat,
+                        "Tests written before build, but 2 tests changed after test-first; review with the change",
+                    ),
+                    (
+                        "build",
+                        Mark::Caveat,
+                        "Passed, but a flaky test passed on a retry",
+                    ),
+                ],
+            ),
+            (
+                "an approval by no person is a caveat, and the certificate names the head",
+                vec![
+                    pass("plan-approval", json!({})),
+                    pass("certificate", json!({})),
+                ],
+                vec![],
+                |facts| facts.express_approved = true,
+                vec![
+                    (
+                        "plan-approval",
+                        Mark::Caveat,
+                        "Approved, but no person approved the plan (express lane)",
+                    ),
+                    ("certificate", Mark::Pass, "Valid on `0ae00ea`"),
+                ],
+            ),
+        ];
+        for (name, statements, required, tweak, expected) in cases {
+            let required: Vec<String> = required.into_iter().map(String::from).collect();
+            let mut facts = facts(&statements, &required, &redactor);
+            facts.unproven = if name.starts_with("six builds") {
+                &unproven
+            } else {
+                &[]
+            };
+            tweak(&mut facts);
+            let rows: Vec<(String, Mark, String)> = rows(&facts)
+                .into_iter()
+                .map(|row| (row.step, row.mark, row.detail))
+                .collect();
+            let expected: Vec<(String, Mark, String)> = expected
+                .into_iter()
+                .map(|(step, mark, detail)| (step.into(), mark, detail.into()))
+                .collect();
+            assert_eq!(rows, expected, "{name}");
+        }
+    }
+
+    fn parts<'a>(verdict: &'a Verdict, blocking: &'a [String], matrix: &'a Matrix) -> Parts<'a> {
+        Parts {
+            verdict,
+            blocking,
+            matrix,
+            spec_url: Some("https://example.org/spec.md".into()),
+            human_gates: Some("4 decided by a person, 0 by policy".into()),
+            notes: vec![],
+            no_run: None,
+        }
+    }
+
+    #[test]
+    fn comment_layouts() {
+        let matrix = Matrix {
+            rows: vec![
+                Row {
+                    step: "build".into(),
+                    mark: Mark::Fail,
+                    detail: "Failed | `x`\nnext".into(),
+                },
+                Row {
+                    step: "review".into(),
+                    mark: Mark::Pass,
+                    detail: "1 round".into(),
+                },
+            ],
+            level: Some("deep".into()),
+            spec: Some("spec.md".into()),
+        };
+        let findings = vec!["Missing passing build statement.".to_string()];
+        let none: Vec<String> = vec![];
+        let empty = Matrix::default();
+        let table = "| Check | Result | Details |";
+        // (verdict, blocking, matrix, no_run, must contain, must not contain)
+        let cases: Vec<LayoutCase> = vec![
+            (
+                Verdict::Pass,
+                &none,
+                &matrix,
+                None,
+                vec![
+                    "<!-- adlc-next:verify -->\n### 🧭 ADLC PR gate\n\n✅ **Passed**\n",
+                    "- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)",
+                    "- **Human gates:** 4 decided by a person, 0 by policy",
+                    table,
+                    "| `build` | ❌ | Failed \\| `x` next |",
+                    "| `review` | ✅ | 1 round |",
+                ],
+                vec![
+                    "<details>",
+                    "adlc-next verify:",
+                    "Statement removal protection",
+                ],
+            ),
+            (
+                Verdict::Fail,
+                &findings,
+                &matrix,
+                None,
+                vec![
+                    "❌ **Failed**\n\n- Missing passing build statement.\n",
+                    table,
+                ],
+                vec![],
+            ),
+            (
+                Verdict::Warn,
+                &findings,
+                &matrix,
+                None,
+                vec!["⚠️ **Passed with warnings**"],
+                vec![],
+            ),
+            (
+                Verdict::Refused,
+                &findings,
+                &empty,
+                None,
+                vec!["❌ **Refused**\n\n- Missing"],
+                vec![table, "Human gates"],
+            ),
+            (
+                Verdict::Pass,
+                &none,
+                &empty,
+                Some("Every changed path matches `gate.exemptPaths`."),
+                vec!["✅ **Passed**\n\nEvery changed path matches `gate.exemptPaths`.\n"],
+                vec![table, "Level"],
+            ),
+        ];
+        for (verdict, blocking, matrix, no_run, contains, absent) in cases {
+            let mut parts = parts(&verdict, blocking, matrix);
+            parts.no_run = no_run.map(String::from);
+            if matrix.rows.is_empty() {
+                parts.human_gates = None;
+                parts.spec_url = None;
+            }
+            let body = comment(&parts);
+            for text in contains {
+                assert!(body.contains(text), "{text}\n{body}");
+            }
+            for text in absent {
+                assert!(!body.contains(text), "{text}\n{body}");
+            }
+        }
+    }
+}

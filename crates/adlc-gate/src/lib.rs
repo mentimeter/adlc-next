@@ -13,6 +13,7 @@ mod flaky;
 pub mod git;
 pub mod github_approval;
 mod known_base;
+mod matrix;
 mod mode;
 pub mod policy;
 pub mod practices;
@@ -232,6 +233,7 @@ fn verify_scoped(
         delegated,
         countersigned,
         carried,
+        matrix,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -304,24 +306,9 @@ fn verify_scoped(
         text.push_str(&format!("- {finding}\n"));
     }
     if let Some(record) = &gate_record {
-        let granted = match (&grant, record.counts.grant) {
-            (_, 0) => String::new(),
-            (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
-            (None, count) => format!(", {count} under a grant"),
-        };
-        // A proxy answer is never a person's, so the report names it apart.
-        let proxy = match record.counts.proxy {
-            0 => String::new(),
-            count => format!(", {count} answered by a proxy, not a person"),
-        };
-        // A leader answer is never a person's either.
-        let leader = match record.counts.leader {
-            0 => String::new(),
-            count => format!(", {count} answered by a leader chat, not a person"),
-        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}{leader}.\n",
-            record.counts.person, record.counts.policy
+            "Human gates: {}.\n",
+            human_gates(record, grant.as_deref(), "by the policy")
         ));
         // An older run's decision on a gate that no longer exists shows no line.
         for decision in record.decisions.iter().filter(|decision| {
@@ -467,9 +454,80 @@ fn verify_scoped(
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.redactor.scrub(&text);
+    // The pull request comment is Markdown with one row for each step. The report keeps the
+    // full plain text for the job log.
+    let mut notes = Vec::new();
+    if eval_report.is_none() && matches!(policy.signing.signer, adlc_evidence::Signer::Unsigned) {
+        notes.push("**Signing:** unsigned (not certified)".to_string());
+    }
+    if let Some(stack) = &stacked {
+        notes.push(format!(
+            "**Stacked pull request:** judged run {} only; merged parent runs: {}",
+            report::name(&stack.child),
+            stack
+                .merged
+                .iter()
+                .map(|id| report::name(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(summary) = &retroactive {
+        notes.push(format!(
+            "**Retroactive run:** {} {} on base `{}`, up to `{}`",
+            summary.commit_count,
+            if summary.commit_count == 1 {
+                "commit"
+            } else {
+                "commits"
+            },
+            &summary.base[..12],
+            &summary.head[..12]
+        ));
+    }
+    if trust_root_opened {
+        notes.push("**Trust root:** the change touches a trust root; the base's `trustRoot` human gate and the run's grant let the policy decide after the plan".into());
+    }
+    for (id, count) in &delegated {
+        notes.push(format!(
+            "**Delegated run signer:** {count} statement{} under the owner's remote decision {}; the key proves no person",
+            if *count == 1 { "" } else { "s" },
+            report::name(id)
+        ));
+    }
+    if let Some((id, commit)) = &countersigned {
+        notes.push(format!(
+            "**Countersigned by the owner:** remote decision {} binds the closing statement {}",
+            report::name(id),
+            report::name(commit)
+        ));
+    }
+    let no_run = match (&bot, exempted) {
+        (Some(login), _) => Some(format!(
+            "Dependency update by the bot account {} (`gate.botAccounts`): the diff raises only `dependency-change`, so the gate required no run.",
+            report::name(login)
+        )),
+        (None, true) => Some("Every changed path matches `gate.exemptPaths` of the trusted base, so the gate required no run.".to_string()),
+        (None, false) => None,
+    };
+    let blocking: Vec<String> = violations.iter().chain(&findings).cloned().collect();
+    let body = input.redactor.scrub(&matrix::comment(&matrix::Parts {
+        verdict: &verdict,
+        blocking: &blocking,
+        spec_url: matrix
+            .spec
+            .as_deref()
+            .and_then(|path| comments.file_url(&view.head, path)),
+        matrix: &matrix,
+        human_gates: gate_record
+            .as_ref()
+            .map(|record| human_gates(record, grant.as_deref(), "by policy")),
+        notes,
+        no_run,
+    }));
     // A refused or failed eval chain still replaces any earlier status comment.
     if verdict != Verdict::Eval
-        && let Err(e) = comment::upsert(comments, input.pr, &text)
+        && let Err(e) = comment::upsert(comments, input.pr, &body)
     {
         text.push_str(
             &input
@@ -482,4 +540,27 @@ fn verify_scoped(
         text,
         retroactive,
     }
+}
+
+/// The human gate counts of a run, for the report and for the pull request comment.
+fn human_gates(record: &adlc_signals::gates::Record, grant: Option<&str>, policy: &str) -> String {
+    let granted = match (grant, record.counts.grant) {
+        (_, 0) => String::new(),
+        (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
+        (None, count) => format!(", {count} under a grant"),
+    };
+    // A proxy answer is never a person's, so the report names it apart.
+    let proxy = match record.counts.proxy {
+        0 => String::new(),
+        count => format!(", {count} answered by a proxy, not a person"),
+    };
+    // A leader answer is never a person's either.
+    let leader = match record.counts.leader {
+        0 => String::new(),
+        count => format!(", {count} answered by a leader chat, not a person"),
+    };
+    format!(
+        "{} decided by a person, {} {policy}{granted}{proxy}{leader}",
+        record.counts.person, record.counts.policy
+    )
 }

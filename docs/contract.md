@@ -27710,7 +27710,47 @@ so its certificate does not carry. The check is
 
 #### Output
 
-- One status comment, edited in place.
+- The gate prints a plain-text report to the job log. It holds every line that this section names, including the
+  routine notices about virtual model aliases, the harness route and statement removal protection.
+- The gate posts one status comment, edited in place. It is a Markdown step matrix, not the plain-text report. Its first
+  line is the marker `<!-- adlc-next:verify -->`. The lines that this section says "the comment" holds are in the
+  plain-text report; the matrix shows them as described under "The status comment" below.
+- Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
+  resolve the thread when the finding is gone.
+- Not built yet: inline comments where a person must decide.
+
+#### The status comment
+
+The comment has these parts, in this order:
+
+1. The heading `### 🧭 ADLC PR gate`.
+2. The verdict line: `✅ **Passed**`, `⚠️ **Passed with warnings**` (`warn` mode), `❌ **Failed**` or
+   `❌ **Refused**`.
+3. For a pass without a run (a bot account or an exempt path, see below): one line that says why the gate required no
+   run. The comment has no step table.
+4. On a verdict other than `Passed`: one bullet for each human gate violation and each finding.
+5. Bullets, in this order: `Level` (the recorded run level, one to four dots, and a link to `spec.md` at the head when
+   the file exists there and the host gives a web address); `Human gates` (the counts of the record, when the closing
+   statement has one); then one bullet each for the cases that apply: unsigned signing mode, stacked pull request,
+   retroactive run, opened trust root, delegated run signer and owner countersignature.
+6. The table `Check | Result | Details`. It has one row for each step that the run required or recorded:
+   `plan-approval`, `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review`, `second-opinion`,
+   `visual-check`, `certificate` and `minimal`. A step with many statements, such as six `build` rounds, has one row
+   with the latest result and the number of runs. The comment has no `<details>` section.
+
+| Result | Meaning |
+|---|---|
+| ✅ | The step passed with no caveat. |
+| ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, a plan that no person approved, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
+| ⚪ | The step is off, ran with 0 mutants, has a valid waiver, or the round scope skipped it. |
+| ❌ | The step failed, needs a person, or has no passing statement that it requires. |
+
+The comment leaves out the routine notices: virtual model aliases, the harness route and `Statement removal protection
+(9.5): not-checked.` A reader finds them in the plain-text report. Untrusted text in a cell is a code span, and a `|` in
+it is escaped.
+
+The comment and the report come from the same checks, so they have the same verdict. The
+[matrix unit tests](../crates/adlc-gate/src/matrix.rs) pin the rows and the layout.
 - Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
   resolve the thread when the finding is gone.
 - Not built yet: inline comments where a person must decide.
@@ -27944,14 +27984,16 @@ A pull request passes without a run when all of these hold:
   host's own account (`web-flow` on GitHub). The host verified the commit signature. So a commit that a person adds
   keeps the normal rules.
 
-The verdict is `Pass`. The status comment says:
+The verdict is `Pass`. The report says:
 
 ```text
 Dependency update by the bot account `<login>` (gate.botAccounts): the diff raises only `dependency-change`, so the gate required no run.
 ```
 
+The status comment gives the same reason in one line, with no step table.
+
 When the list is set and the diff changes only dependency versions, but another check fails, the gate applies the
-normal rules. The status comment then says why:
+normal rules. The report then says why:
 
 ```text
 The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rules apply.
@@ -27976,14 +28018,15 @@ A pull request passes without a run when all of these hold:
 - The signals that the gate computes from the diff hold none of `trust-root-change`, `gate-policy-change`,
   `ownership-change` and `sensitive-code`.
 
-The verdict is `Pass`. The status comment says:
+The verdict is `Pass`. The report says:
 
 ```text
 Every changed path matches gate.exemptPaths of the trusted base, so the gate required no run. No run checked this change.
 ```
 
-When every path matches but another check fails, the gate applies the normal rules. The status comment then says
-why:
+The status comment gives the same reason in one line, with no step table.
+
+When every path matches but another check fails, the gate applies the normal rules. The report then says why:
 
 ```text
 The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rules apply.

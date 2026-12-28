@@ -1,15 +1,16 @@
 //! Frozen tests that `build` did not prove to run: the test command passed, and ADLC
 //! had no results that name the frozen test files (contract §10, §11.1). The gate comment
 //! names them. They do not fail the gate.
-use crate::{checks, git, report};
+use crate::{checks, git, matrix::Unproven, report};
 use adlc_evidence::{Secret, Statement, StepResult, UNPROVEN_EVIDENCE, UnprovenTests};
 use std::path::Path;
 
 /// The most frozen test files that one comment line names.
 const FILES: usize = 10;
 
-/// One comment line per passing `build` or `static-checks` statement that records unproven
-/// frozen tests, in chain order. Evidence that does not match its statement is a finding.
+/// One record per passing `build` or `static-checks` statement that records unproven
+/// frozen tests, in chain order, with its plain-text line. Evidence that does not match its
+/// statement is a finding.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -17,7 +18,7 @@ pub(crate) fn check(
     statements: &[Statement],
     redactor: &Secret,
     findings: &mut Vec<String>,
-) -> Vec<String> {
+) -> Vec<Unproven> {
     let mut lines = Vec::new();
     for statement in statements {
         let step = statement.predicate.step.as_str();
@@ -32,7 +33,15 @@ pub(crate) fn check(
             continue;
         }
         match evidence(reader, top, run, statement) {
-            Ok(record) => lines.push(describe(&record, redactor)),
+            Ok(record) => lines.push(Unproven {
+                step: record.step.clone(),
+                files: record
+                    .files
+                    .iter()
+                    .map(|file| redactor.scrub(file))
+                    .collect(),
+                line: describe(&record, redactor),
+            }),
             Err(why) => findings.push(format!(
                 "A passing {step} statement records tests of test-first that ADLC did not prove to run, but its unproven-tests evidence {why}; publish the run's original evidence ref, then retry verify."
             )),

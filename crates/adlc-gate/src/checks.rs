@@ -243,6 +243,8 @@ pub(crate) struct Checked {
     /// The commit of a conflict resolution that carries the certificate, and how: by the
     /// mechanical check or by a resolution round (contract §9.1, "Conflict resolutions").
     pub carried: Option<(String, &'static str)>,
+    /// The rows of the pull request comment (contract §10, "The status comment").
+    pub matrix: crate::matrix::Matrix,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -2179,7 +2181,12 @@ pub(crate) fn check(
     let flaky = crate::flaky::check(reader, top, id, &statements, redactor, &mut findings);
     crate::capabilities::base_failures(reader, top, id, &statements, &mut findings);
     crate::deferred::check(reader, top, id, &statements, &mut findings);
-    let unproven = crate::unproven::check(reader, top, id, &statements, redactor, &mut findings);
+    let unproven_records =
+        crate::unproven::check(reader, top, id, &statements, redactor, &mut findings);
+    let unproven: Vec<String> = unproven_records
+        .iter()
+        .map(|record| record.line.clone())
+        .collect();
     let known_base =
         crate::known_base::check(reader, top, id, &statements, redactor, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
@@ -2433,6 +2440,43 @@ pub(crate) fn check(
     // gate does not report it a second time as a test changed after test-first.
     let fixed = fixed_paths(reader, top, id, &statements);
     changed_tests.retain(|path| !fixed.contains(path));
+    let spec_path = format!(".adlc/changes/{folder}/spec.md");
+    let matrix = crate::matrix::Matrix {
+        rows: crate::matrix::rows(&crate::matrix::Facts {
+            statements: current,
+            required: &required,
+            waived: &waived,
+            redactor,
+            head,
+            flaky: !flaky.is_empty(),
+            known_base: !known_base.is_empty(),
+            unproven: &unproven_records,
+            changed_tests: changed_tests.len(),
+            changed_checks,
+            checks_not_frozen,
+            express_approved,
+            github_approved: gate_record.as_ref().is_some_and(|record| {
+                record
+                    .decisions
+                    .iter()
+                    .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
+            }),
+            no_test_proof: no_test_proof.is_some(),
+            config_only_no_test,
+            preserved_behaviour_no_test,
+            retroactive: existing,
+            mutation_incomplete: mutation_error_valid == Some(true),
+            mutation_off: mutation_off_valid == Some(true),
+            zero_mutants: crate::capabilities::no_mutants(reader, top, id, &statements, redactor)
+                .is_some(),
+            carried: carried.is_some(),
+        }),
+        level: recorded_size.clone(),
+        spec: git::file(top, head, &spec_path)
+            .ok()
+            .flatten()
+            .map(|_| spec_path),
+    };
     Ok(Checked {
         findings,
         retroactive: summary,
@@ -2460,6 +2504,7 @@ pub(crate) fn check(
         delegated,
         countersigned,
         carried,
+        matrix,
     })
 }
 
