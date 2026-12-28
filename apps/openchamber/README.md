@@ -9,8 +9,8 @@ ADLC.
 
 ## Install
 
-- From the `openchamber` branch of adlc-next:
-  `https://github.com/mentimeter/adlc-next.git#openchamber` in Settings → Extensions → Add.
+- From the `openchamber-extension` branch of adlc-next:
+  `https://github.com/mentimeter/adlc-next.git#openchamber-extension` in Settings → Extensions → Add.
 - Requires OpenChamber 2.12.0 or newer, and `adlc-next` installed on the OpenChamber machine (PATH, `~/.cargo/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, or the **adlc-next binary** setting).
 
@@ -137,8 +137,8 @@ bun x openchamber-guest-check .
 
 CI: `.github/workflows/openchamber-extension.yml` checks the folder when its files change (Rust-free in
 `ci-changes.ts`). Release: `.github/workflows/openchamber-extension-release.yml` publishes the built files to the
-orphan `openchamber` branch on each `v*` tag (same version) or by hand for a patch/minor publish, refusing when
-`adlc.minVersion` went up.
+orphan `openchamber-extension` branch on each `v*` tag (same version) or by hand for a patch/minor publish,
+refusing when `adlc.minVersion` went up.
 
 ## Not in this version
 
