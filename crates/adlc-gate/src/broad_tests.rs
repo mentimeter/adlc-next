@@ -33,8 +33,11 @@ const CHECKS_NEXT: &str =
 const LEAVES: &str = "The certificate leaves the broad tests to CI";
 
 /// Adds a finding for each CI check of the trusted base that did not pass on the certified
-/// commit. Returns the report line when every check passed. A certificate without
-/// `broad-tests` evidence adds nothing.
+/// commit. The trusted base decides the requirement: when it names CI checks, the gate checks
+/// them whether or not the certificate has `broad-tests` evidence. Returns the report line
+/// when every check passed. A certificate without `broad-tests` evidence adds nothing when the
+/// base runs the broad tests locally. `preserved_ci` carries a check that the
+/// preserved-behaviour route already made, so the gate does not report one check twice.
 pub(crate) fn check(
     view: &git::View,
     run: &str,
@@ -42,6 +45,7 @@ pub(crate) fn check(
     host: &dyn Comments,
     redactor: &Secret,
     findings: &mut Vec<String>,
+    preserved_ci: Option<bool>,
 ) -> Option<String> {
     let top = view.path.as_path();
     let statements: Vec<Statement> = adlc_evidence::read_chain(top, run)
@@ -54,37 +58,45 @@ pub(crate) fn check(
         .iter()
         .rev()
         .find(|statement| statement.predicate.step == "certificate")?;
-    if !certificate
+    let has_evidence = certificate
         .predicate
         .evidence
         .iter()
-        .any(|entry| entry.name == BROAD_TESTS_EVIDENCE)
-    {
-        return None;
-    }
-    if let Err(why) = evidence(reader, top, run, certificate) {
-        findings.push(format!(
-            "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
-        ));
-        return None;
-    }
+        .any(|entry| entry.name == BROAD_TESTS_EVIDENCE);
     let names = match base_checks(top, &view.base) {
         Ok(Some(names)) => names,
         Ok(None) => {
+            if !has_evidence {
+                return None;
+            }
+            if let Err(why) = evidence(reader, top, run, certificate) {
+                findings.push(format!(
+                    "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
+                ));
+                return None;
+            }
             findings.push(format!(
                 "{LEAVES}, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch."
             ));
             return None;
         }
         Err(e) => {
-            findings.push(format!(
-                "{LEAVES}, but the base config cannot name its CI checks: {} {}",
-                redactor.scrub(&e.message),
-                redactor.scrub(&e.next)
-            ));
+            if preserved_ci.is_none() {
+                findings.push(format!(
+                    "{LEAVES}, but the base config cannot name its CI checks: {} {}",
+                    redactor.scrub(&e.message),
+                    redactor.scrub(&e.next)
+                ));
+            }
             return None;
         }
     };
+    if has_evidence && let Err(why) = evidence(reader, top, run, certificate) {
+        findings.push(format!(
+            "{LEAVES}, but its broad-tests evidence {why}; publish the run's original evidence ref, then retry verify."
+        ));
+        return None;
+    }
     // The chain checks report a certificate without one change subject.
     let [change] = certificate.subject.as_slice() else {
         return None;
@@ -96,6 +108,14 @@ pub(crate) fn check(
         .map(|name| report::name(&redactor.scrub(name)))
         .collect::<Vec<_>>()
         .join(", ");
+    if let Some(passed) = preserved_ci {
+        if !passed {
+            return None;
+        }
+        return Some(format!(
+            "Broad tests: the CI checks {listed} passed on the certified commit {shown}."
+        ));
+    }
     let reported = match full_sha(commit) {
         true => host.ci_checks(commit),
         false => return None,

@@ -5268,6 +5268,11 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("open build handover", Verdict::Fail),
         ("off: personal", Verdict::Pass),
         ("off: repository", Verdict::Pass),
+        ("off: base config on", Verdict::Fail),
+        ("off: base config invalid", Verdict::Fail),
+        ("off: policy lock on", Verdict::Fail),
+        ("off: policy lock off", Verdict::Pass),
+        ("off: policy lock invalid", Verdict::Fail),
         ("off: actor: person", Verdict::Fail),
         ("off: reason only", Verdict::Fail),
         ("off: missing blob", Verdict::Fail),
@@ -5277,7 +5282,7 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("off: wrong reason", Verdict::Fail),
         ("off: unsigned", Verdict::Fail),
     ] {
-        let f = Fixture::standard();
+        let f = mutation_off_fixture(case);
         let mut steps = STEPS.to_vec();
         match case {
             "later not-run" | "later pass" => steps.insert(4, "mutation"),
@@ -5362,6 +5367,42 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
             "{case}: {}",
             report.text
         );
+        if case == "off: base config on" {
+            assert!(
+                report.text.contains(
+                    "The mutation-off evidence says mutation testing was off, but the trusted base config sets mutation.mode to \"on\"; run mutation in a new run, or set mutation.mode to \"off\" on the base branch."
+                ),
+                "{case}: {}",
+                report.text
+            );
+        }
+        if case == "off: base config invalid" {
+            assert!(
+                report
+                    .text
+                    .contains("Fix mutation.mode in the trusted base .adlc/config.json"),
+                "{case}: {}",
+                report.text
+            );
+        }
+        if case == "off: policy lock on" {
+            assert!(
+                report.text.contains(
+                    "The mutation-off evidence says mutation testing was off, but the trusted base policy sets mutation.mode to \"on\"; run mutation in a new run, or set mutation.mode to \"off\" on the base branch."
+                ),
+                "{case}: {}",
+                report.text
+            );
+        }
+        if case == "off: policy lock invalid" {
+            assert!(
+                report.text.contains(
+                    "Fix lock[\"mutation.mode\"] in the trusted base policy .adlc/policy.json"
+                ),
+                "{case}: {}",
+                report.text
+            );
+        }
         if case == "invalid with waiver" || case.starts_with("actor: ") {
             assert!(
                 report.text.contains("mutation-tool-error evidence")
@@ -5390,6 +5431,43 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
                 report.text
             );
         }
+    }
+}
+
+fn mutation_off_fixture(case: &str) -> Fixture {
+    let config = |mode: &str| {
+        format!(
+            r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"mutation":{{"mode":"{mode}"}}}}"#
+        )
+    };
+    match case {
+        "off: base config on" => Fixture::new(&config("on")),
+        "off: base config invalid" => Fixture::new(&config("maybe")),
+        "off: policy lock on" | "off: policy lock off" | "off: policy lock invalid" => {
+            let (base_mode, lock) = match case {
+                "off: policy lock on" => ("off", "on"),
+                "off: policy lock off" => ("on", "off"),
+                _ => ("off", "maybe"),
+            };
+            let mut f = Fixture::new(&format!(
+                r#"{{"signing":{{"mode":"git","emailDomain":"example.org"}},"policy":".adlc/policy.json","mutation":{{"mode":"{base_mode}"}}}}"#
+            ));
+            git(
+                &f.repo.0,
+                &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+            );
+            let base = f.repo.commit(
+                ".adlc/policy.json",
+                &format!(r#"{{"lock":{{"mutation.mode":"{lock}"}}}}"#),
+            );
+            git(&f.repo.0, &["checkout", "--quiet", "main"]);
+            git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+            f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+            f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+            f.base = base;
+            f
+        }
+        _ => Fixture::standard(),
     }
 }
 
@@ -6455,9 +6533,32 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
             "no evidence keeps today's result",
             CI,
             None,
-            Some(&[]),
+            Some(&[("tests (windows-latest)", Passed)]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` did not run on the certified commit",
+            ),
+            "; run it on that commit, then rerun the gate.",
+        ),
+        (
+            "no evidence with both checks passed passes",
+            CI,
             None,
-            "",
+            Some(&both),
+            None,
+            "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
+        ),
+        (
+            "no evidence with one failed check fails",
+            CI,
+            None,
+            Some(&[
+                ("tests (ubuntu-latest)", Failed),
+                ("tests (windows-latest)", Passed),
+            ]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
+            ),
+            "; fix the broad tests in a new run, then certify again.",
         ),
         ("no evidence on a local base", LOCAL, None, None, None, ""),
         (

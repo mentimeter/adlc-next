@@ -199,6 +199,7 @@ fn verify_scoped(
             comments,
             input.redactor,
             &mut checked.findings,
+            checked.preserved_ci,
         );
         Ok(checked)
     })();
@@ -212,6 +213,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         preserved_behaviour_no_test,
+        preserved_ci: _,
         changed_tests,
         changed_branch_tests,
         removed_branch_tests,
