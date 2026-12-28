@@ -1,5 +1,22 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Name check, drop commit",
+      "by": "owner",
+      "id": "D1",
+      "noChange": true,
+      "question": "You asked for a plain sentence for a CI check that did not run. Which wording should the comment use?",
+      "specSection": null
+    },
+    {
+      "answer": "Keep details in report",
+      "by": "owner",
+      "id": "D2",
+      "noChange": true,
+      "question": "The plain-text gate report in the CI logs uses the same lines as the comment today. Should it also drop the commit details?",
+      "specSection": null
+    }
+  ],
   "id": "T-01MAZBRSWVB7KMXFHD19KK4R9C",
   "links": {
     "issue": null,
