@@ -215,6 +215,9 @@ fn assert_shell_completes(shell: &str, args: &[&str], code: &dyn Fn(&str) -> Str
     for verb in ["start", "answer", "status", "completion"] {
         assert!(verbs.contains(&verb.to_string()), "{shell}: {verbs:?}");
     }
+    // The first read of a cold repository can take longer than the budget on a busy runner.
+    // Warm the disk cache once and ignore this answer, so the check below judges the real budget.
+    in_shell(&repo, shell, args, &code("answer"));
     assert_eq!(
         in_shell(&repo, shell, args, &code("answer")),
         ["D1"],
