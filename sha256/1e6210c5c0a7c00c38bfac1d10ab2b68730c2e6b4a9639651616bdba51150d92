@@ -1,0 +1,1 @@
+{"checks":[{"check":"typescript/typecheck","command":"node node_modules/typescript/bin/tsc --noEmit","ms":5457,"step":"build"}],"configDigest":"sha256:19736aa55c2f710e103737e7cff71657b0e3572467d711dcabafca351503a365","schema":"adlc.static-overlap/2","step":"build","tree":"e4520f48229466d273a93ed034c9b67db3ccbc0a"}
