@@ -208,6 +208,36 @@ export function runModel(run: AdlcRun, questionText?: string | null, now = Date.
 /** The run states whose card offers archive or delete: the run no longer works. */
 export const ARCHIVABLE = new Set(['done', 'stopped', 'failed', 'abandoned']);
 
+type ChatRun = Pick<AdlcRun, 'state' | 'session' | 'times'>;
+
+const startedAt = (run: ChatRun): number => run.times?.started ?? 0;
+
+/** The runs to show when several runs use one chat: a stopped or done run leaves the board when a
+ *  run that started later uses the same chat. Both cards would carry the chat's title and open the
+ *  same chat, so the older one would look like the live run. */
+export function newestRunPerChat<T extends ChatRun>(runs: readonly T[]): T[] {
+  const newest = new Map<string, number>();
+  for (const run of runs) {
+    const chat = run.session?.open;
+    if (chat) newest.set(chat, Math.max(newest.get(chat) ?? 0, startedAt(run)));
+  }
+  return runs.filter((run) => {
+    const chat = run.session?.open;
+    if (!chat || (run.state !== 'stopped' && run.state !== 'done')) return true;
+    return startedAt(run) >= (newest.get(chat) ?? 0);
+  });
+}
+
+/** The run that a chat's status line and actions act on, from the runs that match the chat: the
+ *  first run that still works, else the run that started last. */
+export function pickChatRun<T extends ChatRun>(runs: readonly T[]): T | undefined {
+  const open = runs.find((run) => !ARCHIVABLE.has(run.state));
+  if (open) return open;
+  let picked: T | undefined;
+  for (const run of runs) if (!picked || startedAt(run) > startedAt(picked)) picked = run;
+  return picked;
+}
+
 /** An OpenChamber chat, as the session list gives it, for the All chats board. */
 export type ChatSession = {
   id: string;

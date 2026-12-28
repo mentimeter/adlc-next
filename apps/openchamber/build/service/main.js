@@ -394,6 +394,20 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+// src/shared/model.ts
+var ARCHIVABLE = new Set(["done", "stopped", "failed", "abandoned"]);
+var startedAt = (run) => run.times?.started ?? 0;
+function pickChatRun(runs) {
+  const open = runs.find((run) => !ARCHIVABLE.has(run.state));
+  if (open)
+    return open;
+  let picked;
+  for (const run of runs)
+    if (!picked || startedAt(run) > startedAt(picked))
+      picked = run;
+  return picked;
+}
+
 // service/main.ts
 var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT ?? "0");
 var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
@@ -914,7 +928,7 @@ var STATE_TONE = {
 };
 function statusView(snapshot, sessionId, question) {
   const runs = snapshot?.runs ?? [];
-  const run = sessionId ? runs.find((r) => runSessions(r).includes(sessionId)) : undefined;
+  const run = sessionId ? pickChatRun(runs.filter((r) => runSessions(r).includes(sessionId))) : undefined;
   if (!run) {
     return { rows: [{ kind: "note", id: "none", text: "No ADLC run for this chat.", tone: "muted" }] };
   }
@@ -956,7 +970,7 @@ function shownRun(run) {
 function runForSession(sessionId) {
   if (!sessionId)
     return;
-  return (state.snapshot?.runs ?? []).find((r) => shownRun(r) && runSessions(r).includes(sessionId));
+  return pickChatRun((state.snapshot?.runs ?? []).filter((r) => shownRun(r) && runSessions(r).includes(sessionId)));
 }
 var WAIT_TERMINAL = new Set(["waiting", "failed", "stalled", "done", "stopped", "abandoned"]);
 async function readFeedback(run) {

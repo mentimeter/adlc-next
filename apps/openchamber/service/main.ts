@@ -17,6 +17,7 @@ import {
   ServiceHostError,
   type GuestSessionEventResult,
 } from '@openchamber/sdk';
+import { pickChatRun } from '../src/shared/model.ts';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT ?? '0');
 const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -670,7 +671,7 @@ const STATE_TONE: Record<string, string> = {
 
 function statusView(snapshot: Snapshot | null, sessionId: string | null, question: OpenQuestion | null): Record<string, unknown> {
   const runs = snapshot?.runs ?? [];
-  const run = sessionId ? runs.find((r) => runSessions(r).includes(sessionId)) : undefined;
+  const run = sessionId ? pickChatRun(runs.filter((r) => runSessions(r).includes(sessionId))) : undefined;
   if (!run) {
     return { rows: [{ kind: 'note', id: 'none', text: 'No ADLC run for this chat.', tone: 'muted' }] };
   }
@@ -710,7 +711,7 @@ function shownRun(run: AdlcRun): boolean {
 
 function runForSession(sessionId: string | null): AdlcRun | undefined {
   if (!sessionId) return undefined;
-  return (state.snapshot?.runs ?? []).find((r) => shownRun(r) && runSessions(r).includes(sessionId));
+  return pickChatRun((state.snapshot?.runs ?? []).filter((r) => shownRun(r) && runSessions(r).includes(sessionId)));
 }
 
 // ------------------------------------------------------------------ waits and feedback
