@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01MAYP8NTA6DQJV0ZSK06QX475",
   "links": {
@@ -16,6 +15,7 @@
     },
     "text": "https://github.com/mentimeter/adlc-next/issues/3035"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-gate/src/broad_tests.rs",
     "crates/adlc-gate/src/checks.rs",
@@ -28,11 +28,18 @@
       "from": "request",
       "id": "behavior-change",
       "reason": "harness judge: The request changes gate behavior: base policy will require broad-test checks even without certificate evidence, and mutation-off evidence will be rejected unless base and organisation policy resolve "
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
     }
   ],
   "size": "light",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
     "build",
     "static-checks",
     "mutation",
