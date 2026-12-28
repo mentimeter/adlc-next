@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
+import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, newestRunPerChat, pickChatRun, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -313,6 +313,51 @@ describe('chat target for led runs', () => {
     expect(chatSessionOf({ ...led, state: 'working' })).toBe('ses_child');
     expect(chatSessionOf({ ...led, state: 'done' })).toBe('ses_child');
     expect(runModel({ ...base, ...led }, 'Approve?', NOW).targetId).toBe('ses_leader');
+  });
+});
+
+describe('newest run per chat', () => {
+  const run = (id: string, state: string, chat: string | null, started?: number | null): AdlcRun => ({
+    run: id,
+    state,
+    session: chat === null ? null : { open: chat },
+    ...(started === undefined ? {} : { times: { started } }),
+  });
+  test('hides an older stopped or done run when a newer run uses the same chat', () => {
+    for (const [name, runs, kept] of [
+      ['older stopped, newer working', [run('old', 'stopped', 'ses_a', 100), run('new', 'working', 'ses_a', 200)], ['new']],
+      ['two stopped', [run('old', 'stopped', 'ses_a', 100), run('new', 'stopped', 'ses_a', 200)], ['new']],
+      ['older done, newer working', [run('old', 'done', 'ses_a', 100), run('new', 'working', 'ses_a', 200)], ['new']],
+      ['one run', [run('only', 'done', 'ses_a', 100)], ['only']],
+      ['older working, newer stopped', [run('old', 'working', 'ses_a', 100), run('new', 'stopped', 'ses_a', 200)], ['old', 'new']],
+      ['different chats', [run('old', 'stopped', 'ses_a', 100), run('new', 'working', 'ses_b', 200)], ['old', 'new']],
+      ['same start time', [run('old', 'stopped', 'ses_a', 100), run('new', 'working', 'ses_a', 100)], ['old', 'new']],
+      ['missing start time counts as 0', [run('old', 'stopped', 'ses_a'), run('new', 'working', 'ses_a', 1)], ['new']],
+      ['older stop with missing newer start stays', [run('old', 'stopped', 'ses_a', 1), run('new', 'working', 'ses_a')], ['old', 'new']],
+      ['no chat never hides', [run('old', 'stopped', null, 100), run('new', 'stopped', null, 200)], ['old', 'new']],
+    ] as Array<[string, AdlcRun[], string[]]>) {
+      expect([name, newestRunPerChat(runs).map((r) => r.run)]).toEqual([name, kept]);
+    }
+  });
+});
+
+describe('chat lookup prefers the open run', () => {
+  const run = (id: string, state: string, started?: number | null): AdlcRun => ({
+    run: id,
+    state,
+    session: { open: 'ses_a' },
+    ...(started === undefined ? {} : { times: { started } }),
+  });
+  test('selects the open run before a finished run, else the newest run', () => {
+    for (const [name, runs, picked] of [
+      ['open older than stopped', [run('open', 'working', 100), run('stopped', 'stopped', 200)], 'open'],
+      ['open waiting older than done', [run('done', 'done', 200), run('open', 'waiting', 100)], 'open'],
+      ['two finished runs', [run('older', 'stopped', 100), run('newer', 'done', 200)], 'newer'],
+      ['failed and abandoned are finished', [run('older', 'done', 100), run('newer', 'failed', 200)], 'newer'],
+      ['no matching run', [], undefined],
+    ] as Array<[string, AdlcRun[], string | undefined]>) {
+      expect([name, pickChatRun(runs)?.run]).toEqual([name, picked]);
+    }
   });
 });
 
