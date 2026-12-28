@@ -1,0 +1,60 @@
+{
+  "decisions": [
+    {
+      "answer": "fix (the proposed one-line change: `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`)",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "How to stop cancelled main runs from showing CodeQL errors?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MAYED297MT690SY2QZVZ16NK",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "ci(codeql): let push runs on main finish 🛡️",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "fix"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    ".github/workflows/codeql.yml"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Changing workflow concurrency behavior lets push runs on main finish instead of cancelling them."
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/codeql.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Let CodeQL push runs on main finish"
+}
