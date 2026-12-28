@@ -9,6 +9,7 @@ import {
   markColumnSeen,
   markSeen,
   updateTransitions,
+  visibleTransitions,
 } from '../src/shared/transitions.ts';
 import { INTERACTIVE_BOARD_SELECTOR, connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns, renderGhost } from '../src/shared/board-view.ts';
 
@@ -240,5 +241,26 @@ describe('directional ghost and shelf rendering', () => {
     expect(connectorPath(ghost, card, 'right')).toMatch(/ 100\.0 225\.0$/);
     expect(connectorPath(ghost, card, 'left')).toMatch(/^M 500\.0 120\.0 C /);
     expect(connectorPath(ghost, card, 'left')).toMatch(/ 200\.0 225\.0$/);
+  });
+});
+
+describe('moves of filtered cards', () => {
+  // 'a' moved from Working to Done, so it has an arrival and a ghost.
+  const start = updateTransitions(emptyTransitionState(), [{ id: 'a', title: 'A', column: 'working' }, { id: 'b', title: 'B', column: 'done' }], NOW);
+  const moved = updateTransitions(start, [{ id: 'a', title: 'A', column: 'done' }, { id: 'b', title: 'B', column: 'done' }], NOW + 1000);
+  for (const [name, shown, ghosts, arrivals] of [
+    ['the moved card shows', ['a', 'b'], ['a'], ['a']],
+    ['a search that hides the moved card hides its ghost and arrival', ['b'], [], []],
+    ['nothing on screen draws no move', [], [], []],
+  ] as const) {
+    test(name, () => {
+      const state = visibleTransitions(moved, new Set(shown));
+      expect(state.ghosts.map((g) => g.id)).toEqual([...ghosts]);
+      expect(Object.keys(state.arrivals)).toEqual([...arrivals]);
+    });
+  }
+  test('the tracker keeps the move, so clearing the filter shows it again', () => {
+    visibleTransitions(moved, new Set());
+    expect(moved.ghosts.map((g) => g.id)).toEqual(['a']);
   });
 });

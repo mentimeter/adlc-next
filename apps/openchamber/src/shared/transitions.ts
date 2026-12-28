@@ -167,6 +167,15 @@ export function arrivalsInColumn(state: TransitionState, column: ColumnId): Arri
     .sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
 }
 
+/** The moves to draw for the cards on screen: a card that the filters hide shows no ghost and no
+ *  arrival. The tracker itself keeps them, so they come back when the filter is cleared. */
+export function visibleTransitions(state: TransitionState, shownIds: ReadonlySet<string>): TransitionState {
+  const arrivals = Object.fromEntries(Object.entries(state.arrivals).filter(([id]) => shownIds.has(id)));
+  const ghosts = state.ghosts.filter((ghost) => shownIds.has(ghost.id));
+  if (ghosts.length === state.ghosts.length && Object.keys(arrivals).length === Object.keys(state.arrivals).length) return state;
+  return { ...state, arrivals, ghosts };
+}
+
 export function ghostsInColumn(state: TransitionState, column: ColumnId): Ghost[] {
   return state.ghosts.filter((ghost) => ghost.from === column);
 }

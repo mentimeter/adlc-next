@@ -26,6 +26,7 @@ const host = createServiceHost({ env: process.env });
 
 const POLL_MS = 3000;
 const IDLE_AFTER_MS = 60000;
+const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
 
 type Settings = Record<string, string>;
 
@@ -496,6 +497,60 @@ async function markChatRead(sessionId: string): Promise<boolean> {
   if (typeof time?.viewed === 'number' && time.viewed >= idle) return true;
   const viewed = await opencodeRequest('POST', `${path}/view`, { idle });
   return !!viewed && viewed.status >= 200 && viewed.status < 300;
+}
+
+// ------------------------------------------------------------------ transcript search
+
+// OpenChamber's own message index, the one its sidebar search reads. It is not part of the
+// extension SDK: the desktop app serves it on loopback at the port it records in its settings. When
+// the port, the route or the answer's shape changes, search falls back to card text in the frames.
+const SEARCH_LIMIT = 100;
+
+function openchamberOrigin(): string | null {
+  const port =
+    (process.env.OPENCHAMBER_DESKTOP_PORT ?? '').trim() ||
+    (() => {
+      try {
+        const settings = JSON.parse(readFileSync(join(homedir(), '.config', 'openchamber', 'settings.json'), 'utf8')) as { desktopLocalPort?: unknown };
+        return String(settings.desktopLocalPort ?? '');
+      } catch {
+        return '';
+      }
+    })();
+  return /^\d{2,5}$/.test(port) ? `http://127.0.0.1:${port}` : null;
+}
+
+type SearchHit = { sessionId: string; snippet: string; matchCount: number };
+
+/** The chats whose transcript matches, at most one hit per chat, archived chats left out. */
+async function searchTranscripts(query: string): Promise<{ available: boolean; hits: SearchHit[] }> {
+  const origin = openchamberOrigin();
+  if (!origin) return { available: false, hits: [] };
+  try {
+    const params = new URLSearchParams({ q: query, lifecycle: 'active', limit: String(SEARCH_LIMIT) });
+    const res = await fetch(`${origin}/api/openchamber/message-search/sessions?${params}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { available: false, hits: [] };
+    const body = (await res.json()) as { status?: unknown; hits?: unknown };
+    if (body.status === 'query-too-short') return { available: true, hits: [] };
+    if (body.status !== 'ok' || !Array.isArray(body.hits)) return { available: false, hits: [] };
+    const hits: SearchHit[] = [];
+    for (const raw of body.hits as Array<Record<string, unknown>>) {
+      if (typeof raw.sessionId !== 'string' || !SESSION_ID.test(raw.sessionId)) continue;
+      // The index marks each match with U+E000 … U+E001; the card shows plain text.
+      const snippet =
+        typeof raw.snippet === 'string'
+          ? raw.snippet
+              .replace(/[\uE000\uE001]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 300)
+          : '';
+      hits.push({ sessionId: raw.sessionId, snippet, matchCount: typeof raw.matchCount === 'number' ? raw.matchCount : 1 });
+    }
+    return { available: true, hits };
+  } catch {
+    return { available: false, hits: [] };
+  }
 }
 
 // ------------------------------------------------------------------ branch note
@@ -1117,6 +1172,12 @@ const server = createServer(async (req, res) => {
       }
       void host.emit('board-scope', { scope: doc.scope }).catch(() => {});
       send(res, 200, { ok: true });
+      return;
+    }
+
+    if (method === 'GET' && path === '/search') {
+      const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
+      send(res, 200, { ok: true, query, ...(query ? await searchTranscripts(query) : { available: true, hits: [] }) });
       return;
     }
 
