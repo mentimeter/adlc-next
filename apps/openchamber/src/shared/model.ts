@@ -74,6 +74,47 @@ export function runTranscriptHit(run: RunChats, hits: ReadonlyMap<string, Transc
   return found ? { snippet, matchCount } : null;
 }
 
+/** OpenChamber searches only a query with a word of three or more characters. */
+export function searchableQuery(text: string): boolean {
+  return text.trim().split(/\s+/).some((word) => Array.from(word).length >= 3);
+}
+
+export type RawTranscriptHit = { sessionId?: unknown; snippet?: unknown; matchCount?: unknown };
+
+/** The transcript hits from the index, keyed by top-level chat: a hit in a subagent counts for
+ *  the chat that started it, and counts on one chat add up. */
+export function rollUpTranscriptHits(hits: ReadonlyArray<RawTranscriptHit>, parents: ReadonlyMap<string, string | null>): Map<string, TranscriptHit> {
+  const rolled = new Map<string, TranscriptHit>();
+  for (const hit of hits) {
+    if (typeof hit.sessionId !== 'string') continue;
+    let id = hit.sessionId;
+    for (let depth = 0; depth < 20; depth++) {
+      const parent = parents.get(id);
+      if (!parent) break;
+      id = parent;
+    }
+    const prior = rolled.get(id);
+    const matchCount = typeof hit.matchCount === 'number' ? hit.matchCount : 1;
+    rolled.set(id, {
+      snippet: prior?.snippet || (typeof hit.snippet === 'string' ? hit.snippet : ''),
+      matchCount: (prior?.matchCount ?? 0) + matchCount,
+    });
+  }
+  return rolled;
+}
+
+/** The reason line of a card that matches only in a transcript: the passage, else the match count. */
+export function transcriptReason(hit: TranscriptHit): string {
+  return hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`;
+}
+
+/** The notice that search matches titles only, or null when transcript search is available or the
+ *  query is too short to search. */
+export function titlesOnlyNotice(serviceOnline: boolean, transcriptAvailable: boolean, query: string): string | null {
+  if (!serviceOnline || transcriptAvailable || !searchableQuery(query)) return null;
+  return "OpenChamber's message search does not answer, so search matches titles only.";
+}
+
 /** ADLC's own states, on top of the kit's five. Same shape as kit/states.json. */
 export const ADLC_STATES: Record<string, { label: string; icon: string; tone: Tone }> = {
   needs: { label: 'Needs you', icon: 'question-line', tone: 'warning' },
@@ -250,6 +291,21 @@ export type ChatSession = {
 
 type ChatActivity = ChatSession['activity'];
 const ACTIVITY_RANK: Record<ChatActivity, number> = { 'waiting-permission': 3, 'waiting-question': 3, running: 2, retrying: 2, idle: 0, unknown: 0 };
+export const CHAT_RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether a chat belongs on the All chats board: archived chats never do. An idle chat older
+ *  than a week stays off unless Older runs is on, its transcript matches, or it is unread. */
+export function chatOnBoard(
+  chat: { activity: ChatActivity; updatedAt: number; archived?: boolean; unread?: boolean },
+  options: { olderRuns?: boolean; transcriptMatch?: boolean; now?: number } = {},
+): boolean {
+  if (chat.archived) return false;
+  const idle = chat.activity === 'idle' || chat.activity === 'unknown';
+  if (!idle) return true;
+  if (options.olderRuns || options.transcriptMatch || chat.unread) return true;
+  const now = options.now ?? Date.now();
+  return now - chat.updatedAt <= CHAT_RECENT_MS;
+}
 
 /**
  * A chat's live activity with the sessions under it at any depth: a subagent or a

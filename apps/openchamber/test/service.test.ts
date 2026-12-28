@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
+import { desktopOrigin } from '../service/origin.ts';
 
 const root = join(import.meta.dir, '..');
 const serviceFile = join(root, 'build/service/main.js');
@@ -678,6 +679,18 @@ describe('ADLC extension service', () => {
 
   describe('desktop origin', () => {
     // Done when 3: the port comes from the environment, else the settings file, else search is unavailable.
+    test.each([
+      ['the environment port gives the loopback origin', '4433', JSON.stringify({ desktopLocalPort: 5555 }), 'http://127.0.0.1:4433'],
+      ['a blank environment port falls back to the settings file', '   ', JSON.stringify({ desktopLocalPort: 5555 }), 'http://127.0.0.1:5555'],
+      ['no port in either source gives no origin', undefined, '{}', null],
+      ['a missing settings text gives no origin', undefined, null, null],
+      ['settings text that is not JSON gives no origin', undefined, '{not json', null],
+      ['a one-digit port gives no origin', undefined, JSON.stringify({ desktopLocalPort: 9 }), null],
+      ['a six-digit port gives no origin', undefined, JSON.stringify({ desktopLocalPort: 123456 }), null],
+      ['a port that is not digits gives no origin', undefined, JSON.stringify({ desktopLocalPort: 'http://127.0.0.1' }), null],
+    ] as const)('desktopOrigin: %s', (_name, envPort, settingsText, want) => {
+      expect(desktopOrigin(envPort, settingsText)).toBe(want);
+    });
     const liveHit = { sessionId: 'ses_hit1', snippet: 'the login page', matchCount: 3 };
     const LIVE = 'live';
     test.each([

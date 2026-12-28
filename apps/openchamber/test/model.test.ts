@@ -1,6 +1,6 @@
 // Pure mapping from ADLC runs to kit cards and columns.
 import { describe, expect, test } from 'bun:test';
-import { badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, runModel, runReason, runSessions, runTitle, runTranscriptHit, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from '../src/shared/model.ts';
+import { badgeOf, boardScopeOf, buildSections, chatModel, chatOnBoard, chatSessionOf, columnOf, defaultView, mappedState, matchesSetting, REPO_COLORS, repoColorFor, repoColorMap, repoPatchFrom, repoSettingGroups, rollUpTranscriptHits, runModel, runReason, runSessions, runTitle, runTranscriptHit, searchableQuery, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, titlesOnlyNotice, transcriptReason, treeActivity } from '../src/shared/model.ts';
 import type { AdlcRun } from '../src/shared/model.ts';
 
 const NOW = 1_800_000_000_000;
@@ -347,6 +347,100 @@ describe('run transcript hits', () => {
     ['a run without a session field has none', {}, []],
   ] as const)('run sessions: %s', (_name, run, want) => {
     expect(runSessions(run)).toEqual([...want]);
+  });
+  test.each([
+    [
+      'a subagent hit counts for the chat that started it',
+      [{ sessionId: 'ses_sub', snippet: 'passage', matchCount: 2 }],
+      new Map([['ses_sub', 'ses_root']]),
+      [['ses_root', { snippet: 'passage', matchCount: 2 }]],
+    ],
+    [
+      'a nested child hit counts for its top-level chat',
+      [{ sessionId: 'ses_grandchild', snippet: 'deep', matchCount: 1 }],
+      new Map([['ses_grandchild', 'ses_child'], ['ses_child', 'ses_root']]),
+      [['ses_root', { snippet: 'deep', matchCount: 1 }]],
+    ],
+    [
+      'hits rolled up to one chat add their counts and keep the first passage',
+      [{ sessionId: 'ses_a', snippet: '', matchCount: 2 }, { sessionId: 'ses_b', snippet: 'second', matchCount: 3 }, { sessionId: 'ses_a', snippet: 'third', matchCount: 4 }],
+      new Map([['ses_a', 'ses_root'], ['ses_b', 'ses_root']]),
+      [['ses_root', { snippet: 'second', matchCount: 9 }]],
+    ],
+    [
+      'a hit without a session id is ignored and missing fields get defaults',
+      [{ snippet: 'ignored', matchCount: 9 }, { sessionId: 'ses_a', snippet: 7 }, { sessionId: 'ses_b', matchCount: 'two' }],
+      new Map(),
+      [['ses_a', { snippet: '', matchCount: 1 }], ['ses_b', { snippet: '', matchCount: 1 }]],
+    ],
+  ] as const)('roll up: %s', (_name, raw, parentList, want) => {
+    const rolled = rollUpTranscriptHits([...raw], new Map(parentList));
+    expect([...rolled.entries()]).toEqual(want.map(([id, hit]) => [id, { ...hit }]));
+  });
+});
+
+describe('board search: short queries', () => {
+  // Done when 1: a query filters the board only when one of its words has three or more characters.
+  test.each([
+    ['', false],
+    ['   ', false],
+    ['ui', false],
+    ['a bc', false],
+    ['ab cd', false],
+    ['éé', false],
+    ['abc', true],
+    ['fix ui crash', true],
+    ['a bc d', false],
+    ['ééé', true],
+    ['  --  ', false],
+  ] as const)('searchableQuery(%j) is %s', (text, want) => {
+    expect(searchableQuery(text)).toBe(want);
+  });
+});
+
+describe('board search: titles only notice', () => {
+  // Done when 4: when the index does not answer, the board shows that search matches titles only.
+  const notice = "OpenChamber's message search does not answer, so search matches titles only.";
+  test.each([
+    [true, false, 'login', notice],
+    [true, false, 'ui', null],
+    [true, false, '', null],
+    [true, true, 'login', null],
+    [false, false, 'login', null],
+  ] as const)('online=%s available=%s query=%j shows %s', (online, available, query, want) => {
+    expect(titlesOnlyNotice(online, available, query)).toBe(want);
+  });
+});
+
+describe('board search: transcript reason', () => {
+  // Done when 5: the reason line shows the matching passage, else the number of matches.
+  test.each([
+    [{ snippet: 'the login page', matchCount: 3 }, 'the login page'],
+    [{ snippet: '', matchCount: 1 }, '1 match in the chat'],
+    [{ snippet: '', matchCount: 4 }, '4 matches in the chat'],
+    [{ snippet: '', matchCount: 0 }, '0 matches in the chat'],
+  ] as const)('transcriptReason(%j) is %j', (hit, want) => {
+    expect(transcriptReason(hit)).toBe(want);
+  });
+});
+
+describe('board search: older chats', () => {
+  // Done when 7: an idle chat older than a week shows when its transcript matches, and archived chats never match.
+  const now = NOW;
+  const recent = { activity: 'idle' as const, updatedAt: now - 7 * 24 * 60 * 60 * 1000 };
+  const older = { activity: 'idle' as const, updatedAt: now - 7 * 24 * 60 * 60 * 1000 - 1 };
+  test.each([
+    ['a recent idle chat shows', recent, { now }, true],
+    ['an idle chat exactly a week old shows', recent, { now }, true],
+    ['an older idle chat stays off without a match', older, { now }, false],
+    ['an older idle chat shows with Older runs on', older, { now, olderRuns: true }, true],
+    ['an older idle chat shows when its transcript matches', older, { now, transcriptMatch: true }, true],
+    ['an older unread idle chat shows', { ...older, unread: true }, { now }, true],
+    ['a working chat older than a week still shows', { ...older, activity: 'running' as const }, { now }, true],
+    ['an archived chat never shows, even with a transcript match', { ...older, archived: true, unread: true }, { now, olderRuns: true, transcriptMatch: true }, false],
+    ['an archived recent chat never shows', { ...recent, archived: true }, { now }, false],
+  ] as const)('%s', (_name, chat, options, want) => {
+    expect(chatOnBoard(chat, options)).toBe(want);
   });
 });
 

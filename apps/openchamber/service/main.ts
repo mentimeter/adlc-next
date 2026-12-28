@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { timingSafeEqual } from 'node:crypto';
+import { desktopOrigin } from './origin.ts';
 import {
   createServiceHost,
   readSessionEventRequest,
@@ -505,15 +506,16 @@ async function markChatRead(sessionId: string): Promise<boolean> {
 const SEARCH_LIMIT = 100;
 
 function openchamberOrigin(): string | null {
-  const port = (process.env.OPENCHAMBER_DESKTOP_PORT ?? '').trim() || (() => {
+  const envPort = process.env.OPENCHAMBER_DESKTOP_PORT;
+  let settingsText: string | null = null;
+  if (!(envPort ?? '').trim()) {
     try {
-      const settings = JSON.parse(readFileSync(join(homedir(), '.config', 'openchamber', 'settings.json'), 'utf8')) as { desktopLocalPort?: unknown };
-      return String(settings.desktopLocalPort ?? '');
+      settingsText = readFileSync(join(homedir(), '.config', 'openchamber', 'settings.json'), 'utf8');
     } catch {
-      return '';
+      settingsText = null;
     }
-  })();
-  return /^\d{2,5}$/.test(port) ? `http://127.0.0.1:${port}` : null;
+  }
+  return desktopOrigin(envPort, settingsText);
 }
 
 type SearchHit = { sessionId: string; snippet: string; matchCount: number };

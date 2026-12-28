@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runSessions, runTitle, runTranscriptHit, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatOnBoard, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, rollUpTranscriptHits, runModel, runSessions, runTitle, runTranscriptHit, searchableQuery, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, titlesOnlyNotice, transcriptReason, treeActivity } from './model.ts';
 import type { ColumnId, TranscriptHit } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
@@ -301,8 +301,6 @@ const projectCommonDirs = new Map<string, string | null>();
 // The sessions of each project while All chats is on, and the subscriptions that keep them live.
 const chatSessions = new Map<string, GuestSessionRecord[]>();
 const chatUnsubs = new Map<string, () => void>();
-// Idle chats older than this stay off the board unless Older runs is on.
-const CHAT_RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 // A snapshot redraw waits while a number field is focused, because the browser does not let us
 // restore a caret inside a number input.
 let snapshotRenderPending = false;
@@ -1112,11 +1110,11 @@ function listedChats(anyScope = false, also: ReadonlyMap<string, TranscriptHit> 
   const out: Array<{ session: GuestSessionRecord; project: { id: string; name: string; directory: string } }> = [];
   for (const project of chatProjects) {
     for (const listed of chatSessions.get(project.id) ?? []) {
-      if (listed.parentId || sessionArchived(listed) || runChats.has(listed.id)) continue;
+      if (listed.parentId || runChats.has(listed.id)) continue;
       // The card follows the chat's subagents and child runs too, so it stays out of Done while they work.
       const session = { ...listed, activity: treeActivity(listed.id, everySession) };
-      const idle = session.activity === 'idle' || session.activity === 'unknown';
-      if (idle && !olderRuns && !also.has(session.id) && !sessionUnread(session) && now - session.updatedAt > CHAT_RECENT_MS) continue;
+      const archived = sessionArchived(listed);
+      if (!chatOnBoard({ activity: session.activity, updatedAt: session.updatedAt, archived, unread: sessionUnread(session) }, { olderRuns, transcriptMatch: also.has(session.id), now })) continue;
       out.push({ session, project });
     }
   }
@@ -1137,7 +1135,7 @@ function chatModels(repo = '', searchText = shownQuery()): CardModel[] {
       // Only the transcript matches: the reason line shows where.
       const hit = hits.get(session.id);
       if (!hit) continue;
-      card = { ...card, reason: hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`, reasonTone: 'muted' };
+      card = { ...card, reason: transcriptReason(hit), reasonTone: 'muted' };
     }
     out.push(card);
   }
@@ -1152,27 +1150,9 @@ let transcript: { query: string; hits: Map<string, TranscriptHit>; available: bo
 let transcriptTimer: number | null = null;
 let transcriptAsked = '';
 
-/** OpenChamber searches only a query with a word of three or more characters. */
-function searchableQuery(text: string): boolean {
-  return text.trim().split(/\s+/).some((word) => Array.from(word).length >= 3);
-}
-
 /** The transcript hits for the query on screen, keyed by top-level chat. */
 function transcriptHitsFor(text: string): Map<string, TranscriptHit> {
   return transcript.query === text.trim() ? transcript.hits : new Map();
-}
-
-/** A hit in a subagent's session counts for the chat that started it. */
-function topLevelChat(sessionId: string): string {
-  const parents = new Map<string, string | null>();
-  for (const list of chatSessions.values()) for (const s of list) parents.set(s.id, s.parentId ?? null);
-  let id = sessionId;
-  for (let depth = 0; depth < 20; depth++) {
-    const parent = parents.get(id);
-    if (!parent) return id;
-    id = parent;
-  }
-  return id;
 }
 
 // The query the cards follow. While a message search runs, the board keeps the last finished
@@ -1217,17 +1197,10 @@ async function runTranscriptSearch(query: string): Promise<void> {
   const res = await api('GET', `/search?q=${encodeURIComponent(query)}`);
   // A newer query was typed meanwhile: drop this answer.
   if (transcriptAsked !== query || search.trim() !== query) return;
-  const hits = new Map<string, TranscriptHit>();
   const available = res.status === 200 && res.body?.available === true;
-  if (available && Array.isArray(res.body.hits)) {
-    for (const hit of res.body.hits as Array<{ sessionId?: unknown; snippet?: unknown; matchCount?: unknown }>) {
-      if (typeof hit.sessionId !== 'string') continue;
-      const id = topLevelChat(hit.sessionId);
-      const prior = hits.get(id);
-      const matchCount = (typeof hit.matchCount === 'number' ? hit.matchCount : 1) + (prior?.matchCount ?? 0);
-      hits.set(id, { snippet: prior?.snippet || (typeof hit.snippet === 'string' ? hit.snippet : ''), matchCount });
-    }
-  }
+  const parents = new Map<string, string | null>();
+  for (const list of chatSessions.values()) for (const s of list) parents.set(s.id, s.parentId ?? null);
+  const hits = available && Array.isArray(res.body.hits) ? rollUpTranscriptHits(res.body.hits, parents) : new Map<string, TranscriptHit>();
   transcript = { query, hits, available };
   render();
 }
@@ -1367,7 +1340,7 @@ function allModels(repo = '', searchText = shownQuery()): CardModel[] {
     if (query && !`${card.title} ${card.meta} ${card.reason}`.toLowerCase().includes(query)) {
       const hit = runTranscriptHit(run, hits);
       if (!hit) continue;
-      card = { ...card, reason: hit.snippet || `${hit.matchCount} ${hit.matchCount === 1 ? 'match' : 'matches'} in the chat`, reasonTone: 'muted' };
+      card = { ...card, reason: transcriptReason(hit), reasonTone: 'muted' };
     }
     out.push(card);
   }
@@ -1844,7 +1817,8 @@ function onHoverOut(event: MouseEvent): void {
 }
 
 function offlineNote(): string {
-  if (serviceOnline && !transcript.available && searchableQuery(search)) return `<div class="ct-note ct-note-warn">OpenChamber's message search does not answer, so search matches titles only.</div>`;
+  const titlesOnly = titlesOnlyNotice(serviceOnline, transcript.available, search);
+  if (titlesOnly) return `<div class="ct-note ct-note-warn">${titlesOnly}</div>`;
   if (!serviceOnline) return `<div class="ct-note ct-note-warn">Service not running. Retry from the board. <button type="button" class="ct-btn ct-btn-sm ct-ghost" data-act="retry">Retry</button></div>`;
   if (reply.snapshot && reply.snapshot.opencodeConnected === false) {
     return `<div class="ct-note ct-note-warn">ADLC cannot reach its OpenCode server (OpenChamber may be running its own). Runs still show, but chat titles, busy state and opening a chat may not work.</div>`;

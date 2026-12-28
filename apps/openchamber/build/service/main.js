@@ -6,6 +6,20 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { timingSafeEqual } from "node:crypto";
+
+// service/origin.ts
+function desktopOrigin(envPort, settingsText) {
+  let port = (envPort ?? "").trim();
+  if (!port) {
+    try {
+      const settings = JSON.parse(settingsText ?? "");
+      port = String(settings.desktopLocalPort ?? "");
+    } catch {
+      port = "";
+    }
+  }
+  return /^\d{2,5}$/.test(port) ? `http://127.0.0.1:${port}` : null;
+}
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
 var GUEST_SCROLLBAR_CSS = `
@@ -748,15 +762,16 @@ async function markChatRead(sessionId) {
 }
 var SEARCH_LIMIT = 100;
 function openchamberOrigin() {
-  const port = (process.env.OPENCHAMBER_DESKTOP_PORT ?? "").trim() || (() => {
+  const envPort = process.env.OPENCHAMBER_DESKTOP_PORT;
+  let settingsText = null;
+  if (!(envPort ?? "").trim()) {
     try {
-      const settings = JSON.parse(readFileSync(join(homedir(), ".config", "openchamber", "settings.json"), "utf8"));
-      return String(settings.desktopLocalPort ?? "");
+      settingsText = readFileSync(join(homedir(), ".config", "openchamber", "settings.json"), "utf8");
     } catch {
-      return "";
+      settingsText = null;
     }
-  })();
-  return /^\d{2,5}$/.test(port) ? `http://127.0.0.1:${port}` : null;
+  }
+  return desktopOrigin(envPort, settingsText);
 }
 async function searchTranscripts(query) {
   const origin = openchamberOrigin();
