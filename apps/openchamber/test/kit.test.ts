@@ -86,6 +86,37 @@ describe('kit card repository colour', () => {
   });
 });
 
+describe('kit card unread', () => {
+  const model = {
+    id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',
+    title: 'Done run', meta: 'repo · branch', reason: '', reasonTone: 'default',
+  } as any;
+  test('a card whose only chip is Unread shows a dot before the title and no Unread chip', () => {
+    const html = renderCard({ ...model, chips: [{ kind: 'unread', label: 'Unread' }] });
+    const dot = html.match(/<span class="ct-unread-dot"[^>]*>/)?.[0] ?? '';
+    expect(dot).toContain('role="img"');
+    expect(dot).toContain('aria-label="Unread"');
+    expect(html).not.toContain('ct-chip');
+    const dotAt = html.indexOf('ct-unread-dot');
+    const titleAt = html.indexOf('ct-card-title');
+    expect(dotAt).toBeGreaterThan(-1);
+    expect(titleAt).toBeGreaterThan(dotAt);
+  });
+  test('a card with other chips keeps Unread among them and shows no dot', () => {
+    const html = renderCard({
+      ...model,
+      chips: [
+        { kind: 'unread', label: 'Unread' },
+        { kind: 'change', label: '#12', url: 'https://example.test/pr/12' },
+      ],
+    });
+    expect(html).not.toContain('ct-unread-dot');
+    expect(html).toContain('ct-chip ct-chip-unread');
+    expect(html).toContain('<span>Unread</span>');
+    expect(html).toContain('#12');
+  });
+});
+
 describe('kit card archive control', () => {
   const model = {
     id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',

@@ -40,6 +40,10 @@ export function renderCard(model: CardModel, opts: { compact?: boolean; selected
   const spin = model.state === 'working' ? ' ct-spin' : '';
   const parts: string[] = [];
   if (showIcon) parts.push(`<span class="ct-card-ico ${toneClass(model.tone)}">${icon(model.icon, spin)}</span>`);
+  // A card whose only chip is Unread shows a dot before the title: when the chat is read and the
+  // dot goes, the card keeps its height. A card with other chips keeps Unread among them.
+  const unreadOnlyChip = !!model.chips?.length && model.chips.every((chip) => chip.kind === 'unread');
+  if (unreadOnlyChip) parts.push('<span class="ct-unread-dot" role="img" title="Unread" aria-label="Unread"></span>');
   parts.push(`<span class="ct-card-title">${esc(model.title || 'Untitled chat')}</span>`);
   const archive = model.archive
     ? (() => {
@@ -52,10 +56,6 @@ export function renderCard(model: CardModel, opts: { compact?: boolean; selected
     : showSnooze
       ? `<button type="button" class="ct-card-zz ct-zzbtn" data-act="snooze" data-id="${esc(model.id)}" title="Snooze" aria-label="Snooze ${esc(model.title)}">${icon('zzz-line')}</button>`
       : '');
-  // A card whose only chip is Unread shows it in the title row: when the chat is read and the chip
-  // goes, the card keeps its height. A card with other chips keeps Unread among them.
-  const unreadOnlyChip = !!model.chips?.length && model.chips.every((chip) => chip.kind === 'unread');
-  if (unreadOnlyChip) parts.push(`<span class="ct-chip ct-chip-unread ct-chip-top">${icon('sparkles')}<span>Unread</span></span>`);
   parts.push(snooze);
   let html = `<article class="ct-card${showIcon ? ' ct-card-has-ico' : ''}${opts.selected ? ' ct-selected' : ''}${model.snoozed ? ' ct-snoozed' : ''}" data-card-id="${esc(model.id)}" tabindex="0" role="button" aria-label="${esc(model.title)}, ${esc(model.stateLabel ?? stateInfo(model.state).label)}">` + `<div class="ct-card-top">${parts.join('')}</div>`;
   const metaIconStyle = model.metaIconColor ? ` style="color:${esc(model.metaIconColor)}"` : '';

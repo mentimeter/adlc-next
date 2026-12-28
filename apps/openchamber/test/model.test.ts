@@ -377,11 +377,11 @@ describe('calm board cards', () => {
     expect(model.live).toBeUndefined();
     expect(model.bottom).toMatchObject({ kind: 'run', phase: 'Build', time: '12m', timeTone: null });
     if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
-    expect(model.bottom.rail.segments.map((segment) => [segment.phase, segment.label, segment.state])).toEqual([
-      ['plan', 'Plan', 'done'],
-      ['test', 'Test', 'skipped'],
-      ['build', 'Build', 'current'],
-      ['review', 'Review', 'pending'],
+    expect(model.bottom.rail.segments.map((segment) => [segment.phase, segment.label, segment.state, segment.tone])).toEqual([
+      ['plan', 'Plan', 'done', 'success'],
+      ['test', 'Test', 'skipped', 'success'],
+      ['build', 'Build', 'current', 'info'],
+      ['review', 'Review', 'pending', 'muted'],
     ]);
     const html = renderCardView(model);
     expect(html).not.toContain('ct-ctx');
@@ -395,16 +395,15 @@ describe('calm board cards', () => {
 
   test('rail tone follows the run state', () => {
     const step = { id: 'build', label: 'P4 Build' };
-    for (const [state, tone, meaning] of [
-      ['waiting', 'warning', 'amber'],
-      ['failed', 'error', 'red'],
-      ['stalled', 'muted', 'grey'],
-      ['done', 'success', 'green'],
+    for (const [state, tone] of [
+      ['waiting', 'warning'],
+      ['failed', 'error'],
+      ['stalled', 'muted'],
+      ['done', 'success'],
     ] as const) {
       const model = runModel({ ...base, state, step, phaseName: 'P4 Build', steps: ['plan', 'test-first', 'build', 'review'], inStep: '5m' }, null, NOW);
       if (model.bottom.kind !== 'run') throw new Error('expected a run bottom row');
       expect(model.bottom.rail.tone).toBe(tone);
-      expect(model.bottom.rail.tooltip.toLowerCase()).toContain(meaning);
       if (state === 'done') {
         expect(model.bottom.rail.segments.every((segment) => segment.state === 'done' && segment.tone === 'success')).toBe(true);
       } else {
@@ -412,9 +411,35 @@ describe('calm board cards', () => {
       }
       const html = renderCardView(model);
       expect(html).toContain(`adlc-rail ct-t-${tone}`);
-      expect(html).toContain(`title="${model.bottom.rail.tooltip}"`);
+      const railLabel = model.bottom.rail.segments.map((segment) => `${segment.label} ${segment.state}`).join(', ');
+      expect(html).toContain(`aria-label="${railLabel}"`);
+      // The bottom text already names the phase, so the run's bottom row has no tooltip.
+      expect(html).not.toMatch(/adlc-run-bottom"[^>]*title=/);
       expect(html).toContain('adlc-seg');
     }
+  });
+
+  test('skipped phase ahead of the run stays muted in the phase rail', () => {
+    const ahead = runModel({ ...base, state: 'working', step: { id: 'plan' }, steps: ['plan', 'build'] }, null, NOW);
+    if (ahead.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(ahead.bottom.rail.segments.find((segment) => segment.phase === 'test')).toMatchObject({ state: 'skipped', tone: 'muted' });
+    expect(renderCardView(ahead)).toContain('adlc-seg-skipped ct-t-muted');
+    const passed = runModel({ ...base, state: 'working', step: { id: 'build' }, steps: ['plan', 'build'] }, null, NOW);
+    if (passed.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(passed.bottom.rail.segments.find((segment) => segment.phase === 'test')).toMatchObject({ state: 'skipped', tone: 'success' });
+    expect(renderCardView(passed)).toContain('adlc-seg-skipped ct-t-success');
+  });
+
+  test('unread card shows a dot before the title and no Unread chip', () => {
+    const html = renderCardView(chatModel({ ...chatBase, unread: true }, 'web-app', NOW));
+    const dot = html.match(/<span class="ct-unread-dot"[^>]*>/)?.[0] ?? '';
+    expect(dot).toContain('role="img"');
+    expect(dot).toContain('aria-label="Unread"');
+    expect(html).not.toContain('ct-chip');
+    const dotAt = html.indexOf('ct-unread-dot');
+    const titleAt = html.indexOf('ct-card-title');
+    expect(dotAt).toBeGreaterThan(-1);
+    expect(titleAt).toBeGreaterThan(dotAt);
   });
 
   test('working run says what the agent does', () => {
