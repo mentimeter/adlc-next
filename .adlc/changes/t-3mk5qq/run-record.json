@@ -1,0 +1,271 @@
+{
+  "decisions": [
+    {
+      "answer": "yes",
+      "answeredAt": 1798500657050,
+      "id": "D1",
+      "kind": "core",
+      "source": "owner"
+    },
+    {
+      "answer": "Dot before title",
+      "answeredAt": 1798500854068,
+      "askedAt": 1798500853933,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Dot before title",
+        "Keep the Unread chip",
+        "Unread chip below title"
+      ],
+      "question": "How should a card show that it is unread without taking room from the title?",
+      "source": "agent"
+    },
+    {
+      "answer": "Thin line in run tone",
+      "answeredAt": 1798500854357,
+      "askedAt": 1798500853933,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Thin line in run tone",
+        "Keep the faint segment",
+        "Hide the slot"
+      ],
+      "question": "How should the phase rail draw a skipped phase, for example Test?",
+      "source": "agent"
+    },
+    {
+      "answer": "No tooltip",
+      "answeredAt": 1798500854631,
+      "askedAt": 1798500853933,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "No tooltip",
+        "Keep the tooltip"
+      ],
+      "question": "What should the hover tooltip on the phase rail say?",
+      "source": "agent"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798500981137,
+      "id": "approval-205db05624b6",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 5,
+      "lightLines": 150,
+      "lines": 43,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "full"
+  },
+  "pullRequest": {
+    "number": 3064,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3064"
+  },
+  "run": "T-01MAZEZ1QESPTS208YE63MK5QQ",
+  "runFiles": {
+    "questions.json": [
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "Dot before title",
+        "id": "D2",
+        "options": [
+          {
+            "effect": "An amber dot before the title replaces the Unread chip in the title row.",
+            "label": "Dot before title"
+          },
+          {
+            "effect": "The Unread chip stays in the title row and keeps taking room from the title.",
+            "label": "Keep the Unread chip"
+          },
+          {
+            "effect": "The Unread chip moves out of the title row to the chips row.",
+            "label": "Unread chip below title"
+          }
+        ],
+        "reason": "It frees the title row and keeps the card height when the chat is read.",
+        "recommended": "Dot before title",
+        "text": "How should a card show that it is unread without taking room from the title?"
+      },
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "Thin line in run tone",
+        "id": "D3",
+        "options": [
+          {
+            "effect": "The slot stays as a thin line in the run's tone, so every rail keeps four slots.",
+            "label": "Thin line in run tone"
+          },
+          {
+            "effect": "The skipped phase stays a full-height segment at low opacity, as before.",
+            "label": "Keep the faint segment"
+          },
+          {
+            "effect": "The rail drops the skipped phase and shows three slots.",
+            "label": "Hide the slot"
+          }
+        ],
+        "reason": "Every rail keeps the same width, and the skip reads as passed through.",
+        "recommended": "Thin line in run tone",
+        "text": "How should the phase rail draw a skipped phase, for example Test?"
+      },
+      {
+        "askedByAgent": true,
+        "earlierAnswer": "No tooltip",
+        "id": "D4",
+        "options": [
+          {
+            "effect": "The run's bottom row has no tooltip; the rail keeps only its screen-reader label.",
+            "label": "No tooltip"
+          },
+          {
+            "effect": "The tooltip keeps the phase name and the meaning of the colour, as before.",
+            "label": "Keep the tooltip"
+          }
+        ],
+        "reason": "The bottom text already names the phase and the time.",
+        "recommended": "No tooltip",
+        "text": "What should the hover tooltip on the phase rail say?"
+      }
+    ],
+    "review-r1-accessibility.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.b57ed1b1efbf4caccb3b5caf6c67729d18847462",
+        "commitTime": 1798498592,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "baseTests": {
+      "repairs": {
+        "added": 0,
+        "removed": 0,
+        "strengthened": 0
+      },
+      "results": {
+        "failsByBuildOrLoad": 0,
+        "failsByTestFailure": 0,
+        "movedNotProof": 0,
+        "notRun": 0,
+        "passes": 2,
+        "unknown": 0
+      }
+    },
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "accessibility"
+          },
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "spec-diff"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "retroactive": {
+      "commits": 1,
+      "intent": "answer",
+      "owner": "runner"
+    },
+    "scope": {
+      "changed": 47,
+      "unplanned": 29,
+      "unplannedPaths": [
+        ".DS_Store",
+        ".openchamber/screenshots/desktop-2026-12-14T11-22-03-531.jpg",
+        ".openchamber/screenshots/examples-space-final-2026-12-10T08-27-11-214.jpg",
+        ".openchamber/screenshots/examples-space-final-mobile-2026-12-10T08-27-29-682.jpg",
+        ".openchamber/screenshots/examples-spaced-desktop-2026-12-10T08-26-23-432.jpg",
+        ".openchamber/screenshots/hero-no-prompt-2026-12-10T09-29-38-891.jpg",
+        ".openchamber/screenshots/mobile-aligned-equal-2026-12-10T08-50-57-579.jpg",
+        ".openchamber/screenshots/models-2026-12-14T11-20-36-751.jpg",
+        ".openchamber/screenshots/order-equal-width-mobile-2026-12-10T08-45-38-922.jpg",
+        ".openchamber/screenshots/order-equal-width-selected-2026-12-10T08-45-54-639.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-00-34-758.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-00-44-805.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-01-11-958.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-01-22-848.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-04-14-015.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-10-54-747.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-11-08-311.jpg",
+        ".openchamber/screenshots/page-2026-12-14T11-11-24-948.jpg",
+        ".openchamber/screenshots/pay-2026-12-14T11-20-33-193.jpg",
+        ".openchamber/screenshots/payments-example-2026-12-10T08-19-25-395.jpg"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":7105,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"ownerWaitMs":949023,"phase":1,"startedAt":1798499705268,"step":"plan","testMs":0,"usage":[{"costUsd":0.9910422,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1322746,"cacheWrite":79429,"input":52,"output":12159,"reasoning":4298}}],"wallMs":1151287},
+      {"adlcMs":9903,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":4},"startedAt":1798500856555,"step":"questions","testMs":0,"usage":[{"costUsd":0.26005860000000003,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":7,"ms":45834,"tokens":2468},"tokens":{"cacheRead":563688,"cacheWrite":19581,"input":14,"output":2081,"reasoning":387}}],"wallMs":45818},
+      {"adlcMs":1211,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"ownerWaitMs":81142,"phase":1,"startedAt":1798500902373,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.1691784,"role":"main","tokens":{"cacheRead":457252,"cacheWrite":10500,"input":12,"output":1201,"reasoning":58}}],"wallMs":81142},
+      {"adlcMs":619,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798500983515,"step":"premortem","testMs":0,"usage":[{"costUsd":0.1457592,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":4,"ms":9804,"tokens":838},"tokens":{"cacheRead":583551,"cacheWrite":2249,"input":16,"output":887}},{"costUsd":0.02075505,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":3758,"tokens":155},"tokens":{"cacheRead":27621,"cacheWrite":14796,"input":9,"output":174}}],"wallMs":14596},
+      {"adlcMs":8005,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798500998111,"step":"base-proof","testMs":0,"usage":[{"costUsd":0.85363201,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":2416139,"cacheWrite":85002,"input":56597,"output":12194,"reasoning":1484}}],"wallMs":70987},
+      {"adlcMs":16580,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798501069098,"step":"build","testMs":0,"usage":[{"costUsd":0.0125359,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":10,"ms":51283,"tokens":4563},"tokens":{"cacheRead":743680,"input":17018,"output":4563}}],"wallMs":51410},
+      {"adlcMs":7338,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798501120508,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00244808,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":3,"ms":15926,"tokens":918},"tokens":{"cacheRead":258816,"input":944,"output":918}}],"wallMs":15978},
+      {"adlcMs":4260,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798501136486,"step":"removal-check","testMs":0,"usage":[{"costUsd":0.0008144500000000001,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":6264,"tokens":209},"tokens":{"cacheRead":87040,"input":681,"output":209}}],"wallMs":6267},
+      {"adlcMs":13565,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":2},"startedAt":1798501142753,"step":"mutation","testMs":0,"usage":[{"costUsd":0.22397879000000004,"role":"main","tokens":{"cacheRead":1000805,"cacheWrite":8080,"input":6541,"output":4051,"reasoning":34}},{"costUsd":0.00051281,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2836,"tokens":199},"tokens":{"cacheRead":25646,"cacheWrite":1250,"input":6,"output":199}}],"wallMs":46734},
+      {"adlcMs":6942,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":5,"startedAt":1798501189487,"step":"review","testMs":0,"usage":[{"costUsd":0.1160376,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":2,"ms":13038,"tokens":545},"tokens":{"cacheRead":443698,"cacheWrite":3162,"input":12,"output":572}},{"costUsd":0.24339819999999998,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.accessibility","speed":{"messages":3,"ms":12763,"tokens":1044},"tokens":{"cacheRead":62356,"cacheWrite":42003,"input":8,"output":397,"reasoning":647}},{"costUsd":0.0358566,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":3,"ms":5928,"tokens":255},"tokens":{"cacheRead":38927,"cacheWrite":26101,"input":9,"output":255}},{"costUsd":0.11601650000000001,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":5246,"tokens":436},"tokens":{"cacheRead":63080,"cacheWrite":42133,"input":8,"output":388,"reasoning":48}},{"costUsd":0.1534198,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":3,"ms":17319,"tokens":1510},"tokens":{"cacheRead":82914,"cacheWrite":21321,"input":8,"output":416,"reasoning":1094}},{"costUsd":0.1744596,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":18185,"tokens":1373},"tokens":{"cacheRead":43618,"input":34414,"output":1404}}],"wallMs":139462}
+    ]
+  }
+}
