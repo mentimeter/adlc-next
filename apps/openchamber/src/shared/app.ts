@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, newestRunPerChat, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
 import type { ColumnId } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
@@ -1222,7 +1222,9 @@ function canOpenChat(run: AdlcRun): boolean {
 }
 
 function listedRuns(): AdlcRun[] {
-  return allRuns().filter((run) => shownRun(run) && !isHiddenDone(run));
+  // A stopped or done run whose chat a newer run uses leaves first, so archiving the newer run
+  // does not bring the older one back.
+  return newestRunPerChat(allRuns().filter(shownRun)).filter((run) => !isHiddenDone(run));
 }
 
 function runRepoKey(run: AdlcRun): string {
