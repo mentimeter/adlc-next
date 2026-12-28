@@ -1,5 +1,20 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Delete the old copy",
+      "by": "owner",
+      "id": "D1",
+      "question": "Earlier versions put the adlc-next-user-config skill on each user's machine, for OpenCode and for Claude Code. Should setup and doctor delete that copy now?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Drop the special reply",
+      "by": "owner",
+      "id": "D2",
+      "question": "Typing \"/adlc-next settings\" now replies with one line that names the adlc-next-user-config skill. What should it say once the skill is gone?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MAZ8MYTB94F9YE3HZERX3RGQ",
   "links": {
     "issue": null,
