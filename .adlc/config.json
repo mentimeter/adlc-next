@@ -65,6 +65,14 @@
         "command": "node .github/scripts/run-tests.ts"
       },
       {
+        "paths": ["apps/openchamber/**"],
+        "command": "bun test apps/openchamber/test"
+      },
+      {
+        "paths": ["release/npm/**"],
+        "command": "node --test 'release/npm/test/*.test.mjs'"
+      },
+      {
         "paths": [
           ".config/nextest.toml",
           "Cargo.toml"
