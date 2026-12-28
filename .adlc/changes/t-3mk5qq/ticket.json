@@ -6,6 +6,27 @@
       "id": "D1",
       "question": "This branch has 1 commits that no run has checked:\n- `give card titles more room and calm the phase rail`\n\nThe agent reports that the chat agreed this:\n> `Make ADLC board cards in OpenChamber easier to read in a narrow window: the Unread marker should stop taking room from the card title, and the phase rail should look calm when a phase is skipped. The owner reviewed mockups in the chat and picked each option.`\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
       "specSection": "Intent"
+    },
+    {
+      "answer": "Dot before title",
+      "by": "agent",
+      "id": "D2",
+      "question": "How should a card show that it is unread without taking room from the title?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Thin line in run tone",
+      "by": "agent",
+      "id": "D3",
+      "question": "How should the phase rail draw a skipped phase, for example Test?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "No tooltip",
+      "by": "agent",
+      "id": "D4",
+      "question": "What should the hover tooltip on the phase rail say?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MAZEZ1QESPTS208YE63MK5QQ",

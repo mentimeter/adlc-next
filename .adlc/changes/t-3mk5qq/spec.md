@@ -13,8 +13,8 @@ ADLC board cards in OpenChamber are hard to read in a narrow window. The Unread 
 
 ## Behavior choices
 
-- Unread is a dot before the title, not a chip.
-- A skipped phase is a thin line in the run's tone, so every rail keeps four slots.
+- Dot before title: an amber dot shows Unread, not a chip.
+- Thin line in run tone: a skipped phase keeps its slot, so every phase rail keeps four slots.
 - No tooltip on the phase rail. The bottom text already names the phase and the time.
 - Keeps: the Unread filter button in the board header looks and works as before.
 
