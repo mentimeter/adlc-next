@@ -189,7 +189,8 @@ fn send(title: &str, text: &str) -> bool {
     let mut command =
         if let Some(program) = std::env::var_os("ADLC_NEXT_NOTIFIER").filter(|p| !p.is_empty()) {
             Command::new(program)
-        } else if cfg!(target_os = "macos") {
+        } else if cfg!(target_os = "macos") && !cfg!(test) {
+            // A unit test must not show a desktop notification, also when the variable is absent.
             let mut command = Command::new("/usr/bin/osascript");
             command.args([
                 "-e",

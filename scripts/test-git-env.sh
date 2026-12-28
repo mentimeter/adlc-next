@@ -19,6 +19,7 @@ absent="${TMPDIR:-${TMP:-/tmp}}/adlc-absent-git-config-${NEXTEST_RUN_ID:-$$}"
   printf 'ADLC_NEXT_LOGIN_PATH=\n'
   # Real runs notify by default when they finish or stop, and on macOS ADLC falls back to osascript.
   # A test must never show a notification on the desktop, so every test process gets a program that does
-  # nothing. A test that checks notifications sets its own program. A plain `cargo test` skips this script.
+  # nothing. A test that checks notifications sets its own program. `.cargo/config.toml` covers plain
+  # `cargo test` too; this script repeats the setting for nextest.
   printf 'ADLC_NEXT_NOTIFIER=/usr/bin/true\n'
 } >> "$NEXTEST_ENV"
