@@ -1,0 +1,300 @@
+{
+  "decisions": [
+    {
+      "answer": "one ADLC run for all of the issues listed; the planner may split commits but keeps it one run.",
+      "answeredAt": 1798415712770,
+      "id": "D1",
+      "kind": "planning",
+      "question": "How many runs and pull requests?",
+      "source": "context"
+    },
+    {
+      "answer": "keep it; a person at a real terminal must still be able to take over (rejected option C).",
+      "answeredAt": 1798415712770,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Engine takeover by cli while a dispatch runs?",
+      "source": "context"
+    },
+    {
+      "answer": "not now; hardening only if the session-id fix proves weak (rejected option B for now).",
+      "answeredAt": 1798415712770,
+      "id": "D3",
+      "kind": "planning",
+      "question": "Shell guard that denies agent shell calls to adlc-next under OpenCode?",
+      "source": "context"
+    },
+    {
+      "answer": "Act as that chat",
+      "answeredAt": 1798415712770,
+      "id": "D4",
+      "kind": "planning",
+      "question": "A shell that OpenCode or OpenChamber opens for a person may also carry the chat's session id. When a person types adlc-next there, who should the call act as?",
+      "source": "context"
+    },
+    {
+      "answer": "Use the start chat",
+      "answeredAt": 1798415712770,
+      "id": "D5",
+      "kind": "planning",
+      "question": "A run's holder is cli, and its root chat is cli too, after a terminal next. Which chat should the board open for the run?",
+      "source": "context"
+    },
+    {
+      "answer": "The run's request text",
+      "answeredAt": 1798415712770,
+      "id": "D6",
+      "kind": "planning",
+      "question": "A finished run shares its chat with a newer open run. Which title should the finished run's card show?",
+      "source": "context"
+    },
+    {
+      "answer": "yes; keep fix/run-keeps-its-chat as it is, for reference.",
+      "answeredAt": 1798415712770,
+      "id": "D7",
+      "kind": "planning",
+      "question": "Stop the earlier run and redo the work on a new branch from current origin/main?",
+      "source": "context"
+    },
+    {
+      "answer": "yes",
+      "answeredAt": 1798415712770,
+      "id": "D8",
+      "kind": "planning",
+      "question": "ADLC lost the second run's state at plan approval. Start the run again on fix/run-keeps-its-chat-2?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798415822316,
+      "id": "approval-e172cf98cac2",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798422563991,
+      "id": "handover-review",
+      "kind": "handover",
+      "reply": "Retry the tests after I close the other heavy work.",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Apply the same plain-id check to the root chat before adding it, and check how the board uses chat ids.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "An odd id in run state could reach chat links on the board; the risk is small because ids come from local run state.",
+      "line": 815,
+      "path": "crates/adlc/src/dashboard/mod.rs",
+      "problem": "The root chat id is added to the chat list without the id check that the open chat gets.",
+      "reviewer": "security",
+      "risk": "missing-input-validation",
+      "severity": "low",
+      "step": "review",
+      "text": "The root chat is added to the run's watched chat list when it is non-empty, with no `opencode::plain_id` check and no `!= \"cli\"` check. The new open-chat fallback just above checks both. The root id can then reach the row's `sessions` list and the board's chat links (also through `chatSessionOf` in model.ts, which only filters `cli`) without the validation that the open chat gets. I could not see where those ids are turned into URLs or commands, so check that the consumers validate ids, or apply the same plain-id check here."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "files": 8,
+        "from": "light",
+        "modules": 4,
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 7,
+      "lightLines": 150,
+      "lines": 95,
+      "modules": 4
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "`fix/run-keeps-its-chat`: No check (inferred)",
+    "`.adlc/changes/t-6edvtq`: No check (inferred)"
+  ],
+  "run": "T-01MAWYVZF8E6G5ESXXZHCCVP01",
+  "runFiles": {
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that fallback chat identifiers are valid before using them.",
+          "impact": "The card may fail to open the run's chat after a terminal takes over the run.",
+          "line": 155,
+          "path": "apps/openchamber/src/shared/model.ts",
+          "problem": "A run card can select an invalid chat identifier as its fallback.",
+          "risk": "invalid-chat-target",
+          "severity": "medium",
+          "text": "The fallback accepts any nonempty string other than `cli`, although the plan requires a plain ID. For example, with holder `cli`, root `-bad`, and start `bad id`, the dashboard correctly leaves `session.open` as `cli` but adds the root to the watched sessions. This lookup then chooses `-bad` as the card target, so opening the card uses an invalid chat ID instead of retaining the safe fallback."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Apply the same plain-id check to the root chat before adding it, and check how the board uses chat ids.",
+          "impact": "An odd id in run state could reach chat links on the board; the risk is small because ids come from local run state.",
+          "line": 815,
+          "path": "crates/adlc/src/dashboard/mod.rs",
+          "problem": "The root chat id is added to the chat list without the id check that the open chat gets.",
+          "risk": "missing-input-validation",
+          "severity": "low",
+          "tag": null,
+          "text": "The root chat is added to the run's watched chat list when it is non-empty, with no `opencode::plain_id` check and no `!= \"cli\"` check. The new open-chat fallback just above checks both. The root id can then reach the row's `sessions` list and the board's chat links (also through `chatSessionOf` in model.ts, which only filters `cli`) without the validation that the open chat gets. I could not see where those ids are turned into URLs or commands, so check that the consumers validate ids, or apply the same plain-id check here."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "bun --cwd apps/openchamber test test/model.test.ts -t \"root chat\"",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test dashboard root_session",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-ccvp01/spec.md",
+              "apps/openchamber/src/shared/model.ts",
+              "apps/openchamber/src/shared/app.ts",
+              "apps/openchamber/test/model.test.ts",
+              "apps/openchamber/ui/page/main.js",
+              "apps/openchamber/ui/panel/main.js",
+              "crates/adlc/src/dashboard/mod.rs",
+              "crates/adlc/src/dashboard/opencode.rs",
+              "crates/adlc/src/dashboard/web.rs",
+              "crates/adlc-next/tests/dashboard/dashboard.rs",
+              "crates/adlc-next/tests/dashboard/dashboard_web.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The spec requires the first plain ID from the card's session list. The dashboard's plain_id rejects leading hyphens and spaces, so the existing Rust case with root '-bad' and start 'bad id' leaves session.open as 'cli'. The dashboard still watches the nonempty root, and the web snapshot copies it into sessions after 'cli'. For a working run, chatSessionOf skips 'cli' but accepts '-bad'; the card click passes that target to the host without another ID check. Applying the dashboard's plain-ID rule in the fallback lookup works at this point: it skips malformed candidates before returning a target, selects the next valid chat if present, and otherwise retains the original fallback without changing the watch list. The focused Rust tests passed (including the malformed snapshot case), and the focused Bun test passed for a valid root. ADLC blocked the separate inline Bun probe before it ran, so the malformed card path was verified by tracing the code.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "The change has 4 modules (limit 3)",
+        "signal": "wide-change"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.6+commit.e5f57e33987d9ab53801d3003cc614bf4eacaecb",
+        "commitTime": 1798414578,
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "build": "0.1.0-alpha.6+commit.58290eb56f91fe2329a5b535f88d56d158265b46",
+        "commitTime": 1798417470,
+        "step": "review",
+        "version": "0.1.0-alpha.6"
+      },
+      {
+        "after": {
+          "cause": "test-narrow-fallback",
+          "refusal": "not-ready"
+        },
+        "build": "0.1.0-alpha.6+commit.f8186f59d911337bc74233f9b0dd328669f0b7d8",
+        "commitTime": 1798418954,
+        "step": "review",
+        "version": "0.1.0-alpha.6"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "6653e9f18e83",
+        "kind": "test",
+        "run": "T-01MAWYVZF8E6G5ESXXZHCCVP01",
+        "steps": [
+          "review"
+        ],
+        "tree": "c635a93de938"
+      }
+    ],
+    "scope": {
+      "changed": 25
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":13106,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798415713873,"step":"plan","testMs":0,"usage":[{"costUsd":0.5023272000000001,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":559321,"cacheWrite":47259,"input":22,"output":6905,"reasoning":799}}],"wallMs":73804},
+      {"adlcMs":947,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"ownerWaitMs":36618,"phase":1,"startedAt":1798415787677,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.2714264,"role":"main","tokens":{"cacheRead":753167,"cacheWrite":14273,"input":12,"output":2423,"reasoning":46}}],"wallMs":36618},
+      {"adlcMs":3450,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798415824295,"step":"premortem","testMs":0,"usage":[{"costUsd":0.20670660000000002,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":2,"ms":5629,"tokens":546},"tokens":{"cacheRead":924928,"cacheWrite":1797,"input":14,"output":634}},{"costUsd":0.02417665,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7726,"tokens":426},"tokens":{"cacheRead":29028,"cacheWrite":16397,"input":9,"output":444}}],"wallMs":19089},
+      {"adlcMs":568558,"buildMs":76907,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798415843384,"step":"test-first","testMs":429289,"usage":[{"costUsd":0.19328003,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":1761038,"cacheWrite":9727,"input":67259,"output":16115}}],"wallMs":992667},
+      {"adlcMs":1609011,"buildMs":24131,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"test-command-timed-out":1,"test-narrow-fallback":1},"rounds":[{"startedAt":1798416836051,"wallMs":1741092},{"startedAt":1798424006940,"wallMs":99290}],"step":"build","testMs":1462831,"usage":[{"costUsd":1.3039363199999998,"role":"main","tokens":{"cacheRead":4389641,"cacheWrite":204819,"input":77570,"output":19183,"reasoning":399}}],"wallMs":1840382},
+      {"adlcMs":146690,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.4,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798418577143,"wallMs":138383},{"startedAt":1798424106230,"wallMs":12919}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00099151,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":138413,"tokens":174},"tokens":{"cacheRead":132352,"input":623,"output":174}}],"wallMs":151302},
+      {"adlcMs":26177,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.7,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798418715526,"wallMs":39745},{"startedAt":1798424119149,"wallMs":126612}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.22462526,"role":"main","tokens":{"cacheRead":1290627,"cacheWrite":1774,"input":630,"output":651}},{"costUsd":0.00203295,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3388,"tokens":244},"tokens":{"cacheRead":12960,"cacheWrite":14246,"input":6,"output":244}}],"wallMs":166357},
+      {"adlcMs":4472815,"buildMs":11909,"conditions":{"start":{"loadPerCpu":2.2,"otherActive":0,"otherChecks":0}},"ownerWaitMs":478695,"phase":5,"refusals":{"test-failed":2,"test-narrow-fallback":2},"startedAt":1798418755271,"step":"review","testMs":4381484,"usage":[{"costUsd":2.6131960000000003,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":13,"ms":3004402,"tokens":6314},"tokens":{"cacheRead":5703420,"cacheWrite":267376,"input":78,"output":6180,"reasoning":586}},{"costUsd":0.06169325,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":6,"ms":44339,"tokens":1768},"tokens":{"cacheRead":117045,"cacheWrite":37500,"input":21,"output":1789}},{"costUsd":0.13305740000000002,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":6,"ms":26600,"tokens":2380},"tokens":{"cacheRead":163929,"cacheWrite":37001,"input":16,"output":1653,"reasoning":760}},{"costUsd":0.32130820000000004,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":6,"ms":118286,"tokens":3615},"tokens":{"cacheRead":148181,"input":54668,"output":3650}},{"costUsd":0.019130400000000002,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":18,"ms":42475,"tokens":5523},"tokens":{"cacheRead":506880,"input":44212,"output":5543}},{"costUsd":0.14515849999999997,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":8,"ms":41736,"tokens":1765},"tokens":{"cacheRead":283260,"cacheWrite":39349,"input":30,"output":1840}}],"wallMs":5251669}
+    ]
+  }
+}
