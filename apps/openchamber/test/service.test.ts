@@ -58,6 +58,55 @@ async function api(method: string, path: string, body?: unknown, auth = true): P
   return { status: res.status, body: await res.json() };
 }
 
+async function serviceWithEnv(options: { envPort?: string; settings?: unknown }): Promise<{ home: string; child: ChildProcess; ask: (path: string) => Promise<{ status: number; body: any }> }> {
+  const home = mkdtempSync(join(tmpdir(), 'adlc-ext-origin-'));
+  if (options.settings !== undefined) {
+    mkdirSync(join(home, '.config', 'openchamber'), { recursive: true });
+    const text = typeof options.settings === 'string' ? options.settings : JSON.stringify(options.settings);
+    writeFileSync(join(home, '.config', 'openchamber', 'settings.json'), text);
+  }
+  const port = await freePort();
+  const env: Record<string, string> = {
+    PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
+    HOME: home,
+    OPENCHAMBER_SERVICE_PORT: String(port),
+    OPENCHAMBER_SERVICE_TOKEN: TOKEN,
+    OPENCHAMBER_SERVICE_DATA_DIR: join(home, 'data'),
+    OPENCHAMBER_HOST_CALLBACK_URL: `http://127.0.0.1:${callback.port}`,
+  };
+  if (options.envPort !== undefined) env.OPENCHAMBER_DESKTOP_PORT = options.envPort;
+  const child = spawn(process.execPath, [serviceFile], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const origin = `http://127.0.0.1:${port}`;
+  const ask = async (path: string) => {
+    const res = await fetch(origin + path, { headers: { authorization: `Bearer ${TOKEN}` } });
+    return { status: res.status, body: await res.json() };
+  };
+  for (let i = 0; i < 80; i++) {
+    try {
+      const res = await fetch(origin + '/health', { headers: { authorization: `Bearer ${TOKEN}` } });
+      if (res.status === 200) return { home, child, ask };
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  child.kill('SIGTERM');
+  rmSync(home, { recursive: true, force: true });
+  throw new Error('the service did not start');
+}
+
+async function stopService(child: ChildProcess, home: string): Promise<void> {
+  await new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+    child.once('exit', () => resolve());
+    child.kill('SIGTERM');
+  });
+  rmSync(home, { recursive: true, force: true });
+}
+
 const run1 = () => ({
   run: 'run1',
   title: 'Rate-limit the public API',
@@ -169,6 +218,9 @@ beforeAll(async () => {
       const q = url.searchParams.get('q');
       if (q === 'down') return new Response('busy', { status: 503 });
       if (q === 'ab') return Response.json({ status: 'query-too-short' });
+      if (q === 'shape') return Response.json({ status: 'surprise', hits: [] });
+      if (q === 'no-hits') return Response.json({ status: 'ok' });
+      if (q === 'bad-json') return new Response('not json', { status: 200, headers: { 'content-type': 'application/json' } });
       return Response.json({
         status: 'ok',
         hits: [
@@ -612,6 +664,9 @@ describe('ADLC extension service', () => {
     ['matches come from active chats, with plain snippets and bad ids dropped', 'login', { available: true, hits: [{ sessionId: 'ses_hit1', snippet: 'the login page', matchCount: 3 }] }],
     ['a query the index finds too short has no hits', 'ab', { available: true, hits: [] }],
     ['an index that does not answer is unavailable', 'down', { available: false, hits: [] }],
+    ['an unknown answer status is unavailable', 'shape', { available: false, hits: [] }],
+    ['an answer without a hits list is unavailable', 'no-hits', { available: false, hits: [] }],
+    ['a body that is not JSON is unavailable', 'bad-json', { available: false, hits: [] }],
     ['an empty query asks nothing', '', { available: true, hits: [] }],
   ] as const)('transcript search: %s', async (_name, q, want) => {
     const before = indexCalls.length;
@@ -619,6 +674,36 @@ describe('ADLC extension service', () => {
     const asked = indexCalls.slice(before);
     expect(asked.length).toBe(q ? 1 : 0);
     if (q) expect([asked[0]!.get('lifecycle'), asked[0]!.get('limit')]).toEqual(['active', '100']);
+  });
+
+  describe('desktop origin', () => {
+    // Done when 3: the port comes from the environment, else the settings file, else search is unavailable.
+    const liveHit = { sessionId: 'ses_hit1', snippet: 'the login page', matchCount: 3 };
+    const LIVE = 'live';
+    test.each([
+      ['the environment port wins over the settings file', LIVE, { desktopLocalPort: 1 }, true],
+      ['a blank environment port falls back to the settings file', '   ', { desktopLocalPort: LIVE }, true],
+      ['the settings file port is used without the environment', undefined, { desktopLocalPort: LIVE }, true],
+      ['a missing settings file leaves search unavailable', undefined, undefined, false],
+      ['a settings file that is not JSON leaves search unavailable', undefined, '{not json', false],
+      ['a settings file without a port leaves search unavailable', undefined, {}, false],
+      ['an invalid port leaves search unavailable', undefined, { desktopLocalPort: 'http://127.0.0.1' }, false],
+      ['a one-digit port is refused', undefined, { desktopLocalPort: 9 }, false],
+      ['a six-digit port is refused', undefined, { desktopLocalPort: 123456 }, false],
+    ] as const)('%s', async (_name, envPort, settings, available) => {
+      const resolvedPort = envPort === LIVE ? String(index.port) : envPort;
+      const resolvedSettings = typeof settings === 'object' && settings !== null
+        ? { ...settings, ...('desktopLocalPort' in settings && settings.desktopLocalPort === LIVE ? { desktopLocalPort: index.port } : {}) }
+        : settings;
+      const started = await serviceWithEnv({ envPort: resolvedPort, settings: resolvedSettings });
+      try {
+        const res = await started.ask('/search?q=login');
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ ok: true, query: 'login', available, hits: available ? [liveHit] : [] });
+      } finally {
+        await stopService(started.child, started.home);
+      }
+    });
   });
 
   test('a failed run sends one alert, not one per poll', async () => {

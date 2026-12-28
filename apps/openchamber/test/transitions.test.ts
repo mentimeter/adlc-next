@@ -245,9 +245,15 @@ describe('directional ghost and shelf rendering', () => {
 });
 
 describe('moves of filtered cards', () => {
+  // Done when 8: a hidden card draws no ghost and no arrival, and the move returns when shown again.
   // 'a' moved from Working to Done, so it has an arrival and a ghost.
   const start = updateTransitions(emptyTransitionState(), [{ id: 'a', title: 'A', column: 'working' }, { id: 'b', title: 'B', column: 'done' }], NOW);
   const moved = updateTransitions(start, [{ id: 'a', title: 'A', column: 'done' }, { id: 'b', title: 'B', column: 'done' }], NOW + 1000);
+  const both = updateTransitions(
+    updateTransitions(emptyTransitionState(), [{ id: 'a', title: 'A', column: 'working' }, { id: 'b', title: 'B', column: 'working' }], NOW),
+    [{ id: 'a', title: 'A', column: 'done' }, { id: 'b', title: 'B', column: 'done' }],
+    NOW + 1000,
+  );
   test.each([
     ['the moved card shows', ['a', 'b'], ['a'], ['a']],
     ['a search that hides the moved card hides its ghost and arrival', ['b'], [], []],
@@ -258,5 +264,27 @@ describe('moves of filtered cards', () => {
     expect(Object.keys(state.arrivals)).toEqual([...arrivals]);
     // The tracker keeps the move, so clearing the filter shows it again.
     expect(moved.ghosts.map((g) => g.id)).toEqual(['a']);
+    expect(Object.keys(moved.arrivals)).toEqual(['a']);
+  });
+  test.each([
+    ['a hidden mover leaves a visible mover on screen', ['b'], ['b'], ['b']],
+    ['all shown cards keep both moves', ['a', 'b'], ['a', 'b'], ['a', 'b']],
+    ['no shown cards leave no move', [], [], []],
+  ] as const)('two movers: %s', (_name, shown, ghosts, arrivals) => {
+    const state = visibleTransitions(both, new Set(shown));
+    expect(state.ghosts.map((g) => g.id)).toEqual([...ghosts]);
+    expect(Object.keys(state.arrivals)).toEqual([...arrivals]);
+    // Neither the tracker nor the other card's move changes when the filter changes.
+    expect(both.ghosts.map((g) => g.id)).toEqual(['a', 'b']);
+    expect(Object.keys(both.arrivals)).toEqual(['a', 'b']);
+  });
+  test('clearing the search shows the hidden move again', () => {
+    const hidden = visibleTransitions(both, new Set(['a']));
+    expect(hidden.ghosts.map((g) => g.id)).toEqual(['a']);
+    expect(Object.keys(hidden.arrivals)).toEqual(['a']);
+    const cleared = visibleTransitions(both, new Set(['a', 'b']));
+    expect(cleared.ghosts.map((g) => g.id)).toEqual(['a', 'b']);
+    expect(Object.keys(cleared.arrivals)).toEqual(['a', 'b']);
+    expect(cleared).toBe(both);
   });
 });

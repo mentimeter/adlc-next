@@ -317,8 +317,11 @@ describe('chat target for led runs', () => {
 });
 
 describe('run transcript hits', () => {
+  // Done when 6: a hit on any chat of a run counts for the run, with the counts added.
   const hits = new Map([
     ['ses_open', { snippet: 'open hit', matchCount: 2 }],
+    ['ses_blank', { snippet: '', matchCount: 2 }],
+    ['ses_zero', { snippet: '', matchCount: 0 }],
     ['ses_holder', { snippet: 'holder hit', matchCount: 1 }],
     ['ses_child', { snippet: 'child hit', matchCount: 4 }],
     ['ses_other', { snippet: 'other hit', matchCount: 1 }],
@@ -328,6 +331,9 @@ describe('run transcript hits', () => {
     ['the holder chat matches', { session: { open: 'ses_none', holder: 'ses_holder' } }, { snippet: 'holder hit', matchCount: 1 }],
     ['a listed session matches', { session: { open: 'ses_none' }, sessions: ['ses_child'] }, { snippet: 'child hit', matchCount: 4 }],
     ['hits on several chats of one run add up', { session: { open: 'ses_open', holder: 'ses_holder' } }, { snippet: 'open hit', matchCount: 3 }],
+    ['an empty passage falls back to the next chat passage', { session: { open: 'ses_blank', holder: 'ses_holder' } }, { snippet: 'holder hit', matchCount: 3 }],
+    ['a zero-count match still counts the run as matched', { session: { open: 'ses_zero' } }, { snippet: '', matchCount: 0 }],
+    ['the same chat twice does not add its count twice', { session: { open: 'ses_open', holder: 'ses_open' }, sessions: ['ses_open'] }, { snippet: 'open hit', matchCount: 2 }],
     ['a chat of another run does not match', { session: { open: 'ses_other2' } }, null],
     ['a run with no chats has no hit', { session: null }, null],
   ] as const)('%s', (_name, run, want) => {
@@ -335,7 +341,10 @@ describe('run transcript hits', () => {
   });
   test.each([
     ['open, holder and listed chats are unique', { session: { open: 'ses_a', holder: 'ses_b' }, sessions: ['ses_b', 'ses_c'] }, ['ses_a', 'ses_b', 'ses_c']],
+    ['duplicates across open, holder and list keep one', { session: { open: 'ses_a', holder: 'ses_a' }, sessions: ['ses_a', 'ses_b', 'ses_a'] }, ['ses_a', 'ses_b']],
+    ['an empty open chat is skipped', { session: { open: '', holder: null }, sessions: ['ses_c'] }, ['ses_c']],
     ['a run without chats has none', { session: null }, []],
+    ['a run without a session field has none', {}, []],
   ] as const)('run sessions: %s', (_name, run, want) => {
     expect(runSessions(run)).toEqual([...want]);
   });

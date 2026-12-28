@@ -25,6 +25,7 @@ mod doctor_runs;
 mod feedback;
 mod gate_cli;
 mod init;
+mod openchamber_extension;
 mod opencode_adapter;
 mod opencode_lifecycle;
 mod repo_config;
