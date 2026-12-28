@@ -579,4 +579,42 @@ describe('ADLC extension service', () => {
     await new Promise((r) => setTimeout(r, 3600));
     expect(hostCalls.filter((c) => c.method === 'notifications.send' && c.input?.tag === 'run:run1').length).toBe(count);
   }, 20000);
+
+  test('an open run wins a shared chat Work Status over a finished run', async () => {
+    const openRun = (run: string, session: string) => ({
+      ...run1(),
+      run,
+      status: 'open',
+      title: 'Shared chat live title',
+      session: { open: session },
+      sessions: [session],
+    });
+    const finishedRun = (run: string, session: string) => ({
+      ...runDone(),
+      run,
+      status: 'finished',
+      title: 'Shared chat live title',
+      session: { open: session },
+      sessions: [session],
+    });
+    snapshot = {
+      ...snapshot,
+      version: 99,
+      runs: [
+        finishedRun('doneStatus', 'ses_shared_status'),
+        openRun('openStatus', 'ses_shared_status'),
+        openRun('openMark', 'ses_shared_mark'),
+        finishedRun('doneMark', 'ses_shared_mark'),
+      ],
+    };
+    await waitFor(async () => {
+      const r = await api('GET', '/snapshot');
+      return r.body.snapshot?.runs?.some((x: any) => x.run === 'openStatus') && r.body.snapshot?.runs?.length === 4;
+    }, 9000);
+    expect((await api('GET', '/status?sessionId=ses_shared_status')).body.summary).toBe('Working P4 · 60%');
+    expect((await api('GET', '/status?sessionId=ses_shared_mark')).body.summary).toBe('Working P4 · 60%');
+    const stop = await api('POST', '/status?sessionId=ses_shared_status', { id: 'stop' });
+    expect(stop.status).toBe(200);
+    expect(adlcCalls.filter((c) => c.path === '/api/action' && c.body?.action === 'stop').at(-1)?.body).toEqual({ action: 'stop', runs: ['openStatus'] });
+  }, 20000);
 });

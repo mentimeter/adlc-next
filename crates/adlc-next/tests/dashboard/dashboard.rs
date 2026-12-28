@@ -971,6 +971,92 @@ fn snapshot_keeps_unchecked_session_data_but_opening_validates_it() {
 }
 
 #[test]
+fn the_snapshot_opens_the_root_session_when_the_holder_chain_ends_at_cli() {
+    struct Case {
+        label: &'static str,
+        holder: &'static str,
+        parent_to_cli: bool,
+        root_session: Option<&'static str>,
+        start_session: Option<&'static str>,
+        open: &'static str,
+    }
+    let cases = [
+        Case {
+            label: "root-chat",
+            holder: "cli",
+            parent_to_cli: false,
+            root_session: Some("ses_root"),
+            start_session: Some("ses_start"),
+            open: "ses_root",
+        },
+        Case {
+            label: "chain-root",
+            holder: "child",
+            parent_to_cli: true,
+            root_session: Some("ses_root"),
+            start_session: Some("ses_start"),
+            open: "ses_root",
+        },
+        Case {
+            label: "start-when-root-cli",
+            holder: "cli",
+            parent_to_cli: false,
+            root_session: Some("cli"),
+            start_session: Some("ses_start"),
+            open: "ses_start",
+        },
+        Case {
+            label: "start-when-root-missing",
+            holder: "cli",
+            parent_to_cli: false,
+            root_session: None,
+            start_session: Some("ses_start"),
+            open: "ses_start",
+        },
+        Case {
+            label: "cli-when-no-plain-fallback",
+            holder: "cli",
+            parent_to_cli: false,
+            root_session: Some("-bad"),
+            start_session: Some("bad id"),
+            open: "cli",
+        },
+        Case {
+            label: "holder-still-wins",
+            holder: "child",
+            parent_to_cli: false,
+            root_session: Some("ses_root"),
+            start_session: Some("ses_start"),
+            open: "child",
+        },
+    ];
+    for case in cases {
+        let (path, common, mut st) = fixture(&format!("dashboard-root-session-{}", case.label));
+        st.branch = git::discover(&path).unwrap().branch;
+        st.session = case.holder.to_owned();
+        st.root_session = case.root_session.map(str::to_owned);
+        st.start_session = case.start_session.map(str::to_owned);
+        if case.parent_to_cli {
+            state::record_parent(&common, case.holder, "cli").unwrap();
+        }
+        save(&common, &st, NOW);
+        let view = snapshot(&path, false);
+        let row = &view.runs[0];
+        assert_eq!(row.session.open, case.open, "{}", case.label);
+        let open = row
+            .open
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: no open", case.label));
+        assert_eq!(
+            open.command,
+            ["opencode", "--session", case.open],
+            "{}",
+            case.label
+        );
+    }
+}
+
+#[test]
 fn unreadable_schedule_and_partial_log_are_display_only() {
     let (path, common, _) = fixture("dashboard-partial");
     let dir = state::run_dir(&common, RUN);

@@ -651,6 +651,61 @@ fn cli_verbs_round_trip() {
 }
 
 #[test]
+fn opencode_session_is_the_default_session_from_the_environment() {
+    // (case, OPENCODE_SESSION_ID, prefix arguments, expected holder session)
+    let rows: [(&str, Option<&str>, &[&str], &str); 6] = [
+        ("set", Some("ses_chat"), &[], "ses_chat"),
+        ("unset", None, &[], "cli"),
+        ("empty", Some(""), &[], "cli"),
+        ("spaces", Some("   "), &[], "cli"),
+        (
+            "named",
+            Some("ses_chat"),
+            &["--session", "ses_named"],
+            "ses_named",
+        ),
+        ("named-cli", Some("ses_chat"), &["--session", "cli"], "cli"),
+    ];
+    for (case, opencode, prefix, expected) in rows {
+        let repo = scratch_repo(&format!("cli-opencode-session-{case}"));
+        let mut start = support::command();
+        start
+            .args(prefix)
+            .args(["start", "Synthetic request"])
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .env_remove("OPENCODE_SESSION_ID")
+            .current_dir(&repo);
+        if let Some(id) = opencode {
+            start.env("OPENCODE_SESSION_ID", id);
+        }
+        let out = start.output().unwrap();
+        assert!(out.status.success(), "{case}: {out:?}");
+        let out = support::command()
+            .args(["status"])
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .env_remove("OPENCODE_SESSION_ID")
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let reply: Value = serde_json::from_str(text.trim())
+            .unwrap_or_else(|error| panic!("{case}: {error}: {text}"));
+        assert_eq!(reply["session"], expected, "{case}: {reply}");
+    }
+    // The session from the environment is not a named --session, so stop keeps its terminal rules.
+    let repo = scratch_repo("cli-opencode-session-stop");
+    let out = support::command()
+        .args(["stop"])
+        .env("OPENCODE_SESSION_ID", "ses_chat")
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "person-stop-required", "{reply}");
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let repo = scratch_repo("cli-usage");
     for args in [

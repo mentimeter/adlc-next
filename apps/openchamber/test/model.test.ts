@@ -258,3 +258,36 @@ describe('chat target for led runs', () => {
     expect(runModel({ ...base, ...led }, 'Approve?', NOW).targetId).toBe('ses_leader');
   });
 });
+
+describe('cli holder chat target', () => {
+  test('a run whose holder is cli targets its root chat from the run sessions', () => {
+    const run = { ...base, title: 'Root chat title', session: { open: 'cli', holder: 'cli' }, sessions: ['cli', 'ses_root'] };
+    expect(chatSessionOf(run)).toBe('ses_root');
+    const model = runModel(run, null, NOW);
+    expect(model.targetId).toBe('ses_root');
+    expect(model.title).toBe('Root chat title');
+  });
+});
+
+describe('shared chat cards', () => {
+  test('a finished card on a shared chat shows its request, not the live chat title', () => {
+    const open = { ...base, run: 'open', status: 'open', state: 'working', title: 'Live chat title', session: { open: 'ses_shared' }, sessions: ['ses_shared'] };
+    const finished = { ...base, run: 'finished', status: 'finished', state: 'done', label: 'Done', title: 'Live chat title', request: 'Archive the old run', session: { open: 'ses_shared' }, sessions: ['ses_shared'] };
+    const closed = { ...open, run: 'closed', status: 'finished', state: 'done', label: 'Done' };
+    const viaSessions = {
+      ...finished,
+      session: { open: 'ses_child' },
+      sessions: ['ses_child'],
+    };
+    const openAcrossSessions = { ...open, run: 'open-across', session: { open: 'ses_other' }, sessions: ['ses_child', 'ses_root'] };
+    const rows: Array<{ name: string; run: AdlcRun; runs: AdlcRun[]; title: string }> = [
+      { name: 'finished shares the open chat', run: finished, runs: [finished, open], title: 'Archive the old run' },
+      { name: 'open run keeps the live chat title', run: open, runs: [finished, open], title: 'Live chat title' },
+      { name: 'finished shares a chat in the open run sessions', run: viaSessions, runs: [openAcrossSessions, viaSessions], title: 'Archive the old run' },
+      { name: 'finished alone keeps the live chat title', run: finished, runs: [finished], title: 'Live chat title' },
+      { name: 'finished does not follow a closed run', run: finished, runs: [closed, finished], title: 'Live chat title' },
+    ];
+    const cardTitle = runTitle as (run: AdlcRun, runs?: AdlcRun[]) => string;
+    for (const row of rows) expect({ name: row.name, title: cardTitle(row.run, row.runs) }).toEqual({ name: row.name, title: row.title });
+  });
+});

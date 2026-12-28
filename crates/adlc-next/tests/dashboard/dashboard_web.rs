@@ -719,6 +719,59 @@ fn server_listens_on_the_loopback_address_only() {
 }
 
 #[test]
+fn web_snapshot_sessions_hold_the_root_session() {
+    let path = support::scratch_repo("dashboard-web-root-session");
+    let common = common_dir(&path);
+    let mut held = write_run(&common, RUN_1, Some("topic"), "child");
+    held.root_session = Some("ses_root".into());
+    state::save_atomic(&state::run_dir(&common, RUN_1), &held).unwrap();
+    let mut cli = write_run(&common, RUN_2, Some("topic-two"), "cli");
+    cli.root_session = Some("ses_root_cli".into());
+    cli.start_session = Some("ses_start_cli".into());
+    state::save_atomic(&state::run_dir(&common, RUN_2), &cli).unwrap();
+
+    let web = Dashboard::web(&path);
+    let token = web.token();
+    let view = web.snapshot_when(&token, |view| {
+        view["runs"].as_array().is_some_and(|runs| runs.len() == 2)
+    });
+    let sessions = |run: &str| -> Vec<String> {
+        let row = view["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["run"] == run)
+            .unwrap_or_else(|| panic!("no run {run}: {view}"));
+        row["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let held_row = view["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run"] == RUN_1)
+        .unwrap();
+    assert_eq!(held_row["session"]["open"], "child", "{held_row}");
+    assert!(sessions(RUN_1).contains(&"ses_root".to_string()), "{view}");
+    let cli_row = view["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run"] == RUN_2)
+        .unwrap();
+    assert_eq!(cli_row["session"]["open"], "ses_root_cli", "{cli_row}");
+    assert!(
+        sessions(RUN_2).contains(&"ses_root_cli".to_string()),
+        "{view}"
+    );
+}
+
+#[test]
 fn snapshot_and_events_follow_the_runs() {
     let path = support::scratch_repo("dashboard-web-snapshot");
     let common = common_dir(&path);
