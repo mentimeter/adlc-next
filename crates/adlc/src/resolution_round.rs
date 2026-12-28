@@ -134,11 +134,7 @@ pub(crate) fn start(repo: &git::Repo, run: &str, table: &StepTable) -> Result<bo
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![evidence],
-            tool: Tool {
-                version: crate::version().into(),
-                policy: None,
-                build: None,
-            },
+            tool: Tool::this_build(),
             previous: None,
             time: adlc_evidence::timestamp(),
         },

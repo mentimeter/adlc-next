@@ -1620,11 +1620,7 @@ fn sign(
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: evidence_refs,
-            tool: adlc_evidence::Tool {
-                version: env!("CARGO_PKG_VERSION").into(),
-                policy: None,
-                build: None,
-            },
+            tool: adlc_evidence::Tool::this_build(),
             previous: None,
             time: adlc_evidence::timestamp(),
         },

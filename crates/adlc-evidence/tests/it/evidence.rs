@@ -250,6 +250,16 @@ fn close_is_idempotent_and_signal_selects_certificate() {
     assert_eq!(st.predicate.signals, signals);
     assert_eq!(st.predicate.time.len(), 20);
     assert!(st.predicate.time.ends_with('Z'));
+    assert_eq!(
+        st.predicate.tool.version,
+        env!("CARGO_PKG_VERSION"),
+        "the certificate records the writing version"
+    );
+    assert_eq!(
+        st.predicate.tool.build.as_deref(),
+        Some(adlc_evidence::binary_version()),
+        "the certificate records the writing build"
+    );
 }
 
 #[test]

@@ -41,11 +41,7 @@ pub fn not_run(req: &NotRun<'_>) -> Result<(), Error> {
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![],
-            tool: Tool {
-                version: env!("CARGO_PKG_VERSION").into(),
-                policy: None,
-                build: None,
-            },
+            tool: Tool::this_build(),
             previous: None,
             time: crate::time::now(),
         },

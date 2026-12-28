@@ -94,6 +94,18 @@ pub struct Tool {
     pub build: Option<String>,
 }
 
+impl Tool {
+    /// The tool fields of a statement that this build writes. It records the build identity
+    /// so the gate can disclose which build wrote the statement.
+    pub fn this_build() -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").into(),
+            policy: None,
+            build: Some(crate::binary_version().into()),
+        }
+    }
+}
+
 pub enum EvidenceKind {
     ReviewPacket,
     ReviewerAnswer,

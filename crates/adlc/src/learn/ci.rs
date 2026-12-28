@@ -131,7 +131,7 @@ pub fn statement(inputs: &Inputs) -> Value {
             "countedRuns": inputs.counted,
             "inputDigest": inputs.input_digest,
             "proposal": proposal,
-            "tool": {"version": crate::version()},
+            "tool": {"version": crate::version(), "build": adlc_evidence::binary_version()},
         },
     })
 }

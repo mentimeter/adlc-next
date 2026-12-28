@@ -819,6 +819,12 @@ fn not_run_retry_publishes_existing_statement() {
     assert!(publish(&repo.0, TICKET).is_err());
     let entries = read_chain(&repo.0, TICKET).unwrap();
     assert_eq!(entries.len(), 1);
+    let st: Statement = serde_json::from_slice(&entries[0].1).unwrap();
+    assert_eq!(
+        st.predicate.tool.build.as_deref(),
+        Some(adlc_evidence::binary_version()),
+        "a not-run statement records the writing build"
+    );
     not_run(&request).unwrap();
     assert!(
         publish(&repo.0, TICKET).is_err(),

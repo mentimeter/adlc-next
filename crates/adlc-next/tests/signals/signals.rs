@@ -8220,7 +8220,8 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     assert!(resumed["step"].is_null(), "{resumed}");
 }
 
-/// Replaces the run id, folder, scratch folder, hex digests and times, which differ between runs.
+/// Replaces the run id, folder, scratch folder, hex digests, times and tool identity, which
+/// differ between runs and builds.
 fn normalized(value: &Value, run: &str, repo: &str) -> Value {
     let folder = adlc_evidence::run_folder::name(run, None);
     let slashed_repo = repo.replace('\\', "/");
@@ -8252,8 +8253,19 @@ fn normalized(value: &Value, run: &str, repo: &str) -> Value {
         Value::Object(fields) => fields
             .iter()
             .map(|(key, value)| {
-                // Durations, such as `wallMs` in the status packet, differ on each run.
-                let value = if key.ends_with("Ms") && value.is_number() {
+                // The writer's version and build identity differ between builds. Keep both
+                // fields in the golden so its presence is still checked.
+                let value = if key == "tool" && value.is_object() {
+                    let mut tool = value.clone();
+                    if tool.get("version").is_some_and(Value::is_string) {
+                        tool["version"] = json!("<version>");
+                    }
+                    if tool.get("build").is_some_and(Value::is_string) {
+                        tool["build"] = json!("<build>");
+                    }
+                    tool
+                } else if key.ends_with("Ms") && value.is_number() {
+                    // Durations, such as `wallMs` in the status packet, differ on each run.
                     json!("<ms>")
                 } else {
                     normalized(value, run, repo)

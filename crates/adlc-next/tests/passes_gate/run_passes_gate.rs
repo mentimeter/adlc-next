@@ -3654,6 +3654,22 @@ fn real_run_passes_verify_in_enforce_mode() {
             "Adlc-Actor: run"
         }));
         assert_eq!(st.predicate.tool.version, adlc::version());
+        let build = st.predicate.tool.build.as_deref().unwrap_or_else(|| {
+            panic!(
+                "{} statement does not record its writing build",
+                st.predicate.step
+            )
+        });
+        let suffix = build
+            .strip_prefix(&format!("{}+", adlc::version()))
+            .unwrap_or_else(|| panic!("build {build} does not start with the tool version"));
+        let (kind, value) = suffix
+            .split_once('.')
+            .unwrap_or_else(|| panic!("build {build} has no build kind"));
+        assert!(
+            (kind == "commit" || kind == "binary") && !value.is_empty(),
+            "build {build} is not a build identity"
+        );
         if st.predicate.step != "plan-approval" {
             assert_eq!(st.predicate.signals, ["unclear-request"]);
             // Review covers its answer commit; the certificate covers the record too.
