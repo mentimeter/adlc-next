@@ -243,32 +243,36 @@ impl BasePolicy {
             })?;
             let org = parse(&bytes)?;
             selected = mode(&org)?.unwrap_or(selected);
-            base_mutation = match org.get("lock") {
-                None => base_mutation,
-                Some(lock) => match lock.as_object() {
-                    None => Err(error(
-                        format!(
-                            "Fix lock in the trusted base policy {path}: lock must be an object."
-                        ),
-                        "Set lock to an object in the base policy, then retry verify.",
-                    )),
-                    Some(lock) => match lock.get("mutation.mode") {
-                        None => base_mutation,
-                        Some(value) => match value.as_str().and_then(MutationMode::parse) {
-                            Some(mode) => Ok(BaseMutationMode {
-                                mode,
-                                source: Some(MutationModeSource::Policy),
-                            }),
-                            None => Err(error(
-                                format!(
-                                    "Fix lock[\"mutation.mode\"] in the trusted base policy {path}: {value}. Use \"off\" or \"on\"."
-                                ),
-                                "Set lock[\"mutation.mode\"] to \"off\" or \"on\" in the base policy, then retry verify.",
-                            )),
+            // A valid policy lock wins over the base config setting, but it never hides an
+            // invalid base config setting.
+            if base_mutation.is_ok() {
+                base_mutation = match org.get("lock") {
+                    None => base_mutation,
+                    Some(lock) => match lock.as_object() {
+                        None => Err(error(
+                            format!(
+                                "Fix lock in the trusted base policy {path}: lock must be an object."
+                            ),
+                            "Set lock to an object in the base policy, then retry verify.",
+                        )),
+                        Some(lock) => match lock.get("mutation.mode") {
+                            None => base_mutation,
+                            Some(value) => match value.as_str().and_then(MutationMode::parse) {
+                                Some(mode) => Ok(BaseMutationMode {
+                                    mode,
+                                    source: Some(MutationModeSource::Policy),
+                                }),
+                                None => Err(error(
+                                    format!(
+                                        "Fix lock[\"mutation.mode\"] in the trusted base policy {path}: {value}. Use \"off\" or \"on\"."
+                                    ),
+                                    "Set lock[\"mutation.mode\"] to \"off\" or \"on\" in the base policy, then retry verify.",
+                                )),
+                            },
                         },
                     },
-                },
-            };
+                };
+            }
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
             express = allow_express(&org)?.unwrap_or(express);
             bots = bot_accounts(&org)?.unwrap_or(bots);

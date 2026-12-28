@@ -5273,6 +5273,10 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
         ("off: policy lock on", Verdict::Fail),
         ("off: policy lock off", Verdict::Pass),
         ("off: policy lock invalid", Verdict::Fail),
+        (
+            "off: policy lock off over base config invalid",
+            Verdict::Fail,
+        ),
         ("off: actor: person", Verdict::Fail),
         ("off: reason only", Verdict::Fail),
         ("off: missing blob", Verdict::Fail),
@@ -5376,7 +5380,9 @@ fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
                 report.text
             );
         }
-        if case == "off: base config invalid" {
+        if case == "off: base config invalid"
+            || case == "off: policy lock off over base config invalid"
+        {
             assert!(
                 report
                     .text
@@ -5443,10 +5449,14 @@ fn mutation_off_fixture(case: &str) -> Fixture {
     match case {
         "off: base config on" => Fixture::new(&config("on")),
         "off: base config invalid" => Fixture::new(&config("maybe")),
-        "off: policy lock on" | "off: policy lock off" | "off: policy lock invalid" => {
+        "off: policy lock on"
+        | "off: policy lock off"
+        | "off: policy lock invalid"
+        | "off: policy lock off over base config invalid" => {
             let (base_mode, lock) = match case {
                 "off: policy lock on" => ("off", "on"),
                 "off: policy lock off" => ("on", "off"),
+                "off: policy lock off over base config invalid" => ("maybe", "off"),
                 _ => ("off", "maybe"),
             };
             let mut f = Fixture::new(&format!(
