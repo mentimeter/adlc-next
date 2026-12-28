@@ -11330,8 +11330,11 @@ the files that `test.ciOnlyPaths` matches, unless they are test files or test da
 | `mutation-scopes: warning: <error>` | Doctor cannot read the config or list the files. |
 
 - A repository without `test.scopes` gets no line. The warning does not fail doctor.
-- A scope that ADLC derives during a run (§11, "Scoped test commands", rule 7) can still cover a file that this
-  line names.
+- When `test.command` limits itself to the change (§11, "Scoped test commands", rule 7), doctor counts a file under
+  a workspace package with a test script as covered, because mutation derives that package's command. A file in a
+  package without a test script stays uncovered.
+- Other scopes that ADLC derives during a run (§11, "Scoped test commands", rule 7), such as related-test commands
+  and `<pm> run test:affected`, can still cover a file that this line names.
 - `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
   [`doctor_pack_tools.rs`](../crates/adlc/tests/support/doctor_pack_tools.rs) pins this.
 
@@ -29928,6 +29931,9 @@ commands from its checked tree:
    - `<pm> run test:affected` (or `check:affected`) for root workspace/config files when root `package.json` defines
      that script and `test.command` is a plain non-affected root package-manager test command.
    When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
+   When `test.command` limits itself to the change, `build` tries no template and rule 8 runs `test.command`. Mutation
+   still tries the workspace sub-package scopes template, and each mutant of a package with a test script runs the
+   derived package command ("Mutation: scope commands"). A package without a test script keeps `test.command`.
 8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
    cover. The selection keeps these uncovered files, also when the config has no `test.scopes`. `build` does not run
    `test.command` for an inert file (see below). With `test.broadTests: "ci"`, explicit targets can replace an
@@ -29963,6 +29969,11 @@ the cache". With a related build, mutation selects build's related selection ins
 scope. When rule 8 runs `test.command`, the entries that cover the other files act as the selected commands here when
 every uncovered file is inert or when `test.broadTests` is `"ci"`. A derived related-test command is not a scope in
 either case.
+
+- When `test.command` limits itself to the change (rule 7), mutation still derives the workspace sub-package scopes
+  for packages with a test script. Each mutant in such a package runs the derived package command, not `test.command`.
+  A package without a test script, and a file outside every workspace package, keeps `test.command` and names a
+  fallback. `build` keeps its selection and derives no scope.
 
 - A file's scope command is the command of the first selected entry, in run order, whose paths cover the file.
 - A file with a related command from the selected command (see "Mutation: related tests") keeps that command.

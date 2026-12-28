@@ -3630,8 +3630,9 @@ pub(crate) fn choose_command(
         .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
         .collect::<Vec<_>>();
     let missing = || error("Set test.command before running mutation.");
-    let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
-        .ok_or_else(missing)?;
+    let selected =
+        config::select_mutation_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
+            .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands or a derived related-test
     // command run test.command instead; the result and the summary name a fallback.
     // With a kept related selection, mutation runs build's selection of this tree, or that
