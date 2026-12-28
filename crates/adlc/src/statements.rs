@@ -2901,7 +2901,10 @@ fn record_inner(
     if let Some(bytes) = &no_test_proof
         && let Ok(record) = serde_json::from_slice::<Value>(bytes)
         && record["kind"] == crate::build_steps::NO_TEST_OFF
-        && (st.eval || record["source"].as_str() != st.test_first_off())
+        && (st.eval
+            || st
+                .test_first_off()
+                .is_none_or(|source| record["source"].as_str() != Some(source)))
     {
         return Err(Refusal::new(
             "evidence",

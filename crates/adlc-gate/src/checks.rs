@@ -157,6 +157,7 @@ fn test_first_off_base(policy: &BasePolicy) -> crate::test_first_off::Base {
     use crate::test_first_off::Base;
     match &policy.test_first_mode {
         Ok(base) => match base.forced_on {
+            None if base.off => Base::Off,
             None => Base::NotForced,
             Some(crate::policy::MutationModeSource::Config) => Base::Config,
             Some(crate::policy::MutationModeSource::Policy) => Base::Policy,
@@ -2155,7 +2156,10 @@ pub(crate) fn check(
                         &mut findings,
                     )?;
                     changed_tests.extend(changed);
-                    no_test_proof = record.map(|(_, reason)| reason);
+                    // An `off` record that the gate refused is no pass without a failing test.
+                    no_test_proof = record
+                        .filter(|_| !off || test_first_off)
+                        .map(|(_, reason)| reason);
                 }
                 "base-proof" => proof_subject = Some((subject, *statement)),
                 _ => {}

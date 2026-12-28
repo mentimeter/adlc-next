@@ -1511,7 +1511,7 @@ fn view_of(top: &Path, name: &str, config: &Value, problem: Option<String>) -> V
                 "value": value,
                 "source": if value.is_some() { "repository" } else { "default" },
                 "tags": known.tags,
-                "experimental": known.key.starts_with("mutation."),
+                "experimental": known.key.starts_with("mutation.") || known.key == "testFirst.mode",
                 "control": control(known.key),
                 "phase": phase_view(known.key),
             })

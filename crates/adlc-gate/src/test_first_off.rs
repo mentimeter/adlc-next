@@ -9,8 +9,10 @@ pub const SOURCES: &[&str] = &["run", "personal", "repository"];
 /// Where the trusted base forces test-first on, if it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Base {
-    /// Neither the base config nor the organisation policy sets `testFirst.mode` to `on`.
+    /// Neither the base config nor the organisation policy sets `testFirst.mode`.
     NotForced,
+    /// The base config or the organisation policy sets `testFirst.mode` to `off`.
+    Off,
     /// The base config sets `testFirst.mode` to `on`.
     Config,
     /// The organisation policy locks `testFirst.mode` to `on`.
@@ -38,6 +40,7 @@ pub struct Facts {
 }
 
 pub const INVALID: &str = "The test-first-off evidence, actor or signature is invalid. Publish the original signed statement and evidence, then retry verify.";
+pub const NOT_OFF_AT_BASE: &str = "The no-test-proof evidence says the repository turned test-first off, but the trusted base does not set testFirst.mode to \"off\"; start a new run with test-first on, or set testFirst.mode to \"off\" on the base branch.";
 pub const NO_CHANGED_TEST: &str = "No changed test in this run. Test-first was off, so the run must change a test; write tests for the change in the run, then certify again.";
 
 /// The finding for `facts`, or `None` when the gate accepts the statement. The first problem
@@ -51,7 +54,7 @@ pub fn problem(facts: &Facts) -> Option<String> {
         return Some(INVALID.into());
     }
     let source = match &facts.base {
-        Base::NotForced => None,
+        Base::NotForced | Base::Off => None,
         Base::Config => Some("config"),
         Base::Policy => Some("policy"),
         Base::Invalid(error) => return Some(error.clone()),
@@ -60,6 +63,10 @@ pub fn problem(facts: &Facts) -> Option<String> {
         return Some(format!(
             "The no-test-proof evidence says test-first was off, but the trusted base {source} sets testFirst.mode to \"on\"; start a new run with test-first on, or change testFirst.mode on the base branch."
         ));
+    }
+    // Only the trusted base can say that the repository turned test-first off.
+    if facts.source.as_deref() == Some("repository") && facts.base != Base::Off {
+        return Some(NOT_OFF_AT_BASE.into());
     }
     (facts.behavior_change && !facts.changed_test).then(|| NO_CHANGED_TEST.into())
 }

@@ -422,13 +422,31 @@ pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
 pub fn changes_a_test(diff: &Diff, packs: &[Pack], data: &TestData) -> bool {
     diff.files.iter().any(|file| {
         file.status != Status::Deleted
-            && (is_test_or_data(packs, data, &file.path)
+            && ((is_test_or_data(packs, data, &file.path) && adds_content(file))
                 || crate::test_modules::modules_changed(
                     &file.path,
                     file.old.as_deref().map(str::as_bytes),
                     file.new.as_deref().map(str::as_bytes),
                 ))
     })
+}
+
+/// Whether a change to a file adds content: a line that the old side does not have, or new
+/// bytes in a binary file. A pure move or a change that only removes lines adds none.
+fn adds_content(file: &FileChange) -> bool {
+    if file.same_bytes || file.symlink_changed || file.new_link {
+        return false;
+    }
+    if file.binary {
+        return !file.same_bytes;
+    }
+    let Some(new) = file.new.as_deref() else {
+        return false;
+    };
+    let old: std::collections::HashSet<&str> =
+        file.old.as_deref().unwrap_or_default().lines().collect();
+    new.lines()
+        .any(|line| !line.trim().is_empty() && !old.contains(line))
 }
 
 /// The diff with the test data of the run base dropped and the inline test module lines

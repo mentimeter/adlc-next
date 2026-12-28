@@ -82,7 +82,7 @@ pub(crate) fn for_step(
         steps.iter().any(|step| step == "plan"),
     )?;
     // With test-first off, P3 writes no test (contract §6, "Test-first: off").
-    Some(if current == 3 && !tests_first {
+    Some(if step == "test-first" && !tests_first {
         TEST_FIRST_OFF
     } else {
         line
@@ -277,6 +277,11 @@ mod tests {
                 "plan-approval",
                 false,
                 "**P1 Plan again:** a new signal needs your approval of the plan.",
+            ),
+            (
+                "base-proof",
+                false,
+                "**P3 Test:** writing the tests that will prove the change, failing for now.",
             ),
         ] {
             std::fs::write(

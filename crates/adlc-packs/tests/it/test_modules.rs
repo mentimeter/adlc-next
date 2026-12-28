@@ -240,3 +240,120 @@ fn a_module_cycle_ends_with_a_line() {
         "{module_macros:?}"
     );
 }
+
+/// What `build` and the gate count as a changed test when test-first is off (contract §6,
+/// "Test-first: off"). Each row: the path, the status, the old and the new text, the bytes are
+/// the same, and whether it counts.
+#[test]
+fn a_changed_test_adds_test_content() {
+    let module = "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+    type Row<'a> = (
+        &'a str,
+        Status,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+        bool,
+    );
+    let with_macros = format!("#[macro_use]\nextern crate log;\n{module}");
+    let rows: &[Row<'_>] = &[
+        (
+            "tests/a.rs",
+            Status::Added,
+            None,
+            Some("#[test]\nfn t() {}\n"),
+            false,
+            true,
+        ),
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n"),
+            Some("#[test]\nfn t() {}\n#[test]\nfn u() {}\n"),
+            false,
+            true,
+        ),
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n#[test]\nfn u() {}\n"),
+            Some("#[test]\nfn t() {}\n"),
+            false,
+            false,
+        ),
+        (
+            "tests/a.rs",
+            Status::Deleted,
+            Some("#[test]\nfn t() {}\n"),
+            None,
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some("pub fn a() {}\n"),
+            Some(module),
+            false,
+            true,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some("pub fn a() {}\n"),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some("pub fn a() {}\n"),
+            Some("pub fn b() {}\n"),
+            false,
+            false,
+        ),
+        // A macro import beside an unchanged module changes no test.
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&with_macros),
+            false,
+            false,
+        ),
+        // A mode change keeps the bytes.
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n"),
+            Some("#[test]\nfn t() {}\n"),
+            true,
+            false,
+        ),
+    ];
+    let packs = adlc_packs::manifest::builtin().expect("built-in packs");
+    for (path, status, old, new, same, want) in rows {
+        let diff = Diff {
+            files: vec![FileChange {
+                path: (*path).into(),
+                status: status.clone(),
+                old: old.map(str::to_string),
+                new: new.map(str::to_string),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                old_link: false,
+                new_link: false,
+                generated: false,
+                same_bytes: *same,
+            }],
+            ..Diff::default()
+        };
+        assert_eq!(
+            adlc_packs::test_data::changes_a_test(&diff, packs, &TestData::none()),
+            *want,
+            "{path} {status:?} {old:?} -> {new:?}"
+        );
+    }
+}

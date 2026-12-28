@@ -4099,7 +4099,7 @@ Before `build`, nothing changes: a `test-first` with nothing built yet still nee
 
 With test-first off ("Test-first: off"), a pass after a `build` that changed no production code still has kind
 `no-production-change`. After a `build` that changed production code, the late `test-first` runs no test command and
-passes with kind `off`. It makes the changed-test check of `build` itself, before it records the pass.
+passes with kind `off`. The `build` after it makes the changed-test check.
 
 When `build` passed a test command on the same code, the failure-at-HEAD check uses that passing result and does not
 run the command again. The comparison ignores the run's own recognized data files under `.adlc/changes/<folder>/`. A
@@ -4174,10 +4174,11 @@ A `test-first` that passes without a failing test takes the first kind that appl
 Only kind `off` needs a changed test. A **changed test** is one of these in the diff from the run base to the
 checked commit, when the diff does not delete it:
 
-- a file that a pack's `testFiles` globs or `test.files` name;
-- a `test.dataFiles` file;
-- a file whose inline test modules changed (§11.1, "Inline test modules"). The code around the modules may change
-  too.
+- a file that a pack's `testFiles` globs or `test.files` name, or a `test.dataFiles` file, that gains content: a
+  nonblank line that the old side does not have, or new bytes in a binary file. A pure move, a mode change, a
+  symbolic link and a change that only removes lines are no changed test;
+- a file whose inline test modules changed (§11.1, "Inline test modules"), and that still has a test module. Only
+  the bytes of the modules count. The code around the modules may change too.
 
 [`changes_a_test`](../crates/adlc-packs/src/test_data.rs) and
 [`modules_changed`](../crates/adlc-packs/src/test_modules.rs) hold the rule. The engine and the gate both use them.
@@ -4188,20 +4189,25 @@ checked commit, when the diff does not delete it:
 - the run needs tests, by ADLC's verified `tests_required` context;
 - the diff from the run base to HEAD holds no changed test.
 
+A late `test-first`, after `minimal` or after a `build` (§6, "`test-first` after `build`"), passes the same way. A
+`build` always follows it, and that `build` needs the changed test.
+
 The refusal says `Test-first is off for this run, and the change has no test: no test file, test data file or inline
 test module changed since the run started.` Its next action is `Write tests that cover the change and each Check N in
 the Appendix, commit them, then call done.`
 
 The gate accepts a passing `test-first` statement of kind `off` without a failing test (§10, "Test-first off"). It
-needs a signed run statement and a trusted base that does not force test-first on. For a run with `behavior-change`,
-it also needs a changed test from the merge-base to the head.
+needs a signed run statement and a trusted base that does not force test-first on. Source `repository` also needs a
+trusted base that sets `testFirst.mode` to `off`. For a run with `behavior-change`, the gate also needs a changed
+test from the merge-base to the head.
 
 The trusted base forces test-first on in these cases:
 
 - the organisation policy locks `testFirst.mode` to `on`;
 - the policy holds no lock of `testFirst.mode`, and the base `.adlc/config.json` sets `testFirst.mode` to `on`.
 
-A lock of `off` wins over a base config `on`. A base that sets neither does not force test-first on. `start` reads no
+A lock of `off` wins over a base config `on`. A base that sets neither does not force test-first on. A `testFirst`
+value that is not an object, or a `mode` other than `on` or `off`, is invalid. `start` reads no
 policy lock (§12, "Repository defaults and organisation locks"), so only the gate applies a lock of `on` to a run.
 
 The pinning tests are:
@@ -4226,7 +4232,7 @@ The refusal lists the uncovered states. The next action: write the tests, or giv
 approved. This check matches files only. The `tests` reviewer checks the tests against the listed states.
 
 With test-first off ("Test-first: off"), no test exists at `test-first`, so the check runs before `build` can pass
-instead. A `test-first` after `build` keeps the check.
+instead. This holds only for a run whose schedule has `test-first`.
 
 #### `test-first`: format checks
 
@@ -19141,7 +19147,7 @@ uses the step before the open step in its schedule. A subagent's own dispatch ha
 | Back to P1 at `plan-approval` | `**P1 Plan again:** a new signal needs your approval of the plan.` |
 | Back to P1 at another step | `**P1 Plan again:** checking the plan after a new signal.` |
 | Into P3 | `**P3 Test:** writing the tests that will prove the change, failing for now.` |
-| Into P3, with test-first off (§6, "Test-first: off") | `**P3 Test:** off for this run. The builder writes the tests in P4.` |
+| Into P3 at `test-first`, with test-first off (§6, "Test-first: off") | `**P3 Test:** off for this run. The builder writes the tests in P4.` |
 | Into P4 from P1 or P3, or a start in P4, when the schedule has `plan` | `**P4 Build:** implementing the plan, then running automated checks.` |
 | A start in P4 with no `plan` in the schedule, such as a quick run | `**P4 Build:** making the change, then running automated checks.` |
 | Back to P4 from P5, in a resolution round | `**P4 Build again:** re-checking the merge resolution.` |
@@ -28786,7 +28792,9 @@ for a pass.
 3. The trusted base forces test-first on: the organisation policy `lock["testFirst.mode"]` is `on`, or the policy
    holds no such lock and `testFirst.mode` in the base `.adlc/config.json` is `on`. The finding names the base config
    or policy as the source.
-4. The chain holds `behavior-change`, and the diff from the merge-base to the head holds no changed test. The finding
+4. The record's `source` is `repository`, and neither the base config nor a policy lock sets `testFirst.mode` to
+   `off`. Only the trusted base can say that the repository turned test-first off.
+5. The chain holds `behavior-change`, and the diff from the merge-base to the head holds no changed test. The finding
    starts `No changed test in this run.`
 
 A valid lock wins over the base config, so a lock of `off` does not force test-first on. A valid lock never hides an

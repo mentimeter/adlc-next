@@ -652,24 +652,16 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
         // `build` (contract §6, "Test-first: off").
         if let Some(source) = test_first_off(ctx) {
             return match steps::test_first_without_proof(pack) {
-                Verdict::Pass => {
-                    // A late `test-first` has no `build` after it to ask for the test.
-                    let late = crate::state::load_from_dir(ctx.state_dir, ctx.run)
-                        .is_ok_and(|st| st.minimal_head.is_some());
-                    if late
-                        && let Some(Outcome::NotReady { message, next }) = changed_test_refusal(ctx)
-                    {
-                        return Verdict::NotReady { message, next };
-                    }
-                    save_no_test_proof(
-                        ctx,
-                        NO_TEST_OFF,
-                        &format!(
-                            "Test-first was off for this run (testFirst.mode from {source}). The builder writes the tests at build."
-                        ),
-                        Some(&source),
-                    )
-                }
+                // A late `test-first` too: a `build` always follows it, and that build asks
+                // for the changed test.
+                Verdict::Pass => save_no_test_proof(
+                    ctx,
+                    NO_TEST_OFF,
+                    &format!(
+                        "Test-first was off for this run (testFirst.mode from {source}). The builder writes the tests at build."
+                    ),
+                    Some(&source),
+                ),
                 other => other,
             };
         }

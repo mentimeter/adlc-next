@@ -2007,7 +2007,16 @@ pub fn mutation_mode(config: &Value) -> Result<Option<MutationMode>, String> {
 
 /// `testFirst.mode` of a repository config, or `None` when it is not set.
 pub fn test_first_mode(config: &Value) -> Result<Option<TestFirstMode>, String> {
-    let Some(value) = config.get("testFirst").and_then(|m| m.get("mode")) else {
+    let Some(section) = config.get("testFirst") else {
+        return Ok(None);
+    };
+    // A section that is not an object is invalid, never unset: the gate reads it too.
+    if !section.is_object() {
+        return Err(format!(
+            "Invalid testFirst: {section}. Use an object such as {{\"mode\":\"off\"}} in .adlc/config.json, or remove it, and retry."
+        ));
+    }
+    let Some(value) = section.get("mode") else {
         return Ok(None);
     };
     value

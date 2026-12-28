@@ -30,6 +30,8 @@ pub struct BaseMutationMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BaseTestFirst {
     pub forced_on: Option<MutationModeSource>,
+    /// The base config or the policy lock sets `testFirst.mode` to `off`.
+    pub off: bool,
 }
 
 pub struct BasePolicy {
@@ -247,6 +249,7 @@ impl BasePolicy {
         let mut base_test_first = match adlc_packs::config::test_first_mode(&config) {
             Ok(mode) => Ok(BaseTestFirst {
                 forced_on: (mode == Some(TestFirstMode::On)).then_some(MutationModeSource::Config),
+                off: mode == Some(TestFirstMode::Off),
             }),
             Err(message) => Err(error(
                 format!("Fix testFirst.mode in the trusted base .adlc/config.json: {message}"),
@@ -325,6 +328,7 @@ impl BasePolicy {
                     Some(mode) => Ok(BaseTestFirst {
                         forced_on: (mode == TestFirstMode::On)
                             .then_some(MutationModeSource::Policy),
+                        off: mode == TestFirstMode::Off,
                     }),
                     None => Err(error(
                         format!(

@@ -3227,11 +3227,12 @@ pub const SPECS: &[Spec] = &[
             // Where the trusted base forces test-first on.
             req(
                 "base",
-                Ty::OneOf(&["not-forced", "config", "policy", "invalid"]),
+                Ty::OneOf(&["not-forced", "off", "config", "policy", "invalid"]),
             ),
             req("behaviorChange", Ty::Bool),
             req("changedTest", Ty::Bool),
-            // The finding: `invalid`, `base-error`, `forced-on`, `no-changed-test`, or `none`.
+            // The finding: `invalid`, `base-error`, `forced-on`, `not-off-at-base`,
+            // `no-changed-test`, or `none`.
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -3239,6 +3240,7 @@ pub const SPECS: &[Spec] = &[
                     "invalid",
                     "base-error",
                     "forced-on",
+                    "not-off-at-base",
                     "no-changed-test",
                 ]),
             ),
