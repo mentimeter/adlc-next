@@ -1,19 +1,16 @@
 name: Gate
 
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
+    types: [opened, synchronize, reopened]
 
 # No permissions at the workflow level. The job grants only what it needs.
 permissions: {}
 
 concurrency:
-  group: gate-${{ github.ref }}
+  group: gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
 
 jobs:
   # Not a required check. gate.mode in the base .adlc/config.json sets the mode; it wins over --mode.
@@ -27,30 +24,69 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # Builds adlc-next from the base commit. The workflow file itself comes from the pull request, so this job is not a trusted gate until it is pinned to main.
+      # Installs the newest published adlc-next release and checks its archive against the release's
+      # SHA256SUMS file and attestation before it runs anything. Runs this workflow from main, so a
+      # pull request cannot change the check that judges it.
+      - name: Install adlc-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADLC_NEXT_SHA256: ''
+        run: |
+          set -euo pipefail
+          ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')
+          asset="adlc-next-$ADLC_NEXT_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          mkdir "$RUNNER_TEMP/adlc-download" "$RUNNER_TEMP/adlc-bin"
+          cd "$RUNNER_TEMP/adlc-download"
+          gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS
+          # Exactly one line of SHA256SUMS names the archive, and the archive matches it.
+          line=$(awk -v name="$asset" '$2 == name' SHA256SUMS)
+          test "$(printf '%s\n' "$line" | grep -c .)" -eq 1
+          printf '%s\n' "$line" | sha256sum --check --strict
+          if [ -n "$ADLC_NEXT_SHA256" ]; then
+            printf '%s  %s\n' "$ADLC_NEXT_SHA256" "$asset" | sha256sum --check --strict
+          fi
+          # Look up the attestations for the archive digest. An HTTP 404 means none exist yet. With
+          # none, print one line and go on. Any other lookup error fails the step.
+          sha256sum "$asset" | awk '{print $1}' > digest
+          digest="sha256:$(cat digest)"
+          attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {
+            if grep -q "HTTP 404" attestations.err; then
+              attestations=0
+            else
+              cat attestations.err >&2
+              exit 1
+            fi
+          }
+          if [ "$attestations" -eq 0 ]; then
+            echo "adlc-next: release v$ADLC_NEXT_VERSION has no provenance attestation; the archive is checked against SHA256SUMS only"
+          else
+            gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners
+          fi
+          tar -xzf "$asset" -C "$RUNNER_TEMP/adlc-bin" adlc-next
+          "$RUNNER_TEMP/adlc-bin/adlc-next" --version
+
+      # The base commit only. Never check out the head of the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-
-      - uses: ./.github/actions/rust-setup
-        with:
-          tests: false
-
-      - name: Build adlc-next from base
-        run: |
-          cargo build --locked --bin adlc-next
-          cp target/debug/adlc-next "$RUNNER_TEMP/adlc-next"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: head
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Fetch the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The token goes in one command's header and is never stored in the repository config.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraheader=$auth" fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"
+          # A later push moved the pull request. Its own run checks the new head.
+          git cat-file -e "$HEAD_SHA^{commit}"
+
       - name: adlc-next verify
-        working-directory: head
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -58,5 +94,6 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          "$RUNNER_TEMP/adlc-next" verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+          set -euo pipefail
+          "$RUNNER_TEMP/adlc-bin/adlc-next" verify --base "$BASE_SHA" --head "$HEAD_SHA" \
             --pr "$PR" --repo "$REPO" --mode warn

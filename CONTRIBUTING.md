@@ -46,6 +46,7 @@ again.
 - **Never weaken a test, a check or a vector to make a build pass.** If a check is wrong, say so in the pull request
   and leave it failing.
 - **A contract change comes with its vector or behaviour test,** in the same pull request.
+- **Readers ship before writers.** A release that reads a new field ships before any change writes that field.
 - **Tests check behaviour, not words.** See [writing tests](#writing-tests).
 - **While `main` is red, stop merging unrelated changes.** See [a red main](#a-red-main).
 - **Write as if the repository were public,** including commit messages, issues and pull requests:

@@ -1,8 +1,12 @@
 # Written by `adlc-next init --verify-ci`. Edit it freely; init never overwrites it.
 #
 # Checks the adlc-next certificate of each pull request with `adlc-next verify`. The job installs a
-# pinned adlc-next release and checks the archive against the release's SHA256SUMS file before it
-# runs anything. It posts one status comment on the pull request.
+# pinned adlc-next release and checks the archive against the release's SHA256SUMS file and its
+# attestation before it runs anything. It posts one status comment on the pull request.
+#
+# The attestation proves that our release workflow built the archive from that version tag on a
+# GitHub-hosted runner. It does not prove that the code is correct. A release with no attestation
+# prints one line and goes on, so an older release still installs.
 #
 # Install: the job downloads the release with this repository's GITHUB_TOKEN only. That token can
 # read the release only when the release is public. Init pins the newest published release that has
@@ -65,6 +69,22 @@ jobs:
           printf '%s\n' "$line" | sha256sum --check --strict
           if [ -n "$ADLC_NEXT_SHA256" ]; then
             printf '%s  %s\n' "$ADLC_NEXT_SHA256" "$asset" | sha256sum --check --strict
+          fi
+          # Look up the attestations for the archive digest. An HTTP 404 means none exist yet. With
+          # none, print one line and go on. Any other lookup error fails the step.
+          digest="sha256:$(sha256sum "$asset" | awk '{print $1}')"
+          attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {
+            if grep -q "HTTP 404" attestations.err; then
+              attestations=0
+            else
+              cat attestations.err >&2
+              exit 1
+            fi
+          }
+          if [ "$attestations" -eq 0 ]; then
+            echo "adlc-next: release v$ADLC_NEXT_VERSION has no provenance attestation; the archive is checked against SHA256SUMS only"
+          else
+            gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners
           fi
           tar -xzf "$asset" -C "$RUNNER_TEMP/adlc-bin" adlc-next
           "$RUNNER_TEMP/adlc-bin/adlc-next" --version

@@ -150,7 +150,7 @@ test('npm packing and everything after it need a full run', () => {
   assert.match(job('npm-pack'), /test "\$\(find tarballs -name '\*\.tgz' \| wc -l\)" -eq 4/);
   assert.match(job('npm-pack'), /needs: \[codeql-alerts, plan, checksums, node-tests\]/);
   assert.match(job('npm-install'), /needs: \[codeql-alerts, plan, npm-pack\]/);
-  assert.match(job('release'), /needs: \[codeql-alerts, plan, npm-install, checksums, archives\]/);
+  assert.match(job('release'), /needs: \[codeql-alerts, plan, npm-install, checksums, archives, sign\]/);
   assert.match(job('checksums'), /needs: \[codeql-alerts, plan, build\]/);
 });
 
@@ -277,7 +277,7 @@ function steps(name) {
 
 test('one job holds the release environment and every write permission', () => {
   const names = jobNames();
-  assert.deepEqual(names, ['codeql-alerts', 'full-ci', 'plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
+  assert.deepEqual(names, ['codeql-alerts', 'full-ci', 'plan', 'node-tests', 'build', 'checksums', 'archives', 'sign', 'npm-pack', 'npm-install', 'release']);
   assert.equal(workflow.match(/^\s*environment:/gm).length, 1);
   assert.match(workflow, /^permissions: \{\}$/m);
   for (const name of names) {
@@ -287,6 +287,14 @@ test('one job holds the release environment and every write permission', () => {
     if (name === 'release') {
       assert.match(text, /^    environment: release$/m);
       assert.equal(permissions, '      contents: write\n      id-token: write\n');
+    } else if (name === 'sign') {
+      // Only the signing job can store attestations, and it needs an OIDC token to sign them.
+      assert.doesNotMatch(text, /environment:/);
+      assert.deepEqual(
+        permissions.trim().split('\n').map((line) => line.trim()).sort(),
+        ['attestations: write', 'id-token: write'],
+        'job sign must hold only attestations: write and id-token: write',
+      );
     } else if (name === 'full-ci') {
       // The release gate reads the CI runs of the tagged commit, so it needs actions: read. It writes nothing.
       assert.doesNotMatch(text, /environment:/);
@@ -323,10 +331,29 @@ test('one job holds the release environment and every write permission', () => {
 
 test('the release job runs only for a planned tag push on main', () => {
   const text = job('release');
-  assert.match(text, /^    needs: \[codeql-alerts, plan, npm-install, checksums, archives\]$/m);
+  assert.match(text, /^    needs: \[codeql-alerts, plan, npm-install, checksums, archives, sign\]$/m);
   const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
   assert.ok(text.includes(`\n    if: ${condition}\n`));
   assert.match(job('plan'), /fetch-depth: 0/);
+});
+
+test('the release attests each archive and SHA256SUMS in a sign job that runs no code', () => {
+  const text = job('sign');
+  assert.match(text, /^    needs: \[codeql-alerts, plan, archives\]$/m);
+  const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+  assert.ok(text.includes(`\n    if: ${condition}\n`), 'sign must run only for a planned tag push');
+  assert.doesNotMatch(text, /actions\/checkout@/, 'sign must check out no code');
+  assert.doesNotMatch(text, /^\s*(?:- )?run:/m, 'sign must run no script');
+  assert.match(text, /name: archives/);
+  assert.match(text, /actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8/);
+  for (const subject of [
+    'SHA256SUMS',
+    'aarch64-apple-darwin',
+    'aarch64-unknown-linux-musl',
+    'x86_64-unknown-linux-musl',
+  ]) {
+    assert.ok(text.includes(subject), `sign must attest ${subject}:\n${text}`);
+  }
 });
 
 test('the release job stages the draft, publishes npm, then publishes the draft, each only after the last succeeded', () => {

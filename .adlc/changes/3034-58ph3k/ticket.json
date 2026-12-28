@@ -1,0 +1,99 @@
+{
+  "decisions": [
+    {
+      "answer": "Allow the exact lines",
+      "by": "owner",
+      "id": "D1",
+      "question": "The workflow security test in .github/scripts/workflow-security.test.ts refuses git and every gh command except gh api in a workflow that runs from the base branch. The new check workflow needs gh release download, gh attestation verify and a git fetch of the head. How should the test change?",
+      "noChange": true,
+      "specSection": null
+    },
+    {
+      "answer": "Release keeps id-token",
+      "by": "owner",
+      "id": "D2",
+      "question": "The issue says only the new signing job holds id-token: write. The release job in .github/workflows/release.yml also needs it, because npm publish uses trusted publishing with provenance. What should the release job keep?",
+      "noChange": true,
+      "specSection": null
+    },
+    {
+      "answer": "Pass with one line",
+      "by": "owner",
+      "id": "D3",
+      "question": "A release from before this change has no attestation. The issue says the install step then passes with one line. Someone who can replace both release files and leave out the attestation also passes that way. How should the install step treat a release with no attestation?",
+      "noChange": true,
+      "specSection": null
+    },
+    {
+      "answer": "Leave for later commit",
+      "by": "owner",
+      "id": "D4",
+      "question": "The base .adlc/config.json already sets gate.mode to warn. The issue asks to make adlc-gate a required check and to enforce, but in a separate commit after the new trigger is on main and one pull request has passed. Should this pull request change the mode?",
+      "noChange": true,
+      "specSection": null
+    }
+  ],
+  "id": "T-01MAYP8KE3JW13PF506C58PH3K",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3034",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "ci(gate): run the gate from base and attest releases 🔏",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3034"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3034"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    ".github/workflows/gate.yml",
+    ".github/workflows/release.yml",
+    "crates/adlc/src/verify-ci-workflow.yml",
+    "crates/adlc-next/tests/cli/init.rs",
+    ".github/scripts/workflow-security.test.ts",
+    "release/npm/test/workflow.test.mjs",
+    "release/npm/test/archive-future.test.mjs",
+    "CONTRIBUTING.md",
+    "docs/how-it-works.md",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes how the gate runs and verifies releases, and adds release provenance attestations."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/gate.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Run the gate from a workflow the pull request cannot change, and attest releases"
+}

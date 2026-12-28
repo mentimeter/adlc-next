@@ -10922,9 +10922,12 @@ practice.
   file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
   permissions, gives its job only `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`, and
   pins its actions to full commit SHAs. It installs the pinned release after it checks the archive against the
-  release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit and runs
-  `adlc-next verify --mode warn` (§10). The conformance check is
-  `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-next/tests/cli/init.rs).
+  release's `SHA256SUMS` and its attestation. The attestation must come from the release workflow at the version tag
+  on a GitHub-hosted runner. When the release has no attestation, the step prints one line and goes on. It checks
+  out only the base commit, fetches the head commit and runs `adlc-next verify --mode warn` (§10). The conformance
+  checks are `the_verify_workflow_is_pinned_and_trusts_only_the_base` and
+  `the_verify_install_step_refuses_a_changed_or_foreign_archive` in
+  [`init.rs`](../crates/adlc-next/tests/cli/init.rs).
 - The pinned release is the newest published release of `mentimeter/adlc-next` that has the assets
   `adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. A draft does not count. Init lists the
   releases through `GITHUB_API_URL` (default `https://api.github.com`) with the token from `GH_TOKEN`, `GITHUB_TOKEN` or

@@ -2645,7 +2645,8 @@ fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
         "{verify}"
     );
 
-    // The archive is checked against the release's checksum file before anything runs it.
+    // The archive is checked against the release's checksum file and its attestation before
+    // anything unpacks or runs it.
     let install = step(&text, "Install adlc-next");
     let download = install.find("gh release download").unwrap();
     assert!(
@@ -2653,15 +2654,453 @@ fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
         "{install}"
     );
     let check = install.find("sha256sum --check --strict").unwrap();
+    let lookup = install
+        .find("gh api")
+        .unwrap_or_else(|| panic!("the install step must look up attestations: {install}"));
+    assert!(install.contains("attestations"), "{install}");
+    let attest = install
+        .find("gh attestation verify")
+        .unwrap_or_else(|| panic!("the install step must verify the attestation: {install}"));
     let unpack = install.find("tar -xzf").unwrap();
     let first_run = install.find("adlc-bin/adlc-next\" --version").unwrap();
     assert!(
-        download < check && check < unpack && unpack < first_run,
+        download < check
+            && check < lookup
+            && lookup < attest
+            && attest < unpack
+            && unpack < first_run,
         "{install}"
     );
+    for flag in [
+        "--repo mentimeter/adlc-next",
+        "--signer-workflow mentimeter/adlc-next/.github/workflows/release.yml",
+        "--source-ref \"refs/tags/v$ADLC_NEXT_VERSION\"",
+        "--deny-self-hosted-runners",
+    ] {
+        assert!(
+            install.contains(flag),
+            "the install step must pass {flag}: {install}"
+        );
+    }
     assert!(install.contains("set -euo pipefail"), "{install}");
     assert!(text.find("Install adlc-next").unwrap() < text.find("verify --base").unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn the_verify_install_step_refuses_a_changed_or_foreign_archive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Row {
+        label: &'static str,
+        changed_archive: bool,
+        foreign_attestation: bool,
+        has_attestation: bool,
+        lookup_404: bool,
+        ok: bool,
+    }
+
+    let text = adlc::init::verify_workflow("1.2.3");
+    let install = step(&text, "Install adlc-next");
+    let (_, run) = install
+        .split_once("\n        run: |\n")
+        .unwrap_or_else(|| panic!("the install step has a run script: {install}"));
+    let script = run
+        .lines()
+        .take_while(|line| line.starts_with("          ") || line.is_empty())
+        .map(|line| line.strip_prefix("          ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let archive_name = "adlc-next-1.2.3-x86_64-unknown-linux-musl.tar.gz";
+
+    let rows = [
+        Row {
+            label: "attested archive",
+            changed_archive: false,
+            foreign_attestation: false,
+            has_attestation: true,
+            lookup_404: false,
+            ok: true,
+        },
+        Row {
+            label: "changed archive",
+            changed_archive: true,
+            foreign_attestation: false,
+            has_attestation: true,
+            lookup_404: false,
+            ok: false,
+        },
+        Row {
+            label: "archive attested by another workflow",
+            changed_archive: false,
+            foreign_attestation: true,
+            has_attestation: true,
+            lookup_404: false,
+            ok: false,
+        },
+        Row {
+            label: "release with no attestation",
+            changed_archive: false,
+            foreign_attestation: false,
+            has_attestation: false,
+            lookup_404: false,
+            ok: true,
+        },
+        Row {
+            label: "release with no attestation, lookup returns 404",
+            changed_archive: false,
+            foreign_attestation: false,
+            has_attestation: false,
+            lookup_404: true,
+            ok: true,
+        },
+    ];
+
+    for row in rows {
+        let r = Repo::new();
+        let bin = r.0.join("bin");
+        let fixture = r.0.join("fixture");
+        let runner = r.0.join("runner");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&fixture).unwrap();
+        fs::create_dir_all(&runner).unwrap();
+        let gh = bin.join("gh");
+        fs::write(&gh, GH_STUB).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let gnu_sha256sum = Command::new("sha256sum")
+            .arg("--version")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains("GNU coreutils"))
+            .unwrap_or(false);
+        if !gnu_sha256sum {
+            let shim = bin.join("sha256sum");
+            fs::write(&shim, SHASUM_SHIM).unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let make_archive = |marker: &str| -> (String, String) {
+            let source = r.0.join(format!("source-{marker}"));
+            fs::create_dir_all(&source).unwrap();
+            let binary = source.join("adlc-next");
+            fs::write(
+                &binary,
+                format!("#!/bin/sh\necho 'adlc-next 1.2.3'\n# {marker}\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            let archive = fixture.join(archive_name);
+            let output = Command::new("tar")
+                .args([
+                    "-czf",
+                    archive.to_str().unwrap(),
+                    "-C",
+                    source.to_str().unwrap(),
+                    "adlc-next",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let digest = adlc_evidence::sha256(&fs::read(&archive).unwrap())
+                .strip_prefix("sha256:")
+                .unwrap()
+                .to_owned();
+            (archive.to_string_lossy().into_owned(), digest)
+        };
+
+        let (_, original_digest) = make_archive("original");
+        let digest = if row.changed_archive {
+            let (_, changed_digest) = make_archive("changed");
+            changed_digest
+        } else {
+            original_digest.clone()
+        };
+        fs::write(
+            fixture.join("SHA256SUMS"),
+            format!("{digest}  {archive_name}\n"),
+        )
+        .unwrap();
+        let attested_digest = if row.changed_archive {
+            original_digest
+        } else {
+            digest
+        };
+        let attested_workflow = if row.foreign_attestation {
+            "someone/else/.github/workflows/other.yml"
+        } else {
+            "mentimeter/adlc-next/.github/workflows/release.yml"
+        };
+        let log = r.0.join("gh.log");
+        let script_path = r.0.join("install.sh");
+        fs::write(&script_path, &script).unwrap();
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg("bash \"$1\"")
+            .arg("bash")
+            .arg(&script_path)
+            .current_dir(&r.0)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("RUNNER_TEMP", &runner)
+            .env("ADLC_NEXT_VERSION", "1.2.3")
+            .env("ADLC_NEXT_SHA256", "")
+            .env("GH_TOKEN", "test-token")
+            .env("GH_LOG", &log)
+            .env("GH_FIXTURE", &fixture)
+            .env("ATTESTED_DIGEST", attested_digest)
+            .env("ATTESTED_WORKFLOW", attested_workflow)
+            .env("ATTESTED_SOURCE_REF", "refs/tags/v1.2.3")
+            .env(
+                "NO_ATTESTATION",
+                if row.has_attestation { "false" } else { "true" },
+            )
+            .env(
+                "ATTESTATION_LOOKUP_404",
+                if row.lookup_404 { "true" } else { "false" },
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let calls: Vec<Vec<String>> = fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                line.strip_prefix("CALL\t")
+                    .unwrap_or(line)
+                    .split('\t')
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect();
+        let verify = calls
+            .iter()
+            .find(|args| args.first().map(String::as_str) == Some("attestation"));
+
+        assert_eq!(
+            output.status.success(),
+            row.ok,
+            "{}: {stdout}{stderr}",
+            row.label
+        );
+        let says_no_provenance: Vec<_> = stdout
+            .lines()
+            .filter(|line| line.to_lowercase().contains("provenance"))
+            .collect();
+        if row.has_attestation {
+            let args =
+                verify.unwrap_or_else(|| panic!("{}: verify was not called: {stdout}", row.label));
+            assert_eq!(args.get(1).map(String::as_str), Some("verify"));
+            let flag = |name: &str| {
+                args.windows(2)
+                    .find(|pair| pair[0] == name)
+                    .map(|pair| pair[1].as_str())
+            };
+            assert_eq!(
+                flag("--repo"),
+                Some("mentimeter/adlc-next"),
+                "{}",
+                row.label
+            );
+            assert_eq!(
+                flag("--signer-workflow"),
+                Some("mentimeter/adlc-next/.github/workflows/release.yml"),
+                "{}",
+                row.label
+            );
+            assert_eq!(
+                flag("--source-ref"),
+                Some("refs/tags/v1.2.3"),
+                "{}",
+                row.label
+            );
+            assert!(
+                args.iter().any(|arg| arg == "--deny-self-hosted-runners"),
+                "{}: {args:?}",
+                row.label
+            );
+            assert!(
+                args.iter().any(|arg| arg.ends_with(archive_name)),
+                "{}: {args:?}",
+                row.label
+            );
+        } else {
+            assert!(
+                verify.is_none(),
+                "{}: no attestation must skip verify: {verify:?}",
+                row.label
+            );
+            assert!(
+                calls
+                    .iter()
+                    .any(|args| args.first().map(String::as_str) == Some("api")),
+                "{}: the step must look up attestations: {calls:?}",
+                row.label
+            );
+            assert_eq!(
+                says_no_provenance.len(),
+                1,
+                "{}: expected one line about missing provenance: {stdout}",
+                row.label
+            );
+            let line = says_no_provenance[0].to_lowercase();
+            assert!(
+                line.contains("no ") || line.contains("without "),
+                "{}: {stdout}",
+                row.label
+            );
+        }
+    }
+}
+
+/// A small GNU-compatible `sha256sum` for hosts whose own tool lacks `--check --strict`.
+const SHASUM_SHIM: &str = r#"#!/bin/sh
+if [ "$1" = "--check" ] || [ "$1" = "-c" ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    digest=${line%% *}
+    file=${line#*  }
+    [ "$file" != "$line" ] || file=${line#* }
+    [ "$(shasum -a 256 "$file" | awk '{print $1}')" = "$digest" ] || exit 1
+  done
+  exit 0
+fi
+shasum -a 256 "$@"
+"#;
+
+const GH_STUB: &str = r#"#!/bin/sh
+if [ -n "${GH_LOG:-}" ]; then
+  printf 'CALL' >> "$GH_LOG"
+  for arg in "$@"; do printf '\t%s' "$arg" >> "$GH_LOG"; done
+  printf '\n' >> "$GH_LOG"
+fi
+case "$1" in
+  api)
+    shift
+    jq=""
+    path=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --jq|-q) jq="$2"; shift 2 ;;
+        --jq=*) jq="${1#--jq=}"; shift ;;
+        repos/*) path="$1"; shift ;;
+        *) shift ;;
+      esac
+    done
+    case "$path" in
+      repos/mentimeter/adlc-next/attestations/sha256:*)
+        digest="${path##*/attestations/sha256:}"
+        case "$digest" in
+          *[!0-9a-f]*|"") exit 1 ;;
+        esac
+        [ "${#digest}" -eq 64 ] || exit 1
+        ;;
+      *) exit 1 ;;
+    esac
+    if [ "${NO_ATTESTATION:-false}" = "true" ]; then
+      if [ "${ATTESTATION_LOOKUP_404:-false}" = "true" ]; then
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+      fi
+      if [ -n "$jq" ]; then
+        case "$jq" in
+          *length*) echo 0 ;;
+          *'.[]'*) : ;;
+          *) echo '{"attestations":[]}' ;;
+        esac
+      else
+        echo '{"attestations":[]}'
+      fi
+    else
+      if [ -n "$jq" ]; then
+        case "$jq" in
+          *length*) echo 1 ;;
+          *'.[]'*) echo '{"id":1}' ;;
+          *) echo '{"attestations":[{"id":1}]}' ;;
+        esac
+      else
+        echo '{"attestations":[{"id":1}]}'
+      fi
+    fi
+    exit 0
+    ;;
+  release)
+    if [ "$2" = "download" ]; then
+      shift 2
+      dir="."
+      patterns=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --dir|-D) dir="$2"; shift 2 ;;
+          --dir=*) dir="${1#--dir=}"; shift ;;
+          --pattern|-p) patterns="$patterns $2"; shift 2 ;;
+          --pattern=*) patterns="$patterns ${1#--pattern=}"; shift ;;
+          --repo|-R) shift 2 ;;
+          *) shift ;;
+        esac
+      done
+      if [ -n "$patterns" ]; then
+        for file in "$GH_FIXTURE"/*; do
+          base=${file##*/}
+          for pattern in $patterns; do
+            case "$base" in
+              $pattern) cp "$file" "$dir/$base" ;;
+            esac
+          done
+        done
+      else
+        cp "$GH_FIXTURE"/* "$dir"/
+      fi
+      exit 0
+    fi
+    exit 1
+    ;;
+  attestation)
+    if [ "$2" = "verify" ]; then
+      shift 2
+      asset=""
+      signer=""
+      source_ref=""
+      repo=""
+      deny=false
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --signer-workflow) signer="$2"; shift 2 ;;
+          --signer-workflow=*) signer="${1#--signer-workflow=}"; shift ;;
+          --source-ref) source_ref="$2"; shift 2 ;;
+          --source-ref=*) source_ref="${1#--source-ref=}"; shift ;;
+          --repo) repo="$2"; shift 2 ;;
+          --repo=*) repo="${1#--repo=}"; shift ;;
+          --deny-self-hosted-runners) deny=true; shift ;;
+          --*) shift 2 ;;
+          *) if [ -z "$asset" ]; then asset="$1"; fi; shift ;;
+        esac
+      done
+      [ -n "$asset" ] || exit 2
+      digest=$(sha256sum "$asset" | awk '{print $1}')
+      [ "$digest" = "${ATTESTED_DIGEST:-}" ] || exit 1
+      [ "$signer" = "${ATTESTED_WORKFLOW:-mentimeter/adlc-next/.github/workflows/release.yml}" ] || exit 1
+      [ "$source_ref" = "${ATTESTED_SOURCE_REF:-refs/tags/v1.2.3}" ] || exit 1
+      [ "$repo" = "mentimeter/adlc-next" ] || exit 1
+      [ "$deny" = "true" ] || exit 1
+      exit 0
+    fi
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#;
 
 /// `doctor` and `init` name each repository format check whose output names a run document,
 /// and leave no sample run document behind.

@@ -152,5 +152,5 @@ test('future release stages only the public archive artifact', () => {
   assert.match(release, /name: archives/);
   assert.doesNotMatch(release, /name: binaries|SHA256SUMS\.archives/);
   assert.match(release, /sha256sum -c --strict SHA256SUMS/);
-  assert.match(release, /needs: \[codeql-alerts, plan, npm-install, checksums, archives\]/);
+  assert.match(release, /needs: \[codeql-alerts, plan, npm-install, checksums, archives, sign\]/);
 });

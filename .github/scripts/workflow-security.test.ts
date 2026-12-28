@@ -69,11 +69,33 @@ const allowedNetworkLines = [
   `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 ` +
     `--retry 5 --retry-delay 5 --retry-all-errors --output "$archive" ` +
     `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
+  // gate.yml: picks the newest published release that has the Linux archive across all release
+  // pages. Drafts are left out; prereleases are kept.
+  `ADLC_NEXT_VERSION=$(gh api --paginate --slurp repos/mentimeter/adlc-next/releases | jq -r 'add | [.[] | select(.draft == false and any(.assets[]; .name | endswith("-x86_64-unknown-linux-musl.tar.gz")))][0].tag_name' | sed 's/^v//')`,
+  // gate.yml: downloads the release archive and its checksum file.
+  `gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next --pattern "$asset" --pattern SHA256SUMS`,
+  // gate.yml: looks up attestations for the archive digest; a 404 is treated as none.
+  `attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {`,
+  // gate.yml: verifies the archive attestation came from the release workflow at this tag.
+  `gh attestation verify "$asset" --repo mentimeter/adlc-next --signer-workflow mentimeter/adlc-next/.github/workflows/release.yml --source-ref "refs/tags/v$ADLC_NEXT_VERSION" --deny-self-hosted-runners`,
+];
+// The only lines of a privileged script that may name git or a pull request ref, read as a line
+// the same way. gate.yml fetches the head commit as git objects and checks that git holds the
+// recorded head. It never checks out or runs a file from the head. A new form needs the owner's
+// review of this list.
+const allowedPullFetchLines = [
+  // gate.yml: fetches the pull request head into refs/remotes/pull/N/head without storing the token.
+  `git -c "http.extraheader=$auth" fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"`,
+  // gate.yml: fails when a later push moved the pull request past the recorded head.
+  `git cat-file -e "$HEAD_SHA^{commit}"`,
 ];
 const namesNetworkTool = /\b(?:gh|curl)\b/;
 // A command word that the shell builds at run time can name any program, so it is refused.
 // These exact words are the only ones a privileged script may start with an expansion.
-const allowedCommandExpansions: string[] = [];
+const allowedCommandExpansions: string[] = [
+  // gate.yml: runs the adlc-next release binary that the template install step put in RUNNER_TEMP.
+  "$RUNNER_TEMP/adlc-bin/adlc-next",
+];
 // These words may hold a glob or brace character: the test command and a brace group.
 const allowedCommandSymbols = ["[", "[[", "{", "}"];
 // Where a shell starts a command: the start of a line, after a separator, in $( or `, or after a word
@@ -290,8 +312,10 @@ function checkWritersGrantNothing(workflow: Workflow) {
 }
 
 function checkNoSelfHosted(workflow: Workflow) {
-  assert.doesNotMatch(workflow.text, /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
-  assert.doesNotMatch(asText(workflow.tree), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
+  // The attestation check flag denies self-hosted runners, so it is not a self-hosted runner use.
+  const withoutDenyFlag = (text: string) => text.replaceAll("--deny-self-hosted-runners", "");
+  assert.doesNotMatch(withoutDenyFlag(workflow.text), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
+  assert.doesNotMatch(withoutDenyFlag(asText(workflow.tree)), /self-hosted/, `${workflow.name} must run only on GitHub-hosted runners`);
 }
 
 // Every ${{ in a script must start an allowed expression. An expression that this test cannot
@@ -351,16 +375,24 @@ function checkPrivilegedAllowlists(workflow: Workflow) {
 }
 
 function checkNoPullFetch(steps: Step[]) {
+  const allowedLines = new Set([...allowedNetworkLines, ...allowedPullFetchLines]);
   for (const script of scripts(steps)) {
     const message = `${script.where} must not fetch or check out pull request code in a privileged workflow`;
-    const words = shellWords(script.text);
+    // Drop only exact lines from the privileged allow lists. Every other line is checked as before.
+    const remaining = script.text
+      .replace(/\\\r?\n/g, "")
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/[ \t]+/g, " "))
+      .filter((line) => !allowedLines.has(line))
+      .join("\n");
+    const words = shellWords(remaining);
     for (const pattern of [...fetchesPullCode, appliesDiff]) {
-      assert.doesNotMatch(script.text, pattern, message);
+      assert.doesNotMatch(remaining, pattern, message);
       assert.doesNotMatch(words, pattern, message);
     }
     checkNetworkLines(script.text, message);
     if (!script.shell) {
-      assert.doesNotMatch(script.text, startsProcess, `${message}: it may not start a process or load code`);
+      assert.doesNotMatch(remaining, startsProcess, `${message}: it may not start a process or load code`);
       continue;
     }
     for (const match of words.matchAll(commandWord)) {
@@ -667,6 +699,16 @@ test("self-test: a privileged script may not fetch or check out pull request cod
   }
   // The forms the privileged workflows use pass: the listed lines.
   for (const line of allowedNetworkLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
+  for (const line of allowedPullFetchLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
+  // A listed line with any other command on it is refused.
+  assert.throws(
+    () => checkPrivilegedAllowlists(run(`  ${allowedPullFetchLines[0]} && git fetch origin pull/2/head\n`)),
+    /pull request code/,
+  );
+  assert.throws(
+    () => checkPrivilegedAllowlists(run(`  ${allowedNetworkLines[1]} && curl -sL https://x.invalid/p\n`)),
+    /pull request code/,
+  );
   checkPrivilegedAllowlists(run(`if [ -n "$archive" ]; then\n  ${allowedNetworkLines[0]}\nfi`));
   checkPrivilegedAllowlists(
     run('curl --fail --silent --show-error --location --proto \'=https\' --tlsv1.2 \\\n' +
@@ -717,4 +759,93 @@ test("self-test: the fork rules read the parsed workflow", () => {
     "  a:", "    permissions: {}", "    if: always()", "    env: *keys", "    steps: []",
   ].join("\n");
   assert.throws(() => checkNoForkCode(workflow(aliased)), /pull requests from this repository/);
+});
+
+test("the gate runs from the base branch, one run per pull request", () => {
+  const gate = workflows.find(({ name }) => name === "gate.yml");
+  assert.ok(gate, "missing workflow gate.yml");
+  assert.ok(
+    gate.events.includes("pull_request_target"),
+    "gate.yml must run from the base branch on pull_request_target",
+  );
+  assert.ok(
+    !gate.events.includes("pull_request"),
+    "gate.yml must not run the pull request's copy of the workflow on pull_request",
+  );
+  const trigger = (gate.tree.on as Tree).pull_request_target;
+  assert.ok(isTree(trigger), "gate.yml pull_request_target must be a mapping");
+  assert.deepEqual(trigger.branches, ["main"]);
+  assert.deepEqual(gate.tree.concurrency, {
+    group: "gate-${{ github.event.pull_request.number }}",
+    "cancel-in-progress": true,
+  });
+  const job = gate.jobs.find((entry) => entry.tree.name === "adlc-gate");
+  assert.ok(job, "gate.yml must keep the adlc-gate job");
+  assert.equal(job.tree.if, `${sameRepo} && github.actor != 'dependabot[bot]'`);
+  const verify = job.steps.find((step) => step.tree.name === "adlc-next verify");
+  assert.ok(verify, "gate.yml must keep the adlc-next verify step");
+  assert.match(String(verify.tree.run), /--mode warn/);
+});
+
+test("the gate installs a verified release and never builds or runs head code", () => {
+  const gate = workflows.find(({ name }) => name === "gate.yml");
+  assert.ok(gate, "missing workflow gate.yml");
+  const job = gate.jobs.find((entry) => entry.tree.name === "adlc-gate");
+  assert.ok(job, "gate.yml must keep the adlc-gate job");
+  const install = job.steps.find((step) => step.tree.name === "Install adlc-next");
+  assert.ok(install, "the gate must install a release with the template install step");
+  const script = scripts([install])[0].text;
+  const parts = [
+    "gh api",
+    "gh release download",
+    "sha256sum --check --strict",
+    "gh attestation verify",
+    "tar -xzf",
+  ];
+  const positions = parts.map((part) => script.indexOf(part));
+  assert.ok(positions.every((at) => at !== -1), `the install step is incomplete:\n${script}`);
+  assert.deepEqual(
+    [...positions].sort((left, right) => left - right),
+    positions,
+    `the install step runs its checks in the wrong order:\n${script}`,
+  );
+  for (const flag of [
+    "--repo mentimeter/adlc-next",
+    "--signer-workflow mentimeter/adlc-next/.github/workflows/release.yml",
+    '--source-ref "refs/tags/v$ADLC_NEXT_VERSION"',
+    "--deny-self-hosted-runners",
+  ]) {
+    assert.ok(script.includes(flag), `the install step must pass ${flag}:\n${script}`);
+  }
+  for (const step of job.steps) {
+    assert.ok(!uses(step).includes("rust-setup"), `${step.where} must not use rust-setup`);
+    if (typeof step.tree.run === "string") {
+      assert.doesNotMatch(step.tree.run, /\bcargo\b/, `${step.where} must not compile adlc-next`);
+    }
+  }
+  const checkouts = job.steps.filter(isCheckout);
+  assert.equal(checkouts.length, 1, "the gate must check out only the base commit");
+  assert.equal(input(checkouts[0], "ref"), "${{ github.event.pull_request.base.sha }}");
+  assert.equal(input(checkouts[0], "persist-credentials"), "false");
+  for (const step of job.steps) {
+    assert.ok(!checksOutHead(step), `${step.where} must not check out the head`);
+    const directory = step.tree["working-directory"];
+    if (typeof directory === "string") {
+      assert.ok(!/\bhead\b/.test(directory), `${step.where} must not work in the head folder`);
+    }
+    if (typeof step.tree.run === "string") {
+      assert.ok(!/\bhead\//.test(step.tree.run), `${step.where} must not run a file from the head`);
+    }
+  }
+  const fetch = job.steps.find((step) => step.tree.name === "Fetch the head commit");
+  assert.ok(fetch, "the gate must fetch the head commit as git objects");
+  const fetchScript = scripts([fetch])[0].text;
+  assert.match(fetchScript, /\bgit\b[^\n]*\bfetch\b/);
+  assert.ok(fetchScript.includes('git cat-file -e "$HEAD_SHA^{commit}"'));
+  const verify = job.steps.find((step) => step.tree.name === "adlc-next verify");
+  assert.ok(verify, "gate.yml must keep the adlc-next verify step");
+  assert.equal(verify.tree["working-directory"], undefined, "verify must run in the base checkout");
+  const env = isTree(verify.tree.env) ? verify.tree.env : {};
+  assert.equal(env.BASE_SHA, "${{ github.event.pull_request.base.sha }}");
+  assert.equal(env.HEAD_SHA, "${{ github.event.pull_request.head.sha }}");
 });
