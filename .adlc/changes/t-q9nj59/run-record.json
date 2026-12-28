@@ -1,0 +1,420 @@
+{
+  "decisions": [
+    {
+      "answer": "every card's only button is the ⋯ menu button; Stop, Resume, Replay, Why, Archive and Delete move into the menu, along with the actions it already has.",
+      "answeredAt": 1798496028194,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Card buttons besides the card menu",
+      "source": "context"
+    },
+    {
+      "answer": "remove both. A four-segment phase rail (Plan, Test, Build, Review) replaces them.",
+      "answeredAt": 1798496028194,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Progress bar and percentage on ADLC run cards",
+      "source": "context"
+    },
+    {
+      "answer": "show what the agent is doing in words (such as \"Writing code\"), or the question or failure.",
+      "answeredAt": 1798496028194,
+      "id": "D3",
+      "kind": "planning",
+      "question": "Reason line on Working run cards",
+      "source": "context"
+    },
+    {
+      "answer": "rail + \"Phase · time\", the same on every card. Colour shows state: amber needs you, red failed, grey stalled, green done. A hover tooltip gives the full meaning. The time turns amber when the run is in a step much longer than usual. A reopened step shows R2 above its segment. Once a PR exists, a second row shows the PR chip with checks and comments; on Done cards it shows the change size too.",
+      "answeredAt": 1798496028194,
+      "id": "D4",
+      "kind": "planning",
+      "question": "Bottom row on ADLC run cards",
+      "source": "context"
+    },
+    {
+      "answer": "drop the \"last activity\" dot.",
+      "answeredAt": 1798496028194,
+      "id": "D5",
+      "kind": "planning",
+      "question": "Dropped signal",
+      "source": "context"
+    },
+    {
+      "answer": "no rail. The bottom row is always there: chat icon + \"Label · time\", e.g. Permission · 3m, Working · 2m, Failed · 5m, Done · 2h or Unread · 2h. The meta line shows only the repository. On Working cards the reason line shows the current tool and its target.",
+      "answeredAt": 1798496028194,
+      "id": "D6",
+      "kind": "planning",
+      "question": "Plain chat cards",
+      "source": "context"
+    },
+    {
+      "answer": "every card is at least as tall as a run card with a title, a meta line and a bottom row.",
+      "answeredAt": 1798496028194,
+      "id": "D7",
+      "kind": "planning",
+      "question": "Card height",
+      "source": "context"
+    },
+    {
+      "answer": "use a line icon instead of the hourglass emoji, keep the full amber border, and make only the time amber (Plan · 12m).",
+      "answeredAt": 1798496028194,
+      "id": "D8",
+      "kind": "planning",
+      "question": "Less busy Needs-you card",
+      "source": "context"
+    },
+    {
+      "answer": "the run's own data wins over the chat form title. plan-approval says \"Approve the plan\". questions shows the first question's text, else \"Answer N plan questions\". Team review says \"Waiting for team review\". An engineer says \"Waiting for an engineer\". Anything else uses the run's question text, then the form title, then \"Waiting for you\".",
+      "answeredAt": 1798496028194,
+      "id": "D9",
+      "kind": "planning",
+      "question": "Needs-you reason text",
+      "source": "context"
+    },
+    {
+      "answer": "Board data only",
+      "answeredAt": 1798496375082,
+      "askedAt": 1798496337134,
+      "id": "D10",
+      "kind": "planning",
+      "options": [
+        "Board data only",
+        "Send the data too"
+      ],
+      "question": "The board does not get four parts of the agreed bottom row today: the R2 mark for a reopened step, the slow-step amber time, check and comment counts on the pull request chip, and the change size on Done cards. ADLC knows them, but its run list for the board does not send them. How should this change handle them?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798496449166,
+      "id": "approval-a71920e8db92",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Add the snooze action back to the card menu where snoozing is enabled, then check that it appears and works.",
+      "group": "notFixed",
+      "id": "R3",
+      "impact": "People can no longer snooze cards on those boards, which the original review flagged as a lost action.",
+      "line": 17,
+      "path": "apps/openchamber/src/shared/card-view.ts",
+      "problem": "The fix does not restore the snooze action, so cards in sections that allow snoozing still lose it.",
+      "reason": "needs-owner: Adding the snooze action needs a snooze menu item, snooze state and a dispatch handler in the extension, plus a section that enables snoozing. No ADLC board section enables snoozing today (buildSections sets snooze: false for every section), so no snooze action was lost, and the README lists snoozing as not in this version. The approved plan defines the card menu items (Stop, Resume, Replay, Why, Archive, Delete) and does not cover adding snoozing, so this needs an owner decision.",
+      "reviewer": "fix",
+      "risk": "missing-snooze-action",
+      "severity": "medium",
+      "step": "review",
+      "text": "R1-correctness-1 is still open. The diff changes only the card time styling and the plan-question fallback; it does not restore the snooze control or add a snooze item to the card menu. Cards in sections where snoozing is enabled still lose that action."
+    },
+    {
+      "fix": "Check that one click only arms the confirm and that only a second click stops or resumes the run, and test both.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "If the first click already acts, a run could be stopped by one misclick; the risk is small and needs a deliberate menu click.",
+      "line": 494,
+      "path": "apps/openchamber/src/shared/app.ts",
+      "problem": "The two-click confirm for Stop and Resume moved to new code that could not be checked here.",
+      "reviewer": "security",
+      "risk": "confirmation-bypass",
+      "severity": "low",
+      "step": "review",
+      "text": "runCardMenuItem now handles stop and resume from the card menu by building a fresh detached button (menuActionElement) and calling handleAction twice: once to arm, once to run. The base kept the confirm step on the card action button itself. The packet does not show isConfirmArmed or the confirm branch of handleAction, so I could not check that the first call only arms and never sends the stop or resume, or that the second call, made with a new element, really runs the action. If the confirm state is read from the element, the first click could act at once (a skipped confirmation for a destructive stop), or the second could only arm again. Check both clicks against those functions."
+    },
+    {
+      "fix": "Only draw the link when the address starts with https, or leave out the href and keep the click handler.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "A bad link value in run data could open something other than a web page; the data is trusted, so the risk is small.",
+      "line": 36,
+      "path": "apps/openchamber/src/shared/card-view.ts",
+      "problem": "The pull request link is put into a page link without a check that it is a web address.",
+      "reviewer": "security",
+      "risk": "unchecked-url-scheme",
+      "severity": "low",
+      "step": "review",
+      "text": "prRow writes chip.url, which comes from run.pullRequest.url in ADLC run data, into a real href as well as data-url. esc() only escapes HTML characters and does not check the URL scheme. The base drew this chip through kit/card.ts, which is not in the packet, so I cannot tell whether it did the same or checked the scheme. The click path probably goes through the open-url handler (a preventDefault was added in handleAction), but an anchor with a javascript: or other scheme value is reachable if that handler is skipped, for example by middle click or keyboard open. The run data comes from the local ADLC and from GitHub, so the chance is low."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "build",
+        "files": 5,
+        "from": "light",
+        "lightLines": 150,
+        "lines": 392,
+        "modules": 1,
+        "origin": "light line limit",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 5,
+      "lightLines": 150,
+      "lines": 394,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "D1: no spec link; `Done when` (confirms: false)",
+    "D2: no spec link; `Done when` (confirms: false)",
+    "D3: no spec link; `Done when` (confirms: false)",
+    "D4: no spec link; `Done when` (confirms: false)",
+    "D5: no spec link; `Done when` (confirms: false)",
+    "D6: no spec link; `Done when` (confirms: false)",
+    "D8: no spec link; `Done when` (confirms: false)",
+    "D9: no spec link; `Done when` (confirms: false)"
+  ],
+  "pullRequest": {
+    "number": 3062,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3062"
+  },
+  "run": "T-01MAZBF0AXD0SZTARV60Q9NJ59",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D10",
+        "options": [
+          {
+            "effect": "This change stays in the extension. Cards show everything else now; these four parts come in a later change.",
+            "label": "Board data only"
+          },
+          {
+            "effect": "This change also adds the four parts to ADLC's run list for the board. Cards show all of them, but the change is larger and touches ADLC itself.",
+            "label": "Send the data too"
+          }
+        ],
+        "reason": "The request names the extension only, and sending new data from ADLC is a separate, larger change.",
+        "recommended": "Board data only",
+        "text": "The board does not get four parts of the agreed bottom row today: the R2 mark for a reopened step, the slow-step amber time, check and comment counts on the pull request chip, and the change size on Done cards. ADLC knows them, but its run list for the board does not send them. How should this change handle them?"
+      }
+    ],
+    "review-fixes.json": {
+      "notFixed": [
+        {
+          "detail": "Adding the snooze action needs a snooze menu item, snooze state and a dispatch handler in the extension, plus a section that enables snoozing. No ADLC board section enables snoozing today (buildSections sets snooze: false for every section), so no snooze action was lost, and the README lists snoozing as not in this version. The approved plan defines the card menu items (Stop, Resume, Replay, Why, Archive, Delete) and does not cover adding snoozing, so this needs an owner decision.",
+          "id": "R1-fix1-1",
+          "reason": "needs-owner"
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how to retain snoozing through the card menu.",
+          "impact": "People cannot snooze a card from the board as they could before.",
+          "line": 27,
+          "path": "apps/openchamber/src/shared/board-view.ts",
+          "problem": "The new board cards no longer offer the snooze action.",
+          "risk": "missing-action",
+          "severity": "medium",
+          "text": "The previous board renderer received `snooze: section.snooze !== false`, but the replacement renders no snooze control and the new card menu has no snooze item. Cards in sections where snoozing was enabled therefore lose that action. Check how to retain it through the menu."
+        },
+        {
+          "fix": "Check that waiting chat times use the warning color.",
+          "impact": "Waiting chats lack the requested visual cue for how long they have waited.",
+          "line": 17,
+          "path": "apps/openchamber/src/shared/card-view.ts",
+          "problem": "A chat waiting for a question or permission shows its time in grey instead of amber.",
+          "risk": "missing-warning-time",
+          "severity": "medium",
+          "text": "The chat bottom-row branch always renders `adlc-time` without the amber class, and `chatModel` always sets its time tone to null. A chat waiting for permission or an answer is a Needs-you card but does not get the required amber time."
+        },
+        {
+          "fix": "Check the first question before falling back to the question count.",
+          "impact": "The card can point people to the wrong question instead of showing the number awaiting answers.",
+          "line": 194,
+          "path": "apps/openchamber/src/shared/model.ts",
+          "problem": "A later question is shown when the first question has no text.",
+          "risk": "wrong-question",
+          "severity": "medium",
+          "text": "`firstQuestionText` searches for the first nonempty text anywhere in the list. For the questions step, if the first entry has no text but a later entry does, the card shows the later question instead of the specified `Answer N plan questions` fallback."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-fix1-1",
+          "reason": "The diff only changes time styling. It does not show the baseline or current section flags, so it cannot confirm the verifier’s claim that no section had snoozing enabled.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add the snooze action back to the card menu where snoozing is enabled, then check that it appears and works.",
+          "impact": "People can no longer snooze cards on those boards, which the original review flagged as a lost action.",
+          "line": 17,
+          "path": "apps/openchamber/src/shared/card-view.ts",
+          "problem": "The fix does not restore the snooze action, so cards in sections that allow snoozing still lose it.",
+          "risk": "missing-snooze-action",
+          "severity": "medium",
+          "text": "R1-correctness-1 is still open. The diff changes only the card time styling and the plan-question fallback; it does not restore the snooze control or add a snooze item to the card menu. Cards in sections where snoozing is enabled still lose that action."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that one click only arms the confirm and that only a second click stops or resumes the run, and test both.",
+          "impact": "If the first click already acts, a run could be stopped by one misclick; the risk is small and needs a deliberate menu click.",
+          "line": 494,
+          "path": "apps/openchamber/src/shared/app.ts",
+          "problem": "The two-click confirm for Stop and Resume moved to new code that could not be checked here.",
+          "risk": "confirmation-bypass",
+          "severity": "low",
+          "tag": null,
+          "text": "runCardMenuItem now handles stop and resume from the card menu by building a fresh detached button (menuActionElement) and calling handleAction twice: once to arm, once to run. The base kept the confirm step on the card action button itself. The packet does not show isConfirmArmed or the confirm branch of handleAction, so I could not check that the first call only arms and never sends the stop or resume, or that the second call, made with a new element, really runs the action. If the confirm state is read from the element, the first click could act at once (a skipped confirmation for a destructive stop), or the second could only arm again. Check both clicks against those functions."
+        },
+        {
+          "fix": "Only draw the link when the address starts with https, or leave out the href and keep the click handler.",
+          "impact": "A bad link value in run data could open something other than a web page; the data is trusted, so the risk is small.",
+          "line": 36,
+          "path": "apps/openchamber/src/shared/card-view.ts",
+          "problem": "The pull request link is put into a page link without a check that it is a web address.",
+          "risk": "unchecked-url-scheme",
+          "severity": "low",
+          "tag": null,
+          "text": "prRow writes chip.url, which comes from run.pullRequest.url in ADLC run data, into a real href as well as data-url. esc() only escapes HTML characters and does not check the URL scheme. The base drew this chip through kit/card.ts, which is not in the packet, so I cannot tell whether it did the same or checked the scheme. The click path probably goes through the open-url handler (a preventDefault was added in handleAction), but an anchor with a javascript: or other scheme value is reachable if that handler is skipped, for example by middle click or keyboard open. The run data comes from the local ADLC and from GitHub, so the chance is low."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "git grep -n -E 'snooze:|buildSections\\(|renderBoardColumns\\(|Snoozing, stats' 13e1ad4400ced063e7d92f718edbc054e95dbb3b -- apps/openchamber/src/shared/app.ts apps/openchamber/src/shared/board-view.ts apps/openchamber/src/shared/model.ts apps/openchamber/README.md",
+                "exit": 0
+              },
+              {
+                "command": "bun test apps/openchamber/test/model.test.ts apps/openchamber/test/card-menu.test.ts apps/openchamber/test/kit.test.ts",
+                "exit": 0
+              },
+              {
+                "command": "git grep -n -E 'sections\\(|buildSections\\(|snooze|buildCardMenu\\(|function runCardMenuAction' -- apps/openchamber/src apps/openchamber/test/model.test.ts apps/openchamber/test/card-menu.test.ts",
+                "exit": 0
+              },
+              {
+                "command": "git grep -n -A 12 -e 'function sections' -e 'Snoozing, stats' 13e1ad4400ced063e7d92f718edbc054e95dbb3b -- apps/openchamber/src/shared/app.ts apps/openchamber/README.md",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-q9nj59/spec.md",
+              ".adlc/changes/t-q9nj59/review-verdicts.json",
+              "apps/openchamber/package.json",
+              "apps/openchamber/README.md",
+              "apps/openchamber/kit/card.ts",
+              "apps/openchamber/kit/columns.ts",
+              "apps/openchamber/src/shared/app.ts",
+              "apps/openchamber/src/shared/board-view.ts",
+              "apps/openchamber/src/shared/card-menu.ts",
+              "apps/openchamber/src/shared/card-view.ts",
+              "apps/openchamber/src/shared/model.ts",
+              "apps/openchamber/test/card-menu.test.ts",
+              "apps/openchamber/test/kit.test.ts",
+              "apps/openchamber/test/model.test.ts"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The card renderer has no snooze control, but no ADLC board section had snoozing enabled to lose. At the spec baseline, buildSections set snooze: false for every section, the app preserved it, and the board passed it to the kit renderer. The current model still disables snooze for every section. Both READMEs describe snoozing as unavailable. The model, menu, and kit tests passed (97 tests), including the check that no ADLC section offers snooze. The proposed conditional menu item would never appear with the current section flags; enabling it would add a feature rather than restore one, and a menu item alone would not work because the app supplies no snooze ability or dispatch handler.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.13e1ad4400ced063e7d92f718edbc054e95dbb3b",
+        "commitTime": 1798492017,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 3,
+            "id": "correctness",
+            "raised": 3
+          },
+          {
+            "confirmed": 1,
+            "id": "fix",
+            "notFixed": 1,
+            "raised": 1
+          },
+          {
+            "followUps": 2,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 20,
+      "unplanned": 2,
+      "unplannedPaths": [
+        "apps/openchamber/ui/page/main.js",
+        "apps/openchamber/ui/panel/main.js"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":6268,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798496032656,"step":"plan","testMs":0,"usage":[{"costUsd":1.6730032399999997,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":3423343,"cacheWrite":111461,"input":3140,"output":16980,"reasoning":7862}}],"wallMs":304523},
+      {"adlcMs":4430,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"ownerWaitMs":40295,"phase":1,"startedAt":1798496337179,"step":"questions","testMs":0,"usage":[{"costUsd":0.25835688999999995,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":819825,"cacheWrite":22757,"input":5349,"output":5465,"reasoning":511}}],"wallMs":78502},
+      {"adlcMs":1138,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"ownerWaitMs":35949,"phase":1,"startedAt":1798496415681,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.06022432,"role":"main","tokens":{"cacheRead":284877,"cacheWrite":6369,"input":6222,"output":3125,"reasoning":106}}],"wallMs":35949},
+      {"adlcMs":12127,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798496451630,"wallMs":393845},{"startedAt":1798497317344,"wallMs":8168}],"step":"build","testMs":0,"usage":[{"costUsd":0.1775927,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":10499840,"input":183062,"output":79328}}],"wallMs":402013},
+      {"adlcMs":15274,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798496845475,"wallMs":9157},{"startedAt":1798497325512,"wallMs":9319}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00162162,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":9142,"tokens":122},"tokens":{"cacheRead":257024,"input":858,"output":122}}],"wallMs":18476},
+      {"adlcMs":12811,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798496854632,"wallMs":25201},{"startedAt":1798497334831,"wallMs":92111}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.006269169999999999,"role":"main","tokens":{"cacheRead":963584,"input":2901,"output":726}},{"costUsd":0.002035025,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2492,"tokens":182},"tokens":{"cacheRead":13005,"cacheWrite":14507,"input":6,"output":182}}],"wallMs":117312},
+      {"adlcMs":54232,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":5,"refusals":{"reviewer-not-answered":1,"unclassified":1},"startedAt":1798496879833,"step":"review","testMs":0,"usage":[{"costUsd":0.04593223,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":25,"ms":78030,"tokens":13465},"tokens":{"cacheRead":1277696,"input":104315,"output":13465}},{"costUsd":0.2566019199999998,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":5716161,"cacheWrite":55417,"input":22495,"output":10330}},{"costUsd":0.09781545000000001,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":12,"ms":51250,"tokens":3472},"tokens":{"cacheRead":358754,"cacheWrite":49899,"input":39,"output":3493}},{"costUsd":0.019224700000000004,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":4,"ms":9253,"tokens":492},"tokens":{"cacheRead":80112,"cacheWrite":2335,"input":18,"output":534}},{"costUsd":0.00428932,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":15143,"tokens":3118},"tokens":{"cacheRead":49664,"input":3604,"output":3140}},{"costUsd":0.16589919999999997,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":6,"ms":30347,"tokens":3432},"tokens":{"cacheRead":169447,"cacheWrite":45665,"input":16,"output":1909,"reasoning":1567}},{"costUsd":0.3652480000000001,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":7,"ms":75086,"tokens":3839},"tokens":{"cacheRead":185240,"input":62855,"output":3839}},{"costUsd":0.015236829999999998,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":2,"ms":64045,"tokens":13959},"tokens":{"cacheRead":60416,"input":3823,"output":13979}},{"costUsd":0.09471650000000001,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":8,"ms":32209,"tokens":1857},"tokens":{"cacheRead":191560,"cacheWrite":22777,"input":24,"output":1857}}],"wallMs":437511}
+    ]
+  }
+}
