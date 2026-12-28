@@ -956,6 +956,31 @@ fn docs_type(path: &str) -> bool {
         })
         || ["AUTHORS", "NOTICE"].contains(&name)
 }
+/// A data file or a generated-looking file: JSON, JSON lines, YAML, CSV, TSV, a lockfile, a
+/// source map, or JavaScript or CSS that its name marks as minified or bundled. A review packet
+/// can leave out its oversized diff (contract §6, "Review: large data files"). A documentation
+/// file is never a data file, so a reviewer reads every change to it.
+pub fn data_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let folded = name.to_ascii_lowercase();
+    if docs_type(path) || folded.ends_with(".mdx") {
+        return false;
+    }
+    if dependency::LOCKFILES.contains(&name) || folded.ends_with(".lock") || folded == "go.sum" {
+        return true;
+    }
+    let Some((stem, ext)) = folded.rsplit_once('.') else {
+        return false;
+    };
+    const DATA: &[&str] = &[
+        "json", "jsonl", "ndjson", "json5", "geojson", "yaml", "yml", "csv", "tsv", "map",
+    ];
+    DATA.contains(&ext)
+        || (["js", "mjs", "cjs", "css"].contains(&ext)
+            && [".min", ".bundle", ".chunk"]
+                .iter()
+                .any(|mark| stem.ends_with(mark)))
+}
 fn whitespace_sensitive(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     [

@@ -8756,13 +8756,43 @@ A code file is a path that a built-in pack's `files` globs match, or a path with
 [removal.rs](../crates/adlc-signals/src/rules/removal.rs).
 
 A finding cites a changed line of a file in the packet. A file whose diff shows no hunk has line 1 as its anchor. Such
-a file is a binary stub, a generated-file stub, a mode-only change or an empty file.
+a file is a binary stub, a generated-file stub, a data-file stub, a mode-only change or an empty file.
 [`DELETION_RULE`](../crates/adlc-review/src/findings.rs) tells each reviewer.
 
 The lint of the packet (§11.3, "Lint in the review packet") still reads the changed lines of a file that shows a
 binary stub.
 
 The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
+
+#### Review: large data files
+
+One large file diff must not refuse the whole review. So the packet has a limit for the diff of one file:
+[`MAX_FILE_DIFF_BYTES`](../crates/adlc-review/src/packet.rs), 128 KiB.
+
+| File whose diff is over 128 KiB | The packet |
+| --- | --- |
+| A data file | A stub. The stub names the file, the size of its diff and the counts of its added and removed lines. |
+| JavaScript or CSS whose changed lines have a mean length over 500 bytes | A stub, as for a data file. |
+| A file that a built-in pack owns | The full diff. |
+| A protected path (§5), for example a trust root | The full diff. |
+| A documentation file, such as `.md`, `.mdx`, `.rst`, `.adoc` or `.txt` | The full diff. |
+| Any other file | The full diff. |
+
+- A **data file** is JSON, JSON lines, YAML, CSV, TSV, a lockfile, a source map, or JavaScript or CSS whose name ends
+  in `.min`, `.bundle` or `.chunk` before the file type. [`data_file`](../crates/adlc-signals/src/rules.rs) holds the
+  list. A documentation file is never a data file.
+- A file that a built-in pack owns and a protected path keep their full diff, also when they are data files. So a
+  reviewer never skips a large change to code or to the rules.
+- ADLC does not mark or change the file. The run can still edit it.
+- A generated path keeps its generated-file stub (§5, "Generated files").
+- The lint of the packet still reads the changed lines of a file that shows a data-file stub.
+- The review packet manifest records each stubbed file in `stubbed`, a list of `{path, bytes}`. `bytes` is the size of
+  the diff that the stub leaves out. A manifest without a stub has no `stubbed` field.
+- The packet limit of 512 KiB stays. A packet over it refuses. The refusal names the largest files whose diff is over
+  128 KiB and that the packet shows in full, with the size of each diff.
+
+The pinning test is `an_oversized_diff_shows_a_stub_only_for_a_data_file` in
+[`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
 
 #### Review: the `tests` reviewer
 
@@ -27276,20 +27306,30 @@ If the clone does not hold that commit, the check fetches it with `--no-write-fe
 The read and fetch share a 20 s limit and move no refs. When origin cannot supply the commit, the check uses the
 local tip without adding a notice. If the clone has a custom merge driver, ADLC keeps the retroactive path.
 
-- The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. `start` makes
-  no other network read for the stale-base check.
+- The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. When the
+  probe reads origin, `start` makes no other network read for the stale-base check.
 - When origin's tip differs from the local ref, `HEAD` contains it, and the local ref does not, `start` refuses with
   `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
   `start` again.
 - `start` never moves the run base to origin's tip by itself.
 - An open run with no commits past its base moves to origin's tip with `rebase` (§7.2, "Move a run onto a newer
   base").
-- When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
-  `notice` says that the base may be stale and names `git fetch origin`.
+- `start` never runs SSH, which can ask for a passphrase or hang. So when the probe does not read origin, `start`
+  fetches only when each fetch URL of origin is HTTP, HTTPS or a local path, after git's URL rewrites. It fetches
+  origin's default branch into the local ref, with the one refspec that `rebase` uses (§7.2, "Move a run onto a newer
+  base"). The fetch has a limit of 20 s, cut to the time that `start` has left. Then `start` applies the rules above
+  to the local tip from before the fetch. A `stale-base` refusal after the fetch has the next action to call `start`
+  again, because the local ref is now current.
+- When origin uses SSH, or the fetch fails or does not finish in time, `start` keeps the local base. The reply's
+  `notice` says that the base may be stale and names `git fetch origin`. The fetch never forces the local ref, so a
+  local ref with a commit that origin lacks also keeps the base.
 - When the probe reads origin, the local ref must be in the history of origin's tip. Otherwise `start` refuses with
   `stale-base`. A tip that the clone does not hold counts as a mismatch. The next action is `git fetch origin`, then
   `start` again. The run base supplies grant keys and approval settings, so it must come from origin.
 - When the run base does not come from a ref of origin, `start` does not check it.
+
+The pinning test of the fetch is `start_fetches_the_default_branch_when_the_probe_does_not_read_origin` in
+[`publication.rs`](../crates/adlc-next/tests/build/publication.rs).
 
 #### A shallow clone at `start`
 
