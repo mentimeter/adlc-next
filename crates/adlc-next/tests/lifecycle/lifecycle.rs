@@ -1615,6 +1615,158 @@ fn done_before_write_is_not_ready_then_accepted() {
 }
 
 #[test]
+fn a_held_run_reopens_after_a_same_patch_rebase_and_refuses_another_patch() {
+    let origin = adlc_conformance::fixture::Scratch::temp("held-rebase-origin");
+    support::git(origin.path(), &["init", "--bare", "--quiet"]);
+    let model = Model::signal_driven("held-rebase");
+    let settings = model.repo.join(".git/personal/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"pullRequest":{"hold":true},"notify":{"waiting":false}}"#,
+    )
+    .unwrap();
+    let mut model = model.with_personal_settings();
+    let manifest = |version: &str| {
+        format!("{{\n  \"name\": \"web\",\n  \"dependencies\": {{ \"vite\": \"{version}\" }}\n}}\n")
+    };
+    let lock = |version: &str| format!("packages:\n  /vite@{version}: {{}}\n");
+    std::fs::write(model.repo.join("package.json"), manifest("7.3.6")).unwrap();
+    std::fs::write(model.repo.join("pnpm-lock.yaml"), lock("7.3.6")).unwrap();
+    let commit_all = |model: &Model, message: &str| {
+        support::git(&model.repo, &["add", "package.json", "pnpm-lock.yaml"]);
+        support::git(&model.repo, &["commit", "--no-gpg-sign", "-qm", message]);
+    };
+    support::git(&model.repo, &["add", ".adlc/config.json"]);
+    commit_all(&model, "Base dependency");
+    support::git(
+        &model.repo,
+        &["remote", "add", "origin", origin.path().to_str().unwrap()],
+    );
+    support::git(
+        &model.repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    support::git(&model.repo, &["fetch", "--quiet", "origin"]);
+    support::git(
+        &model.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    support::git(&model.repo, &["switch", "--quiet", "-c", "change"]);
+    let fields = json!({
+        "request":"Bump vite to 7.3.8",
+        "capabilities":{"judgeDispatch":true}
+    });
+    let refused = model.one(Call::send_with("start", fields.clone()));
+    let brief = refused["refusal"]["dispatch"]["brief"].as_str().unwrap();
+    let packet = brief
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+        .expect("the judge brief names the packet file");
+    let id = packet.file_stem().unwrap().to_str().unwrap().to_owned();
+    let verdicts = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"none","reason":"A dependency version changes"},
+        {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
+    ]})
+    .to_string();
+    let mut again = fields;
+    again["judgeReplies"] = json!({id: verdicts});
+    let started = model.one(Call::send_with("start", again));
+    assert_eq!(started["step"], "minimal", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    std::fs::write(model.repo.join("package.json"), manifest("7.3.8")).unwrap();
+    std::fs::write(model.repo.join("pnpm-lock.yaml"), lock("7.3.8")).unwrap();
+    commit_all(&model, "Bump vite");
+    for expected in ["static-checks", "advisory-check"] {
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], expected, "{reply}");
+    }
+    let finished = model.one(Call::send("done"));
+    assert_eq!(finished["ok"], true, "{finished}");
+    assert!(finished["step"].is_null(), "{finished}");
+    let dir = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let state = || -> Value { serde_json::from_slice(&std::fs::read(&dir).unwrap()).unwrap() };
+    assert_eq!(state()["status"], "finished");
+    assert_eq!(state()["pullRequestHeld"], true);
+    let chain = adlc_evidence::read_chain(&model.repo, &run).unwrap();
+    let certified_statement: adlc_evidence::Statement =
+        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    assert_eq!(certified_statement.predicate.step, "certificate");
+    let certified = certified_statement.subject[0].digest.git_commit.clone();
+    let patch = certified_statement.subject[0]
+        .digest
+        .patch_id
+        .clone()
+        .expect("the certificate has a patch id");
+    // Origin's main moves on, and the owner rebases the run branch onto it.
+    support::git(&model.repo, &["switch", "--quiet", "main"]);
+    std::fs::write(model.repo.join("merged.txt"), "Merged\n").unwrap();
+    support::git(&model.repo, &["add", "merged.txt"]);
+    support::git(
+        &model.repo,
+        &["commit", "--no-gpg-sign", "-qm", "Merge another change"],
+    );
+    support::git(&model.repo, &["push", "--quiet", "origin", "main"]);
+    support::git(&model.repo, &["switch", "--quiet", "change"]);
+    support::git(&model.repo, &["fetch", "--quiet", "origin"]);
+    let release = json!({"overrides":[{"key":"pullRequest.hold","value":"false","quote":"open the pull request"}]});
+    // A rebase that adds another change to the patch still refuses.
+    std::fs::write(model.repo.join("package.json"), manifest("7.3.9")).unwrap();
+    std::fs::write(model.repo.join("pnpm-lock.yaml"), lock("7.3.9")).unwrap();
+    commit_all(&model, "Change the dependency again");
+    support::git(&model.repo, &["rebase", "--quiet", "origin/main"]);
+    let changed_head = support::git(&model.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(changed_head, certified);
+    let refused = model.one(Call::send_with("next", release.clone()));
+    assert_eq!(
+        refused["refusal"]["code"], "pull-request-moved",
+        "{refused}"
+    );
+    assert_eq!(state()["status"], "finished");
+    // A clean rebase of the same patch reopens the run at the certificate step.
+    support::git(&model.repo, &["reset", "--quiet", "--hard", &certified]);
+    support::git(&model.repo, &["rebase", "--quiet", "origin/main"]);
+    let rebased = support::git(&model.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(rebased, certified);
+    support::git(
+        &model.repo,
+        &["push", "--quiet", "--force", "origin", "change"],
+    );
+    let reopened = model.one(Call::send_with("next", release));
+    assert_eq!(reopened["ok"], true, "{reopened}");
+    assert_eq!(reopened["step"], "pull-request", "{reopened}");
+    assert_eq!(state()["status"], "open");
+    assert_eq!(state()["certificateDeferred"], true);
+    assert_ne!(state()["pullRequestHeld"], true);
+    // The pull-request done writes the new certificate before it checks the pull request.
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["ok"], false, "{done}");
+    let chain = adlc_evidence::read_chain(&model.repo, &run).unwrap();
+    let rebuilt: adlc_evidence::Statement =
+        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    assert_eq!(rebuilt.predicate.step, "certificate");
+    let new_certified = &rebuilt.subject[0].digest.git_commit;
+    assert_ne!(new_certified, &certified);
+    assert_eq!(
+        rebuilt.subject[0].digest.patch_id.as_deref(),
+        Some(patch.as_str())
+    );
+    let head = support::git(&model.repo, &["rev-parse", "HEAD"]);
+    support::git(
+        &model.repo,
+        &["merge-base", "--is-ancestor", &rebased, &head],
+    );
+    assert_eq!(new_certified, &head);
+}
+
+#[test]
 fn status_does_not_adopt_another_session() {
     assert_read_does_not_adopt("status");
 }

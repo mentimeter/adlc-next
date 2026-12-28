@@ -16,6 +16,25 @@ pub fn closing(step: &str) -> bool {
     matches!(step, "minimal" | "certificate")
 }
 
+/// Whether `next` is a certificate for the same patch id as the certificate `previous`
+/// closes: a held run reopened after a clean rebase writes a new certificate at the
+/// rebased head (contract §6, "`pull-request`: a held pull request").
+pub(crate) fn same_patch_certificate(previous: &Statement, next: &Statement) -> bool {
+    previous.predicate.step == "certificate"
+        && next.predicate.step == "certificate"
+        && previous.predicate.result == crate::StepResult::Pass
+        && next.predicate.result == crate::StepResult::Pass
+        && match (previous.subject.as_slice(), next.subject.as_slice()) {
+            ([before], [after]) => {
+                before.name == "change"
+                    && after.name == "change"
+                    && before.digest.patch_id.is_some()
+                    && before.digest.patch_id == after.digest.patch_id
+            }
+            _ => false,
+        }
+}
+
 /// Whether the last statement closes the chain. An empty chain or an
 /// unreadable tip is not closed, so a moved-back tip fails closed.
 pub fn closed_tip<B: AsRef<[u8]>>(statements: &[B]) -> bool {
@@ -497,32 +516,24 @@ pub fn check_statements(
         if st.predicate.step == "plan-approval" && st.predicate.result == crate::StepResult::Pass {
             approved = true;
         }
-        // Only a feedback round or a resolution round reopens a certificate; it must follow it
-        // directly.
-        if closing(&st.predicate.step)
-            && i + 1 != statements.len()
-            && (st.predicate.step != "certificate"
-                || !next_step(&statements[i + 1]).is_some_and(|step| crate::reopens(&step)))
-        {
-            return Err(invalid(
-                "closing-not-last",
-                "a closing statement must be last, unless a feedback-round or a resolution follows a certificate",
-            ));
+        // Only a feedback round, a resolution round or a certificate for the same patch id
+        // may follow a certificate; it must follow it directly.
+        if closing(&st.predicate.step) && i + 1 != statements.len() {
+            let follows = st.predicate.step == "certificate"
+                && serde_json::from_slice::<Statement>(&statements[i + 1]).is_ok_and(|next| {
+                    crate::reopens(&next.predicate.step) || same_patch_certificate(&st, &next)
+                });
+            if !follows {
+                return Err(invalid(
+                    "closing-not-last",
+                    "a closing statement must be last, unless a feedback-round, a resolution or a certificate for the same patch id follows a certificate",
+                ));
+            }
         }
         previous_step = Some(st.predicate.step.clone());
         previous = Some(sha::digest(bytes));
     }
     Ok(())
-}
-
-/// The step of a stored statement, read without checking the rest of it.
-fn next_step(bytes: &[u8]) -> Option<String> {
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()?
-        .get("predicate")?
-        .get("step")?
-        .as_str()
-        .map(str::to_owned)
 }
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.
@@ -876,8 +887,9 @@ fn append_statement(
     let parent = entries.last().map(|e| e.0.as_str());
     if let Some((commit, bytes)) = entries.last() {
         let last = statement::decode(commit, bytes)?;
-        let reopens = last.predicate.step == "certificate" && crate::reopens(&st.predicate.step);
-        if closing(&last.predicate.step) && !reopens {
+        let continues = last.predicate.step == "certificate"
+            && (crate::reopens(&st.predicate.step) || same_patch_certificate(&last, &st));
+        if closing(&last.predicate.step) && !continues {
             return Err(invalid(
                 commit,
                 "the run is already closed; start a new run for another change",

@@ -1,8 +1,9 @@
 use crate::{
-    CloseReport, CloseRun, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult,
-    Subject, Tool, chain, checked_chain, entry_signals, evidence, git, set_reviewed, statement,
-    subject, time,
+    CloseReport, CloseRun, Digest, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement,
+    StepResult, Subject, Tool, chain, checked_chain, entry_signals, evidence, git, set_reviewed,
+    statement, subject, time,
 };
+use std::path::Path;
 
 /// The name prefix of rule pack evidence in a closing statement (§9.2).
 pub const RULE_PACK_PREFIX: &str = "pack:";
@@ -156,6 +157,19 @@ fn retry(specs: &[String]) -> String {
     )
 }
 
+fn subject_digest(repo: &Path, run: &str, head: &str) -> Result<Digest, Error> {
+    let base = match git::default_base(repo)? {
+        git::DefaultBase::Found(reference) => git::resolve(repo, reference)?,
+        _ => None,
+    }
+    .filter(|base| git::run(repo, &["merge-base", base, head], &[]).is_ok());
+    subject(
+        repo,
+        head,
+        base.as_deref().map(|base| crate::Change { base, run }),
+    )
+}
+
 fn close(
     req: &CloseRun<'_>,
     head: &str,
@@ -165,6 +179,7 @@ fn close(
 ) -> Result<String, Error> {
     let entries = checked_chain(req.repo, req.ticket)?;
     let kept = entry_signals(&entries)?;
+    let mut digest = None;
     if let Some((commit, bytes)) = entries.last() {
         let st = statement::decode(commit, bytes)?;
         if chain::closing(&st.predicate.step) {
@@ -172,12 +187,29 @@ fn close(
                 set_reviewed(req.repo, req.ticket, head)?;
                 return Ok(commit.clone());
             }
-            return Err(Error::new(
-                format!(
-                    "Certificate commit {commit}: the run is already closed; start a new run for another change."
-                ),
-                "Restore the original certificate ref, then check the chain again.",
-            ));
+            let same_patch = if st.predicate.step == "certificate" {
+                let candidate = subject_digest(req.repo, req.ticket, head)?;
+                let same = st.predicate.result == StepResult::Pass
+                    && matches!(
+                        st.subject.as_slice(),
+                        [subject]
+                            if subject.name == "change"
+                                && subject.digest.patch_id.is_some()
+                                && subject.digest.patch_id == candidate.patch_id
+                    );
+                digest = Some(candidate);
+                same
+            } else {
+                false
+            };
+            if !same_patch {
+                return Err(Error::new(
+                    format!(
+                        "Certificate commit {commit}: the run is already closed; start a new run for another change."
+                    ),
+                    "Restore the original certificate ref, then check the chain again.",
+                ));
+            }
         }
     }
     let mut signals = req.signals.to_vec();
@@ -186,11 +218,10 @@ fn close(
             signals.push(signal);
         }
     }
-    let base = match git::default_base(req.repo)? {
-        git::DefaultBase::Found(reference) => git::resolve(req.repo, reference)?,
-        _ => None,
-    }
-    .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
+    let digest = match digest {
+        Some(digest) => digest,
+        None => subject_digest(req.repo, req.ticket, head)?,
+    };
     let keep_other = signals.iter().any(|signal| signal == "retroactive")
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
@@ -205,14 +236,7 @@ fn close(
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
             name: "change".into(),
-            digest: subject(
-                req.repo,
-                head,
-                base.as_deref().map(|base| crate::Change {
-                    base,
-                    run: req.ticket,
-                }),
-            )?,
+            digest,
         }],
         predicate_type: PREDICATE_TYPE.into(),
         predicate: Predicate {
