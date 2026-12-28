@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, templateProblem, titleMoments } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments } from './model.ts';
 import type { ColumnId } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
@@ -150,6 +150,7 @@ type WhyReply = {
   ok?: boolean;
   error?: string;
   step?: { id?: string; label?: string; why?: string } | null;
+  spec?: { path?: string; url?: string } | null;
   signals?: WhySignal[];
   addedAfterApproval?: Array<{ signal?: string; reason?: string }>;
   reapprovals?: Array<{ cause?: string; paths?: string[] }>;
@@ -748,6 +749,13 @@ button.ct-chip.ct-chip-unread.adlc-unread-none:hover { border-color:var(--ct-mut
 .adlc-pill.ch { color:var(--ct-accent); border-color:#d9825b66; }
 .adlc-body { padding:0.142857rem 2.928571rem 0.857143rem 2.571429rem; border-top:0.071429rem solid var(--ct-border); }
 .adlc-body .ct-field-title { margin-top:0.571429rem; }
+.adlc-stephead { display:flex; align-items:center; gap:0.571429rem; margin:1rem 0 0.142857rem; }
+.adlc-stephead .ct-field-title { margin:0; }
+.adlc-specchip { all:unset; cursor:pointer; margin-left:auto; display:inline-flex; align-items:center; gap:0.285714rem; height:1.5rem; padding:0 0.571429rem; box-sizing:border-box; border-radius:0.5rem; background:var(--ct-card2); border:0.071429rem solid var(--ct-border); color:var(--ct-muted); font-size:0.785714rem; line-height:1; white-space:nowrap; }
+.adlc-specchip .ct-i { width:0.821429rem; height:0.821429rem; }
+.adlc-specchip:hover { color:var(--ct-fg); border-color:var(--ct-accent); }
+.adlc-specchip:hover .ct-i { color:var(--ct-accent); }
+.adlc-specchip:focus-visible { outline:0.142857rem solid var(--ct-accent); outline-offset:0.142857rem; }
 .adlc-bar { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:0.571429rem; padding:0.714286rem 1rem; background:var(--ct-panel); border-bottom:0.071429rem solid var(--ct-accent); flex-wrap:wrap; }
 .adlc-bar .s { color:var(--ct-muted); font-size:0.857143rem; }
 .adlc-change { display:grid; grid-template-columns:1.571429rem 1fr; gap:0.428571rem; margin-bottom:0.428571rem; font-size:0.857143rem; }
@@ -2103,7 +2111,11 @@ function renderWhy(runId: string): string {
     const data = whyData.data;
     const parts: string[] = [];
     if (data.step) {
-      parts.push(`<div class="ct-field-title">Open step</div><div class="ct-field-desc"><b>${esc(String(data.step.label ?? data.step.id ?? ''))}</b> — ${esc(String(data.step.why ?? ''))}</div>`);
+      const spec = specChipOf(data);
+      const heading = spec
+        ? `<div class="adlc-stephead"><div class="ct-field-title">Open step</div><button type="button" class="adlc-specchip" data-act="open-url" data-url="${esc(spec.url)}" title="${esc(spec.path)}" aria-label="Open ${esc(spec.path)}">${icon('file')}<span>${esc(spec.label)}</span></button></div>`
+        : `<div class="ct-field-title">Open step</div>`;
+      parts.push(`${heading}<div class="ct-field-desc"><b>${esc(String(data.step.label ?? data.step.id ?? ''))}</b> — ${esc(String(data.step.why ?? ''))}</div>`);
     }
     const signals = Array.isArray(data.signals) ? data.signals : [];
     parts.push(

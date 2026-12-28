@@ -205,6 +205,7 @@ beforeAll(async () => {
     ok: true,
     run: 'run1',
     step: { id: 'build', label: 'P4 Build', why: 'The build writes the change.' },
+    spec: { path: '.adlc/changes/run1/spec.md', url: 'https://github.com/acme/billing-api/blob/feat/rate-limit/.adlc/changes/run1/spec.md' },
     signals: [{ id: 'behavior-change', from: 'diff', reason: 'Changes the public API.' }],
     addedAfterApproval: [{ signal: 'behavior-change', reason: 'Added after review.' }],
     reapprovals: [],
@@ -430,6 +431,7 @@ describe('ADLC extension service', () => {
     const whyReply = await api('GET', '/why?run=run1');
     expect(whyReply.status).toBe(200);
     expect(whyReply.body.step.why).toBe('The build writes the change.');
+    expect(whyReply.body.spec.path).toBe('.adlc/changes/run1/spec.md');
     expect(whyReply.body.signals[0]).toEqual({ id: 'behavior-change', from: 'diff', reason: 'Changes the public API.' });
     expect(whyReply.body.rounds[0].items).toEqual(['R1']);
     const call = adlcCalls.filter((c) => c.path === '/api/why').pop();

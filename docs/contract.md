@@ -13854,9 +13854,12 @@ settings view of that registered repository's checkout, so the Repository and Lo
 folder that is not a registered repository answers 404, and an empty or missing `repo` keeps the working folder. Each run row carries `sessions`, the run's OpenCode chats (the open session and the watched holder, ancestors and children), and `pullRequest`, the `{url, number}` of the pull request that the run opened: its draft before review when it has one, else the value that run state keeps for the run (the same `pullRequest` that its run record holds), or `null` when it has none. A row also carries `base` (the run's base commit from `signals.json`) and `headSha` (the run branch head ADLC last pushed) when known, so a view can show the run's change. `GET /api/replay?run=<id>` returns the run's timeline, oldest first: `{ok, run, title, entries}` where each entry is `{at, kind, text}` with `kind` one of `start`, `step` (with `step` and, when known, `durationMs`), `approval`, `pr` (with `url`) or `end`. A `pr` entry is at the opening of the draft before review, with the text `Draft pull request #<number> opened`, or at the `pull-request` step when the run has no draft, with the text `Pull request #<number> opened`. A run the snapshot does not hold answers 404. `GET /api/feedback?run=<id>` returns the feedback reply of the run's
 pull request as `adlc-next feedback --json` does (§6, "`pull-request`: feedback"), including `pullRequest.conflict`,
 `pullRequest.pending` and each check's `excerpt`; a run without a recorded pull request or without GitHub read access
-returns the refusal JSON. `GET /api/why?run=<id>` returns `{ok, run, step, signals, addedAfterApproval, reapprovals,
+returns the refusal JSON. `GET /api/why?run=<id>` returns `{ok, run, step, spec, signals, addedAfterApproval, reapprovals,
 rounds}`: the open step's `{id, label, why}`, the recorded signals with their reasons, the signals added after
-approval, the reopened approvals, and the feedback rounds from the run log.
+approval, the reopened approvals, and the feedback rounds from the run log. `spec` is present when the run is not an eval
+run, its worktree holds `.adlc/changes/<folder>/spec.md`, and origin names a GitHub repository. It holds `{path, url}`,
+where `path` is that spec path from the repository root and `url` is its `https://github.com/<owner>/<name>/blob/<branch>/<path>`
+page on the run's branch.
 
 **Open commands.**
 
