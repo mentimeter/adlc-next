@@ -482,6 +482,14 @@ fn assert_nested_tool_ran(s: &Scenario, what: &str) {
     );
 }
 
+/// Changes the strong test, so test-first narrows the Node test command to a test that fails
+/// on the broken source.
+fn change_strong_test(s: &Scenario) {
+    let test = s.top.join("test/strong.test.ts");
+    let text = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, format!("{text}// Changed test.\n")).unwrap();
+}
+
 #[test]
 fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missing() {
     if !support::needs_node(
@@ -501,7 +509,7 @@ fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missin
         let source = s.top.join("src/shipping.ts");
         let original = std::fs::read_to_string(&source).unwrap();
         std::fs::write(&source, original.replace(">=", "<")).unwrap();
-        std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+        change_strong_test(&s);
         assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
         std::fs::write(
             &source,
@@ -550,7 +558,7 @@ fn mutation_skips_the_files_of_a_pack_that_steps_aside() {
     let source = s.top.join("src/shipping.ts");
     let original = std::fs::read_to_string(&source).unwrap();
     std::fs::write(&source, original.replace(">=", "<")).unwrap();
-    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    change_strong_test(&s);
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     std::fs::write(
         &source,
