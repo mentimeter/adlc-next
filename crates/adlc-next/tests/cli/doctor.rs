@@ -1908,7 +1908,7 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     let note = adlc::doctor::PROXY_ANSWERS_NOTE;
     for (gates, shown) in [
-        (r#"{"level":"standard"}"#, false),
+        (r#"{"level":"standard"}"#, true),
         (r#"{"proxyAnswers":"off"}"#, false),
         (r#"{"proxyAnswers":"allowed"}"#, true),
     ] {
@@ -1969,22 +1969,19 @@ fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree()
         String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
     };
     let base = "refs/remotes/origin/master";
-    // Missing: the base does not set the key.
-    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!("proxy-answers: off on {base}")
+    let allowed_line = format!(
+        "proxy-answers: allowed on {base}; a proxy answer never approves, stops, grants, waives or delegates"
     );
-    // A working tree that allows proxy answers does not change the base line.
+    // Missing: the base uses the default, which allows proxy answers.
+    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
+    assert_eq!(line_with(&run(), "proxy-answers:"), allowed_line);
+    // A working tree that turns proxy answers off does not change the base line.
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"off"}}"#,
     )
     .unwrap();
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!("proxy-answers: off on {base}")
-    );
+    assert_eq!(line_with(&run(), "proxy-answers:"), allowed_line);
     // Off: the line says off and suggests nothing.
     commit_config(
         &repo,
@@ -2000,12 +1997,7 @@ fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree()
         &repo,
         r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
     );
-    assert_eq!(
-        line_with(&run(), "proxy-answers:"),
-        format!(
-            "proxy-answers: allowed on {base}; a proxy answer never approves, stops, grants, waives or delegates"
-        )
-    );
+    assert_eq!(line_with(&run(), "proxy-answers:"), allowed_line);
     // A config error in the setting is a config error, not off.
     commit_config(
         &repo,
@@ -2337,10 +2329,10 @@ fn commit_config(repo: &Path, config: &str) {
 fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     let repo = scratch_repo("doctor-remote-approval");
     let home = support::tool_dir("doctor-remote-approval-home");
-    // Chat approval is on by default, so the base turns it off to leave no route.
+    // Chat and prompt approval are on by default, so the base turns both off to leave no route.
     commit_config(
         &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off"}}"#,
     );
     let run = |cloud: bool| {
         let mut command = support::command();
@@ -2374,20 +2366,26 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     assert!(line.contains("Fix: Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch"), "{line}");
     assert!(line.contains("stop this run and start a new one"), "{line}");
     assert!(
-        line.contains("set humanGates.promptApproval to allowed on the default branch"),
+        line.contains("remove humanGates.promptApproval off from the default branch"),
         "{line}"
     );
 
     commit_config(
         &repo,
-        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","grantKeys":[synthetic_grant_key()]}})
+        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off","grantKeys":[synthetic_grant_key()]}})
             .to_string(),
     );
     assert_eq!(
         line_with(&run(true), "remote-approval:"),
         "remote-approval: ok (1 key in humanGates.grantKeys on refs/remotes/origin/master for adlc-next approve --remote)"
     );
-    // A base that allows prompt approvals leaves Claude's own prompt as a route.
+    // A base that leaves prompt approvals on leaves Claude's own prompt as a route.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
+    );
+    let text = run(true);
+    assert!(!text.contains("remote-approval:"), "{text}");
     commit_config(
         &repo,
         r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"allowed"}}"#,
@@ -2507,7 +2505,7 @@ fn doctor_remote_key_reads_the_git_signing_key_under_home() {
             "remote-key: warning:",
         ),
         (
-            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}),
+            serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"off"}}),
             "remote-key: warning:",
         ),
         (

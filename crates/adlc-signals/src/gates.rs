@@ -172,13 +172,15 @@ pub struct HumanGates {
     /// countersignature").
     pub owner_countersign: Option<bool>,
     /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
-    /// the harness's native question prompt (contract §10, "Prompt approvals").
+    /// the harness's native question prompt (contract §10, "Prompt approvals"). Unset means
+    /// allowed unless a file sets it to `off`.
     pub prompt_approval: Option<bool>,
     /// Keys that older files may still hold, such as `promptRefreeze` and `gates.refreeze`.
     /// They parse and change nothing.
     pub obsolete: Vec<String>,
     /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
     /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
+    /// Unset means allowed unless a file sets it to `off`.
     pub proxy_answers: Option<bool>,
     /// `leaderAnswers: "allowed"` or `"off"`: whether a leader chat may answer the waits of
     /// a child run after the owner's own opt-in (contract §12, "Leader answers").
@@ -779,8 +781,8 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub owner_countersign_required: bool,
-    /// Whether a person may approve a plan through the native question prompt. It needs
-    /// `allowed` in one file and `off` in neither, so the organisation can forbid it.
+    /// Whether a person may approve a plan through the native question prompt. It holds
+    /// unless a file sets `off`, so the organisation can forbid it.
     #[serde(
         rename = "promptApprovalAllowed",
         skip_serializing_if = "std::ops::Not::not"
@@ -791,7 +793,7 @@ pub struct Effective {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub obsolete: Vec<String>,
     /// Whether a relayed proxy answer may settle a planner question. Like
-    /// `prompt_approval_allowed`: `allowed` in one file and `off` in neither.
+    /// `prompt_approval_allowed`: off only when a file sets `off`.
     #[serde(
         rename = "proxyAnswersAllowed",
         skip_serializing_if = "std::ops::Not::not"
@@ -913,14 +915,11 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .into_iter()
             .chain(organisation)
             .any(|g| g.owner_countersign == Some(true)),
-        prompt_approval_allowed: repository
+        // Prompt approval is on unless a file turns it off.
+        prompt_approval_allowed: !repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.prompt_approval == Some(true))
-            && !repository
-                .into_iter()
-                .chain(organisation)
-                .any(|g| g.prompt_approval == Some(false)),
+            .any(|g| g.prompt_approval == Some(false)),
         obsolete: repository
             .into_iter()
             .flat_map(|g| {
@@ -934,14 +933,11 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                     .map(|key| format!("{KEY}.{key} (organisation)"))
             }))
             .collect(),
-        proxy_answers_allowed: repository
+        // Proxy answers are on unless a file turns them off.
+        proxy_answers_allowed: !repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.proxy_answers == Some(true))
-            && !repository
-                .into_iter()
-                .chain(organisation)
-                .any(|g| g.proxy_answers == Some(false)),
+            .any(|g| g.proxy_answers == Some(false)),
         leader_answers_allowed: repository
             .into_iter()
             .chain(organisation)
@@ -1233,7 +1229,8 @@ mod tests {
             let table = effective(repository, organisation);
             assert_eq!(table.chat_approval_allowed, holds, "{table:?}");
             // It changes no gate value and turns on no other opt-in.
-            assert!(!table.prompt_approval_allowed && !table.proxy_answers_allowed);
+            assert!(table.prompt_approval_allowed && table.proxy_answers_allowed);
+            assert!(!table.leader_answers_allowed);
             let values = |t: &Effective| -> Vec<(String, GateValue)> {
                 t.gates
                     .iter()

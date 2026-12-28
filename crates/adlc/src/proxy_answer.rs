@@ -1,7 +1,7 @@
 //! Proxy answers for dogfood runs (contract §12, "Proxy answers"). A relayed proxy, such as
-//! an advisor session, may answer an open planner question only where the run's trusted base
-//! sets `humanGates.proxyAnswers` to `allowed`. The answer is recorded as `proxy`, with the
-//! source it names, and never as the owner's.
+//! an advisor session, may answer an open planner question unless the run's trusted base sets
+//! `humanGates.proxyAnswers` to `off`. The answer is recorded as `proxy`, with the source it
+//! names, and never as the owner's.
 use crate::{
     engine::{Engine, HANDOVER_PREFIX},
     git::Repo,
@@ -36,8 +36,12 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .ok()
         .flatten()
         .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
-        .and_then(|policy| policy.human_gates)
-        .is_some_and(|table| table.proxy_answers_allowed)
+        .is_some_and(|policy| {
+            policy
+                .human_gates
+                .as_ref()
+                .is_none_or(|table| table.proxy_answers_allowed)
+        })
 }
 
 /// Doctor's `proxy-answers` line (contract §7.1, "Check the setup"). It reads the setting from the
@@ -60,7 +64,7 @@ pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
             if policy
                 .human_gates
                 .as_ref()
-                .is_some_and(|t| t.proxy_answers_allowed) =>
+                .is_none_or(|t| t.proxy_answers_allowed) =>
         {
             format!(
                 "proxy-answers: allowed on {reference}; a proxy answer never approves, stops, grants, waives or delegates"
@@ -239,7 +243,7 @@ impl Engine {
             return Err(Refusal::new(
                 "proxy-answer-off",
                 "The run's trusted base does not allow proxy answers (humanGates.proxyAnswers).",
-                "Relay the question to the owner and record the owner's own words with answer, without source. To allow proxy answers in a dogfood repository, a maintainer sets humanGates.proxyAnswers to allowed in .adlc/config.json on the base branch.",
+                "Relay the question to the owner and record the owner's own words with answer, without source. To allow proxy answers in a dogfood repository, remove humanGates.proxyAnswers off from .adlc/config.json on the base branch.",
             ));
         }
         if id.starts_with("approval-") {

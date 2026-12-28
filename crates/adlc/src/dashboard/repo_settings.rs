@@ -741,7 +741,7 @@ fn human_gates_fields() -> Value {
         field("chatApproval", "Plan approval in chat", "Whether the agent may relay the owner's chat approval of a plan under Claude Code.", allow("allowed",
             "A person approves each plan through a prompt or the terminal.",
             "The agent may relay the owner's approval from the chat.")),
-        field("promptApproval", "Plan approval in the prompt", "Whether a person may approve a plan in the harness's question prompt.", allow("off",
+        field("promptApproval", "Plan approval in the prompt", "Whether a person may approve a plan in the harness's question prompt.", allow("allowed",
             "A person approves each plan in the terminal or the chat.",
             "A person may approve a plan in the harness's native question prompt.")),
         field("remoteApproval", "Remote approvals", "Whether the gate needs a person's plan approval to come from a remote decision.", choose("optional", vec![
@@ -755,7 +755,7 @@ fn human_gates_fields() -> Value {
         field("leaderAnswers", "Leader answers", "Whether a leader chat may answer for a child run.", allow("off",
             "Only a person answers a child run.",
             "A leader chat may answer a child run's questions, plan approval, handovers and stop. Its approval never counts as a person's.")),
-        field("proxyAnswers", "Proxy answers", "Whether a relayed proxy may answer the planner questions, for a dogfood repository.", allow("off",
+        field("proxyAnswers", "Proxy answers", "Whether a relayed proxy may answer the planner questions, for a dogfood repository.", allow("allowed",
             "Only a person answers the planner questions.",
             "A relayed proxy may answer the planner questions.")),
         field("gates", "Gates by name", "Sets one human gate to person, grant or policy. It replaces the level preset for that gate.", map("Human gate", HUMAN_GATES, gate_value(), "Add a gate")),
@@ -1865,6 +1865,16 @@ mod tests {
             let control = control(key);
             assert_eq!(control["type"], kind, "{key}");
             assert_eq!(control["default"], default, "{key}");
+        }
+        // (humanGates field, its default): prompt approvals and proxy answers are on by default.
+        let fields = control("humanGates")["fields"].as_array().unwrap().clone();
+        for (key, default) in [
+            ("promptApproval", json!("allowed")),
+            ("proxyAnswers", json!("allowed")),
+            ("leaderAnswers", json!("off")),
+        ] {
+            let field = fields.iter().find(|field| field["key"] == key).unwrap();
+            assert_eq!(field["control"]["default"], default, "{key}");
         }
         // (target, patch, merged): a JSON merge patch sets, merges and removes keys.
         for (target, patch, merged) in [

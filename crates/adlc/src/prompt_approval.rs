@@ -1,6 +1,6 @@
 //! Plan approval through the harness's native question prompt (contract §8, "Plan
-//! approval through the prompt"). It is off unless the run's trusted base sets
-//! `humanGates.promptApproval` to `allowed`.
+//! approval through the prompt"). It is on unless the run's trusted base sets
+//! `humanGates.promptApproval` to `off`.
 //!
 //! ADLC binds one prompt to one plan through a one-time code in a core-owned
 //! file. The agent can read the code, so the code is not a secret. It makes a prompt
@@ -124,9 +124,12 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .ok()
         .flatten()
         .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
-        .and_then(|policy| policy.human_gates)
         // A base that requires remote approvals accepts no prompt approval at the gate.
-        .is_some_and(|table| table.prompt_approval_allowed && !table.remote_approval_required)
+        .is_some_and(|policy| {
+            policy.human_gates.as_ref().is_none_or(|table| {
+                table.prompt_approval_allowed && !table.remote_approval_required
+            })
+        })
 }
 
 /// The open approval of the current covered plan: the plan and its question id.
@@ -1002,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn the_opt_in_gates_the_prompt_and_a_forged_prompt_signs_nothing() {
+    fn the_base_can_turn_the_prompt_off_and_a_forged_prompt_signs_nothing() {
         // (label, gates, allowed)
         for (label, gates, allowed) in [
             (
@@ -1013,7 +1016,7 @@ mod tests {
             (
                 "prompt-approval-unset",
                 json!({"remoteApproval":"optional"}),
-                false,
+                true,
             ),
             (
                 "prompt-approval-off",
@@ -1032,11 +1035,8 @@ mod tests {
                 "{label}"
             );
         }
-        // Without the opt-in, the prompt is only a notice and a forged prompt signs nothing.
-        let fixture = fixture(
-            "prompt-approval-unset",
-            json!({"remoteApproval":"optional"}),
-        );
+        // Where the base turns the prompt off, it is only a notice and a forged prompt signs nothing.
+        let fixture = fixture("prompt-approval-off", json!({"promptApproval":"off"}));
         let ask = &fixture.approval["nativeQuestion"];
         assert_eq!(ask["answeredBy"], "agent", "{ask}");
         assert!(ask.get("approval").is_none(), "{ask}");
