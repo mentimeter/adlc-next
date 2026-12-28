@@ -5,10 +5,16 @@
 //! test selection. Anything it cannot read is `no-verdict`, never a refusal.
 use crate::command::Exit;
 use crate::related_results::{self, Count};
+use crate::steps::Ctx;
 
 /// The trace cause of a build refusal for a Done-when check that ran no test (contract §6,
 /// "`build`: a Done-when check that runs no test").
 pub const CHECK_RAN_NO_TEST_CAUSE: &str = "check-ran-no-test";
+/// The run-folder file that records the kind of each Done-when check on the run base
+/// (contract §6, "`build`: the kind of a Done-when check on the run base").
+pub const BASE_FILE: &str = "done-when-base.json";
+/// The schema of [`BASE_FILE`].
+pub const BASE_SCHEMA: &str = "adlc.done-when-base/1";
 
 /// What one Done-when command check showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +43,8 @@ impl CheckKind {
 /// Classifies the result of the Done-when check `command`. `output` is the whole output when
 /// `complete` is true; a cut or late output gives `no-verdict`.
 pub fn classify(command: &str, exit: Exit, output: &str, complete: bool) -> CheckKind {
-    if !complete {
+    if crate::steps::selected_runner(command) == crate::related_results::Runner::Other || !complete
+    {
         return CheckKind::NoVerdict;
     }
     match exit {
@@ -66,6 +73,137 @@ pub fn classify_pass(command: &str, output: &str, complete: bool) -> CheckKind {
 
 fn is_setup_failure(output: &str) -> bool {
     crate::check_tool::missing_tool(output).is_some()
+}
+
+/// Records the kind of each Done-when command check `checks` on the run base, in
+/// [`BASE_FILE`]. A passing base run on the same run, tree and command comes from the
+/// existing cache and does not run again. Any failure, timeout or unreadable output is
+/// `no-verdict`. This never refuses and never changes the build result.
+pub fn record_base(ctx: &Ctx, step: &str, checks: &[(usize, String)]) {
+    let raw_base = crate::changes::base(ctx.run_dir).ok();
+    if checks.iter().all(|(_, command)| {
+        crate::steps::selected_runner(command) == crate::related_results::Runner::Other
+    }) {
+        let entries: Vec<_> = checks
+            .iter()
+            .map(|(number, command)| {
+                serde_json::json!({
+                    "check": number,
+                    "command": command,
+                    "kind": CheckKind::NoVerdict.as_str(),
+                })
+            })
+            .collect();
+        let record = serde_json::json!({
+            "schema": BASE_SCHEMA,
+            "base": raw_base.unwrap_or_default(),
+            "checks": entries,
+        });
+        let _ = adlc_evidence::write_atomic(
+            &ctx.run_dir.join(BASE_FILE),
+            format!("{record}\n").as_bytes(),
+        );
+        return;
+    }
+    let base = raw_base
+        .as_deref()
+        .and_then(|commit| crate::base_proof::resolve_commit(ctx.top, commit).ok());
+    let mut export: Option<Option<(crate::base_proof::BaseExport, String, String)>> = None;
+    let mut entries = Vec::with_capacity(checks.len());
+    for (number, command) in checks {
+        if crate::steps::selected_runner(command) == crate::related_results::Runner::Other {
+            entries.push(serde_json::json!({
+                "check": number,
+                "command": command,
+                "kind": CheckKind::NoVerdict.as_str(),
+            }));
+            continue;
+        }
+        let cache = base.as_deref().and_then(|base| {
+            crate::base_proof::RunCache::new(
+                ctx,
+                "done-when",
+                base,
+                &[command.as_str()],
+                "done-when",
+            )
+            .ok()
+        });
+        let kind =
+            if let Some(ran_tests) = cache.as_ref().and_then(crate::base_proof::RunCache::passed) {
+                if ran_tests {
+                    CheckKind::PassesRan
+                } else {
+                    CheckKind::PassesVacuous
+                }
+            } else if base.is_some() {
+                let tree = export
+                    .get_or_insert_with(|| crate::base_failures::base_export(ctx))
+                    .as_ref()
+                    .map(|(tree, _, _)| tree);
+                let Some(tree) = tree else {
+                    entries.push(serde_json::json!({
+                        "check": number,
+                        "command": command,
+                        "kind": CheckKind::NoVerdict.as_str(),
+                    }));
+                    continue;
+                };
+                let kind = run_base_check(ctx, step, *number, command, tree);
+                if matches!(kind, CheckKind::PassesRan | CheckKind::PassesVacuous)
+                    && let Some(cache) = &cache
+                {
+                    cache.record(kind == CheckKind::PassesRan);
+                }
+                kind
+            } else {
+                CheckKind::NoVerdict
+            };
+        entries.push(serde_json::json!({
+            "check": number,
+            "command": command,
+            "kind": kind.as_str(),
+        }));
+    }
+    let record = serde_json::json!({
+        "schema": BASE_SCHEMA,
+        "base": base.or(raw_base).unwrap_or_default(),
+        "checks": entries,
+    });
+    let _ = adlc_evidence::write_atomic(
+        &ctx.run_dir.join(BASE_FILE),
+        format!("{record}\n").as_bytes(),
+    );
+}
+
+fn run_base_check(
+    ctx: &Ctx,
+    step: &str,
+    number: usize,
+    command: &str,
+    tree: &crate::base_proof::BaseExport,
+) -> CheckKind {
+    let id = format!("check-{number}-base");
+    crate::trace::recording(|| {
+        let Ok(limits) = crate::steps::limits(ctx, step, &id) else {
+            return CheckKind::NoVerdict;
+        };
+        let Ok((ran, _)) = crate::base_proof::run_in_export(tree, command, &limits, &[]) else {
+            return CheckKind::NoVerdict;
+        };
+        let log = std::fs::read(crate::steps::log_path(ctx, step, &id))
+            .ok()
+            .filter(|bytes| bytes.len() < crate::command::LOG_BYTES);
+        let complete = matches!(ran.exit, Exit::Code(_))
+            && !ran.late_output
+            && ran.stderr.is_some()
+            && log.is_some();
+        let output = log.map_or_else(String::new, |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        classify(command, ran.exit, &output, complete)
+    })
+    .0
 }
 
 /// The refusal text for a Done-when check that ran no test.

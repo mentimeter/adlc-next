@@ -5292,6 +5292,43 @@ matches no test. This rule does not refuse a check because it passes on the run 
 test is `build_refuses_a_done_when_check_that_runs_no_test` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
+#### `build`: the kind of a Done-when check on the run base
+
+After a passing build and the build checks of a passing `static-checks`, ADLC records the kind of each Done-when
+command check on the run base in `done-when-base.json` (schema `adlc.done-when-base/1`) of the run folder:
+
+| Field | Meaning |
+|---|---|
+| `base` | The resolved run base commit |
+| `checks` | One object for each command check of `spec.md`, in number order, with `check`, `command` and `kind` |
+
+Each `kind` uses the same reading as the base verdict ("The base verdict"):
+
+| Kind | When |
+|---|---|
+| `passes-ran` | The command exited 0 and its output shows that a test ran and passed |
+| `passes-vacuous` | The command exited 0 and its runner reports zero executed tests |
+| `fails` | The command of a known test runner exited nonzero and was not a setup failure |
+| `no-verdict` | A timeout, a signal, a setup failure, an export failure or unreadable output |
+
+- The base checks whose command names a known test runner run in the existing base export ([`Tree::new`](../crates/adlc-packs/src/base_proof/tree.rs) through
+  [`base_export`](../crates/adlc-packs/src/base_failures.rs) and [`run_in_export`](../crates/adlc-packs/src/base_proof.rs)),
+  with the checkout's installed dependencies. They can use the time that is left in the step budget.
+- A check whose command names no known test runner is `no-verdict` without a base run. It does not run its non-test
+  command again in the export.
+- A passing base run is kept in the existing `output/base-proof/passed-runs.json` cache, keyed by the run, the base tree
+  and the commands, so a retry does not run it again. A failing or `no-verdict` base run runs again.
+- A base result never refuses and never changes the outcome of a check, a statement or the gate. A `fails` or
+  `no-verdict` record changes nothing in the Done-when table.
+- Retroactive runs have `base-proof` and no `done-when-base.json` record.
+- The record has no per-line mark for retained behaviour. A line that promises retained behaviour is never refused,
+  because this rule has no refusal.
+- No check of an approved plan changes because of this rule.
+
+[evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins the Done-when rows. The behaviour
+test is `build_records_done_when_kinds_on_the_base_and_reuses_the_pass` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
 #### Build failure: static checks in the same refusal
 
 When `build` fails a check, ADLC also runs the static checks that apply to the changed files on that same tree,
@@ -10153,7 +10190,7 @@ One row for each Done-when line (§4, "Check lines"), then one for each line of 
 
 | Backed by | When | Record |
 |---|---|---|
-| `Check` | The line has a command check | `Passed at build` when the last `build` statement of the chain passed, else `No passing build` |
+| `Check` | The line has a command check | `Passed at build` when the last `build` statement of the chain passed, else `No passing build`. With a passing build and a matching `done-when-base.json` entry: `Passed before the change` for `passes-ran`, `Ran no test before the change` for `passes-vacuous` |
 | `Check` | The line has a measurement check | `Passed at measure` when the last `measure` statement passed, else `No passing measurement` |
 | `Not checked` | The line has an evidence check | `The description records: <record>` |
 | `Not checked` | The line has no check line | `No check line` |

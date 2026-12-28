@@ -560,6 +560,7 @@ impl Report {
                 &report.steps,
                 state_json(dir, crate::premortem_step::ITEMS_FILE).as_ref(),
                 state_json(dir, crate::premortem_step::COVER_FILE).as_ref(),
+                state_json(dir, adlc_packs::done_when::BASE_FILE).as_ref(),
             );
         }
         report.heavy_load = crate::run_stats::heavy_load(dir);
@@ -1482,6 +1483,7 @@ mod tests {
             evidence: super::super::evidence_table::rows(
                 spec,
                 &[("build".into(), "pass".into())],
+                None,
                 None,
                 None,
             ),

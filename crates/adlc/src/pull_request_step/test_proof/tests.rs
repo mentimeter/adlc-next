@@ -171,6 +171,7 @@ fn report() {
             &[("base-proof".into(), "pass".into())],
             None,
             None,
+            None,
         );
         match &summary {
             None => {
@@ -254,6 +255,7 @@ fn report() {
                     evidence: evidence_table::rows(
                         case.str("spec"),
                         &[("base-proof".into(), "pass".into())],
+                        None,
                         None,
                         None,
                     ),
