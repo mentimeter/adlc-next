@@ -368,6 +368,11 @@ export function repoPatchFrom(draft: Record<string, unknown>): Record<string, un
   return out;
 }
 
+/** The board scope a fresh install opens on: All chats. A saved choice wins. */
+export function boardScopeOf(stored: unknown): 'runs' | 'chats' {
+  return stored === 'runs' || stored === 'chats' ? stored : 'chats';
+}
+
 /** The view a freshly opened ADLC page shows: the desktop default (Board or List), and Board on a phone. */
 export function defaultView(phone: boolean, preferred: string | null | undefined): 'board' | 'list' {
   if (phone) return 'board';

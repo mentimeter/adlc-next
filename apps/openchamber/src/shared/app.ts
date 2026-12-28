@@ -6,7 +6,7 @@ import { auxIcon, renderCard, stateInfo, toneClass } from '../../kit/card.ts';
 import { esc, icon } from '../../kit/icon.ts';
 import { statusLine } from '../../kit/status-line.ts';
 import type { CardModel, FormField, StateId, Tone } from '../../kit/types.ts';
-import { ADLC_STATES, PHASE_GROUPS, badgeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
+import { ADLC_STATES, PHASE_GROUPS, badgeOf, boardScopeOf, buildSections, chatModel, chatSessionOf, columnOf, ARCHIVABLE, defaultView, emojiIconName, isTemplateSetting, mappedState, matchesSetting, placeholderToken, previewValue, repoColorMap, repoNameOf, repoSettingGroups, runModel, runTitle, settingPreview, sortBoardModels, specChipOf, templateProblem, titleMoments, treeActivity } from './model.ts';
 import type { ColumnId } from './model.ts';
 import { connectorPath, isInteractiveBoardTarget, planFlipMove, renderBoardColumns } from './board-view.ts';
 import { LONG_PRESS_MS, buildCardMenu, cardMenuSession, menuIndexAfter, menuPlacement, touchMoved } from './card-menu.ts';
@@ -292,9 +292,9 @@ let repoFilter = '';
 // in the project order. Null until OpenChamber reports its projects, or on a host without them.
 let adlcProjects: Array<{ commonDir: string; name: string }> | null = null;
 let projectSignature = '';
-// The board shows ADLC runs only, or every OpenChamber chat with the runs among them.
+// The board shows every OpenChamber chat with the runs among them, or ADLC runs only.
 const BOARD_SCOPE_KEY = 'board-scope:v1';
-let boardScope: 'runs' | 'chats' = 'runs';
+let boardScope: 'runs' | 'chats' = boardScopeOf(null);
 // OpenChamber's projects, and the git common folder of each project folder when it has one.
 let chatProjects: Array<{ id: string; name: string; directory: string }> = [];
 const projectCommonDirs = new Map<string, string | null>();
@@ -942,7 +942,8 @@ async function onReady(ctx: HostReadyContext): Promise<void> {
     void host.storage
       .get(BOARD_SCOPE_KEY)
       .then((stored) => {
-        if (stored === 'chats') void setBoardScope('chats', false);
+        const scope = boardScopeOf(stored);
+        if (scope !== boardScope) void setBoardScope(scope, false);
       })
       .catch(() => {});
     void host.storage
