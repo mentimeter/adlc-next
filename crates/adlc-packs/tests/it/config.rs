@@ -1626,4 +1626,145 @@ fn core_derived_scopes_cover_pnpm_monorepo_vitest_jest_and_root_affected() {
             assert_eq!(kept, partial, "{row}");
         }
     }
+
+    // 4. A mixed change with `broadTests: "ci"` and a changed-test runner. When scopes cover
+    // part of the change, the uncovered TypeScript/JavaScript files run as a related command
+    // instead of the changed runner. A file of another pack or a runner form that ADLC cannot
+    // read keeps `test.command`.
+    let covered = "src/covered/a.ts";
+    let math = "src/other/math.ts";
+    let math_test = "src/other/math.test.ts";
+    let scope = "npx vitest run src/covered";
+    // Each row: name, command, root test script, changed files, commands, uncovered files,
+    // kept entries.
+    type Changed<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let rows: [Changed; 7] = [
+        (
+            "direct vitest --changed",
+            "npx vitest run --changed",
+            None,
+            &[covered, math, math_test],
+            &[
+                scope,
+                "npx vitest related src/other/math.ts src/other/math.test.ts --run",
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "direct jest -o",
+            "npx jest -o",
+            None,
+            &[covered, math, math_test],
+            &[
+                scope,
+                "npx jest --findRelatedTests src/other/math.ts src/other/math.test.ts",
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "direct jest --changedSince keeps other options",
+            "npx jest --changedSince origin/main --ci",
+            None,
+            &[covered, math, math_test],
+            &[
+                scope,
+                "npx jest --findRelatedTests src/other/math.ts src/other/math.test.ts --ci",
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "script-wrapped vitest --changed",
+            "pnpm test",
+            Some("vitest run --changed"),
+            &[covered, math, math_test],
+            &[
+                scope,
+                "pnpm exec vitest related src/other/math.ts src/other/math.test.ts --run",
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "an uncovered file of another pack",
+            "npx vitest run --changed",
+            None,
+            &[covered, math, "src/other/main.rs"],
+            &["npx vitest run --changed"],
+            &[math, "src/other/main.rs"],
+            &[scope],
+        ),
+        (
+            "an unreadable runner form",
+            "pnpm test",
+            Some("vitest run --changed && echo done"),
+            &[covered, math, math_test],
+            &["pnpm test"],
+            &[math, math_test],
+            &[scope],
+        ),
+        (
+            "no scope covers a file",
+            "npx vitest run --changed",
+            None,
+            &[math],
+            &["npx vitest run --changed"],
+            &[math],
+            &[],
+        ),
+    ];
+    for (row, command, script, files, commands, uncovered, partial) in rows {
+        let top = support::scratch(&format!("changed-mixed-{}", row.replace([' ', '-'], "-")));
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        if let Some(script) = script {
+            std::fs::write(
+                top.join("package.json"),
+                json!({"name":"root","private":true,"scripts":{"test":script}}).to_string(),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "test": {
+                    "command": command,
+                    "broadTests": "ci",
+                    "ciChecks": ["tests"],
+                    "scopes": [{"paths": ["src/covered/**"], "command": scope}],
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        support::commit(&top);
+        let state = top.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        changes::record_base(&top, &state).unwrap();
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        for at in [At::Worktree, At::Run(&state)] {
+            let selected = select_test_command(&top, at, &files).unwrap().unwrap();
+            let mut ran = selected.commands();
+            ran.sort_unstable();
+            let mut expected: Vec<&str> = commands.to_vec();
+            expected.sort_unstable();
+            assert_eq!(ran, expected, "{row}");
+            assert_eq!(selected.uncovered, uncovered, "{row}");
+            let kept: Vec<&str> = selected
+                .partial
+                .iter()
+                .map(|scope| scope.command.as_str())
+                .collect();
+            assert_eq!(kept, partial, "{row}");
+        }
+    }
 }

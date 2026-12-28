@@ -179,7 +179,13 @@ pub fn affected_runner(top: &Path, base: &str, command: &str) -> Option<&'static
 /// "Scoped test commands", rule 7, and "Affected-style runners"). A package script is read
 /// from `base`, or from the working tree without a base.
 pub fn limits_to_changes(top: &Path, base: Option<&str>, command: &str) -> bool {
-    resolve_runner(top, base, command, limits, 0).is_some()
+    limits_runner(top, base, command).is_some()
+}
+
+/// The resolved runner id, by [`limits`], of a command that limits itself to the changed
+/// packages or tests. `None` when it does not.
+pub(crate) fn limits_runner(top: &Path, base: Option<&str>, command: &str) -> Option<&'static str> {
+    resolve_runner(top, base, command, limits, 0)
 }
 
 /// How a resolved form is classified: [`classify`] or [`limits`].
