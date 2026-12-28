@@ -47,7 +47,8 @@ jobs:
           fi
           # Look up the attestations for the archive digest. An HTTP 404 means none exist yet. With
           # none, print one line and go on. Any other lookup error fails the step.
-          digest="sha256:$(sha256sum "$asset" | awk '{print $1}')"
+          sha256sum "$asset" | awk '{print $1}' > digest
+          digest="sha256:$(cat digest)"
           attestations=$(gh api "repos/mentimeter/adlc-next/attestations/$digest" --jq '.attestations | length' 2>attestations.err) || {
             if grep -q "HTTP 404" attestations.err; then
               attestations=0
