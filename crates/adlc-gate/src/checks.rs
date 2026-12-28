@@ -144,6 +144,28 @@ fn no_test_proof_record(bytes: &[u8]) -> Option<(String, String)> {
     Some((kind, reason.to_owned()))
 }
 
+/// The `source` of a valid `no-test-proof` record of kind `off`: the setting that turned
+/// test-first off.
+fn no_test_proof_source(bytes: &[u8]) -> Option<String> {
+    no_test_proof_record(bytes)?;
+    let record: Value = serde_json::from_slice(bytes).ok()?;
+    record["source"].as_str().map(str::to_string)
+}
+
+/// Where the trusted base forces test-first on, for the test-first-off rule.
+fn test_first_off_base(policy: &BasePolicy) -> crate::test_first_off::Base {
+    use crate::test_first_off::Base;
+    match &policy.test_first_mode {
+        Ok(base) => match base.forced_on {
+            None if base.off => Base::Off,
+            None => Base::NotForced,
+            Some(crate::policy::MutationModeSource::Config) => Base::Config,
+            Some(crate::policy::MutationModeSource::Policy) => Base::Policy,
+        },
+        Err(error) => Base::Invalid(format!("{} {}", error.message, error.next)),
+    }
+}
+
 /// The kind of the valid `no-test-proof` evidence entry of `statement`, if it has one.
 pub(crate) fn no_test_proof_kind(
     reader: &dyn git::GitRead,
@@ -1988,6 +2010,8 @@ pub(crate) fn check(
     let mut changed_checks = false;
     let mut changed_tests = Vec::new();
     let mut no_test_proof = None;
+    let mut test_first_off = false;
+    let mut test_first_off_refused = false;
     for statement in latest.values() {
         // Waivers and the statements they waive were checked with their waiver.
         if statement.predicate.step == adlc_evidence::WAIVER_STEP
@@ -2066,6 +2090,60 @@ pub(crate) fn check(
                         .and_then(|bytes| no_test_proof_record(&bytes));
                     let approved = approved_no_test
                         && record.as_ref().is_some_and(|(kind, _)| kind == "approved");
+                    // Test-first off: no failing test came first, so the run must change a
+                    // test by its head (contract §10, "Test-first off").
+                    let off = record.as_ref().is_some_and(|(kind, _)| kind == "off");
+                    if off {
+                        let index = statements.iter().position(|s| std::ptr::eq(s, *statement));
+                        let signed = index.is_some_and(|index| {
+                            report
+                                .signatures
+                                .commits
+                                .get(index)
+                                .is_some_and(|signature| signature.outcome == required_signature)
+                        });
+                        let actor_run = match index {
+                            Some(index) => {
+                                adlc_evidence::explicit_actor(top, &entries[index].0)?
+                                    == Some("run")
+                            }
+                            None => false,
+                        };
+                        let source = evidence_blob(reader, top, id, statement, "no-test-proof")
+                            .and_then(|bytes| no_test_proof_source(&bytes));
+                        let merge = git::merge_base(top, change_context.base, head)?;
+                        let diff = adlc_signals::diff_between(top, &merge, head).map_err(|_| {
+                            error(
+                                "Cannot read the run's diff to find its changed tests; fetch the pull request history.",
+                                git::HISTORY_NEXT,
+                            )
+                        })?;
+                        let packs = adlc_packs::manifest::builtin().map_err(|e| {
+                            error(
+                                format!("Cannot read the built-in packs: {}", e.message),
+                                e.next,
+                            )
+                        })?;
+                        let facts = crate::test_first_off::Facts {
+                            signed,
+                            actor_run,
+                            eval: statement.predicate.eval,
+                            source,
+                            base: test_first_off_base(policy),
+                            behavior_change: signals.contains(SignalId::BehaviorChange),
+                            changed_test: adlc_packs::test_data::changes_a_test(
+                                &diff,
+                                packs,
+                                &policy.test_data,
+                            ),
+                        };
+                        if let Some(problem) = crate::test_first_off::problem(&facts) {
+                            findings.push(problem);
+                            test_first_off_refused = true;
+                        } else {
+                            test_first_off = true;
+                        }
+                    }
                     let (_, changed) = test_first_tests(
                         top,
                         change_context,
@@ -2073,13 +2151,17 @@ pub(crate) fn check(
                         head,
                         "test-first",
                         signals.contains(SignalId::BehaviorChange),
-                        approved,
+                        // The off rule above decides the changed test of such a run.
+                        approved || off,
                         Some((mutation_tree.as_deref(), &is_test)),
                         &policy.test_data,
                         &mut findings,
                     )?;
                     changed_tests.extend(changed);
-                    no_test_proof = record.map(|(_, reason)| reason);
+                    // An `off` record that the gate refused is no pass without a failing test.
+                    no_test_proof = record
+                        .filter(|_| !off || test_first_off)
+                        .map(|(_, reason)| reason);
                 }
                 "base-proof" => proof_subject = Some((subject, *statement)),
                 _ => {}
@@ -2486,6 +2568,8 @@ pub(crate) fn check(
                     .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
             }),
             no_test_proof: no_test_proof.is_some(),
+            test_first_off,
+            test_first_off_refused,
             config_only_no_test,
             preserved_behaviour_no_test,
             retroactive: existing,

@@ -352,12 +352,13 @@ impl Run {
             );
         }
         setup(&repo);
-        // These runs prove mutation through the gate, so mutation is on.
+        // These runs prove mutation and test-first through the gate, so both are on.
         let mut config = json!({
             "signing":{"mode":"git","emailDomain":"example.org"},
             "test":test,
             "staticChecks":static_checks,
-            "mutation":{"mode":"on"}
+            "mutation":{"mode":"on"},
+            "testFirst":{"mode":"on"}
         });
         EXTRA_CONFIG.with(|extra| {
             for (key, value) in extra.borrow().iter() {
@@ -8141,6 +8142,82 @@ fn mutation_off_records_not_run_evidence_that_passes_verify() {
     );
     assert!(
         text.contains("Mutation testing was off for this run. No mutant tested the tests."),
+        "{text}"
+    );
+}
+
+/// With test-first off, `test-first` dispatches no builder and passes without a failing test.
+/// `build` then refuses a behaviour change without a changed test, and the gate accepts the
+/// signed `no-test-proof` record of kind `off` (contract §6, "Test-first: off"). Only a full
+/// run proves that the evidence that the engine signs is the evidence that the gate accepts.
+#[test]
+fn test_first_off_builds_with_tests_and_passes_verify() {
+    if fixture::isolated("run_passes_gate::test_first_off_builds_with_tests_and_passes_verify") {
+        return;
+    }
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("testFirst".into(), json!({"mode":"off"}))
+    });
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "test-first", "{packet}");
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Test-first is off for this run."),
+        "{packet}"
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        packet["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("This run has no test-first step"),
+        "{packet}"
+    );
+    // A behaviour change without a changed test stays at build.
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    40 + 2\n}\n");
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused.to_string().contains("the change has no test"),
+        "{refused}"
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let record = run.evidence("test-first", "no-test-proof");
+    assert_eq!(record["kind"], "off", "{record}");
+    assert_eq!(record["source"], "repository", "{record}");
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains("test-first passed without a failing test: `Test-first was off for this run (testFirst.mode from repository)."),
         "{text}"
     );
 }

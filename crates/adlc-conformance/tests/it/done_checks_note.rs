@@ -25,7 +25,7 @@ fn done_checks_note_contract() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"testFirst":{"mode":"on"}}"#,
     );
     let stub = Stub::start(vec![]);
     let key = ["synthetic", "key"].join("-");

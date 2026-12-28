@@ -44,7 +44,7 @@ const CONFIG: &str = ".adlc/config.json";
 fn repo(label: &str, files: &[(&str, &str)]) -> adlc_conformance::fixture::Scratch {
     let scratch = support::scratch_repo(label);
     let top = &scratch.path;
-    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"testFirst":{"mode":"on"}});
     for (path, text) in files {
         if *path == CONFIG {
             let extra: Value = serde_json::from_str(text).unwrap();

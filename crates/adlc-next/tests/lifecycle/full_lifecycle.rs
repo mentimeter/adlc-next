@@ -130,7 +130,8 @@ fn scenario_with_usage(
     let mut config = json!({
         "signing":{"mode":"unsigned"},
         "test":{"command":command,"selection":"configured"},
-        "mutation":{"mode":"on"}
+        "mutation":{"mode":"on"},
+        "testFirst":{"mode":"on"}
     });
     if eval {
         // Pin the correctness reviewer to the builder's family. The review then records a

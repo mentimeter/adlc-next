@@ -47,6 +47,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "planReview.team",
             "approval.express",
             "review.autofix",
+            "testFirst.mode",
             "mutation.mode",
             "pullRequest.draft",
             "pullRequest.issueComment",
@@ -1675,7 +1676,7 @@ fn settings_carry_their_view_group_search_words_and_examples() {
         );
         assert_eq!(
             entry["experimental"],
-            matches!(key, "mutation.mode" | "task.nameRule"),
+            matches!(key, "mutation.mode" | "testFirst.mode" | "task.nameRule"),
             "{key}"
         );
         assert!(!entry["summary"].as_str().unwrap().is_empty(), "{key}");
@@ -1766,6 +1767,7 @@ fn settings_carry_their_view_group_search_words_and_examples() {
         ("approval.express", "P1", "P1 • Plan"),
         ("planReview.showSpec", "P1", "P1 • Plan"),
         ("mutation.mode", "P4", "P4 • Build"),
+        ("testFirst.mode", "P3", "P3 • Test"),
         ("commit.subjectRule", "P0", "P0 • Start"),
         ("worktree.mode", "P0", "P0 • Start"),
         (

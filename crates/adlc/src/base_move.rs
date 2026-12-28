@@ -252,9 +252,10 @@ fn chain(top: &Path, run: &str) -> Result<Vec<(String, Statement)>, Refusal> {
         .collect()
 }
 
-/// Whether `statement` holds a `no-test-proof` evidence entry of kind `approved`: a person's
-/// approved `- No new test:` reason (contract §6, "No new test"). An entry that ADLC cannot
-/// read counts as none.
+/// Whether `statement` holds a `no-test-proof` evidence entry of kind `approved` or `off`: a
+/// person's approved `- No new test:` reason (contract §6, "No new test"), or test-first off
+/// (contract §6, "Test-first: off"). Neither freezes a test. An entry that ADLC cannot read
+/// counts as none.
 fn approved_no_test(top: &Path, run: &str, statement: &Statement) -> bool {
     let [entry] = statement
         .predicate
@@ -271,7 +272,8 @@ fn approved_no_test(top: &Path, run: &str, statement: &Statement) -> bool {
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|record| {
             record["schema"] == crate::build_steps::NO_TEST_PROOF_SCHEMA
-                && record["kind"] == crate::build_steps::NO_TEST_APPROVED
+                && (record["kind"] == crate::build_steps::NO_TEST_APPROVED
+                    || record["kind"] == crate::build_steps::NO_TEST_OFF)
         })
 }
 

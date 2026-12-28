@@ -114,6 +114,7 @@ impl BuilderRun {
             json!({
                 "signing":{"mode":if second_signal {"git"} else {"unsigned"}},
                 "test":{"command":"cargo test --offline","dataFiles":["testdata/*.jsonl"]},
+                "testFirst":{"mode":"on"},
                 "signals":{"sensitive-code":{"paths":if second_signal {vec!["tests/**"]} else {vec![]}}}
             })
             .to_string(),

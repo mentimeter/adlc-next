@@ -268,6 +268,14 @@ const KNOWN: &[Known] = &[
         &["review", "reviewers", "paths"],
     ),
     known(
+        "testFirst.mode",
+        "review",
+        "🧪 Test first",
+        "Whether a builder writes a failing test before the code changes.",
+        "off",
+        &["test", "tdd", "failing"],
+    ),
+    known(
         "mutation.mode",
         "review",
         "🧬 Mutation testing",
@@ -995,6 +1003,21 @@ fn control(key: &str) -> Value {
                 choice(json!("low"), "Low", "Fix every confirmed finding."),
             ],
         )),
+        "testFirst.mode" => personal(options(
+            json!("off"),
+            vec![
+                choice(
+                    json!("off"),
+                    "Off",
+                    "The builder writes the tests at build, unless a person's own setting turns test-first on.",
+                ),
+                choice(
+                    json!("on"),
+                    "On",
+                    "Every run writes a failing test first. A person's own setting cannot turn it off.",
+                ),
+            ],
+        )),
         "mutation.mode" => personal(options(
             json!("off"),
             vec![
@@ -1269,7 +1292,9 @@ fn phase_view(key: &str) -> Value {
         | "humanGates"
         | "links.allowedHosts"
         | "gate.allowExpress" => Some(1),
-        "test.command" | "test.scopes" | "test.selection" | "test.dataFiles" => Some(3),
+        "test.command" | "test.scopes" | "test.selection" | "test.dataFiles" | "testFirst.mode" => {
+            Some(3)
+        }
         "packs.use"
         | "packs.off"
         | "packs.external"
@@ -1486,7 +1511,7 @@ fn view_of(top: &Path, name: &str, config: &Value, problem: Option<String>) -> V
                 "value": value,
                 "source": if value.is_some() { "repository" } else { "default" },
                 "tags": known.tags,
-                "experimental": known.key.starts_with("mutation."),
+                "experimental": known.key.starts_with("mutation.") || known.key == "testFirst.mode",
                 "control": control(known.key),
                 "phase": phase_view(known.key),
             })
@@ -1979,6 +2004,7 @@ mod tests {
             ("worktree.mode", "P0", "P0 • Start"),
             ("planReview.team", "P1", "P1 • Plan"),
             ("test.command", "P3", "P3 • Test"),
+            ("testFirst.mode", "P3", "P3 • Test"),
             ("mutation.mode", "P4", "P4 • Build"),
             ("gate.mode", "P5", "P5 • Review"),
             ("models", "Any", "Any phase"),

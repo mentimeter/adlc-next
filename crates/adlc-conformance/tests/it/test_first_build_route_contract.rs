@@ -33,7 +33,7 @@ fn repo() -> fixture::Repo {
     );
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"testFirst":{"mode":"on"}}"#,
     );
     repo
 }

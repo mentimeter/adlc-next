@@ -1011,6 +1011,15 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub mutation_mode: Option<MutationChoice>,
+    /// The test-first mode that `start` fixed for the run, with the setting that gave it
+    /// (contract §6, "Test-first: off"). The owner's words can change it until the plan
+    /// approval. A run without it, such as one that an older core started, has test-first on.
+    #[serde(
+        default,
+        rename = "testFirstMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub test_first_mode: Option<TestFirstChoice>,
     /// The `pullRequest.artifacts` level that `start` set for this run only (contract §6,
     /// "`pull-request`: artifacts"). It wins over the personal and the repository value.
     #[serde(
@@ -1086,7 +1095,40 @@ impl MutationChoice {
     }
 }
 
+/// The test-first mode of a run and the setting that gave it (contract §6, "Test-first: off").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestFirstChoice {
+    /// `on` or `off`.
+    pub mode: String,
+    /// `run` (the owner's words), `personal`, `repository`, `default` or `eval`.
+    pub source: String,
+}
+
+impl TestFirstChoice {
+    pub(crate) fn new(mode: adlc_packs::config::TestFirstMode, source: &str) -> Self {
+        Self {
+            mode: mode.as_str().into(),
+            source: source.into(),
+        }
+    }
+
+    /// The mode. A value that ADLC cannot read keeps test-first on.
+    pub(crate) fn mode(&self) -> adlc_packs::config::TestFirstMode {
+        adlc_packs::config::TestFirstMode::parse(&self.mode)
+            .unwrap_or(adlc_packs::config::TestFirstMode::On)
+    }
+}
+
 impl RunState {
+    /// The setting that turned test-first off for this run, or `None` when it is on.
+    pub(crate) fn test_first_off(&self) -> Option<&str> {
+        self.test_first_mode
+            .as_ref()
+            .filter(|choice| choice.mode() == adlc_packs::config::TestFirstMode::Off)
+            .map(|choice| choice.source.as_str())
+    }
+
     /// The model of each work role that the owner set for this run, by role name.
     pub(crate) fn run_models(&self) -> std::collections::BTreeMap<String, String> {
         self.overrides
@@ -2690,6 +2732,7 @@ pub(crate) mod tests {
             publication: adlc_evidence::Namespace::Adlc,
             review_autofix: None,
             mutation_mode: None,
+            test_first_mode: None,
             pull_request_artifacts: None,
             plan_diagram: None,
             overrides: vec![],

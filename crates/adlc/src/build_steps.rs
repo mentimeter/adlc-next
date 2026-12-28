@@ -76,8 +76,11 @@ const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
 /// The build brief, with its sentence on `.adlc/config.json` (contract §6, "The run's config").
 macro_rules! build_brief {
     ($config:literal) => {
+        build_brief!($config, "A test that this run wrote at test-first may change when it is wrong; the pull request comment names it.")
+    };
+    ($config:literal, $tests:expr) => {
         concat!(
-    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). ADLC then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " ", $tests, " If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). ADLC then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!(), " ", blocker_note!(full)
         )
     };
@@ -87,6 +90,20 @@ const BUILD_BRIEF: &str = build_brief!("Keep .adlc/config.json and ticket.json u
 /// `trust-root-change`, and the run's checks still read the config at the run base.
 const PLANNED_CONFIG_BUILD_BRIEF: &str = build_brief!(
     "Change .adlc/config.json only as spec.md says, and keep its test settings and ticket.json unchanged."
+);
+/// The goal sentence of a build whose run has test-first off (contract §6, "Test-first: off").
+macro_rules! tests_at_build {
+    () => {
+        "This run has no test-first step: write tests that cover the change and each Check N in the Appendix, beside the code. Write each `Test:` file that ## Outside states names; these are the least, so add other tests where the change needs them. done refuses a build that changes no test file."
+    };
+}
+const BUILD_BRIEF_TESTS_AT_BUILD: &str = build_brief!(
+    "Keep .adlc/config.json and ticket.json unchanged.",
+    tests_at_build!()
+);
+const PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD: &str = build_brief!(
+    "Change .adlc/config.json only as spec.md says, and keep its test settings and ticket.json unchanged.",
+    tests_at_build!()
 );
 const STATIC_FIX_BRIEF: &str = concat!(
     adlc_review::core_only!(),
@@ -456,6 +473,10 @@ pub(crate) fn builder_packet(
         return HAND_BACK.into();
     }
     let brief = match step {
+        // The same order as the `test-first` check: an approved reason wins over the mode.
+        "test-first" if test_first_off(ctx).is_some() && approved_no_test(ctx).is_none() => {
+            return "Continue as the builder in this session; do not dispatch. Test-first is off for this run: call done to record it.".into();
+        }
         "test-first" => test_first_brief(joined, test_at_start),
         "build" => {
             if retroactive {
@@ -506,9 +527,24 @@ pub fn table() -> StepTable {
         Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or after or between the lines of a test file, or to write a reason for each in `.adlc/changes/{folder}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
-fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
+fn test_builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    // With test-first off, the step has no work for a builder: `done` records the mode.
+    if test_first_off(ctx).is_some() {
+        return None;
+    }
     // The engine selects the joined brief with the same table as its instruction.
     dispatch(TEST_BRIEF)
+}
+/// The setting that turned test-first off for this run, or `None` when it is on (contract §6,
+/// "Test-first: off"). An eval run keeps test-first on.
+pub(crate) fn test_first_off(ctx: &CheckCtx) -> Option<String> {
+    if ctx.eval.is_some() {
+        return None;
+    }
+    crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .ok()?
+        .test_first_off()
+        .map(str::to_string)
 }
 fn builder(ctx: &CheckCtx) -> Option<Dispatch> {
     dispatch(build_brief(ctx))
@@ -517,10 +553,14 @@ fn builder(ctx: &CheckCtx) -> Option<Dispatch> {
 /// `trust-root-change` at `plan`, and its approval covers the edit (contract §5, "Rules for the
 /// scope scan"). So only that plan's builder may change the file.
 fn build_brief(ctx: &CheckCtx) -> &'static str {
-    if plans_config_edit(ctx) {
-        PLANNED_CONFIG_BUILD_BRIEF
-    } else {
-        BUILD_BRIEF
+    // The record, not the mode: a run whose test-first passed with an approved reason keeps
+    // today's brief.
+    let tests_at_build = no_test_proof_kind(ctx).as_deref() == Some(NO_TEST_OFF);
+    match (plans_config_edit(ctx), tests_at_build) {
+        (true, false) => PLANNED_CONFIG_BUILD_BRIEF,
+        (true, true) => PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD,
+        (false, false) => BUILD_BRIEF,
+        (false, true) => BUILD_BRIEF_TESTS_AT_BUILD,
     }
 }
 /// Whether the run's ticket lists `.adlc/config.json` in `scope`. The sealed copy in the run
@@ -585,6 +625,7 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                     ctx,
                     NO_TEST_APPROVED,
                     &format!("The owner approved no new test: {reason}"),
+                    None,
                 ),
                 other => other,
             };
@@ -596,7 +637,7 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
         match no_proof {
             Ok(Some(reason)) => {
                 return match steps::test_first_without_proof(pack) {
-                    Verdict::Pass => save_no_test_proof(ctx, NO_PRODUCTION_CHANGE, &reason),
+                    Verdict::Pass => save_no_test_proof(ctx, NO_PRODUCTION_CHANGE, &reason, None),
                     other => other,
                 };
             }
@@ -607,6 +648,23 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                     next: refusal.next,
                 };
             }
+        }
+        // With test-first off, no failing test comes first: the builder writes the tests at
+        // `build` (contract §6, "Test-first: off").
+        if let Some(source) = test_first_off(ctx) {
+            return match steps::test_first_without_proof(pack) {
+                // A late `test-first` too: a `build` always follows it, and that build asks
+                // for the changed test.
+                Verdict::Pass => save_no_test_proof(
+                    ctx,
+                    NO_TEST_OFF,
+                    &format!(
+                        "Test-first was off for this run (testFirst.mode from {source}). The builder writes the tests at build."
+                    ),
+                    Some(&source),
+                ),
+                other => other,
+            };
         }
         let (base, boundary, advanced) =
             match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {
@@ -649,6 +707,13 @@ pub(crate) const NO_PRODUCTION_CHANGE: &str = "no-production-change";
 /// The `no-test-proof` kind of a person's approved `- No new test:` reason.
 pub(crate) const NO_TEST_APPROVED: &str = "approved";
 
+/// The `no-test-proof` kind of a run whose test-first mode is off (contract §6, "Test-first:
+/// off").
+pub(crate) const NO_TEST_OFF: &str = "off";
+
+/// The `test-first` instruction when the run's test-first mode is off.
+pub const TEST_FIRST_OFF_INSTRUCTION: &str = "Test-first is off for this run. Do not dispatch the builder and do not write a failing test. Call done: ADLC seals the ticket and records that the mode is off. The builder writes the tests at build.";
+
 /// The `test-first` instruction when a person approved no new test.
 pub const NO_TEST_APPROVED_INSTRUCTION: &str = "The approved plan says that no new test is needed. Do not dispatch the builder and do not write a test that fails on purpose. Call done: ADLC checks the approval and records its reason. The build's tests and mutation still check the change.";
 
@@ -682,7 +747,7 @@ pub(crate) fn approved_no_test(ctx: &CheckCtx) -> Option<String> {
     (adlc_evidence::actor(ctx.top, commit).ok()? == "person").then_some(reason)
 }
 
-fn save_no_test_proof(ctx: &CheckCtx, kind: &str, reason: &str) -> Verdict {
+fn save_no_test_proof(ctx: &CheckCtx, kind: &str, reason: &str, source: Option<&str>) -> Verdict {
     let head = match crate::signals::head(ctx.top) {
         Ok(Some(head)) => head,
         Ok(None) => {
@@ -698,7 +763,10 @@ fn save_no_test_proof(ctx: &CheckCtx, kind: &str, reason: &str) -> Verdict {
             };
         }
     };
-    let record = serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "kind": kind, "reason": reason, "head": head});
+    let mut record = serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "kind": kind, "reason": reason, "head": head});
+    if let Some(source) = source {
+        record["source"] = serde_json::json!(source);
+    }
     match std::fs::write(ctx.state_dir.join(NO_TEST_PROOF_FILE), record.to_string()) {
         Ok(()) => Verdict::Pass,
         Err(error) => Verdict::NotReady {
@@ -971,6 +1039,9 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     if let Some(refused) = no_proof_guard(ctx) {
         return refused;
     }
+    if let Some(refused) = tests_at_build_guard(ctx) {
+        return refused;
+    }
     if ctx.on_done
         && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
     {
@@ -1032,6 +1103,64 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
 /// A `test-first` that passed without a failing test claimed that the run changes no production
 /// code. A later `build` or `static-checks` fix that changes production code breaks that claim, so
 /// the step refuses (contract §6, "`test-first` after `build`").
+fn tests_at_build_guard(ctx: &CheckCtx) -> Option<Outcome> {
+    if !ctx.on_done || no_test_proof_kind(ctx).as_deref() != Some(NO_TEST_OFF) {
+        return None;
+    }
+    changed_test_refusal(ctx)
+}
+
+/// The kind of the run's `no-test-proof` record, or `None` without one.
+fn no_test_proof_kind(ctx: &CheckCtx) -> Option<String> {
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ctx.state_dir.join(NO_TEST_PROOF_FILE)).ok()?)
+            .ok()?;
+    record["kind"].as_str().map(str::to_string)
+}
+
+/// With test-first off, a run that needs tests must change a test: a test file, a test data
+/// file or an inline test module, in the diff from the run base to HEAD (contract §6,
+/// "Test-first: off"). `None` when it does, or when the run needs no test.
+fn changed_test_refusal(ctx: &CheckCtx) -> Option<Outcome> {
+    let not_ready = |message: String, next: String| Some(Outcome::NotReady { message, next });
+    // As the gate does: a signal-driven run needs a changed test for `behavior-change`. A
+    // fixed step table has no signals, so its test requirement decides.
+    let required = match crate::signals::load(ctx.state_dir) {
+        Ok(Some(run)) => Ok(run.signals.contains(SignalId::BehaviorChange)),
+        Ok(None) => crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir),
+        Err(refusal) => Err(refusal),
+    };
+    match required {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(refusal) => return not_ready(refusal.message, refusal.next),
+    }
+    let base = match adlc_packs::changes::base(ctx.state_dir) {
+        Ok(base) => base,
+        Err(error) => return not_ready(error.message, error.next),
+    };
+    let diff = match adlc_signals::diff_between(ctx.top, &base, "HEAD") {
+        Ok(diff) => diff,
+        Err(error) => {
+            return not_ready(
+                format!("Cannot read the run's diff from {base}: {error}."),
+                "Check that the run base is in the repository, then call done.".into(),
+            );
+        }
+    };
+    let tests = match crate::signals::TestFiles::of_run(ctx.top, ctx.state_dir) {
+        Ok(tests) => tests,
+        Err(refusal) => return not_ready(refusal.message, refusal.next),
+    };
+    if tests.changes_a_test(&diff) {
+        return None;
+    }
+    not_ready(
+        "Test-first is off for this run, and the change has no test: no test file, test data file or inline test module changed since the run started.".into(),
+        "Write tests that cover the change and each Check N in the Appendix, commit them, then call done.".into(),
+    )
+}
+
 fn no_proof_guard(ctx: &CheckCtx) -> Option<Outcome> {
     if !ctx.on_done {
         return None;
@@ -1095,6 +1224,10 @@ fn static_checks_unreconciled(
     plan: Option<&adlc_packs::related_plan::Plan>,
 ) -> Outcome {
     if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
+    // A fix at `static-checks` must not take away the test that `build` needed.
+    if let Some(refused) = tests_at_build_guard(ctx) {
         return refused;
     }
     if ctx.on_done {
@@ -2469,6 +2602,11 @@ mod tests {
             assert!(text.starts_with("Continue as the builder in this session; do not dispatch."));
             texts.push(text);
         }
+        texts.push(BUILD_BRIEF_TESTS_AT_BUILD.into());
+        assert!(
+            crate::steps::word_count(PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD)
+                <= crate::steps::MAX_BRIEF_WORDS
+        );
         for text in texts {
             assert!(
                 crate::steps::word_count(&text) <= crate::steps::MAX_BRIEF_WORDS,
@@ -2488,6 +2626,8 @@ mod tests {
             JOINED_TEST_BRIEF,
             BUILD_BRIEF,
             PLANNED_CONFIG_BUILD_BRIEF,
+            BUILD_BRIEF_TESTS_AT_BUILD,
+            PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD,
             STATIC_FIX_BRIEF,
             CONTINUE_MUTATION_BRIEF,
             CONTINUE_SURVIVORS_MUTATION_BRIEF,
@@ -2499,6 +2639,8 @@ mod tests {
             JOINED_TEST_BRIEF,
             BUILD_BRIEF,
             PLANNED_CONFIG_BUILD_BRIEF,
+            BUILD_BRIEF_TESTS_AT_BUILD,
+            PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD,
             STATIC_FIX_BRIEF,
         ] {
             assert!(brief.contains("waiting-for-…"));
@@ -2603,8 +2745,14 @@ mod tests {
             fixed.handle(&json!({"session":"s","op":"start","request":"Synthetic change"}));
         let repo = crate::git::discover(&top).unwrap();
         let run = started["run"].as_str().unwrap();
-        let state = crate::state::load(&repo.common_dir, run).unwrap();
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
         let dir = crate::state::run_dir(&repo.common_dir, run);
+        // The builder dispatch comes at `test-first`, so test-first is on.
+        state.test_first_mode = Some(crate::state::TestFirstChoice::new(
+            adlc_packs::config::TestFirstMode::On,
+            "repository",
+        ));
+        crate::state::save_atomic(&dir, &state).unwrap();
         std::fs::write(dir.join("signals.json"), json!({
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
             "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"full"

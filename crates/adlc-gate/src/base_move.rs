@@ -103,7 +103,7 @@ pub fn test_first_problem(
     match (earlier.map(|b| b.commit), named) {
         (None, None) => None,
         (Some(earlier), Some(named)) if earlier == named => (no_test_proof
-            && proof != Some("approved"))
+            && !matches!(proof, Some("approved" | "off")))
         .then_some("claims a no-test proof that the run's test-first does not hold"),
         (None, Some(_)) => {
             Some("names a test-first commit, but no test-first passed before the move")

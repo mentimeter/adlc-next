@@ -212,6 +212,45 @@ pub fn change(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> Option
     })
 }
 
+/// Whether a change to a file changed its inline test modules: a rule covers the path, both
+/// versions parse, the file still has a test module, and the modules differ. Unlike [`change`],
+/// a change of the code around the modules does not matter. Removing the last module is no
+/// changed test.
+pub fn modules_changed(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    if rule_for(path).is_none() {
+        return false;
+    }
+    // Only the module lines count: a change of the lines around them, such as a macro import
+    // in the code, is no changed test. A module must gain a nonblank line that it did not have.
+    let read = |bytes: Option<&[u8]>| -> Option<Vec<String>> {
+        let Some(bytes) = bytes else {
+            return Some(Vec::new());
+        };
+        match find(path, bytes) {
+            Some(Modules::Unparsed(_)) => None,
+            Some(Modules::Parsed { spans, .. }) => Some(
+                spans
+                    .iter()
+                    .flat_map(|span| {
+                        String::from_utf8_lossy(&bytes[span.clone()])
+                            .into_owned()
+                            .lines()
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            ),
+            None => Some(Vec::new()),
+        }
+    };
+    let (Some(old), Some(new)) = (read(before), read(after)) else {
+        return false;
+    };
+    let old: std::collections::HashSet<&str> = old.iter().map(String::as_str).collect();
+    new.iter()
+        .any(|line| !line.trim().is_empty() && !old.contains(line.as_str()))
+}
+
 /// The built-in pack rule that covers `path`, if any. A path that matches a pack's `testFiles`
 /// is a whole test file, so no rule covers it.
 pub fn rule_for(path: &str) -> Option<(&'static Pack, &'static TestModules)> {

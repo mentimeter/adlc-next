@@ -49,6 +49,13 @@ fn dispatch_after_rule_edits(mut model: Model) -> (Model, Value) {
         "base rules",
     );
     commit(&model.repo, "docs/style.md", "Base style.\n", "base style");
+    // The builder dispatch comes at `test-first`, so the base keeps test-first on.
+    commit(
+        &model.repo,
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"}}"#,
+        "base config",
+    );
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     assert!(started["run"].is_string(), "{started}");
     commit(&model.repo, "REVIEW.md", "Branch rules.\n", "branch rules");

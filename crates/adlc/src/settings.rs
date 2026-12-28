@@ -134,6 +134,8 @@ pub struct Settings {
     pub review_autofix: Option<Autofix>,
     /// The personal `mutation.mode`, or `None` when unset: the repository's value applies.
     pub mutation_mode: Option<adlc_packs::config::MutationMode>,
+    /// The personal `testFirst.mode`, or `None` when unset: the repository's value applies.
+    pub test_first_mode: Option<adlc_packs::config::TestFirstMode>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -161,6 +163,7 @@ impl Default for Settings {
             human_gates_level: None,
             review_autofix: None,
             mutation_mode: None,
+            test_first_mode: None,
         }
     }
 }
@@ -639,6 +642,24 @@ fn definitions() -> Vec<Definition> {
             ],
         },
         Definition {
+            key: "testFirst.mode",
+            title: "🧪 Test first",
+            meaning: "Should a builder write a failing test before the code changes, or write the tests with the code at build? A run keeps the mode it has at plan approval.",
+            default: json!("off"),
+            options: vec![
+                option(
+                    json!("off"),
+                    "Off",
+                    "No failing test first. The builder writes the tests at build. Build refuses a behaviour change without a changed test.",
+                ),
+                option(
+                    json!("on"),
+                    "On",
+                    "A builder writes a failing test first. ADLC proves that it fails before the build.",
+                ),
+            ],
+        },
+        Definition {
             key: "mutation.mode",
             title: "🧬 Mutation testing",
             meaning: "Should the mutation step run mutants on the changed lines, or only write a preview of what it would run? A run keeps the mode it has at plan approval.",
@@ -938,7 +959,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "review",
         "🔧 Build and review",
-        &["review.autofix", "mutation.mode"],
+        &["testFirst.mode", "review.autofix", "mutation.mode"],
     ),
     (
         "runs",
@@ -1062,6 +1083,11 @@ fn presentation(
                 "severity",
                 "follow-up",
             ],
+            &[],
+        ),
+        "testFirst.mode" => (
+            "review",
+            &["test", "tests", "tdd", "failing", "red", "first"],
             &[],
         ),
         "mutation.mode" => (
@@ -1196,6 +1222,9 @@ fn summary(key: &str) -> &'static str {
         "review.autofix" => {
             "The run fixes high and medium review findings by itself. Low findings become follow-ups."
         }
+        "testFirst.mode" => {
+            "A builder writes a failing test before the code changes, and ADLC proves that it fails."
+        }
         "mutation.mode" => {
             "Plant tiny bugs in the changed lines and checks that a test catches each one."
         }
@@ -1248,6 +1277,7 @@ fn acts(key: &str) -> Acts {
         "questions.level" | "questions.agentAnswers" | "owner.away" => Acts::Steps(&["questions"]),
         "review.autofix" => Acts::Steps(&["review"]),
         "mutation.mode" => Acts::Steps(&["mutation"]),
+        "testFirst.mode" => Acts::Steps(&["test-first"]),
         "worktree.mode" | "branch.nameRule" | "commit.subjectRule" => Acts::Start,
         "session.titleRule" | "task.nameRule" | "notify.waiting" => Acts::Ui,
         // Most gates that a standing grant opens are planning ones; handovers can come at any step.
@@ -1303,7 +1333,7 @@ fn phase_view_of(steps: &'static [&'static str]) -> Value {
 /// Whether a setting is experimental: it works, but its options and its effect may change in a
 /// later version. A view marks it.
 pub(crate) fn experimental(key: &str) -> bool {
-    matches!(key, "mutation.mode" | "task.nameRule")
+    matches!(key, "mutation.mode" | "testFirst.mode" | "task.nameRule")
 }
 
 /// The setting keys, for shell completion.
@@ -1512,7 +1542,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, off, chat, file or both for planReview.showSpec, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, off, chat, file or both for planReview.showSpec, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, on or off for testFirst.mode, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -1534,6 +1564,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "questions",
             "notify",
             "mutation",
+            "testFirst",
         ],
     )
 }
@@ -1949,6 +1980,17 @@ impl Settings {
                                 .and_then(adlc_packs::config::MutationMode::parse)
                         })
                     },
+                    test_first_mode: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "testFirst.mode")
+                            .expect("known setting");
+                        selected(&value, definition, path)?.and_then(|value| {
+                            value
+                                .as_str()
+                                .and_then(adlc_packs::config::TestFirstMode::parse)
+                        })
+                    },
                     ..Self::default()
                 }
             }
@@ -2067,6 +2109,54 @@ fn missing_mutation_notice(choice: &crate::state::MutationChoice) -> String {
         choice.mode().as_str(),
         choice.source
     )
+}
+
+/// The test-first mode that a new run fixes (contract §6, "Test-first: off"). An eval run
+/// keeps test-first on. A run base `testFirst.mode` of `on` keeps it on, because the gate
+/// refuses `off` there. Otherwise the personal value wins over a run base `off`, and the
+/// default is `off`. The working tree never changes it.
+pub(crate) fn run_test_first(
+    personal: Option<adlc_packs::config::TestFirstMode>,
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<crate::state::TestFirstChoice, Refusal> {
+    use crate::state::TestFirstChoice;
+    use adlc_packs::config::TestFirstMode;
+    if eval.is_some() || st.eval {
+        return Ok(TestFirstChoice::new(TestFirstMode::On, "eval"));
+    }
+    let repository = base_test_first(repo, st)?;
+    if repository == Some(TestFirstMode::On) {
+        return Ok(TestFirstChoice::new(TestFirstMode::On, "repository"));
+    }
+    if let Some(mode) = personal {
+        return Ok(TestFirstChoice::new(mode, "personal"));
+    }
+    Ok(match repository {
+        Some(mode) => TestFirstChoice::new(mode, "repository"),
+        None => TestFirstChoice::new(TestFirstMode::Off, "default"),
+    })
+}
+
+/// The run base's `testFirst.mode`, or `None` when it is not set.
+pub(crate) fn base_test_first(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> Result<Option<adlc_packs::config::TestFirstMode>, Refusal> {
+    Ok(crate::signals::run_base_config(repo, st)?
+        .as_ref()
+        .map(repository_test_first)
+        .transpose()?
+        .flatten())
+}
+
+/// The `testFirst.mode` value of a repository config.
+pub(crate) fn repository_test_first(
+    value: &Value,
+) -> Result<Option<adlc_packs::config::TestFirstMode>, Refusal> {
+    adlc_packs::config::test_first_mode(value)
+        .map_err(|message| Refusal::new("config", message, "Fix .adlc/config.json, then retry."))
 }
 
 /// The `mutation.mode` value of a repository config.
@@ -2239,6 +2329,7 @@ impl Context {
                         "owner",
                         "review",
                         "mutation",
+                        "testFirst",
                         adlc_signals::gates::KEY,
                     ],
                 )
@@ -2248,6 +2339,7 @@ impl Context {
         let review = repository_plan_review(&config)?;
         let autofix = repository_autofix(&config)?;
         let mutation = repository_mutation(&config)?;
+        let test_first = repository_test_first(&config)?;
         let artifacts = repository_artifacts(&config)?;
         let repository_gates = repository_human_gates(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
@@ -2352,6 +2444,14 @@ impl Context {
             {
                 current = value;
                 source = "personal";
+            }
+            // A repository `on` wins over a personal `off`: the gate refuses `off` there.
+            if definition.key == "testFirst.mode"
+                && let Some(mode) = test_first
+                && (source != "personal" || mode == adlc_packs::config::TestFirstMode::On)
+            {
+                current = json!(mode.as_str());
+                source = "repository";
             }
             let mut note = None;
             let mut lock_conflict = false;

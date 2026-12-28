@@ -416,6 +416,48 @@ pub fn is_test_or_data(packs: &[Pack], data: &TestData, path: &str) -> bool {
     packs.iter().any(|pack| pack.is_test(path)) || data.is_test(path) || data.covers(path)
 }
 
+/// Whether `diff` changes a test: a pack test file, a test file by `test.files` or covered test
+/// data that the diff does not delete, or a file whose inline test modules changed. The code
+/// around the modules may change too (contract §6, "Test-first: off").
+pub fn changes_a_test(diff: &Diff, packs: &[Pack], data: &TestData) -> bool {
+    // A diff without rename detection shows a move as a deleted and an added file. An added
+    // file with the bytes of a deleted one is that move, not a changed test.
+    let deleted: std::collections::HashSet<&str> = diff
+        .files
+        .iter()
+        .filter(|file| file.status == Status::Deleted)
+        .filter_map(|file| file.old.as_deref())
+        .collect();
+    diff.files.iter().any(|file| {
+        file.status != Status::Deleted
+            && !file.same_bytes
+            && !file.symlink_changed
+            && !file.new_link
+            && !file.new.as_deref().is_some_and(|new| deleted.contains(new))
+            && ((is_test_or_data(packs, data, &file.path) && adds_content(file))
+                || crate::test_modules::modules_changed(
+                    &file.path,
+                    file.old.as_deref().map(str::as_bytes),
+                    file.new.as_deref().map(str::as_bytes),
+                ))
+    })
+}
+
+/// Whether a change to a file adds content: a line that the old side does not have, or new
+/// bytes in a binary file. A pure move or a change that only removes lines adds none.
+fn adds_content(file: &FileChange) -> bool {
+    if file.binary {
+        return !file.same_bytes;
+    }
+    let Some(new) = file.new.as_deref() else {
+        return false;
+    };
+    let old: std::collections::HashSet<&str> =
+        file.old.as_deref().unwrap_or_default().lines().collect();
+    new.lines()
+        .any(|line| !line.trim().is_empty() && !old.contains(line))
+}
+
 /// The diff with the test data of the run base dropped and the inline test module lines
 /// removed from both sides of each file that a `testModules` rule covers.
 ///

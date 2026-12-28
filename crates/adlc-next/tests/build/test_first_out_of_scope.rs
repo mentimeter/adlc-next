@@ -56,7 +56,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            if generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./make-dirt"}}"# } else if mutation_generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./test-wrapper"},"mutation":{"mode":"on"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"# },
+            if generated { r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"},"test":{"command":"./make-dirt"}}"# } else if mutation_generated { r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"},"test":{"command":"./test-wrapper"},"mutation":{"mode":"on"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"},"test":{"command":"git status --short"}}"# },
         )
         .unwrap();
         std::fs::write(repo.join("outside.txt"), "original\n").unwrap();
@@ -477,7 +477,7 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
     support::write_executable(&repo.join("fail-test"), "#!/bin/sh\nexit 1\n", 0o755);
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"./fail-test"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"testFirst":{"mode":"on"},"test":{"command":"./fail-test"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".");

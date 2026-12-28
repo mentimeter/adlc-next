@@ -1036,9 +1036,14 @@ fn personal_title_rule_never_reaches_the_builder_dispatch() {
     let mut model = Model::new("builder-title-rule")
         .with_personal_settings()
         .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
+    let settings = ".git/personal/settings.json";
+    // The builder dispatch comes at `test-first`, so test-first is on.
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"testFirst":{"mode":"on"}}"#,
+    )]);
     let packet = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
-    let settings = ".git/personal/settings.json";
     let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
     let baseline = next(&mut model);
     model.replay(vec![Call::write(

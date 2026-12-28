@@ -420,6 +420,11 @@ impl TestFiles {
     pub(crate) fn is_test(&self, path: &str) -> bool {
         adlc_packs::test_data::is_test_or_data(self.packs, &self.data, path)
     }
+
+    /// Whether `diff` changes a test, inline test modules included.
+    pub(crate) fn changes_a_test(&self, diff: &Diff) -> bool {
+        adlc_packs::test_data::changes_a_test(diff, self.packs, &self.data)
+    }
 }
 
 /// Whether a path is production code for a review tag (contract §5, "Review findings that raise

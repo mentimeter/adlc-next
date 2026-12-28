@@ -37,7 +37,7 @@ impl Scenario {
             reason,
             &[(
                 ".adlc/config.json",
-                r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"},"models":{"strengths":{"cheap":"synthetic/cheap","mid":"synthetic/mid","frontier":"synthetic/frontier"},"roles":{"judge":"synthetic/judge"}}}"#,
+                r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"},"testFirst":{"mode":"on"},"models":{"strengths":{"cheap":"synthetic/cheap","mid":"synthetic/mid","frontier":"synthetic/frontier"},"roles":{"judge":"synthetic/judge"}}}"#,
             )],
             json!({
                 "capabilities":{"judgeDispatch":true,"modelPerDispatch":true},
@@ -73,7 +73,7 @@ impl Scenario {
         std::fs::write(
             top.join(".adlc/config.json"),
             // These scenarios test the mutation step, so mutation is on.
-            r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"}}"#,
+            r#"{"test":{"command":"cargo test --offline","selection":"configured"},"mutation":{"mode":"on"},"testFirst":{"mode":"on"}}"#,
         )
         .unwrap();
         for (path, text) in files {

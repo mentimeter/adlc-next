@@ -1653,7 +1653,16 @@ impl Engine {
         let opens_review = light_run
             && steps.get(st.open + 1).is_some_and(|id| id == "review")
             && !steps.iter().any(|id| id == "test-first");
-        if (open.id == "test-first" || opens_review)
+        // With test-first off, no test exists at `test-first`, so the `build` after it checks
+        // the outside states. A run without `test-first` keeps its own rule.
+        let tests_at_build =
+            st.test_first_off().is_some() && steps.iter().any(|id| id == "test-first");
+        let outside_states_step = if tests_at_build {
+            open.id == "build"
+        } else {
+            open.id == "test-first"
+        };
+        if (outside_states_step || opens_review)
             && self.table.signal_driven()
             && let Some(head) = checked_head.as_deref()
             && let Err(refusal) =

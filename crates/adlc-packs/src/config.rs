@@ -3,7 +3,7 @@ use crate::PackError;
 use crate::command::GitConfig;
 pub use adlc_pack_model::config::{
     At, MutationMode, REPOSITORY_CHECK_PACK, RepositoryCheck, RepositoryCheckKind, ReviewTests,
-    SelectedScope, SelectedTest,
+    SelectedScope, SelectedTest, TestFirstMode,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -2001,6 +2001,31 @@ pub fn mutation_mode(config: &Value) -> Result<Option<MutationMode>, String> {
         .ok_or_else(|| {
             format!(
                 "Invalid mutation.mode: {value}. Use \"off\" or \"on\" in .adlc/config.json, or remove it for off, and retry."
+            )
+        })
+}
+
+/// `testFirst.mode` of a repository config, or `None` when it is not set.
+pub fn test_first_mode(config: &Value) -> Result<Option<TestFirstMode>, String> {
+    let Some(section) = config.get("testFirst") else {
+        return Ok(None);
+    };
+    // A section that is not an object is invalid, never unset: the gate reads it too.
+    if !section.is_object() {
+        return Err(format!(
+            "Invalid testFirst: {section}. Use an object such as {{\"mode\":\"off\"}} in .adlc/config.json, or remove it, and retry."
+        ));
+    }
+    let Some(value) = section.get("mode") else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(TestFirstMode::parse)
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "Invalid testFirst.mode: {value}. Use \"on\" or \"off\" in .adlc/config.json, or remove it for on, and retry."
             )
         })
 }

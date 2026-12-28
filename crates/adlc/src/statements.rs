@@ -2896,6 +2896,22 @@ fn record_inner(
     } else {
         None
     };
+    // A record of kind `off` must name the run's own mode source (contract §6, "Test-first:
+    // off").
+    if let Some(bytes) = &no_test_proof
+        && let Ok(record) = serde_json::from_slice::<Value>(bytes)
+        && record["kind"] == crate::build_steps::NO_TEST_OFF
+        && (st.eval
+            || st
+                .test_first_off()
+                .is_none_or(|source| record["source"].as_str() != Some(source)))
+    {
+        return Err(Refusal::new(
+            "evidence",
+            "The no-test-proof record says test-first was off, but the run's test-first mode differs.",
+            "Call done to rerun test-first.",
+        ));
+    }
     if let Some(bytes) = &no_test_proof {
         evidence.push(structured_evidence(
             &repo.top,

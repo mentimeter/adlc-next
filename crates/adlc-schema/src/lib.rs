@@ -3215,6 +3215,39 @@ pub const SPECS: &[Spec] = &[
         check: base_move,
     },
     Spec {
+        file: "gate/test-first-off.jsonl",
+        id_prefix: "test-first-off.",
+        fields: &[
+            // The facts of a `test-first` statement whose no-test-proof kind is `off`.
+            req("signed", Ty::Bool),
+            req("actorRun", Ty::Bool),
+            req("eval", Ty::Bool),
+            // The record's `source`. Absent: the record names none.
+            opt("source", Ty::NonEmptyStr),
+            // Where the trusted base forces test-first on.
+            req(
+                "base",
+                Ty::OneOf(&["not-forced", "off", "config", "policy", "invalid"]),
+            ),
+            req("behaviorChange", Ty::Bool),
+            req("changedTest", Ty::Bool),
+            // The finding: `invalid`, `base-error`, `forced-on`, `not-off-at-base`,
+            // `no-changed-test`, or `none`.
+            req(
+                "expect",
+                Ty::OneOf(&[
+                    "none",
+                    "invalid",
+                    "base-error",
+                    "forced-on",
+                    "not-off-at-base",
+                    "no-changed-test",
+                ]),
+            ),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "gate/practices.jsonl",
         id_prefix: "gate-practices.",
         fields: &[
@@ -5398,6 +5431,9 @@ pub const SPECS: &[Spec] = &[
                 "change",
                 Ty::OneOf(&["tests", "code", "unchanged", "none", "unparsed"]),
             ),
+            // Whether the inline test modules changed, code around them or not: what
+            // `build` counts as a changed test when test-first is off.
+            opt("modulesChanged", Ty::Bool),
         ],
         check: |v| {
             let expect = v["expect"].as_str().unwrap();
@@ -6827,7 +6863,10 @@ fn base_move(v: &Value) -> Result<(), String> {
                 req("pass", Ty::Bool),
                 req("commit", Ty::NonEmptyStr),
                 // The kind of the statement's no-test proof. Absent: none.
-                opt("proof", Ty::OneOf(&["approved", "no-production-change"])),
+                opt(
+                    "proof",
+                    Ty::OneOf(&["approved", "no-production-change", "off"]),
+                ),
             ],
             "before[]",
         )?;

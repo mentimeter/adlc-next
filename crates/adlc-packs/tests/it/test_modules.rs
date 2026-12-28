@@ -90,6 +90,17 @@ fn test_module_vectors() {
                     before.as_deref().map(str::as_bytes),
                     Some(source.as_bytes()),
                 );
+                let modules_changed = case
+                    .value
+                    .get("modulesChanged")
+                    .and_then(serde_json::Value::as_bool)
+                    .is_none_or(|want| {
+                        want == test_modules::modules_changed(
+                            path,
+                            before.as_deref().map(str::as_bytes),
+                            Some(source.as_bytes()),
+                        )
+                    });
                 let want = match case.str("change") {
                     "tests" => Some(Change::Tests),
                     "code" => Some(Change::Code),
@@ -97,11 +108,12 @@ fn test_module_vectors() {
                     "none" => Some(Change::NoModules),
                     _ => None,
                 };
-                match (want, change) {
-                    (Some(want), Some(change)) => want == change,
-                    (None, Some(Change::Unparsed(_))) => true,
-                    _ => false,
-                }
+                modules_changed
+                    && match (want, change) {
+                        (Some(want), Some(change)) => want == change,
+                        (None, Some(Change::Unparsed(_))) => true,
+                        _ => false,
+                    }
             }
             other => panic!("{}: unknown expect {other}", case.at()),
         };
@@ -227,4 +239,196 @@ fn a_module_cycle_ends_with_a_line() {
             .any(|line| line == "src/a.rs: the module file is reached more than once"),
         "{module_macros:?}"
     );
+}
+
+/// What `build` and the gate count as a changed test when test-first is off (contract §6,
+/// "Test-first: off"). Each row: the path, the status, the old and the new text, the bytes are
+/// the same, and whether it counts.
+#[test]
+fn a_changed_test_adds_test_content() {
+    let module = "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n";
+    type Row<'a> = (
+        &'a str,
+        Status,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+        bool,
+    );
+    let with_macros = format!("#[macro_use]\nextern crate log;\n{module}");
+    let two_tests = module.replace("fn t() {}\n", "fn t() {}\n    #[test]\n    fn u() {}\n");
+    let blank_inside = module.replace("mod tests {\n", "mod tests {\n\n");
+    let rows: &[Row<'_>] = &[
+        (
+            "tests/a.rs",
+            Status::Added,
+            None,
+            Some("#[test]\nfn t() {}\n"),
+            false,
+            true,
+        ),
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n"),
+            Some("#[test]\nfn t() {}\n#[test]\nfn u() {}\n"),
+            false,
+            true,
+        ),
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n#[test]\nfn u() {}\n"),
+            Some("#[test]\nfn t() {}\n"),
+            false,
+            false,
+        ),
+        (
+            "tests/a.rs",
+            Status::Deleted,
+            Some("#[test]\nfn t() {}\n"),
+            None,
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some("pub fn a() {}\n"),
+            Some(module),
+            false,
+            true,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some("pub fn a() {}\n"),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some("pub fn a() {}\n"),
+            Some("pub fn b() {}\n"),
+            false,
+            false,
+        ),
+        // A macro import beside an unchanged module changes no test.
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&with_macros),
+            false,
+            false,
+        ),
+        // A blank line or a removed test inside a module adds no test.
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(&two_tests),
+            Some(module),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&blank_inside),
+            false,
+            false,
+        ),
+        (
+            "src/lib.rs",
+            Status::Modified,
+            Some(module),
+            Some(&two_tests),
+            false,
+            true,
+        ),
+        // A mode change keeps the bytes.
+        (
+            "tests/a.rs",
+            Status::Modified,
+            Some("#[test]\nfn t() {}\n"),
+            Some("#[test]\nfn t() {}\n"),
+            true,
+            false,
+        ),
+    ];
+    let packs = adlc_packs::manifest::builtin().expect("built-in packs");
+    for (path, status, old, new, same, want) in rows {
+        let diff = Diff {
+            files: vec![FileChange {
+                path: (*path).into(),
+                status: status.clone(),
+                old: old.map(str::to_string),
+                new: new.map(str::to_string),
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                old_link: false,
+                new_link: false,
+                generated: false,
+                same_bytes: *same,
+            }],
+            ..Diff::default()
+        };
+        assert_eq!(
+            adlc_packs::test_data::changes_a_test(&diff, packs, &TestData::none()),
+            *want,
+            "{path} {status:?} {old:?} -> {new:?}"
+        );
+    }
+    // A diff without rename detection shows a move as a deleted and an added file. Each row:
+    // the old path and text, the new path and text, and whether it counts.
+    let file = |path: &str, status: Status, old: Option<&str>, new: Option<&str>| FileChange {
+        path: path.into(),
+        status,
+        old: old.map(str::to_string),
+        new: new.map(str::to_string),
+        binary: false,
+        mode_changed: false,
+        symlink_changed: false,
+        old_link: false,
+        new_link: false,
+        generated: false,
+        same_bytes: false,
+    };
+    let test = "#[test]\nfn t() {}\n";
+    let grown = "#[test]\nfn t() {}\n#[test]\nfn u() {}\n";
+    for (from, old, to, new, want) in [
+        ("tests/a.rs", test, "tests/b.rs", test, false),
+        ("src/a.rs", module, "src/b.rs", module, false),
+        ("tests/a.rs", test, "tests/b.rs", grown, true),
+    ] {
+        let diff = Diff {
+            files: vec![
+                file(from, Status::Deleted, Some(old), None),
+                file(to, Status::Added, None, Some(new)),
+            ],
+            ..Diff::default()
+        };
+        assert_eq!(
+            adlc_packs::test_data::changes_a_test(&diff, packs, &TestData::none()),
+            want,
+            "{from} -> {to}"
+        );
+    }
+    // A symbolic link whose target text looks like a test module is no changed test.
+    let mut link = file("src/fake.rs", Status::Added, None, Some(module));
+    link.new_link = true;
+    link.symlink_changed = true;
+    let diff = Diff {
+        files: vec![link],
+        ..Diff::default()
+    };
+    assert!(!adlc_packs::test_data::changes_a_test(
+        &diff,
+        packs,
+        &TestData::none()
+    ));
 }
