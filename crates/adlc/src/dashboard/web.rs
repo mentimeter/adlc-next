@@ -959,13 +959,17 @@ fn stats_reply(shared: &Shared, query: &BTreeMap<String, String>) -> Value {
     let mut repos: Vec<(String, PathBuf)> = Vec::new();
     let mut emails: BTreeMap<String, String> = BTreeMap::new();
     for repo in repos_json.as_array().into_iter().flatten() {
-        if repo["found"] != true || repo["temporary"] == true {
+        if repo["found"] != true {
             continue;
         }
         let Some(common) = repo["commonDir"].as_str().map(PathBuf::from) else {
             continue;
         };
         if wanted.is_some_and(|wanted| wanted.as_str() != common.to_string_lossy()) {
+            continue;
+        }
+        // Temporary folders belong to tests and evals, so only an explicit query counts them.
+        if wanted.is_none() && repo["temporary"] == true {
             continue;
         }
         let Some((top, _)) = super::worktrees(&common).into_iter().next() else {
