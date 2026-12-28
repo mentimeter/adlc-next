@@ -411,10 +411,35 @@ describe('calm board cards', () => {
       }
       const html = renderCardView(model);
       expect(html).toContain(`adlc-rail ct-t-${tone}`);
+      const railLabel = model.bottom.rail.segments.map((segment) => `${segment.label} ${segment.state}`).join(', ');
+      expect(html).toContain(`aria-label="${railLabel}"`);
       // The bottom text already names the phase, so the run's bottom row has no tooltip.
       expect(html).not.toMatch(/adlc-run-bottom"[^>]*title=/);
       expect(html).toContain('adlc-seg');
     }
+  });
+
+  test('skipped phase ahead of the run stays muted in the phase rail', () => {
+    const ahead = runModel({ ...base, state: 'working', step: { id: 'plan' }, steps: ['plan', 'build'] }, null, NOW);
+    if (ahead.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(ahead.bottom.rail.segments.find((segment) => segment.phase === 'test')).toMatchObject({ state: 'skipped', tone: 'muted' });
+    expect(renderCardView(ahead)).toContain('adlc-seg-skipped ct-t-muted');
+    const passed = runModel({ ...base, state: 'working', step: { id: 'build' }, steps: ['plan', 'build'] }, null, NOW);
+    if (passed.bottom.kind !== 'run') throw new Error('expected a run bottom row');
+    expect(passed.bottom.rail.segments.find((segment) => segment.phase === 'test')).toMatchObject({ state: 'skipped', tone: 'success' });
+    expect(renderCardView(passed)).toContain('adlc-seg-skipped ct-t-success');
+  });
+
+  test('unread card shows a dot before the title and no Unread chip', () => {
+    const html = renderCardView(chatModel({ ...chatBase, unread: true }, 'web-app', NOW));
+    const dot = html.match(/<span class="ct-unread-dot"[^>]*>/)?.[0] ?? '';
+    expect(dot).toContain('role="img"');
+    expect(dot).toContain('aria-label="Unread"');
+    expect(html).not.toContain('ct-chip');
+    const dotAt = html.indexOf('ct-unread-dot');
+    const titleAt = html.indexOf('ct-card-title');
+    expect(dotAt).toBeGreaterThan(-1);
+    expect(titleAt).toBeGreaterThan(dotAt);
   });
 
   test('working run says what the agent does', () => {
