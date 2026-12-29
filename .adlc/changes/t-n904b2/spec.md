@@ -13,7 +13,7 @@ The amber unread dot on ADLC board cards in OpenChamber is easy to miss on a bus
 ## Behavior choices
 
 - The fade changes only opacity. The dot keeps its size, place and amber colour, so the card layout does not move.
-- The speed is 3.2 seconds, which the owner asked for after a 2.4-second fade looked too quick.
+- The speed is 3.2 seconds. After a 2.4-second fade, the owner asked for "maybe a tad slower".
 - Only the unread dot pulses. Other card parts and chips keep their current look.
 
 ## Out of scope
