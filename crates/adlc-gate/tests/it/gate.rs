@@ -9551,6 +9551,7 @@ fn plan_revision_report(
         Some("deleted-at-build") => {
             git(
                 &f.repo.0,
+                // adlc-lint-ignore run-data-reference -- This fixture deletes the spec of a synthetic run folder and reads no run data.
                 &["rm", "--quiet", &format!(".adlc/changes/{ID}/spec.md")],
             );
             git(
@@ -9566,6 +9567,7 @@ fn plan_revision_report(
             build_target = Some(git(&f.repo.0, &["rev-parse", "HEAD"]));
             head = f
                 .repo
+                // adlc-lint-ignore run-data-reference -- This fixture restores the spec of a synthetic run folder and reads no run data.
                 .commit(&format!(".adlc/changes/{ID}/spec.md"), &spec_for(0));
         }
         Some("unchanged-old-approval") => build_target = Some(certified.clone()),
