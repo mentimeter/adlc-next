@@ -103,6 +103,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (mode === "stage-and-phase") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "git", phase: "publication" }));
     if (mode === "unknown-stage") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "unknown" }));
+    if (mode === "progress-for-start") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, progress: true }));
     const bad = { "budget-zero": 0, "budget-fraction": 10000.5, "budget-overflow": 2147483648, "budget-string": "10000" };
     if (Object.hasOwn(bad, mode)) sendBudget(r.id, bad[mode]);
   }
@@ -118,6 +119,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       await new Promise(resolve => setTimeout(resolve, 200));
       sendBudget(r.id, mode === "late-budget" ? 600000 : 0);
       if (mode === "late-budget") await new Promise(resolve => setTimeout(resolve, 800));
+    } else if (mode === "progress-done") {
+      // Progress frames restart the timer: each gap is shorter than the 60 s limit,
+      // while the whole wait is longer than one limit.
+      for (let i = 0; i < 4; i++) {
+        if (i) await new Promise(resolve => setTimeout(resolve, 250));
+        console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 60000, progress: true }));
+      }
+    } else if (mode === "unknown-progress") {
+      console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, progress: "yes" }));
+    } else if (mode === "progress-after-publication") {
+      sendBudget(r.id, 600000, "publication");
+      console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 60000, progress: true }));
+    } else if (mode === "progress-and-stage") {
+      console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 60000, progress: true, stage: "git" }));
     } else if (!["late-done", "slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight"].includes(mode)) sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
