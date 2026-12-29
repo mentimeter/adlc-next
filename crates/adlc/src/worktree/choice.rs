@@ -28,6 +28,9 @@ struct Pending {
     request: String,
     branch: Option<String>,
     head: Option<String>,
+    /// The start request reported that the adapter has the `questions` capability.
+    #[serde(default)]
+    questions: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,32 +160,18 @@ fn options(choice: &Choice) -> [&'static str; 2] {
     }
 }
 
-/// Saves the question for this session, replacing an older one, and returns the reply.
-pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<Value, Refusal> {
-    let branch = repo.branch.clone();
-    if branch.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
-        return Err(io_error("HEAD is detached"));
-    }
-    let head = head_or_unborn(repo)?;
-    if head.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
-        return Err(io_error("cannot read HEAD"));
-    }
-    let id = format!("{PREFIX}{}", crate::forward::create().map_err(io_error)?.0);
-    let pending = Pending {
+/// The reply that asks the question of `pending`.
+fn reply(pending: &Pending) -> Value {
+    let id = &pending.id;
+    let branch_name = pending.branch.as_deref().unwrap_or("detached HEAD");
+    let choice = &pending.choice;
+    let question = crate::state::Question {
         id: id.clone(),
-        session: session.into(),
-        choice: choice.clone(),
-        request: request.into(),
-        branch: branch.clone(),
-        head,
+        text: question_text(choice, branch_name),
+        options: options(choice).into_iter().map(str::to_owned).collect(),
+        ..Default::default()
     };
-    let path = file(&repo.common_dir, session);
-    let dir = path.parent().expect("a folder");
-    std::fs::create_dir_all(dir).map_err(io_error)?;
-    adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
-        .map_err(io_error)?;
-    let branch_name = branch.as_deref().unwrap_or("detached HEAD");
-    let explain = match &choice {
+    let explain = match choice {
         Choice::HereOrNew => format!(
             "{HERE}: the run starts in this checkout. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch, and the owner continues there."
         ),
@@ -196,20 +185,79 @@ pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<
             "{RETRY_PR}: try to read the pull request again. {NEW_WORK}: ask for a separate request that describes the new work."
         ),
     };
-    let [first, second] = options(&choice);
-    Ok(json!({
-        "ok": true,
-        "text": format!(
+    let [first, second] = options(choice);
+    let prompt = crate::engine::pre_run_question_prompt(pending.questions, &question);
+    let text = if prompt.is_some() {
+        format!(
+            "Do not call start yet. Call the question tool with questionPrompt.args exactly, with the options {first} and {second}, and do not choose for the owner. {explain} Then call adlc_next with action answer, question {id}, with the option they pick in text and the owner's own words in reply. If the owner dismisses the form or replies in chat instead, ask the question in chat and submit that same answer."
+        )
+    } else {
+        format!(
             "Do not call start yet. Ask the owner this one question word for word, with the options {first} and {second}, and do not choose for the owner. {explain} After asking, end your turn. Then call adlc_next with action answer, question {id}, and the option text as text."
-        ),
+        )
+    };
+    let mut reply = json!({
+        "ok": true,
+        "text": text,
         "waitingFor": "owner",
         "questions": [{
             "id": id,
-            "text": question_text(&choice, branch_name),
-            "options": options(&choice),
+            "text": question_text(choice, branch_name),
+            "options": options(choice),
         }],
-        "request": request,
-    }))
+        "request": pending.request,
+    });
+    if let Some(prompt) = prompt {
+        reply["questionPrompt"] = prompt;
+    }
+    reply
+}
+
+/// Saves the question for this session, replacing an older one, and returns the reply.
+pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<Value, Refusal> {
+    ask_with_prompt(repo, session, choice, request, false)
+}
+
+/// [`ask`], with `questions` saying whether the start request reported the `questions`
+/// capability so the reply can carry `questionPrompt`.
+pub fn ask_with_prompt(
+    repo: &Repo,
+    session: &str,
+    choice: Choice,
+    request: &str,
+    questions: bool,
+) -> Result<Value, Refusal> {
+    let branch = repo.branch.clone();
+    if branch.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
+        return Err(io_error("HEAD is detached"));
+    }
+    let head = head_or_unborn(repo)?;
+    if head.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
+        return Err(io_error("cannot read HEAD"));
+    }
+    let id = format!("{PREFIX}{}", crate::forward::create().map_err(io_error)?.0);
+    let pending = Pending {
+        id,
+        session: session.into(),
+        choice,
+        request: request.into(),
+        branch,
+        head,
+        questions,
+    };
+    let path = file(&repo.common_dir, session);
+    let dir = path.parent().expect("a folder");
+    std::fs::create_dir_all(dir).map_err(io_error)?;
+    adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
+        .map_err(io_error)?;
+    Ok(reply(&pending))
+}
+
+/// The question again, for `next` while it waits.
+pub fn peek(repo: &Repo, session: &str) -> Option<Value> {
+    let pending: Pending =
+        serde_json::from_slice(&std::fs::read(file(&repo.common_dir, session)).ok()?).ok()?;
+    (pending.session == session).then(|| reply(&pending))
 }
 
 /// Removes this session's question, if any.

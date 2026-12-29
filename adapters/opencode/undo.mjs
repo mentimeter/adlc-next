@@ -730,6 +730,13 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
         // A fresh session after a long chat. ADLC decides.
         handoff: text(), longChat: { ...text(), enum: ["fresh-session"] },
+        // The agent's reading of the owner's words; ADLC asks the owner what the run should change.
+        requestKind: {
+          ...text(),
+          enum: ["no-change"],
+          description: "Only for start: no-change when the owner's words ask to start a run but name no change to make, "
+            + "such as New run or let's do something. Still pass their words as request, word for word. ADLC then asks the owner what the run should change.",
+        },
         // Settings that the owner asks for in their own words, for this run only. The list is ADLC's list of run settings;
         // a core test fails when a key or a value is missing here.
         overrides: {

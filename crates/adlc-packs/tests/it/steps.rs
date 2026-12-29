@@ -2107,6 +2107,11 @@ fn related_opt_in_cases() {
 /// listing calls, and that no agent handoff happened.
 #[cfg(unix)]
 fn auto_selection_cases() {
+    // The selection budget runs on this clock, which never moves by itself. So a busy machine
+    // cannot turn a row into a `selection-budget` row. Only the "selection budget" row uses
+    // the system clock.
+    let clock = adlc_base::clock::Manual::new();
+    let mut manual = Some(clock.install());
     let cargo = r#"#!/bin/sh
 if [ "$1" = tree ]; then
   printf '%s\n' "$*" >> .git/tree-calls
@@ -2475,6 +2480,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
 
     {
         let name = "selection budget";
+        drop(manual.take());
         let s = fixture("selection-budget", json!({"command":"./cargo test"}));
         std::fs::write(
             s.top.join("src/implementation.rs"),
@@ -2501,6 +2507,7 @@ printf '%s\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed;
             false,
         );
     }
+    let _manual = clock.install();
 
     {
         let name = "a mode that changes";

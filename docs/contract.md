@@ -3651,8 +3651,10 @@ Before any export, ADLC refuses a changed test file that no selected command col
 command, the file, the file globs that the runner form collects and the log `output/base-proof/collect.log`, which
 records them. The next action is to move the test into a file that the command collects, such as the existing test
 file of that runner, or to name a Check that runs it. The `base-proof` packet names the selected command, its collected
-file globs and the log folder for every retroactive run with repairs. The step allows writes only to test files:
-`testFiles` and `test.dataFiles` globs.
+file globs and the log folder for every retroactive run with repairs. The step writes the same tests as `test-first`:
+`testFiles`, `test.files` and `test.dataFiles` globs, and the inline test modules of the files in
+`mayWriteTestModules` (§11.1, "Inline test modules"). `done` refuses a change outside those modules since the recorded
+head `H`.
 
 Before any export, ADLC also checks the repair tests that the approved plan names. Each planned ``Test: `<path>` ``
 exists at HEAD as a regular test file and changed in `B..HEAD`; each planned addition to an existing test file
@@ -18268,6 +18270,28 @@ holds the chat that agreed the plan, so ADLC never asks the owner what to build:
 - Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
 
+A **new-run request** asks to start a run but names no change to make, such as `New run`. The agent reads the owner's
+words in the chat and says so: it passes their words as the request and sets `requestKind` to `no-change` (on the
+command line, `start --request-kind no-change`). Any other value of `requestKind` refuses `bad-request`. A request
+that holds a link or names an issue is never a new-run request, whatever the agent sets `requestKind` to.
+
+As a fallback, ADLC also counts a short phrase as a new-run request when the agent did not set `requestKind`. The phrase
+has at most six words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it
+names a new run: it holds `new`, `fresh`, `restart`, `again` or `over` with `run`, `start` or `restart`.
+
+- With no context, `start` asks the owner what the run should change. It asks before a worktree hand-off and before
+  any check of the commits on the branch, so no run, run folder or worktree exists yet.
+- The reply has `waitingFor: owner` and one question with an id that starts with `start-goal-`, `freeText: true` and
+  one option, `Stop, I'm not ready`. ADLC saves the start call for the session, without its request and
+  `requestKind`.
+- The agent sends the owner's words with `answer` and that question id, in `reply`. The words become the request of
+  an ordinary `start`, with the saved fields and every check of a start, so sizing, the judge and the planner read
+  them.
+- The stop option, or `stop`, starts nothing. A `next` before the answer shows the question again. A later `start` in
+  the session replaces the question.
+- With a context, the request acts as a go-ahead request on what the context says.
+- Eval runs do not ask.
+
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
 #### Agreed decisions
@@ -18931,7 +18955,7 @@ signals and steps. The agent does not show it to the owner.
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. ADLC does not save this
 value in run state.
 
-`mayWrite` lists the paths that the agent may write whole. At `test-first`, a packet can also hold
+`mayWrite` lists the paths that the agent may write whole. At `test-first` and `base-proof`, a packet can also hold
 `mayWriteTestModules`. It lists each file that holds an [inline test module](#inline-test-modules). In such a file only
 the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
 empty, and its instruction then says the same.
@@ -18952,6 +18976,9 @@ waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) a
 - When the run finishes with a recorded pull request, the instruction tells the agent to link it (`session.link` with
   the pull request URL, title `Pull request #<n>`, kind `change`), then start the wait `adlc/pr-feedback` with `args`
   `{run}` and end its turn.
+- The `adlc/pr-feedback` wait wakes the chat when a fresh feedback item arrives, such as a failing check, a conflict, a
+  review or a comment, or when a new merge conflict appears. Checks that settle with no new item and no new conflict
+  do not wake it. The wait ends when the pull request is merged or closed.
 - A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
   `args` `{run}` and end its turn.
 
@@ -19140,6 +19167,12 @@ is `a_second_fixer_waits_while_the_first_is_outstanding` in
   while the child works, for example at each wake.
 - Its instruction says that nothing changed for the owner. The agent writes no message to the owner about it, unless
   the owner asked something.
+- The finished packet in a session that already received the same finished message has it. ADLC records the session
+  and a hash of the finished instruction when a `next` or `done` reply gives it to the chat. A later reply in the same
+  session with the same hash sets `quiet: true` and replaces the instruction: the owner already has the finished
+  message and findings, shows them again only when asked, and the agent reports only what a wake brought. It still
+  tells the agent to link the pull request and start the wait in OpenChamber. A changed finished message, such as after
+  new findings, shows again, and another session gets the full message once. `status` still shows `reviewFindings`.
 - A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
 
 #### Packet field: `phaseIntro`
@@ -19299,43 +19332,60 @@ without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 3
 
 #### Packet field: `questionPrompt`
 
-`questionPrompt` is present only when all of these hold:
+`questionPrompt` is present only when the adapter reported `questions` at `start`, the run is outside eval mode, and
+personal settings load with away answers off. Its form depends on which questions are open:
 
-- the step is `questions`, and unmarked planner questions are open; or the step is `measure` or `static-checks`, and
-  only `measure-` questions are open (see "The measurement form" below);
-- the adapter reported `questions` at `start`;
-- the run is outside eval mode;
-- personal settings load, with away answers off.
+- **Planner form.** The step is `questions`, and unmarked planner questions are open. An open handover or approval
+  question leaves the planner form out.
+- **Measurement form.** The step is `measure` or `static-checks`, and only `measure-` questions are open (see "The
+  measurement form" below).
+- **Owner-question form.** Any of these questions are open, at any step: a handover `handover-<step>`, including a
+  blocker, a new ignore-file question and a test-report question, except the review handovers `handover-review` and
+  `handover-second-opinion`; a `link-` or `mcp-` question for a source the planner cannot read; a `host-` question
+  about links to unknown hosts; the `named-issue` question; a `not-run-<step>` question; or the retroactive intent
+  question `D1`. It never covers an `approval-` question, a marked agent-asked question, or a question marked
+  `inChat`.
+- **Pre-run form.** Before a run exists, a `start-goal-`, `worktree-choice-` or `retroactive-choice-` question in
+  its `start` reply or its `next` peek reply, when the start request reported `questions`. Answer routing is
+  unchanged: the owner's pick answers the same question id.
 
-An open handover or approval question leaves it out.
-
-Its shape is
-`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`.
+The shape is
+`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`. The owner-question
+and pre-run forms also carry `questionIds`: the question id of each entry, in order. A question whose id is longer
+than a prompt header, such as a pre-run id with its nonce, keeps its full id in `questionIds`.
 
 - It has one entry per open unmarked question without `inChat`, in packet order. Without such a question, the packet
   leaves the field out.
 - `multiple` is the question's `multiple`, `false` when absent.
-- The header is the question id, never `Plan approval`.
+- For the planner form, the header is the question id, never `Plan approval`. For the owner-question and pre-run
+  forms, the header is the short fixed label `Owner question`, never `Plan approval` or `Owner confirmation`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
-- A free-text question offers no option. A recommended answer stays in the question as advice and is never an
-  option. The harness adds a typed answer.
+- A planner free-text question offers no option. A recommended answer stays in the question as advice and is never
+  an option. For an owner-question or pre-run free-text question, the form shows its options, including its one
+  option when it has one, such as `Stop, I'm not ready`. The owner types the answer, and the agent submits it as
+  `reply`, as the owner's own words.
+- A question with more than 4 options or a label over 5 words stays in chat and is left out of the form.
 
 The instruction tells the agent to:
 
 - call the tool exactly;
-- submit each form answer for the question in its header, read as [Reading an answer](#reading-an-answer) says;
-- fall back to chat when the owner dismisses the form or replies there.
+- submit each form answer for the question at the same place in `questionIds`, or in its header for the planner
+  form, read as [Reading an answer](#reading-an-answer) says; for a free-text answer, submit the owner's typed
+  words in `reply`;
+- fall back to chat when the owner dismisses the form or replies there, and submit the owner's chat reply in
+  `reply`.
 
 Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
-  questions wait for the confirmation page.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. A chat
+  answer still works for every owner question, including the pre-run questions and when away answers are on.
+  Marked questions wait for the confirmation page.
 - A recorded leader's `status` reply carries `questionPrompt` for the child run's open planner questions at
   `questions` when the leader's adapter reports `questions` and the run's holder does not use `nativeQuestion`
   (§12, "Leader answers"). The completed form records the owner's picks through `approve --chat` and its forwarded
@@ -29998,6 +30048,7 @@ At `test-first`:
   first test module at `test-first`; put that test in a file that `testFiles` match.
 - The step packet lists these files in `mayWriteTestModules`, not in `mayWrite` (§7.2, "Step packet"). So the write
   list offers no file that `done` then refuses as a whole.
+- `base-proof` follows the same rules, with the recorded head `H` as the comparison base (§6, "`base-proof`").
 - ADLC compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
@@ -35899,10 +35950,17 @@ process tree of its own, and ends the whole tree.
 
 #### Test-build limits
 
-A release build reads each time limit from its constant. A test build can shorten the Git start check, the doctor
-probes and the zsh check with `ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds`
-entries: `git-start`, `github-token`, `github-read`, `version` and `zsh`. A missing or other entry keeps the limit.
+A release build reads each time limit from its constant. A test build can change the Git start check, the doctor
+probes, the zsh check, the `__complete` budget, the session title budget and the `done` liveness limits with
+`ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds` entries: `git-start`,
+`github-token`, `github-read`, `version`, `zsh`, `complete`, `session-title`, `liveness-probe`, `liveness-start` and
+`liveness-stop`. A missing or other entry keeps the limit.
 A release build has no code that reads the variable.
+
+A test that calls the dashboard's OpenCode requests in its own process can replace their request limit, total limit
+and patient limit on its thread with `Limits::install` in
+[`opencode.rs`](../crates/adlc/src/dashboard/opencode.rs). Each request reads the limits when it starts. A release
+build has no code that replaces them.
 
 CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
 carries an expectation with its reason. Test code may read the system clock. See

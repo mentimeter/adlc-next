@@ -5,6 +5,21 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// `adlc-next __complete` prints nothing when its answer is not ready within this time.
+pub const COMPLETE_BUDGET: Duration = Duration::from_millis(50);
+
+/// The `__complete` budget. A test build reads it from `ADLC_NEXT_TEST_LIMITS` (`complete`).
+pub fn complete_budget() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("complete", COMPLETE_BUDGET)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        COMPLETE_BUDGET
+    }
+}
+
 /// The completion script for `shell`, or `None` for a shell without one.
 pub fn script(shell: &str) -> Option<String> {
     let version = crate::build_info::current_version_line(false);

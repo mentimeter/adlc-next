@@ -1,0 +1,79 @@
+{
+  "decisions": [
+    {
+      "answer": "Every listed test",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue lists about twelve tests that race a real time window, and asks for one class per pull request. This change fixes only the two late-output tests in the command runner. How much of the issue should this pull request cover?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MB0QQW21CWHBWT0FDN2HWTJV",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3091",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "test: order racing tests by events, not real time 🧭",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3091"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3091"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-packs/src/command.rs",
+    "crates/adlc-packs/src/command/tests.rs",
+    "crates/adlc-packs/tests/it/command.rs",
+    "crates/adlc-packs/src/command/slots.rs",
+    "crates/adlc-evidence/src/git_deadline_tests.rs",
+    "crates/adlc-conformance/tests/it/terminal.rs",
+    "crates/adlc-ticket/src/program.rs",
+    "crates/adlc-mutator/tests/it/run_loop.rs",
+    "crates/adlc/src/github_token.rs",
+    "crates/adlc/src/done_liveness.rs",
+    "crates/adlc/src/done_liveness/loopback.rs",
+    "crates/adlc/src/done_liveness/socket.rs",
+    "crates/adlc/src/done_running.rs",
+    "crates/adlc/src/dashboard/opencode.rs",
+    "crates/adlc-next/tests/dashboard/dashboard.rs"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "crates/adlc-packs/src/command.rs changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "minimal",
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Order racing tests by events, not by real time"
+}
