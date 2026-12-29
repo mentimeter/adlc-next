@@ -664,44 +664,70 @@ fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option
     .then(|| parent.to_owned())
 }
 
-/// The plan files that differ from `HEAD`, both staged and unstaged.
+/// The plan files that differ from `HEAD`, staged, unstaged or untracked.
 fn plan_status_paths(repo: &crate::git::Repo, prefix: &str) -> Option<Vec<String>> {
     let files: Vec<String> = ["ticket.json", "spec.md", "questions.json", "practices.json"]
         .into_iter()
         .map(|name| format!("{prefix}/{name}"))
         .collect();
+    let head = head_plan_bytes(repo, &files)?;
     let mut paths = Vec::new();
-    for args in [
-        vec![
-            "ls-files",
-            "--modified",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-        ],
-        vec!["diff", "--cached", "--name-only", "-z", "HEAD", "--"],
-    ] {
-        let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
-        command.args(&args);
-        command.args(&files);
-        let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        for path in output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .filter_map(|entry| std::str::from_utf8(entry).ok())
-        {
-            if files.iter().any(|file| file == path) && !paths.iter().any(|seen| seen == path) {
-                paths.push(path.to_owned());
+    for file in &files {
+        let full = repo.top.join(file);
+        match std::fs::symlink_metadata(&full) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if head.contains_key(file) {
+                    paths.push(file.clone());
+                }
             }
+            Err(_) => return None,
+            Ok(meta) if meta.is_file() => {
+                let bytes = std::fs::read(&full).ok()?;
+                if head.get(file) != Some(&bytes) {
+                    paths.push(file.clone());
+                }
+            }
+            Ok(_) => paths.push(file.clone()),
         }
     }
-    paths.sort();
     Some(paths)
+}
+
+/// The blob bytes of each plan file in `HEAD`, read with one `git cat-file --batch`.
+fn head_plan_bytes(
+    repo: &crate::git::Repo,
+    files: &[String],
+) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
+    command.args(["cat-file", "--batch"]);
+    let mut input = Vec::new();
+    for file in files {
+        input.extend(format!("HEAD:{file}\n").into_bytes());
+    }
+    let output = adlc_evidence::git_output(&mut command, &input).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut map = std::collections::BTreeMap::new();
+    let mut rest = &output.stdout[..];
+    for file in files {
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        let header = std::str::from_utf8(&rest[..end]).ok()?;
+        rest = &rest[end + 1..];
+        let parts: Vec<&str> = header.split(' ').collect();
+        let [_, kind, size] = parts.as_slice() else {
+            continue;
+        };
+        let size: usize = size.parse().ok()?;
+        if rest.len() < size + 1 {
+            return None;
+        }
+        if *kind == "blob" {
+            map.insert(file.clone(), rest[..size].to_vec());
+        }
+        rest = &rest[size + 1..];
+    }
+    Some(map)
 }
 
 fn plan_changed_paths(repo: &crate::git::Repo, step: &str, prefix: &str) -> Option<Vec<String>> {
