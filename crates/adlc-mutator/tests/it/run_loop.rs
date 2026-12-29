@@ -466,6 +466,9 @@ fn expired_budget_leaves_a_possible_survivor_pending_without_running_it() {
 #[test]
 fn a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it() {
     let (s, mut mutants, source, mut runner) = setup("cut-first-resume");
+    // A manual clock holds the one second of the first call, so slow setup cannot spend it.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
     mutants.truncate(1);
     let state = s.path.join("state");
     adlc_mutator::save(
