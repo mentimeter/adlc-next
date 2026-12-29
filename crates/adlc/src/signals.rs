@@ -3616,6 +3616,56 @@ pub(crate) fn reopen_plan_before_build(
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<(), Refusal> {
+    reopen_plan_before_build_with(
+        repo,
+        st,
+        table,
+        crate::round_scope::PLAN_CAUSE,
+        &[],
+        None,
+        "owner",
+    )
+}
+
+/// [`reopen_plan_before_build`] for a plan need that the feedback round raised. The round
+/// record names the cause, the needs, that the revision started at `build` and the source.
+pub(crate) fn reopen_plan_before_build_round(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: &str,
+) -> Result<(), Refusal> {
+    reopen_plan_before_build_round_by(repo, st, table, cause, needs, row, "core")
+}
+
+/// [`reopen_plan_before_build_round`] with `by` as the source: `core` for the automatic
+/// route or `owner` for the owner's answer on the handover.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen_plan_before_build_round_by(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: &str,
+    by: &str,
+) -> Result<(), Refusal> {
+    reopen_plan_before_build_with(repo, st, table, cause, needs, Some(row), by)
+}
+
+/// The shared body of the two plan revisions before a round's build. `by` is `core` for the
+/// route that ADLC chose, and `owner` for the owner-only `revise plan` of proof files.
+pub(crate) fn reopen_plan_before_build_with(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: Option<&str>,
+    by: &str,
+) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if table.index_of("plan-approval").is_none() {
         return Err(failure("the step table has no `plan-approval` step"));
@@ -3633,18 +3683,56 @@ pub(crate) fn reopen_plan_before_build(
     // A plan revision inside a feedback round moves the round's build one step later, so the
     // round stays open at the new plan approval and the gate sees the approval before the
     // round's first build (contract §6, "Plan revision in a feedback round").
-    if let Some(mut round) = crate::reopen::latest_round(&dir)
-        && round["build"].as_u64() == Some(st.open as u64)
+    crate::reopen::mark_plan_revision_at_build(&dir, st.open, cause, needs, row, by)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    // A revision gives the round's build new tries. The counted rounds stay: the plan route's
+    // automatic round and revision count against the run's limits.
+    st.flail.remove("build");
+    Ok(())
+}
+
+/// The owner chose `Keep the plan` on an automatic revision that started at `build`. ADLC
+/// removes the queued `plan-approval`, signs nothing and opens `build` again with new tries
+/// (contract §6, "Plan revision in a feedback round").
+pub(crate) fn reopen_build_after_keep_plan(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let run = if table.signal_driven() {
+        Some(verified(&repo.top, &dir, st, &table.ids())?)
+    } else {
+        load_for_table(&dir, table)?
+    };
+    if let Some(mut run) = run
+        && run.derived.steps.get(st.open).map(String::as_str) == Some("plan-approval")
+        && run.derived.steps.get(st.open + 1).map(String::as_str) == Some("build")
     {
-        round["build"] = json!(st.open as u64 + 1);
-        if round.get("planRevision").is_none() {
-            round["planRevision"] = json!({"cause": crate::round_scope::PLAN_CAUSE});
+        run.derived.steps.remove(st.open);
+        save(&dir, &run, st)?;
+    }
+    if let Some(mut round) = crate::reopen::latest_round(&dir) {
+        if round["build"].as_u64() == Some(st.open as u64 + 1) {
+            round["build"] = json!(st.open as u64);
         }
+        if let Some(object) = round.as_object_mut() {
+            object.remove("planRevision");
+        }
+        if !round["planRoute"].is_object() {
+            round["planRoute"] = json!({});
+        }
+        round["planRoute"]["retries"] = json!(1);
+        round["planRoute"]["revisions"] = json!(1);
         state::save_json_atomic(&dir, crate::reopen::ROUND_FILE, &round).map_err(failure)?;
     }
     crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;
+    st.flail.remove("build");
+    st.counted_refusal = None;
     Ok(())
 }
 

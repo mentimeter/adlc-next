@@ -226,13 +226,43 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["handover", "not-run", "approval", "confirmation"]),
+                Ty::OneOf(&["handover", "not-run", "approval", "confirmation", "prompt"]),
             ),
             opt("question", Ty::Obj),
             opt("confirmation", Ty::Obj),
+            // The question belongs to a retroactive run's owner questions.
+            opt("retroactive", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if v["scenario"] == "prompt" {
+                check_fields(
+                    &v["question"],
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("text", Ty::NonEmptyStr),
+                        req("options", Ty::StrList),
+                        opt("effects", Ty::StrList),
+                        opt("recommended", Ty::NonEmptyStr),
+                        opt("reason", Ty::NonEmptyStr),
+                        opt("multiple", Ty::Bool),
+                        opt("ownerRequired", Ty::Bool),
+                        opt("askedByAgent", Ty::Bool),
+                        opt("inChat", Ty::Bool),
+                    ],
+                    "question",
+                )?;
+                check_fields(
+                    &v["expect"],
+                    &[
+                        req("questionPrompt", Ty::Obj),
+                        opt("instructionIncludes", Ty::StrList),
+                        opt("instructionExcludes", Ty::StrList),
+                    ],
+                    "expect",
+                )?;
+                return Ok(());
+            }
             if v["scenario"] == "confirmation" {
                 check_fields(
                     &v["confirmation"],
@@ -1126,6 +1156,50 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/plan-route.jsonl",
+        id_prefix: "plan-route.",
+        fields: &[
+            // `route` checks the route table; `bounds` checks the bounds function.
+            req("kind", Ty::OneOf(&["route", "bounds"])),
+            // The open needs of the round, as `test-first-changed:<path>`, `signal:<id>`,
+            // `plan-edited` or `appendix-failed`; `route` only.
+            opt("needs", Ty::StrList),
+            // The picked items of the round; `route` only.
+            opt("picked", Ty::List),
+            // The picked item id that the builder's report names, or `null`.
+            opt("reportItem", Ty::NonEmptyStrOrNull),
+            // The judge's verdict, or `null` when no judge answered.
+            opt("verdict", Ty::NonEmptyStrOrNull),
+            // The round's spent automatic retry rounds and revisions.
+            opt("retries", Ty::Count),
+            opt("revisions", Ty::Count),
+            // Whether the same `done` repeated on an unchanged checkout.
+            opt("repeated", Ty::Bool),
+            // The bounds inputs: the cause rounds, the run rounds, the limits, the cost limit
+            // and the run's cost so far.
+            opt("causeRounds", Ty::Count),
+            opt("runRounds", Ty::Count),
+            opt("limits", Ty::List),
+            opt("maxCostUsd", Ty::Count),
+            opt("cost", Ty::Obj),
+            // The route and row that the decision returns; absent when no bound applies.
+            opt("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if let Some(expect) = v.get("expect").filter(|expect| !expect.is_null()) {
+                check_fields(
+                    expect,
+                    &[req("route", Ty::NonEmptyStr), req("row", Ty::NonEmptyStr)],
+                    "expect",
+                )?;
+            }
+            if v["kind"] == "route" && v.get("needs").is_none() {
+                return Err("a route row needs needs".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/stop-decision.jsonl",
         id_prefix: "stop-decision.",
         fields: &[
@@ -1160,6 +1234,9 @@ pub const SPECS: &[Spec] = &[
             opt("cost", Ty::Obj),
             // Whether the end message says that ADLC did not check the dollar limit.
             opt("costUnchecked", Ty::Bool),
+            // Whether the stop is on the feedback round plan-route path, where a limit asks
+            // the owner instead of ending the run.
+            opt("planNeed", Ty::Bool),
         ],
         check: |_| Ok(()),
     },
@@ -1474,6 +1551,8 @@ pub const SPECS: &[Spec] = &[
             req("stats", Ty::Obj),
             // The folded block for the description, or the empty text when the section has no step.
             req("expect", Ty::Str),
+            // The Review section, when the case checks it apart from the run time block.
+            opt("review", Ty::Str),
         ],
         check: |_| Ok(()),
     },
@@ -2684,6 +2763,11 @@ pub const SPECS: &[Spec] = &[
             opt("namedIssue", Ty::Obj),
             // The owner's personal settings file.
             opt("settings", Ty::Obj),
+            // The owner's words for the question that a new-run request asks before the
+            // run starts (contract §7.2, "The start context").
+            opt("goalAnswer", Ty::NonEmptyStr),
+            // The agent's reading of the request: `no-change` when it names no change.
+            opt("requestKind", Ty::OneOf(&["no-change"])),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -2695,6 +2779,10 @@ pub const SPECS: &[Spec] = &[
             let mut fields = packet.to_vec();
             fields.extend([
                 opt("code", Ty::NonEmptyStr),
+                // The start asks what the run should change before any run exists.
+                opt("asksGoal", Ty::Bool),
+                // No run starts.
+                opt("noRun", Ty::Bool),
                 opt("contextIncludes", Ty::StrList),
                 opt("contextExcludesSecret", Ty::Bool),
                 opt("signalsExclude", Ty::StrList),

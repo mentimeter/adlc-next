@@ -1,0 +1,55 @@
+{
+  "decisions": [],
+  "id": "T-01MB115AZEQE01P5ZXW8P30EJC",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3106",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(openchamber): wake the pr-feedback wait only for new work 🔕",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3106"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3106"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "apps/openchamber/service/main.ts",
+    "apps/openchamber/build/service/main.js",
+    "apps/openchamber/test/service.test.ts",
+    "apps/openchamber/package.json",
+    "apps/openchamber/README.md",
+    "crates/adlc/src/engine/dispatch.rs",
+    "crates/adlc/src/next_step.rs",
+    "crates/adlc/src/state.rs",
+    "crates/adlc/src/engine/start.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/build/pull_request_step.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes runtime behavior: PR feedback waits should fire or complete under different conditions, and repeated next calls on finished runs should return a quiet packet."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Wake the pull request feedback wait only for new work"
+}

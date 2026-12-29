@@ -15,6 +15,7 @@ use a lot of disk on Linux, and how the workspace keeps that in check.
 | Setting | Where | Effect |
 |---|---|---|
 | Line tables only for third-party crates | `[profile.dev.package."*"]` in [`Cargo.toml`](../../../../Cargo.toml) | Smaller debug info for dependencies |
+| `incremental = false` | `[build]` in [`.cargo/config.toml`](../../../../.cargo/config.toml) | No incremental cache in `target/`. A rebuild after an edit takes longer |
 | `-C split-debuginfo=unpacked` on Linux | [`.cargo/config.toml`](../../../../.cargo/config.toml) | Debug info stays in `.dwo` files, not in every binary |
 
 Facts about the Linux flag:

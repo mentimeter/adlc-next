@@ -1,0 +1,82 @@
+{
+  "decisions": [
+    {
+      "answer": "No, people read it.",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "Should spec.md be marked generated?",
+      "specSection": null
+    },
+    {
+      "answer": "No, it ships separately.",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Is this tied to the larger run-data change (#3103)?",
+      "specSection": null
+    },
+    {
+      "answer": "All three items",
+      "by": "owner",
+      "id": "D3",
+      "noChange": true,
+      "question": "The issue plan has three items: mark run-record.json and ticket.json, leave spec.md unmarked, and change this repository only. Which must this run ship?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB0W4NSP9D3NCFQRDZ1H2FBP",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3102",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "chore: fold run data files in the pull request diff 🗂️",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3102"
+    },
+    "text": "run adlc-next on https://github.com/mentimeter/adlc-next/issues/3102 (accepted)."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    ".gitattributes"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The attributes change GitHub pull request behavior by folding the marked run-data files in Files changed."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".gitattributes is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Fold run data files in the pull request diff"
+}

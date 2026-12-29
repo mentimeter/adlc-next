@@ -61,9 +61,15 @@ pub(crate) struct Report {
     /// The follow-ups list: the follow-ups and the not-fixed findings that are not design
     /// changes, highest severity first (see [`super::follow_ups::follow_up_entries`]).
     pub follow_ups: Vec<FollowUpRow>,
-    /// The "Run time" and "Review" sections from the run record's stats (see
+    /// The "Run time" and "Added after approval" sections from the run record's stats (see
     /// [`crate::run_stats::block`]), or empty without stats.
     pub stats: String,
+    /// The "Review" section from the run record's stats (see [`crate::run_stats::review`]),
+    /// or empty without stats. It comes right after Follow-ups.
+    pub review: String,
+    /// The planned scope line from the run record's stats (see [`crate::run_stats::scope_line`]),
+    /// shown in the summary when the page has no detail. Empty without stats scope.
+    pub scope_line: String,
     /// The line that ends the page, from the run record's stats.
     pub version: Option<super::version_line::VersionLine>,
     /// Whether the page holds the detail sections after the summary: the change statistics,
@@ -75,6 +81,9 @@ pub(crate) struct Report {
     pub overrides: Vec<crate::state::RunOverride>,
     /// `(step, result)`, in chain order.
     pub steps: Vec<(String, String)>,
+    /// The feedback round of each entry of `steps`: 0 for the main run, 1 for the first
+    /// feedback round. An entry without a round counts as the main run.
+    pub step_rounds: Vec<u32>,
     /// The notice that mutation testing had nothing to test, from the run's caveats.
     pub mutation_notice: Option<String>,
     /// The review findings that the run did not fix, by group.
@@ -153,6 +162,39 @@ pub(crate) struct FollowUpRow {
     pub fix: Option<String>,
     /// The reason that the run did not fix it.
     pub reason: Option<String>,
+}
+
+/// How many of `steps` passed, failed or had another result.
+fn step_counts(steps: &[&(String, String)]) -> (usize, usize, usize) {
+    let passed = steps
+        .iter()
+        .filter(|(_, result)| result.starts_with("pass"))
+        .count();
+    let failed = steps.iter().filter(|(_, result)| result == "fail").count();
+    (passed, failed, steps.len() - passed - failed)
+}
+
+/// The tag of one step result in the validation overview. An icon gives the result, so it does
+/// not depend on color alone: `✓ build`, `✗ review` or `– mutation · off`. Text follows the
+/// name only when the result says more than pass.
+fn step_tag((step, result): &(String, String), e: &dyn Fn(&str) -> String) -> String {
+    let label = e(&step.replace('-', " "));
+    if let Some(rest) = result.strip_prefix("pass") {
+        let more = rest.trim_start_matches([',', ' ']);
+        if more.is_empty() {
+            format!("<span class=\"pill ok\">✓ {label}</span>")
+        } else {
+            format!("<span class=\"pill ok\">✓ {label} · {}</span>", e(more))
+        }
+    } else if result == "fail" {
+        format!("<span class=\"pill bad\">✗ {label}</span>")
+    } else {
+        let tone = if result == "off" { "off" } else { "warn" };
+        format!(
+            "<span class=\"pill {tone}\">– {label} · {}</span>",
+            e(result)
+        )
+    }
 }
 
 /// The phase label of `step`, such as `P1 Plan`.
@@ -478,7 +520,11 @@ impl Report {
             .skip(boundary)
             .rfind(|(_, statement)| statement.predicate.step == "mutation")
             .map(|(index, _)| index);
+        let mut round = 0u32;
         for (index, statement) in statements.into_iter().enumerate() {
+            if statement.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP {
+                round += 1;
+            }
             if report.visual.is_none()
                 && statement.predicate.step == adlc_evidence::visual::VISUAL_EVIDENCE
             {
@@ -552,6 +598,7 @@ impl Report {
                 adlc_evidence::StepResult::NotRun { .. } => "not run",
             };
             report.steps.push((statement.predicate.step, result.into()));
+            report.step_rounds.push(round);
         }
         if let Some(spec) = &spec_text {
             use super::evidence_table::{rows, state_json};
@@ -601,6 +648,8 @@ impl Report {
                 &|path| certified.and_then(|commit| super::view_url(top, commit, path)),
                 note,
             );
+            report.review = crate::run_stats::review(&stats);
+            report.scope_line = crate::run_stats::scope_line(&stats);
         }
         report.mutants = crate::mutation_explanations::list(dir);
         report.tool_owned = crate::tool_ignore::recorded(dir);
@@ -687,7 +736,7 @@ impl Report {
         let mut parts: Vec<String> = Vec::new();
         if let Some(size) = self.size {
             parts.push(format!(
-                "Run: {}{}",
+                "Level: {}{}",
                 e(&size_meter(size)),
                 self.rule_note(&e)
             ));
@@ -727,7 +776,7 @@ impl Report {
     }
 
     /// The "Done when" table: one row for each Done-when line, each outside state and the
-    /// premortem. A page without a readable spec has none.
+    /// premortem. It is folded by default. A page without a readable spec has none.
     fn render_evidence(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         let lines = self
             .evidence
@@ -739,7 +788,7 @@ impl Report {
         }
         let _ = write!(
             out,
-            "<section><h2>🧾 Done when ({})</h2><div class=\"table\"><table><thead><tr><th>#</th><th>Promise</th><th>Backed by</th><th>Record</th></tr></thead><tbody>",
+            "<section><details><summary>🧾 Done when ({})</summary><div class=\"details-body\"><div class=\"table\"><table><thead><tr><th>#</th><th>Promise</th><th>Backed by</th><th>Record</th></tr></thead><tbody>",
             number(lines as u64)
         );
         for row in &self.evidence {
@@ -752,11 +801,18 @@ impl Report {
                 super::report_markdown::inline(&e(&row.record))
             );
         }
-        out.push_str("</tbody></table></div></section>");
+        out.push_str("</tbody></table></div></div></details></section>");
     }
 
-    /// The sections that every page holds: the follow-ups, the questions and the stats.
+    /// The sections that every page holds: the follow-ups, the review, the questions and the
+    /// stats. With detail, the change statistics and What is unusual come before Follow-ups,
+    /// and Visual evidence comes after Review. Without detail, a muted line shows the planned
+    /// scope counts from the stats after Review.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        if self.detail {
+            self.render_change_statistics(out, e);
+            self.render_what_is_unusual(out, e);
+        }
         if let Some(first) = self.follow_ups.first() {
             let severities: Vec<Severity> = self
                 .follow_ups
@@ -781,6 +837,13 @@ impl Report {
             );
             findings_list(out, e, &self.follow_ups);
             out.push_str("</section>");
+        }
+        out.push_str(&self.review);
+        if !self.detail {
+            out.push_str(&self.scope_line);
+        }
+        if self.detail {
+            self.render_visual_evidence(out, e);
         }
         if !self.flagged_failures.is_empty() {
             let _ = write!(
@@ -924,6 +987,15 @@ impl Report {
         Some(text)
     }
 
+    /// A statistics value, or `Unavailable` when the diff could not be read.
+    fn stat_text(&self, value: String) -> String {
+        if self.diff_available || !self.files.is_empty() {
+            value
+        } else {
+            "Unavailable".into()
+        }
+    }
+
     /// The note after the size that names the repository floor that set it, or nothing.
     fn rule_note(&self, e: &dyn Fn(&str) -> String) -> String {
         self.level_rule.as_deref().map_or_else(String::new, |glob| {
@@ -931,41 +1003,28 @@ impl Report {
         })
     }
 
-    /// The detail sections, after the summary.
-    fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
-        // The size of the change first, so scope growth shows at a glance.
+    /// The change statistics strip: the size of the change, so scope growth shows at a glance.
+    fn render_change_statistics(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         let unplanned = self.files.iter().filter(|f| !f.planned).count();
         let (added, deleted) = self.files.iter().fold((0, 0), |(a, d), f| {
             let (fa, fd) = f.lines.unwrap_or((0, 0));
             (a + fa, d + fd)
         });
-        let diff_available = self.diff_available || !self.files.is_empty();
-        let stat = |value: String| {
-            if diff_available {
-                value
-            } else {
-                "Unavailable".into()
-            }
-        };
         out.push_str("<section class=\"stats\" aria-label=\"Change statistics\">");
-        if let Some(size) = self.size {
-            let _ = write!(
-                out,
-                "<div class=\"stat \"><span>Run:</span><strong>{}</strong>{}</div>",
-                e(&size_meter(size)),
-                self.rule_note(e)
-            );
-        }
         for (label, value, tone) in [
-            ("Files changed", stat(number(self.files.len() as u64)), ""),
+            (
+                "Files changed",
+                self.stat_text(number(self.files.len() as u64)),
+                "",
+            ),
             (
                 "Text lines added",
-                stat(format!("+{}", number(added))),
+                self.stat_text(format!("+{}", number(added))),
                 "add",
             ),
             (
                 "Text lines deleted",
-                stat(format!("−{}", number(deleted))),
+                self.stat_text(format!("−{}", number(deleted))),
                 "del",
             ),
             (
@@ -973,7 +1032,7 @@ impl Report {
                 if self.scope_missing {
                     "Unavailable".into()
                 } else {
-                    stat(number(unplanned as u64))
+                    self.stat_text(number(unplanned as u64))
                 },
                 if unplanned > 0 && !self.scope_missing {
                     "warn"
@@ -990,7 +1049,10 @@ impl Report {
             );
         }
         out.push_str("</section>");
+    }
 
+    /// The "What is unusual" section: the exceptions, the spec link and the quality repairs.
+    fn render_what_is_unusual(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         out.push_str("<section class=\"exceptions-panel\"><h2>What is unusual</h2>");
         let exceptions = self.exceptions();
         if exceptions.is_empty() {
@@ -1020,7 +1082,10 @@ impl Report {
             );
         }
         out.push_str("</section>");
+    }
 
+    /// The "Visual evidence" section: the shots and their outcomes, or the short unavailable line.
+    fn render_visual_evidence(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         out.push_str("<section><div class=\"section-heading\"><div><p class=\"eyebrow\">Recorded evidence</p><h2>Visual evidence</h2></div></div>");
         if let Some(visual) = &self.visual {
             if visual.shots.is_empty() {
@@ -1058,49 +1123,76 @@ impl Report {
                 out.push_str("</div><p class=\"note\">Image links are shown when they are available in the record. Flaky shots are warnings.</p>");
             }
         } else {
-            out.push_str("<p class=\"muted\">Visual evidence unavailable. No readable visual-check record was found.</p>");
+            out.push_str("<p class=\"muted\">Visual evidence unavailable.</p>");
         }
         out.push_str("</section>");
+    }
 
+    /// The detail sections that stay after the summary.
+    fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        let diff_available = self.diff_available || !self.files.is_empty();
         out.push_str(
             "<section><p class=\"eyebrow\">Certificate chain</p><h2>Validation overview</h2>",
         );
         if self.steps.is_empty() {
             out.push_str("<p class=\"muted\">Validation unavailable: the certificate holds no readable statement.</p>");
         } else {
-            let passed = self
-                .steps
+            // The steps of each round, in chain order: round 0 is the main run. The statement
+            // that opens a feedback round is its folded line, not a step of its own.
+            let mut rounds: Vec<(u32, Vec<&(String, String)>)> = Vec::new();
+            for (index, entry) in self.steps.iter().enumerate() {
+                let round = self.step_rounds.get(index).copied().unwrap_or(0);
+                if rounds.last().is_none_or(|(last, _)| *last != round) {
+                    rounds.push((round, Vec::new()));
+                }
+                if entry.0 != adlc_evidence::FEEDBACK_ROUND_STEP
+                    && let Some((_, steps)) = rounds.last_mut()
+                {
+                    steps.push(entry);
+                }
+            }
+            let main: Vec<&(String, String)> = rounds
                 .iter()
-                .filter(|(_, result)| result.starts_with("pass"))
-                .count();
-            let failed = self
-                .steps
-                .iter()
-                .filter(|(_, result)| result == "fail")
-                .count();
-            let other = self.steps.len() - passed - failed;
+                .filter(|(round, _)| *round == 0)
+                .flat_map(|(_, steps)| steps.iter().copied())
+                .collect();
+            let (passed, failed, other) = step_counts(&main);
+            let failed_tone = if failed > 0 { "bad" } else { "muted" };
+            let other_tone = if other > 0 { "warn" } else { "muted" };
             let _ = write!(
                 out,
-                "<div class=\"validation-summary\"><span><strong>{}</strong> pass</span><span><strong>{}</strong> fail</span><span><strong>{}</strong> other</span></div><p class=\"note\">Statement results, not individual test or check counts.</p>",
+                "<p class=\"inline\"><span class=\"ok count\">✓ {} passed</span><span class=\"muted\">·</span><span class=\"{failed_tone} count\">{} failed</span><span class=\"muted\">·</span><span class=\"{other_tone} count\">{} other</span></p><p class=\"lbl\">Steps</p>",
                 number(passed as u64),
                 number(failed as u64),
                 number(other as u64)
             );
-            out.push_str("<h3>Steps</h3><ol class=\"steps\">");
-            for (step, result) in &self.steps {
-                let tone = match result.as_str() {
-                    result if result.starts_with("pass") => "ok",
-                    "fail" => "bad",
-                    _ => "warn",
-                };
+            for step in &main {
+                out.push_str(&step_tag(step, e));
+            }
+            for (round, steps) in rounds.iter().filter(|(round, _)| *round > 0) {
+                let (passed, failed, other) = step_counts(steps);
+                let mut summary = format!(
+                    "Feedback round {round} · ✓ {} passed",
+                    number(passed as u64)
+                );
+                for (count, label) in [(failed, "failed"), (other, "other")] {
+                    if count > 0 {
+                        let _ = write!(summary, " · {} {label}", number(count as u64));
+                    }
+                }
                 let _ = write!(
                     out,
-                    "<li><code>{}</code> <span class=\"badge {tone}\">{}</span></li>",
-                    e(step),
-                    e(result)
+                    "<details class=\"round\"><summary>{}</summary><div class=\"details-body\">",
+                    e(&summary)
                 );
+                for step in steps {
+                    out.push_str(&step_tag(step, e));
+                }
+                out.push_str("</div></details>");
             }
-            out.push_str("</ol>");
+            out.push_str(
+                "<p class=\"note\">Statement results, not individual test or check counts.</p>",
+            );
         }
         out.push_str("</section>");
 
@@ -1130,7 +1222,7 @@ impl Report {
         let _ = write!(
             out,
             "<section><details><summary>Files changed ({})</summary><div class=\"details-body\">",
-            stat(number(self.files.len() as u64))
+            self.stat_text(number(self.files.len() as u64))
         );
         if self.scope_missing {
             out.push_str("<p class=\"muted\">Planned scope unavailable.</p>");
@@ -1346,8 +1438,8 @@ pub(crate) fn escape(text: &str) -> String {
 const STYLE: &str = r#"
 :root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--ok:#1a7f37;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--warn:#d29922;--warnbg:#2e2512;--ok:#3fb950;--link:#58a6ff}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.validation-summary{display:flex;flex-wrap:wrap;gap:8px}.validation-summary span{border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 12px;font-size:.9em}.validation-summary strong{font-variant-numeric:tabular-nums}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.35em 0}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}.fcards{display:grid;gap:12px;margin:12px 0}.fcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:14px 16px}.fcard h3{margin:0 0 10px;font-size:1em;font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:baseline}.fcard dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;line-height:1.5}.fcard dt{font-weight:600}.fcard dd{margin:0}.fcard details{margin-top:10px;font-size:.9em}.fcard summary{cursor:pointer;color:var(--muted)}.fcard details p{color:var(--muted);margin:.6em 0 0}@media (max-width:720px){.fcard dl{grid-template-columns:1fr}.fcard dd{margin-bottom:6px}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.funnel{display:flex;gap:4px;align-items:stretch;margin:4px 0 10px}.stage{flex:1;border-radius:6px;padding:7px 10px;background:var(--card);border:1px solid var(--line);text-align:center}.stage b{display:block;font-size:1.25em}.stage span{font-size:.76em;color:var(--muted)}.stage .ok{color:var(--ok)}.stage .warn{color:var(--warn)}.stage .bad{color:var(--del)}.stage .muted{color:var(--muted)}.arrow{align-self:center;color:var(--muted)}.lbl{font-size:.7em;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:12px 0 5px}.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);color:var(--fg);border-radius:999px;padding:2px 10px;font-size:.82em;margin:0 6px 6px 0}.pill.ok{border-color:var(--ok);color:var(--ok)}.pill.warn{border-color:var(--warn);color:var(--warn)}.pill.bad{border-color:var(--del);color:var(--del)}.pill.off{color:var(--muted)}.pill .c,.count{font-weight:600}.pill .r{font-size:.75em;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}.round{margin-top:10px}.round summary{cursor:pointer;color:var(--muted)}.round .details-body{border-top:0;padding:8px 0 0}.inline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0}.inline .ok{color:var(--ok)}.inline .warn{color:var(--warn)}.inline .bad{color:var(--del)}.inline .muted{color:var(--muted)}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}.fcards{display:grid;gap:12px;margin:12px 0}.fcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:14px 16px}.fcard h3{margin:0 0 10px;font-size:1em;font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:baseline}.fcard dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;line-height:1.5}.fcard dt{font-weight:600}.fcard dd{margin:0}.fcard details{margin-top:10px;font-size:.9em}.fcard summary{cursor:pointer;color:var(--muted)}.fcard details p{color:var(--muted);margin:.6em 0 0}@media (max-width:720px){.fcard dl{grid-template-columns:1fr}.fcard dd{margin-bottom:6px}}
 "#;
 
 #[cfg(test)]
@@ -1490,7 +1582,11 @@ mod tests {
             ..Report::default()
         }
         .render();
-        assert!(backed.contains("<h2>🧾 Done when (1)</h2>"), "{backed}");
+        assert!(
+            backed.contains("<details><summary>🧾 Done when (1)</summary>"),
+            "{backed}"
+        );
+        assert!(!backed.contains("<details open"), "{backed}");
         rows[5].phase = "P5 Review".into();
         let two = page(&rows);
         for heading in [plan.as_str(), "P5 Review"] {
@@ -1532,6 +1628,11 @@ mod tests {
                 },
             ],
             detail: true,
+            size: Some("deep"),
+            review: crate::run_stats::review(&serde_json::json!({
+                "findings": [{"step": "review", "reviewers": [{"id": "correctness", "raised": 1}]}],
+                "scope": {"changed": 3, "unplanned": 2}
+            })),
             questions: vec![
                 QuestionRow {
                     phase: "P1 Plan".into(),
@@ -1682,6 +1783,42 @@ mod tests {
             html.contains("<h2>Follow-ups (defects: 1 high · suggestions: 1 low)</h2>"),
             "{html}"
         );
+        // The detail sections move: the change statistics and What is unusual come before
+        // Follow-ups, then Review, then Visual evidence, then the other sections in their order.
+        let statistics = html.find("aria-label=\"Change statistics\"").unwrap();
+        let unusual = html.find("<h2>What is unusual</h2>").unwrap();
+        let follow_ups = html.find("<h2>Follow-ups").unwrap();
+        let review = html.find("<h2>🔍 Review</h2>").unwrap();
+        let visual = html.find("<h2>Visual evidence</h2>").unwrap();
+        let flagged = html.find("<h2>⚠️ Flagged failures").unwrap();
+        assert!(
+            statistics < unusual
+                && unusual < follow_ups
+                && follow_ups < review
+                && review < visual
+                && visual < flagged,
+            "{html}"
+        );
+        assert_eq!(html.matches("<h2>🔍 Review</h2>").count(), 1, "{html}");
+        // Review shows a funnel and a tag per reviewer, and no repeated scope line.
+        assert!(
+            html.contains(
+                "<div class=\"funnel\"><div class=\"stage\"><b>1</b><span>raised</span></div><div class=\"arrow\">→</div><div class=\"stage\"><b class=\"muted\">0</b><span>fixed</span></div></div><div class=\"lbl\">Reviewed by</div><span class=\"pill\">correctness <span class=\"c\">1</span></span>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("Changed files: 3"), "{html}");
+        // Review has no table: each reviewer tag carries its own outcome.
+        assert!(!html.contains("By step and reviewer"), "{html}");
+        // The level shows only in the header, and the change statistics have no level.
+        assert!(
+            html.contains("<p class=\"meta\">Level: deep ●●●●"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<span>Run:</span>") && !html.contains("<span>Level:</span>"),
+            "{html}"
+        );
         assert!(
             html.contains(
                 "Nothing is needed from you. To act on one, ask your agent to \"fix R1\"."
@@ -1714,8 +1851,12 @@ mod tests {
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));
+        // Validation overview shows one-line counts and a tag per step with a result icon.
+        // A passing tag names only the step, unless the result says more than pass.
         assert!(
-            html.contains("<span class=\"badge ok\">pass, no failing test needed</span>"),
+            html.contains(
+                "<p class=\"inline\"><span class=\"ok count\">✓ 2 passed</span><span class=\"muted\">·</span><span class=\"muted count\">0 failed</span><span class=\"muted\">·</span><span class=\"muted count\">0 other</span></p><p class=\"lbl\">Steps</p><span class=\"pill ok\">✓ build</span><span class=\"pill ok\">✓ test first · no failing test needed</span>"
+            ),
             "{html}"
         );
         assert_eq!(html.matches("class=\"unplanned\"").count(), 2);
@@ -1771,8 +1912,41 @@ mod tests {
         ] {
             assert_eq!(number(value), expected);
         }
-        // Below the level's detail, the page holds the summary only.
-        assert!(!Report::default().render().contains("What is unusual"));
+        // Below the level's detail, the page holds the summary only: no change statistics,
+        // no What is unusual and no Visual evidence.
+        let summary_only = Report::default().render();
+        assert!(
+            !summary_only.contains("Change statistics"),
+            "{summary_only}"
+        );
+        assert!(!summary_only.contains("What is unusual"), "{summary_only}");
+        assert!(!summary_only.contains("Visual evidence"), "{summary_only}");
+        // Without detail, the planned scope counts stay in the summary when the stats hold
+        // scope; with detail, the change statistics strip shows them instead.
+        assert_eq!(crate::run_stats::scope_line(&serde_json::json!({})), "");
+        let scope_line = crate::run_stats::scope_line(&serde_json::json!({
+            "scope": {"changed": 3, "unplanned": 1}
+        }));
+        let summary_with_scope = Report {
+            scope_line: scope_line.clone(),
+            ..Report::default()
+        }
+        .render();
+        assert!(
+            summary_with_scope
+                .contains("<p class=\"muted\">Changed files: 3, outside the planned scope: 1.</p>"),
+            "{summary_with_scope}"
+        );
+        let detailed_with_scope = Report {
+            detail: true,
+            scope_line,
+            ..Report::default()
+        }
+        .render();
+        assert!(
+            !detailed_with_scope.contains("Changed files: 3"),
+            "{detailed_with_scope}"
+        );
         let empty = Report {
             detail: true,
             ..Report::default()
@@ -1780,7 +1954,8 @@ mod tests {
         .render();
         assert!(empty.contains("Changed files unavailable"));
         assert!(empty.contains("Validation unavailable"));
-        assert!(empty.contains("Visual evidence unavailable"));
+        assert!(empty.contains("<p class=\"muted\">Visual evidence unavailable.</p>"));
+        assert!(!empty.contains("No readable visual-check record was found"));
         assert!(empty.contains("Added registry package versions unavailable"));
         assert!(!empty.contains("every step passed"));
         assert!(!empty.contains("No changed files."));
@@ -1800,6 +1975,15 @@ mod tests {
             .steps
             .push(("visual-check".into(), "not run".into()));
         detailed.steps.push(("review".into(), "fail".into()));
+        // A feedback round folds into one line after the main run's steps.
+        for (step, result) in [
+            ("feedback-round", "pass"),
+            ("build", "pass"),
+            ("mutation", "off"),
+        ] {
+            detailed.steps.push((step.into(), result.into()));
+        }
+        detailed.step_rounds = vec![0, 0, 0, 0, 1, 1, 1];
         detailed.added_packages = Some(vec![crate::advisories::lockfiles::Package {
             ecosystem: crate::advisories::lockfiles::Ecosystem::Npm,
             name: hostile.into(),
@@ -1828,9 +2012,12 @@ mod tests {
             "<strong>+1,274</strong>",
             "−5,678",
             "1,234 changed pixels",
-            "<strong>2</strong> pass",
-            "<strong>1</strong> fail",
-            "<strong>1</strong> other",
+            "<span class=\"ok count\">✓ 2 passed</span>",
+            "<span class=\"bad count\">1 failed</span>",
+            "<span class=\"warn count\">1 other</span>",
+            "<span class=\"pill warn\">– visual check · not run</span>",
+            "<span class=\"pill bad\">✗ review</span><details class=\"round\">",
+            "<details class=\"round\"><summary>Feedback round 1 · ✓ 1 passed · 1 other</summary><div class=\"details-body\"><span class=\"pill ok\">✓ build</span><span class=\"pill off\">– mutation · off</span></div></details>",
             "added version",
             "href=\"https://example.com/commit/123\"",
             "href=\"https://example.com/issue/1\"",
@@ -1943,6 +2130,22 @@ mod tests {
                 assert!(!html.contains("Quality repairs:"), "{name}: {html}");
             }
         }
+        std::fs::write(
+            folder.join("run-record.json"),
+            format!(
+                "{{\"schema\":\"{}\",\"stats\":{{\"scope\":{{\"changed\":3,\"unplanned\":1}}}}}}",
+                crate::run_record::SCHEMA
+            ),
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "record"]);
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(
+            report.scope_line,
+            "<p class=\"muted\">Changed files: 3, outside the planned scope: 1.</p>"
+        );
+        assert!(report.render().contains(&report.scope_line));
     }
 
     /// The summary line of the last check that resolved `test.selection: "auto"` (contract §6,

@@ -4,6 +4,7 @@ use crate::support;
 
 use adlc::{engine::Engine, feedback, git, state, steps};
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -588,4 +589,129 @@ fn a_run_takes_at_most_its_configured_feedback_rounds() {
         assert_eq!(refusal.code, "feedback-round-limit");
         assert!(refusal.next.contains("new run"), "{}", refusal.next);
     }
+}
+
+/// Sends one request to `adlc-next serve` in `repo` with `env` and returns the final reply.
+fn serve_in(repo: &Path, request: Value, env: &[(&str, &str)]) -> Value {
+    use std::io::Write;
+    let mut command = support::command();
+    command
+        .arg("serve")
+        .current_dir(repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("cannot run adlc-next serve");
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{request}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_relayed_reopen_without_items_records_the_owners_request_for_the_builder() {
+    let (finished, head) = crate::cli::finished_certified_run("feedback-owner-request");
+    let server = pull_server::Server::new();
+    crate::cli::stub_reopen_feedback(&server, &head);
+    let token = ["synthetic", "owner", "request"].join("-");
+    let env = [
+        ("GITHUB_API_URL", server.url.as_str()),
+        ("GITHUB_REPOSITORY", REPOSITORY),
+        ("GH_TOKEN", token.as_str()),
+        ("ADLC_NEXT_GH", "/nonexistent/gh"),
+    ];
+    let dir = state::run_dir(&finished.common_dir, &finished.run);
+    let mut st = state::load(&finished.common_dir, &finished.run).unwrap();
+    st.open = 3;
+    adlc::steps::builtin().bind(&dir).unwrap();
+    st.signal_base = Some(adlc::state::SignalBase {
+        base: None,
+        start_head: None,
+    });
+    std::fs::write(
+        dir.join("signals.json"),
+        json!({
+            "base": null,
+            "signals": [],
+            "steps": ["build", "mutation", "review"],
+            "notRun": [],
+            "reviewers": [],
+            "size": "full"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    st.signals_sha256 = Some(adlc_evidence::lower_hex(&sha2::Sha256::digest(
+        std::fs::read(dir.join("signals.json")).unwrap(),
+    )));
+    state::save_atomic(&dir, &st).unwrap();
+    let session = st.session.clone();
+    let question = format!("reopen-{}-1", &head[..12]);
+    // Longer than the 300-character log cap, so the round must keep the whole request.
+    let request = format!(
+        "Change the run report in three ways. {} Keep each passing step tag short, and give a review tag its own outcome. Then update the contract text and the vectors to match.",
+        "Fold each feedback round into one line, keep the nothing-to-fix card alone, and show each reviewer tag with its own outcome."
+    );
+    let request = format!(
+        "{request} The validation overview must list the result of every step in the round."
+    );
+    assert!(request.chars().count() > 300, "{request}");
+    let too_long = format!("{request} {}", "x".repeat(adlc::reopen::REQUEST_LIMIT));
+    let refused = serve_in(
+        &finished.repo,
+        json!({"id":"too-long","session":session,"op":"approve","question":question,"reply":too_long}),
+        &env,
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    let reply = serve_in(
+        &finished.repo,
+        json!({"id":"reopen","session":session,"op":"approve","question":question,"reply":request}),
+        &env,
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["round"], 1, "{reply}");
+    assert_eq!(reply["items"], json!([]), "{reply}");
+
+    let round: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(adlc::reopen::ROUND_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(round["ownerRequest"], request.as_str(), "{round}");
+    assert_eq!(round["items"], json!([]), "{round}");
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .rfind(|entry| entry["event"] == "feedback-round")
+        .unwrap_or_else(|| panic!("no feedback-round event in {log}"));
+    assert_eq!(event["source"], "chat", "{event}");
+    assert_eq!(event["ownerRequest"], true, "{event}");
+    assert!(
+        event["words"].as_str().unwrap().chars().count() <= 300,
+        "{event}"
+    );
+    assert_eq!(event["items"], json!([]), "{event}");
+
+    let packet = serve_in(
+        &finished.repo,
+        json!({"id":"next","session":session,"op":"next"}),
+        &env,
+    );
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(packet["ownerRequest"], request.as_str(), "{packet}");
+    assert_eq!(packet["feedback"]["items"], json!([]), "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains(adlc::reopen::BUILD_INSTRUCTION),
+        "{packet}"
+    );
 }

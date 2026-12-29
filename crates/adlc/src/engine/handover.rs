@@ -100,11 +100,15 @@ pub(crate) fn settle(
 /// The refusal causes that the handover text names, most specific first, each with the
 /// clause that says what went wrong. A request can note several causes: the first one in
 /// this list wins.
-const CAUSES: [(&str, &str); 24] = [
+const CAUSES: [(&str, &str); 25] = [
     // The build checks passed, and only the proof files do not match the approved records.
     (
         crate::file_reconcile::CAUSE,
         "the proof files do not match the approved records",
+    ),
+    (
+        crate::round_scope::PLAN_EDITED_CAUSE,
+        "the builder changed the approved plan files in this feedback round",
     ),
     (
         crate::round_scope::PLAN_CAUSE,

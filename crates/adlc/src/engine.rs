@@ -30,6 +30,7 @@ pub(crate) mod leader_wait;
 pub(crate) mod notifier;
 pub(crate) mod owner_ask;
 mod packet;
+mod plan_route;
 mod remote;
 mod session_titles;
 pub(crate) mod size_notice;
@@ -104,12 +105,13 @@ enum Counted {
 
 /// The causes that get no automatic retry: a time-out that the same checks would repeat. More
 /// tries do not give the checks more time.
-const NO_AUTO_RETRY: [&str; 5] = [
+const NO_AUTO_RETRY: [&str; 6] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
     "test-timed-out",
     "environment-timed-out",
     "budget-exhausted",
     crate::round_scope::PLAN_CAUSE,
+    crate::round_scope::PLAN_EDITED_CAUSE,
 ];
 
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
@@ -1361,7 +1363,7 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, false), message, next)
+        self.flail_with_source(st, repo, (step, code, false), message, next, false)
     }
 
     /// A refusal returned by the step's own check, after the outer guards passed.
@@ -1374,7 +1376,22 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, true), message, next)
+        self.flail_with_source(st, repo, (step, code, true), message, next, false)
+    }
+
+    /// [`Engine::flail_from_check`] with whether the checkout equals the last counted refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn flail_from_check_repeated(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: String,
+        next: String,
+        repeated: bool,
+    ) -> Refusal {
+        self.flail_with_source(st, repo, (step, code, true), message, next, repeated)
     }
 
     fn flail_with_source(
@@ -1384,6 +1401,7 @@ impl Engine {
         source: (&str, &'static str, bool),
         message: String,
         next: String,
+        repeated: bool,
     ) -> Refusal {
         let (step, code, from_check) = source;
         if next == crate::tool_ignore::NEXT
@@ -1436,6 +1454,26 @@ impl Engine {
             refusal_cause = handover::refusal_cause(step, code);
         }
         let settle_cause = refusal_cause.filter(|cause| handover::check_cause(cause));
+        // A plan need inside a feedback round goes through the plan route first.
+        if let Some(plan_cause) = refusal_cause.filter(|cause| {
+            matches!(
+                *cause,
+                crate::round_scope::PLAN_CAUSE | crate::round_scope::PLAN_EDITED_CAUSE
+            )
+        }) {
+            let routed = if repeated {
+                self.route_build_plan_need_with_repeated(
+                    st, repo, step, code, &message, &next, plan_cause, true,
+                )
+            } else {
+                self.route_build_plan_need(st, repo, step, code, &message, &next, plan_cause)
+            };
+            match routed {
+                Ok(Some(refusal)) => return refusal,
+                Err(refusal) => return refusal,
+                Ok(None) => {}
+            }
+        }
         // A failed base run at `base-proof` never asks the owner and spends no try: ADLC notes
         // it, `build` repairs it, and ADLC runs the base proof once more (contract §6,
         // "`base-proof`: a failed base run goes on").
@@ -3834,6 +3872,32 @@ impl Engine {
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
         let answer_dir = state::run_dir(&repo.common_dir, &st.run);
+        // `Keep the plan` restores the approved plan files, signs nothing and opens build again.
+        if id.starts_with("approval-") && choice == "keep the plan" {
+            if by != AnswerBy::Owner {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    "Only the owner can choose `Keep the plan`.",
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            crate::reopen::restore_approved_plan(repo, st)?;
+            crate::signals::reopen_build_after_keep_plan(repo, st, &self.table)?;
+            st.questions.remove(index);
+            st.answers.push(Answer {
+                question: id.to_string(),
+                text: crate::plan_route::KEEP_PLAN.to_string(),
+                reply,
+                by,
+                at: now_millis(),
+            });
+            st.counted_refusal = None;
+            if st.questions.is_empty() {
+                st.waiting_for = WaitingFor::Agent;
+            }
+            let packet = self.packet(st, repo)?;
+            return Ok(packet);
+        }
         // The build handover can outlive `build` while the safe steps run (contract §6,
         // "Build failure: fix or continue"). Its failure is already recorded as carried.
         let late_build_handover = id == "handover-build"
@@ -4249,15 +4313,41 @@ impl Engine {
         plan_round: bool,
     ) -> Result<(), Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if plan_round {
+            let mut needs = crate::round_scope::plan_needs(
+                &repo.top,
+                &dir,
+                &st.run,
+                st.open,
+                self.eval.as_ref(),
+            );
+            if needs.is_empty() {
+                let lines: Vec<String> = problems
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("- "))
+                    .map(str::to_owned)
+                    .collect();
+                for line in &lines {
+                    if line.contains("test-first test")
+                        && let Some(path) = line.split('`').nth(1)
+                    {
+                        needs.push(crate::round_scope::PlanNeed::TestFirstChanged(
+                            path.to_owned(),
+                        ));
+                    }
+                }
+                if needs.is_empty() {
+                    needs.push(crate::round_scope::PlanNeed::AppendixFailed);
+                }
+            }
+            self.start_round_revision_by(st, repo, &needs, Some(text), "owner-revise", "owner")?;
+            return Ok(());
+        }
         crate::signals::reopen_plan_before_build(repo, st, &self.table)?;
         // The approval question now exists. The owner's choice is `change`.
         self.packet(st, repo)?;
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        let request = if plan_round {
-            crate::round_scope::plan_change_request(text, problems)
-        } else {
-            crate::file_reconcile::plan_change_request(text, problems)
-        };
+        let request = crate::file_reconcile::plan_change_request(text, problems);
         crate::away::record_plan_change(&dir, &covered, st, request)
             .map_err(|e| state_io(&dir, &e))?;
         Ok(())
@@ -4654,22 +4744,214 @@ const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules;
 /// settled the plan approval.
 const GITHUB_APPROVED: &str = "The author of this retroactive run's pull request on GitHub approved the plan automatically; no person approved it in the run. Do not ask a person and do not dispatch the planner. Call done.";
 
+/// The header of the owner-question form (contract §7.2, "Packet field: `questionPrompt`").
+/// It is short enough for the question tool, and `questionIds` names each entry's question.
+pub(crate) const OWNER_QUESTION_HEADER: &str = "Owner question";
+
+/// Whether the adapter reported a harness question surface. A surface keeps the turn open, so
+/// the away wake could not fire; with away answers on, or with unreadable settings, questions
+/// stay in chat.
+fn form_surface(st: &RunState, capability: &str) -> bool {
+    !st.eval
+        && !st.questions.is_empty()
+        && st.capabilities.get(capability) == Some(&true)
+        && crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+}
+
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never
-/// do. A surface keeps the turn open, so the away wake could not fire; with away
-/// answers on, or with unreadable settings, the questions stay in chat.
+/// do.
 fn question_surface(st: &RunState, capability: &str) -> bool {
-    if st.eval || st.questions.is_empty() || st.capabilities.get(capability) != Some(&true) {
+    form_surface(st, capability)
+        && !st
+            .questions
+            .iter()
+            .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
+}
+
+/// Whether `q` is an owner question that the owner-question prompt can cover, before the
+/// question form's size limits. Approval questions, marked agent-asked questions and
+/// review-like handovers never are.
+fn owner_question_covered(st: &RunState, q: &Question) -> bool {
+    if crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
         return false;
     }
-    if st
+    if let Some(step) = q.id.strip_prefix(HANDOVER_PREFIX) {
+        return !step.is_empty() && !crate::second_opinion_step::review_like(step);
+    }
+    q.owner_required
+        || crate::links::is_question(&q.id)
+        || crate::links::is_mcp_question(&q.id)
+        || crate::links::hosts::is_question(&q.id)
+        || q.id == crate::named_issue::QUESTION
+        || q.id.starts_with("not-run-")
+        || (st.retroactive.is_some() && q.id == "D1")
+}
+
+/// Whether `q` is an owner question that the owner-question prompt covers (contract §7.2,
+/// "Packet field: `questionPrompt`"). Questions marked `inChat` never do.
+fn owner_question_kind(st: &RunState, q: &Question) -> bool {
+    !q.in_chat && owner_question_covered(st, q)
+}
+
+/// Whether the question form can show `q` unchanged: at most 4 options and at most 5 words in
+/// each label. A free-text question has at most its one option. Others stay in chat.
+fn owner_form_fits(q: &Question) -> bool {
+    if q.in_chat {
+        return false;
+    }
+    let ask = owner_ask::question(q);
+    let options = ask["options"].as_array().expect("ask options");
+    options.len() <= adlc_ticket::plan::MAX_OPTIONS
+        && options.iter().all(|option| {
+            option["label"].as_str().is_some_and(|label| {
+                !label.trim().is_empty()
+                    && label.split_whitespace().count() <= adlc_ticket::plan::MAX_LABEL_WORDS
+            })
+        })
+}
+
+/// Open owner questions that the owner-question form leaves out because it cannot show them,
+/// so they stay in chat. A subagent holder never asks the owner.
+pub(crate) fn owner_form_omitted(st: &RunState) -> Vec<&Question> {
+    if Engine::is_subagent_holder(st) {
+        return Vec::new();
+    }
+    st.questions
+        .iter()
+        .filter(|q| owner_question_covered(st, q) && !owner_form_fits(q))
+        .collect()
+}
+
+/// One entry of the owner-question prompt. The header is a short fixed label, and the matching
+/// id at the same place in `questionIds` names the question of the entry.
+fn owner_form_entry(q: &Question) -> Value {
+    let ask = owner_ask::question(q);
+    json!({
+        "question": ask["text"],
+        "header": OWNER_QUESTION_HEADER,
+        "options": question_options(q),
+        "multiple": ask["multiple"],
+    })
+}
+
+/// The question prompt for `questions`: the planner form at `questions` keeps its rule, while
+/// the owner-question form covers the owner questions at any step. When any owner entry is
+/// present, `questionIds` names every entry's question in order.
+fn questions_step_prompt(st: &RunState) -> Option<Value> {
+    if !form_surface(st, "questions") {
+        return None;
+    }
+    let planner_surface = !st
         .questions
         .iter()
-        .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
-    {
-        return false;
+        .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX));
+    let mut ids: Vec<&str> = Vec::new();
+    let mut entries: Vec<Value> = Vec::new();
+    let mut owner_entry = false;
+    for q in &st.questions {
+        if crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
+            continue;
+        }
+        if owner_question_kind(st, q) {
+            if !Engine::is_subagent_holder(st) && owner_form_fits(q) {
+                ids.push(q.id.as_str());
+                entries.push(owner_form_entry(q));
+                owner_entry = true;
+            }
+        } else if planner_surface && !q.in_chat {
+            ids.push(q.id.as_str());
+            entries.push(form_entry(q));
+        }
     }
-    crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+    if entries.is_empty() {
+        return None;
+    }
+    let mut prompt = json!({"tool": "question", "args": {"questions": entries}});
+    if owner_entry {
+        prompt["questionIds"] = json!(ids);
+    }
+    Some(prompt)
+}
+
+/// The harness form for owner questions outside `questions` (contract §7.2, "Packet field:
+/// `questionPrompt`"). It covers the handovers, blockers, link, MCP, host, named-issue,
+/// `not-run-` and retroactive intent questions, and never an approval, a marked question or a
+/// question marked `inChat`.
+fn owner_question_prompt(st: &RunState) -> Option<Value> {
+    if !form_surface(st, "questions") || Engine::is_subagent_holder(st) {
+        return None;
+    }
+    owner_prompt_value(
+        st.questions
+            .iter()
+            .filter(|q| owner_question_kind(st, q) && owner_form_fits(q))
+            .collect::<Vec<_>>()
+            .as_slice(),
+    )
+}
+
+/// The `questionPrompt` value for `questions`, with `questionIds` naming each entry's question
+/// in order. `None` when no question fits the form.
+pub(crate) fn owner_prompt_value(questions: &[&Question]) -> Option<Value> {
+    if questions.is_empty() {
+        return None;
+    }
+    let entries: Vec<Value> = questions.iter().map(|q| owner_form_entry(q)).collect();
+    let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+    Some(json!({
+        "tool": "question",
+        "args": {"questions": entries},
+        "questionIds": ids,
+    }))
+}
+
+/// Whether a `start` request reported the `questions` capability.
+pub(crate) fn start_reports_questions(start: &Map<String, Value>) -> bool {
+    start
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("questions"))
+        == Some(&Value::Bool(true))
+}
+
+/// The `questionPrompt` for one pre-run owner question, when the start request reported
+/// `questions` and away answers are off.
+pub(crate) fn pre_run_question_prompt(questions: bool, q: &Question) -> Option<Value> {
+    (questions
+        && !q.in_chat
+        && owner_form_fits(q)
+        && crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off"))
+    .then(|| owner_prompt_value(&[q]))
+    .flatten()
+}
+
+/// The sentences that tell the agent how to use the owner-question form, fall back to chat,
+/// and submit the owner's reply.
+pub(crate) const OWNER_FORM: &str = "To use the packet's form, call the question tool with questionPrompt.args exactly. Each form answer belongs to the question id at the same place in questionPrompt.questionIds: submit the chosen option with answer, that id and the option text. For a free-text question, submit the owner's typed answer in reply, as their own words.";
+pub(crate) const OWNER_FALLBACK: &str = "For a question in questionPrompt, ask in chat only if the owner dismisses the form or replies in chat instead; then show the question in chat with its options numbered from 1 and each option's effect, and end your turn.";
+pub(crate) const OWNER_REPLY: &str = "When the owner replies in chat for a question in questionPrompt, submit their own words in reply with answer and the question id from questionPrompt.questionIds; set text to the option they pick, byte for byte, or to their meaning in short words when no option fits.";
+
+/// The instruction for owner questions that `questionPrompt` leaves out because the form
+/// cannot show them. They stay in chat, keep their own packet id, and wait before any form
+/// answer that can change the open questions.
+pub(crate) fn owner_chat_instruction(omitted: &[&Question]) -> String {
+    let ids: Vec<String> = omitted.iter().map(|q| format!("`{}`", q.id)).collect();
+    format!(
+        "Questions that questionPrompt leaves out stay in chat: {}. Show each in chat with its text, its recommended answer and reason when present, and its options numbered from 1 with each option's effect. Ask them and end your turn before you submit any form answer that can change the open questions. Submit each chat answer with answer and that question's own id from the packet's questions, not an id from questionPrompt.questionIds.",
+        ids.join(", ")
+    )
+}
+
+/// The instruction for one or more owner questions with `questionPrompt`.
+pub(crate) fn owner_prompt_instruction(omitted: &[&Question]) -> String {
+    let mut text = format!(
+        "Ask the owner through questionPrompt first. {OWNER_FORM} {OWNER_FALLBACK} {OWNER_REPLY}"
+    );
+    if !omitted.is_empty() {
+        text.push(' ');
+        text.push_str(&owner_chat_instruction(omitted));
+    }
+    text
 }
 
 /// The option labels of one planner question and their descriptions, in packet
@@ -6187,6 +6469,11 @@ mod tests {
             message: "Synthetic check failed.".into(),
             next: "Fix the synthetic check, then call done.".into(),
         }
+    }
+
+    fn plan_need_fails(ctx: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+        fails(ctx)
     }
 
     /// [`fails`], for a failed test command.
@@ -8867,5 +9154,492 @@ mod tests {
                 assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
             }
         }
+    }
+
+    /// Writes a feedback round record whose build is the open step.
+    fn round_build(
+        repo: &Path,
+        st: &RunState,
+        plan_route: Value,
+        items: Value,
+    ) -> std::path::PathBuf {
+        let common = git::discover(repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &st.run);
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "build": st.open,
+                "items": items,
+                "planRoute": plan_route,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn plan_log(dir: &Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "plan-route")
+            .collect()
+    }
+
+    /// A second plan need after the automatic revision asks the owner.
+    #[test]
+    fn a_second_round_plan_need_asks_the_owner() {
+        let repo = temp_repo("second-plan-need");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 1, "revisions": 1}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let mut last = None;
+        for _ in 0..FLAIL_LIMIT {
+            last = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git::discover(&repo).unwrap(),
+                    "build",
+                    "not-ready",
+                    "This feedback round needs a plan change.",
+                    "next",
+                    crate::round_scope::PLAN_CAUSE,
+                )
+                .unwrap();
+        }
+        assert!(last.is_some());
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .unwrap_or_else(|| panic!("no owner question: {:?}", st.questions));
+        assert_eq!(
+            question.options,
+            vec!["retry", "revise plan", "stop"],
+            "{question:?}"
+        );
+        assert_eq!(question.need, Some(crate::state::Need::Decision));
+        let events = plan_log(&dir);
+        assert!(
+            events.iter().any(|event| {
+                event["route"] == "ask" && event["row"] == "bounds-revision-spent"
+            }),
+            "{events:?}"
+        );
+    }
+
+    /// The automatic retry round keeps its tries before the automatic fallback starts a
+    /// revision.
+    #[test]
+    fn the_automatic_round_keeps_its_tries_before_a_revision() {
+        let repo = temp_repo("auto-round-tries");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 1, "revisions": 0}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let reply = engine
+            .route_build_plan_need(
+                &mut st,
+                &git::discover(&repo).unwrap(),
+                "build",
+                "not-ready",
+                "This feedback round needs a plan change.",
+                "next",
+                crate::round_scope::PLAN_CAUSE,
+            )
+            .unwrap();
+        assert!(reply.is_some());
+        assert_eq!(st.flail.get("build"), Some(&1));
+        assert_eq!(
+            st.counted_refusal
+                .as_ref()
+                .and_then(|refusal| refusal.facts.as_ref())
+                .and_then(|facts| facts.cause.as_deref()),
+            Some(crate::round_scope::PLAN_CAUSE)
+        );
+        assert_eq!(crate::reopen::round_plan_counts(&dir), (1, 0));
+        assert!(
+            crate::reopen::latest_round(&dir)
+                .unwrap()
+                .get("planRevision")
+                .is_none()
+        );
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "auto-round-fallback", "{event}");
+    }
+
+    /// A picked item report after a retry refusal keeps the plan need cause, so both judge
+    /// verdicts take their route.
+    #[test]
+    fn a_picked_item_report_after_a_retry_takes_its_route() {
+        let report = "The picked item review-comment-61 needs a plan change.";
+        for (verdict, route, row) in [
+            ("owner-needed", "revise", "judge-owner-needed"),
+            ("agent-fix", "retry", "judge-agent-fix"),
+        ] {
+            let repo = temp_repo(&format!("report-after-retry-{verdict}"));
+            let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            let mut st = state::load(&common, &run).unwrap();
+            st.capabilities.insert("judgeDispatch".into(), true);
+            state::save_atomic(&dir, &st).unwrap();
+            round_build(
+                &repo,
+                &st,
+                json!({"retries": 0, "revisions": 0}),
+                json!([{"id":"review-comment-61","path":"other/file.rs","text":"Needs a new plan."}]),
+            );
+            let first = ask(&engine, "done", json!({}));
+            assert_eq!(first["ok"], false, "{verdict}: {first}");
+            let saved = state::load(&common, &run).unwrap();
+            let refusal = saved
+                .counted_refusal
+                .as_ref()
+                .filter(|saved| saved.step == "build")
+                .unwrap_or_else(|| panic!("{verdict}: no saved refusal"));
+            assert_eq!(
+                refusal
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.cause.as_deref()),
+                Some(crate::round_scope::PLAN_CAUSE),
+                "{verdict}: {refusal:?}"
+            );
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], "retry", "{verdict}: {event}");
+            assert_eq!(event["row"], "appendix-check-failed", "{verdict}: {event}");
+            // Change the checkout so the report is not a repeated done on the same tree.
+            std::fs::write(repo.join("note.txt"), "Note.\n").unwrap();
+            crate::testutil::git(&repo, &["add", "note.txt"]).unwrap();
+            crate::testutil::git(&repo, &["commit", "--quiet", "--no-gpg-sign", "-m", "Note"])
+                .unwrap();
+            let packet = crate::decision_judge::blocker_packet(
+                "build",
+                Some(&refusal.message),
+                report,
+                false,
+            );
+            let id = crate::signals::harness_judge::packet_id(&packet);
+            let reply = json!({"verdict": verdict, "reason": "Synthetic reason."}).to_string();
+            let second = ask(
+                &engine,
+                "done",
+                json!({"reason": report, "triageReplies": {id: reply}}),
+            );
+            assert_eq!(second["ok"], false, "{verdict}: {second}");
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], route, "{verdict}: {event}");
+            assert_eq!(event["row"], row, "{verdict}: {event}");
+            assert_eq!(event["verdict"], verdict, "{verdict}: {event}");
+            if verdict == "agent-fix" {
+                let saved = state::load(&common, &run).unwrap();
+                assert_eq!(
+                    saved
+                        .counted_refusal
+                        .as_ref()
+                        .and_then(|refusal| refusal.facts.as_ref())
+                        .and_then(|facts| facts.cause.as_deref()),
+                    Some(crate::round_scope::PLAN_CAUSE),
+                    "{verdict}: the retry refusal keeps its plan need cause"
+                );
+            }
+        }
+    }
+
+    /// A repeated done on an unchanged checkout takes the repeat fallback.
+    #[test]
+    fn a_repeated_done_on_an_unchanged_checkout_takes_the_repeat_fallback() {
+        let repo = temp_repo("repeat-done-checkout");
+        let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let st = state::load(&common, &run).unwrap();
+        round_build(&repo, &st, json!({"retries": 0, "revisions": 0}), json!([]));
+        let first = ask(&engine, "done", json!({}));
+        assert_eq!(first["ok"], false, "{first}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "appendix-check-failed", "{event}");
+        let second = ask(&engine, "done", json!({}));
+        assert_eq!(second["ok"], false, "{second}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "revise", "{event}");
+        assert_eq!(event["row"], "repeat-fallback", "{event}");
+    }
+
+    /// Plan files that the builder edited ask with `retry` and `stop` only.
+    #[test]
+    fn edited_plan_files_ask_with_retry_and_stop() {
+        let repo = temp_repo("edited-plan-files");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 0, "revisions": 0}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let git_repo = git::discover(&repo).unwrap();
+        // The first three tries give the one automatic round.
+        for _ in 0..FLAIL_LIMIT {
+            let _ = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git_repo,
+                    "build",
+                    "not-ready",
+                    "The feedback round changed the approved plan.",
+                    "Restore the plan files.",
+                    crate::round_scope::PLAN_EDITED_CAUSE,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            crate::reopen::round_plan_counts(&dir),
+            (1, 0),
+            "one automatic round"
+        );
+        assert_eq!(st.flail.get("build"), None);
+        // The next three tries end and ask the owner.
+        for _ in 0..FLAIL_LIMIT {
+            let _ = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git_repo,
+                    "build",
+                    "not-ready",
+                    "The feedback round changed the approved plan.",
+                    "Restore the plan files.",
+                    crate::round_scope::PLAN_EDITED_CAUSE,
+                )
+                .unwrap();
+        }
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .unwrap_or_else(|| panic!("no owner question: {:?}", st.questions));
+        assert_eq!(question.options, vec!["retry", "stop"], "{question:?}");
+        assert!(!question.text.contains("revise plan"), "{}", question.text);
+        assert_eq!(st.status, RunStatus::Open);
+    }
+
+    /// The run log and the round file name ADLC as the source of the route, and the change
+    /// request holds the picked items.
+    #[test]
+    fn a_plan_route_names_core_as_its_source() {
+        let repo = temp_repo("plan-route-source");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let st = state::load(&common, &run).unwrap();
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 2,
+                "build": st.open,
+                "items": [{
+                    "id":"review-comment-61",
+                    "author":"reader",
+                    "group":"review-comment",
+                    "text":"Use the new total in tests/totals.rs.",
+                    "path":"tests/totals.rs"
+                }],
+                "planRoute": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let needs = [crate::round_scope::PlanNeed::TestFirstChanged(
+            "tests/totals.rs".into(),
+        )];
+        engine
+            .log_plan_route(
+                &dir,
+                crate::plan_route::Route::Revise,
+                "picked-item-names-need",
+                &needs,
+                Some("review-comment-61"),
+                None,
+            )
+            .unwrap();
+        crate::reopen::mark_plan_revision_at_build(
+            &dir,
+            st.open,
+            crate::round_scope::plan_revision_cause(&needs),
+            &[needs[0].line()],
+            Some("picked-item-names-need"),
+            "core",
+        )
+        .unwrap();
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["by"], "core", "{event}");
+        assert_eq!(event["route"], "revise", "{event}");
+        assert_eq!(event["row"], "picked-item-names-need", "{event}");
+        assert_eq!(event["needs"][0], needs[0].line(), "{event}");
+        let round = crate::reopen::latest_round(&dir).unwrap();
+        assert_eq!(round["planRevision"]["by"], "core", "{round}");
+        assert_eq!(round["planRevision"]["at"], "build", "{round}");
+        assert_eq!(
+            round["planRevision"]["cause"], "broken-commitment",
+            "{round}"
+        );
+        assert_eq!(
+            round["planRevision"]["needs"][0],
+            needs[0].line(),
+            "{round}"
+        );
+        let request = crate::round_scope::plan_change_request(
+            &round,
+            &[needs[0].line()],
+            Some("The picked item changes the test."),
+        );
+        assert!(request.contains("review-comment-61"), "{request}");
+        assert!(request.contains("Use the new total"), "{request}");
+        assert!(
+            request.contains("The picked item changes the test."),
+            "{request}"
+        );
+        assert!(!request.contains("The owner answered"), "{request}");
+        assert!(!request.contains("owner chose"), "{request}");
+    }
+
+    /// The change request for the owner's `revise plan` quotes the owner's answer and the
+    /// picked items, not ADLC as the route.
+    #[test]
+    fn an_owner_plan_change_request_quotes_the_owner_and_picked_items() {
+        let round = json!({
+            "round": 2,
+            "items": [{"id":"review-comment-61","text":"Use the new total."}],
+        });
+        let request = crate::round_scope::owner_plan_change_request(
+            &round,
+            &["A need.".into()],
+            "revise plan",
+        );
+        assert!(
+            request.contains("The owner answered `handover-build`"),
+            "{request}"
+        );
+        assert!(request.contains("revise plan"), "{request}");
+        assert!(request.contains("review-comment-61"), "{request}");
+        assert!(request.contains("Use the new total"), "{request}");
+        assert!(!request.contains("ADLC routed"), "{request}");
+    }
+
+    /// `Keep the plan` restores the plan files, signs nothing and opens `build` again. The
+    /// plan at HEAD then equals the plan at the round base, so the gate needs no new plan
+    /// approval for the round.
+    #[test]
+    fn keep_the_plan_restores_the_plan_and_the_gate_passes_the_round() {
+        let repo = temp_repo("keep-the-plan");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        let folder = st.folder().to_owned();
+        let commit = |path: &str, text: &str, message: &str| {
+            let target = repo.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, text).unwrap();
+            crate::testutil::git(&repo, &["add", "--", path]).unwrap();
+            crate::testutil::git(
+                &repo,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    message,
+                    "--",
+                    path,
+                ],
+            )
+            .unwrap();
+            crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let spec_path = format!(".adlc/changes/{folder}/spec.md");
+        let ticket_path = format!(".adlc/changes/{folder}/ticket.json");
+        let spec = "# Export rows\n\n## Intent\nKeep rows readable.\n\n## Done when\nRows are exported.\n\n## Behavior choices\n- Plain text.\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `true`\n";
+        let ticket = json!({"schema":"adlc.ticket/1","id":run,"title":"Export","scope":["src/**"],"size":"full","steps":["plan"],"decisions":[],"tests":{"required":false,"skipReason":"Docs"}}).to_string();
+        commit(&spec_path, spec, "chore(plan): plan");
+        commit(&ticket_path, &ticket, "chore(plan): ticket");
+        let base = crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        // The builder changed the plan in the round.
+        let edited = format!("{spec}\nA planner summary that the prompt must not hold.\n");
+        commit(&spec_path, &edited, "chore(plan): revised plan");
+
+        round_build(&repo, &st, json!({"retries": 1, "revisions": 1}), json!([]));
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(crate::reopen::ROUND_FILE)).unwrap())
+                .unwrap();
+        record["base"] = json!(base.trim());
+        std::fs::write(dir.join(crate::reopen::ROUND_FILE), record.to_string()).unwrap();
+        let approval_id = "approval-0123456789ab".to_string();
+        st.questions = vec![state::Question {
+            id: approval_id.clone(),
+            text: "Approve the revised plan?".into(),
+            options: vec!["approve".into(), "change".into(), "keep the plan".into()],
+            ..Default::default()
+        }];
+        st.waiting_for = WaitingFor::Owner;
+        st.open = 1;
+        let repo_handle = git::discover(&repo).unwrap();
+        crate::reopen::restore_approved_plan(&repo_handle, &st).unwrap();
+        crate::signals::reopen_build_after_keep_plan(&repo_handle, &mut st, &engine.table).unwrap();
+        // The plan files equal the round base again: the gate sees no plan change.
+        let base_spec =
+            crate::testutil::git(&repo, &["show", &format!("{}:{spec_path}", base.trim())])
+                .unwrap();
+        let head_spec = std::fs::read_to_string(repo.join(&spec_path)).unwrap();
+        assert_eq!(
+            head_spec.trim_end(),
+            base_spec.trim_end(),
+            "the plan is restored"
+        );
+        let base_plan = crate::reopen::plan_digests(&repo, &folder, base.trim());
+        let head = crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let head_plan = crate::reopen::plan_digests(&repo, &folder, head.trim());
+        assert_eq!(base_plan, head_plan, "the gate compares equal plans");
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        assert_eq!(st.status, RunStatus::Open);
+        assert_eq!(st.flail.get("build"), None);
+        assert!(
+            crate::reopen::latest_round(&dir)
+                .unwrap()
+                .get("planRevision")
+                .is_none()
+        );
+        assert_eq!(
+            crate::signals::ids(&dir, &engine.table).unwrap()[st.open],
+            "build"
+        );
     }
 }

@@ -99,6 +99,7 @@ mod plan_diagram;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;
+mod plan_route;
 pub mod planning;
 mod practice_records;
 pub mod premortem_step;
@@ -158,6 +159,7 @@ mod shell_profile;
 pub mod signing;
 mod stale_adlc;
 mod start_context;
+pub mod start_goal;
 pub mod state;
 pub mod stats;
 pub mod steps;

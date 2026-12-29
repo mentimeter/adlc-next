@@ -8544,6 +8544,37 @@ fn feedback_host(head: &str) -> Value {
     })
 }
 
+/// [`feedback_host`], with the review comment on `path`.
+fn feedback_host_at(head: &str, path: &str) -> Value {
+    let mut host = feedback_host(head);
+    host["reviewComments"][0]["path"] = json!(path);
+    host
+}
+
+/// [`reopen`], with the feedback comment on `path`.
+fn reopen_at(
+    run: &Run,
+    head: &str,
+    ids: &[&str],
+    path: &str,
+    yes: bool,
+) -> Result<Value, adlc::refusal::Refusal> {
+    let host = feedback_host_at(head, path);
+    let snapshot = move |_: &std::path::Path, number: u64| {
+        assert_eq!(number, 7);
+        Ok(host.clone())
+    };
+    let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    adlc::reopen::reopen_with(
+        &run.repo.0,
+        Some(&run.id),
+        &ids,
+        &adlc::steps::builtin(),
+        &snapshot,
+        &mut Reopen(yes),
+    )
+}
+
 fn reopen(run: &Run, head: &str, ids: &[&str], yes: bool) -> Result<Value, adlc::refusal::Refusal> {
     let host = feedback_host(head);
     let snapshot = move |_: &std::path::Path, number: u64| {
@@ -9187,6 +9218,167 @@ fn feedback_round_plan_revision_runs_the_planner_before_the_build() {
         "{request}"
     );
     assert!(request.contains("review-comment-61"), "{request}");
+}
+
+/// A round whose picked item names a changed test-first test goes from the refused build to
+/// the planner with no owner question, then through a person's approval, the round's build
+/// and the gate (contract §6, "Plan revision in a feedback round").
+#[cfg(unix)]
+#[test]
+fn feedback_round_test_first_change_goes_to_the_planner_without_a_question() {
+    if fixture::isolated(
+        "run_passes_gate::feedback_round_test_first_change_goes_to_the_planner_without_a_question",
+    ) {
+        return;
+    }
+    let (mut run, _) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":certified}).to_string(),
+    )
+    .unwrap();
+    let reply = reopen_at(
+        &run,
+        &certified,
+        &["review-comment-61"],
+        "tests/expected.rs",
+        true,
+    )
+    .unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["steps"][0], "build", "{reply}");
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+
+    // The builder changes the test-first test that the picked item names.
+    let test_path = "tests/expected.rs";
+    let current = std::fs::read_to_string(run.repo.0.join(test_path)).unwrap();
+    run.repo.commit(
+        test_path,
+        &format!("{current}\n// The picked item asks for this case.\n"),
+    );
+
+    // The refused build goes straight to the planner, with no owner question.
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("plan approval"),
+        "{refused}"
+    );
+    let state = run.state();
+    assert!(
+        state["questions"].as_array().is_none_or(Vec::is_empty),
+        "no owner question opens on the route: {state}"
+    );
+    assert_eq!(state["waiting_for"], "agent", "{state}");
+    let round: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join(adlc::reopen::ROUND_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(round["planRevision"]["by"], "core", "{round}");
+    assert_eq!(round["planRevision"]["at"], "build", "{round}");
+    assert_eq!(
+        round["planRevision"]["cause"], "broken-commitment",
+        "{round}"
+    );
+    assert!(
+        round["planRevision"]["testFirst"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|path| path == test_path)),
+        "{round}"
+    );
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines().any(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|event| {
+                event["event"] == "plan-route"
+                    && event["by"] == "core"
+                    && event["route"] == "revise"
+                    && event["row"] == "picked-item-names-need"
+            })
+        }),
+        "{log}"
+    );
+
+    // The planner gets the change request with the picked item and the need as data.
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
+    let brief = packet["dispatch"]["brief"].as_str().unwrap_or_default();
+    let change = brief
+        .split('`')
+        .find(|text| text.contains("/change-") && text.ends_with(".txt"))
+        .unwrap_or_else(|| panic!("{packet}"));
+    let request = std::fs::read_to_string(change).unwrap();
+    assert!(request.contains("review-comment-61"), "{request}");
+    assert!(request.contains(test_path), "{request}");
+    assert!(
+        request.contains("The test-first test"),
+        "the request holds the need: {request}"
+    );
+
+    // The planner edits the plan to cover the changed test, commits it, then calls done.
+    let folder = adlc::state::folder_in_dir(&run.dir(), &run.id);
+    let spec_path = format!(".adlc/changes/{folder}/spec.md");
+    let spec = std::fs::read_to_string(run.repo.0.join(&spec_path)).unwrap();
+    let revised = spec.replacen(
+        "\n---\n",
+        "\n## Changed tests\n- `tests/expected.rs`: the picked item adds a case.\n\n---\n",
+        1,
+    );
+    assert_ne!(revised, spec, "the spec has a --- line");
+    run.repo.commit(&spec_path, &revised);
+    let asked = run.call(&["done"]);
+    assert_eq!(asked["step"], "plan-approval", "{asked}");
+    let options = asked["ask"]["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let labels: Vec<&str> = options
+        .iter()
+        .filter_map(|option| option["label"].as_str())
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.eq_ignore_ascii_case("keep the plan")),
+        "{asked}"
+    );
+
+    // A person signs the revised plan, and the round's build runs.
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+
+    // The round build, later checks and review finish with a new certificate; the gate passes.
+    run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
+    let mut packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let mut seen = Vec::new();
+    while let Some(step) = packet["step"].as_str() {
+        assert!(seen.len() < 8, "{seen:?} {packet}");
+        assert_eq!(packet["ok"], true, "{packet}\n{}", run.call(&["next"]));
+        seen.push(step.to_owned());
+        packet = run.call(&["done"]);
+    }
+    assert_eq!(seen, ["static-checks", "mutation", "review"], "{packet}");
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Every git call of the remote reopen test ignores the machine's global and system

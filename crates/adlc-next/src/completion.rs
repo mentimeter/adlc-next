@@ -3,16 +3,12 @@ use crate::verbs::{self, Values};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
-
-/// `__complete` prints nothing when its answer is not ready within this time.
-pub const BUDGET: Duration = Duration::from_millis(50);
 
 /// `adlc-next __complete <words…>`: prints one candidate per line for the last word.
 /// It never writes, never locks and never calls the network or a model. When the answer is
-/// not ready within [`BUDGET`], it prints nothing. It always exits zero.
+/// not ready within [`adlc::completion::COMPLETE_BUDGET`], it prints nothing. It always exits zero.
 pub fn run(words: Vec<String>) -> i32 {
-    let deadline = adlc_base::clock::now() + BUDGET;
+    let deadline = adlc_base::clock::now() + adlc::completion::complete_budget();
     let (send, receive) = mpsc::channel();
     // The thread can outlive the budget; the process exits without waiting for it.
     std::thread::spawn(move || {
@@ -293,7 +289,13 @@ mod tests {
         assert_eq!(complete(&["done", "--step", ""]), ["plan", "build"]);
         assert_eq!(
             complete(&["done", ""]),
-            ["--step", "--test-report", "--description", "--triage-reply"]
+            [
+                "--step",
+                "--test-report",
+                "--description",
+                "--items",
+                "--triage-reply"
+            ]
         );
         assert_eq!(complete(&["answer", ""]), ["D1", "D2"]);
         assert_eq!(complete(&["answer", "D1", ""]), ["retry", "stop"]);
