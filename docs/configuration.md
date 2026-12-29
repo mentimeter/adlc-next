@@ -104,9 +104,10 @@ Commit the file before you start a run.
   reads the names from the base branch and requires each check to pass on the certified commit. The default,
   `"local"`, runs the test commands as configured.
   With `"ci"`, `test.ciOnlyPaths` can list globs of files that CI tests, such as `[".github/**", "Gemfile.lock"]`.
-  A changed file that matches selects no local test command, and the run's evidence names it. Mutation gives it no
-  mutants and lists it under `skipped` with reason `ci only`. Changed tests and test data still run. `doctor` does not
-  count a file that a glob matches as uncovered by `test.scopes`.
+  A changed file that matches and that no `test.scopes` entry covers selects no local test command, and the run's
+  evidence names it. A `test.scopes` entry takes precedence over a matching CI-only glob. Mutation gives a CI-only
+  file no mutants and lists it under `skipped` with reason `ci only`. Changed tests and test data still run. `doctor`
+  does not count a file that a glob matches as uncovered by `test.scopes`.
   When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
   `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
   [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
