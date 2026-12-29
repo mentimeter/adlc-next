@@ -1,0 +1,1 @@
+{"items":[{"kind":"ambiguity","text":"The request names a pull request comment, but the spec changes the ADLC block in the pull request description. If these are separate surfaces, the requested comment may remain unchanged. Which surface should change?"}]}
