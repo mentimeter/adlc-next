@@ -1,0 +1,447 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "$comment": "Reasoning-effort variants for the vmc/* virtual models. OpenCode 2.0.x sends a vmc model's own variant settings under a `vmc` provider key, which the AI Gateway ignores. A variant's `body.providerOptions` reaches the gateway as is. It has one key per provider in the chain, primary first; the gateway reads only the key of the provider that serves the request. Variant ids are the primary's levels that every model sharing its provider key accepts. Each fallback key gets a compatible level, preferring the nearest lower one.",
+  "providers": {
+    "vercel": {
+      "body": {
+        "providerOptions": {
+          "gateway": {
+            "caching": "auto"
+          }
+        }
+      },
+      "models": {
+        "vmc/daily-economy": {
+          "capabilities": {
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "variants": [
+            {
+              "id": "none",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "none"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "none"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "minimal"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "low"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "low"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "low"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "medium"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "low"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "medium"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "high",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "high"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "high"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "xhigh",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "xhigh"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "high"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "max",
+              "body": {
+                "providerOptions": {
+                  "openai": {
+                    "reasoningEffort": "max"
+                  },
+                  "deepseek": {
+                    "reasoningEffort": "max"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "vmc/daily-balance": {
+          "capabilities": {
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "variants": [
+            {
+              "id": "none",
+              "body": {
+                "providerOptions": {
+                  "deepseek": {
+                    "reasoningEffort": "none"
+                  },
+                  "openai": {
+                    "reasoningEffort": "low"
+                  },
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "low"
+                  }
+                }
+              }
+            },
+            {
+              "id": "low",
+              "body": {
+                "providerOptions": {
+                  "deepseek": {
+                    "reasoningEffort": "low"
+                  },
+                  "openai": {
+                    "reasoningEffort": "low"
+                  },
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "low"
+                  }
+                }
+              }
+            },
+            {
+              "id": "high",
+              "body": {
+                "providerOptions": {
+                  "deepseek": {
+                    "reasoningEffort": "high"
+                  },
+                  "openai": {
+                    "reasoningEffort": "high"
+                  },
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "high"
+                  }
+                }
+              }
+            },
+            {
+              "id": "max",
+              "body": {
+                "providerOptions": {
+                  "deepseek": {
+                    "reasoningEffort": "max"
+                  },
+                  "openai": {
+                    "reasoningEffort": "max"
+                  },
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "max"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "vmc/daily-intelligence": {
+          "capabilities": {
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "variants": [
+            {
+              "id": "low",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "low"
+                  },
+                  "openai": {
+                    "reasoningEffort": "low"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "low"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "medium"
+                  },
+                  "openai": {
+                    "reasoningEffort": "medium"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "medium"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "high",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "high"
+                  },
+                  "openai": {
+                    "reasoningEffort": "high"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "xhigh",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "xhigh"
+                  },
+                  "openai": {
+                    "reasoningEffort": "xhigh"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "max",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "max"
+                  },
+                  "openai": {
+                    "reasoningEffort": "max"
+                  },
+                  "google": {
+                    "thinkingConfig": {
+                      "includeThoughts": true,
+                      "thinkingLevel": "high"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "vmc/daily-max": {
+          "capabilities": {
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "variants": [
+            {
+              "id": "low",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "low"
+                  },
+                  "openai": {
+                    "reasoningEffort": "low"
+                  }
+                }
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "medium"
+                  },
+                  "openai": {
+                    "reasoningEffort": "medium"
+                  }
+                }
+              }
+            },
+            {
+              "id": "high",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "high"
+                  },
+                  "openai": {
+                    "reasoningEffort": "high"
+                  }
+                }
+              }
+            },
+            {
+              "id": "xhigh",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "xhigh"
+                  },
+                  "openai": {
+                    "reasoningEffort": "xhigh"
+                  }
+                }
+              }
+            },
+            {
+              "id": "max",
+              "body": {
+                "providerOptions": {
+                  "anthropic": {
+                    "thinking": {
+                      "type": "adaptive",
+                      "display": "summarized"
+                    },
+                    "effort": "max"
+                  },
+                  "openai": {
+                    "reasoningEffort": "max"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

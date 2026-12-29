@@ -1,0 +1,147 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "vercel/vmc/daily-balance",
+  "experimental": {
+    "subagent_depth": 2
+  },
+  "agents": {
+    "title": {
+      "model": "vercel/vmc/daily-economy"
+    },
+    "build": {
+      "description": "Implement and ship.",
+      "mode": "primary",
+      "model": "vercel/vmc/daily-balance#high"
+    },
+    "plan": {
+      "description": "Analyze and plan only.",
+      "mode": "primary",
+      "model": "vercel/vmc/daily-intelligence#high"
+    },
+    "explore": {
+      "description": "Fast, read-only search. Find files by pattern, grep keywords, or answer questions about the codebase.",
+      "mode": "subagent",
+      "model": "vercel/vmc/daily-economy#high"
+    }
+  },
+  "providers": {
+    "vercel": {
+      "settings": {
+        "setCacheKey": true
+      },
+      "models": {
+        "vmc/daily-economy": {
+          "name": "Daily — Economy",
+          "limit": {
+            "context": 1000000,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": [
+            {
+              "input": 0.1,
+              "output": 0.5,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            }
+          ]
+        },
+        "vmc/daily-balance": {
+          "name": "Daily — Balance",
+          "limit": {
+            "context": 1000000,
+            "output": 128000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": [
+            {
+              "input": 0.25,
+              "output": 1,
+              "cache": {
+                "read": 0.005
+              }
+            }
+          ]
+        },
+        "vmc/daily-intelligence": {
+          "name": "Daily — Intelligence",
+          "limit": {
+            "context": 1000000,
+            "output": 128000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": [
+            {
+              "input": 4,
+              "output": 20,
+              "cache": {
+                "read": 0.2,
+                "write": 5
+              }
+            }
+          ]
+        },
+        "vmc/daily-max": {
+          "name": "Daily — Max",
+          "limit": {
+            "context": 1000000,
+            "output": 128000
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "cost": [
+            {
+              "input": 8,
+              "output": 40,
+              "cache": {
+                "read": 0.2,
+                "write": 10
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
