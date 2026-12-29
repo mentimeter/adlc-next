@@ -1,0 +1,70 @@
+[
+  {
+    "id": "D7",
+    "text": "The gate will skip the commits of a merged parent run that stay on the branch. When should it skip them?",
+    "options": [
+      {
+        "label": "Main holds their changes",
+        "effect": "The gate skips them only when main already holds the parent's changes. Otherwise it still asks for a restack, so no unreviewed code reaches main."
+      },
+      {
+        "label": "Parent ticket is merged",
+        "effect": "The gate skips them whenever the parent's ticket is on main. Extra commits on the parent branch could reach main without review."
+      },
+      {
+        "label": "Keep today's rule",
+        "effect": "The gate still judges the parent's commits and asks for a restack."
+      }
+    ],
+    "recommended": "Main holds their changes",
+    "reason": "It passes the #3107 case and keeps commits that no one reviewed out of main."
+  },
+  {
+    "id": "D8",
+    "text": "A retroactive run that keeps behaviour without a failing test uses passing CI checks as its proof. Should the gate still read CI results there?",
+    "options": [
+      {
+        "label": "Keep CI proof there",
+        "effect": "Only that route still reads the required CI checks. All other gate checks ignore CI results."
+      },
+      {
+        "label": "Drop it too",
+        "effect": "The gate never reads CI results. That route then passes with no test proof at all."
+      }
+    ],
+    "recommended": "Keep CI proof there",
+    "reason": "That route has no other proof that behaviour stayed the same."
+  },
+  {
+    "id": "D9",
+    "text": "Whose permission decides that a local build is a maintainer's build?",
+    "options": [
+      {
+        "label": "Statement signer",
+        "effect": "The gate checks the GitHub account that signed the run's statements."
+      },
+      {
+        "label": "Pull request author",
+        "effect": "The gate checks the pull request author, who may not be the person who ran the build."
+      }
+    ],
+    "recommended": "Statement signer",
+    "reason": "The signer is the person who ran the local build."
+  },
+  {
+    "id": "D10",
+    "text": "When a repository requires official release builds, should a maintainer's local build still fail the gate?",
+    "options": [
+      {
+        "label": "Still fail",
+        "effect": "That setting keeps failing every local build, also a maintainer's."
+      },
+      {
+        "label": "Fold into disclosures",
+        "effect": "A maintainer's local build passes even where the repository requires release builds."
+      }
+    ],
+    "recommended": "Still fail",
+    "reason": "That setting asks for release builds on purpose."
+  }
+]
