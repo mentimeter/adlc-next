@@ -5536,6 +5536,7 @@ pub(crate) fn after_with_eval(
             | Outcome::RequeueStaticChecks { .. }
             | Outcome::Continue
             | Outcome::PullRequestHeld
+            | Outcome::PullRequestResolution
             | Outcome::MutationToolError(_)
             | Outcome::FailedOnBase { .. }
             | Outcome::ContinuedFailure { .. } => {

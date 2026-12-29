@@ -875,6 +875,20 @@ fn decide_line(
                 "Tell the owner that the pull request is ready. The owner merges it.".into(),
             );
         }
+        if ctx.step == "pull-request" && !ctx.may_write.is_empty() {
+            match shell::base_sync_resolution(command) {
+                shell::Lone::Other => {}
+                shell::Lone::Form(()) => return Decision::Allow,
+                shell::Lone::Refused(why) => {
+                    return deny(
+                        format!(
+                            "While the base-sync conflict is open, this git command is not allowed: {why}."
+                        ),
+                        "Run only `git merge origin/<default>`, `git merge --abort`, or a plain `git commit` with `--no-edit`, `-m` or `-F` (and `-a` to stage the resolved files).".into(),
+                    );
+                }
+            }
+        }
         // The owner has not approved the plan yet, so these steps only read GitHub (contract
         // section 8, "GitHub before plan approval"). A home path to `gh` is read by its name,
         // as the rule for unknown lines reads it.

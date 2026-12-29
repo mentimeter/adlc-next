@@ -926,7 +926,7 @@ impl StoreLookup<'_> {
                     run.folder(),
                 )
             } else {
-                step.may_write_for(&run.run, run.folder())
+                step.may_write_for(&run.run, run.folder(), Some(&state_dir))
             },
             protected: Vec::new(),
             harness_owned,

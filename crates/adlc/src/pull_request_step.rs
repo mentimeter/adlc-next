@@ -9,6 +9,7 @@ use crate::{
 use adlc_evidence::GitHub;
 #[cfg(test)]
 use adlc_evidence::Secret;
+use adlc_evidence::resolution::{self, Resolution, Tier};
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -1185,6 +1186,143 @@ fn certificate_error() -> Refusal {
         "Restore the certificate with a full lowercase hexadecimal commit, then call done.",
     )
 }
+/// The file that records an open base-sync conflict in the run folder.
+pub(crate) const BASE_SYNC_CONFLICT_FILE: &str = "base-sync-conflict.json";
+
+/// The conflicting files of an open base-sync conflict, or `None` when no conflict is open.
+pub(crate) fn base_sync_conflict_files(dir: &Path) -> Option<Vec<String>> {
+    if !dir.join(BASE_SYNC_CONFLICT_FILE).exists() {
+        return None;
+    }
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(BASE_SYNC_CONFLICT_FILE)).ok()?)
+            .unwrap_or_else(|_| json!({}));
+    Some(
+        value["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+fn default_branch_name(top: &Path) -> String {
+    crate::worktree::default_branch(top)
+        .or_else(|| adlc_evidence::origin_default_branch(top).ok().flatten())
+        .unwrap_or_else(|| "main".into())
+}
+
+fn log_base_sync(
+    dir: &Path,
+    result: &str,
+    certified: &str,
+    default_tip: Option<&str>,
+    head: Option<&str>,
+    files: &[String],
+    ms: u64,
+) -> Result<(), Refusal> {
+    let files: Vec<&str> = files.iter().take(50).map(String::as_str).collect();
+    state::append_log(
+        dir,
+        &json!({
+            "ts": crate::engine::now_millis(),
+            "event": "base-sync",
+            "step": "pull-request",
+            "result": result,
+            "certified": certified,
+            "defaultTip": default_tip,
+            "head": head,
+            "files": files,
+            "ms": ms,
+        }),
+    )
+    .map_err(|_| host_error("Make log.jsonl writable, then call done."))
+}
+
+fn base_sync_resolution_logged(dir: &Path, head: &str) -> bool {
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|line| {
+            line["event"] == "base-sync"
+                && line["result"] == "resolved"
+                && line["head"].as_str() == Some(head)
+        })
+}
+
+fn log_resolution(
+    dir: &Path,
+    found: &Resolution,
+    certified: &str,
+    default_tip: Option<&str>,
+) -> Result<(), Refusal> {
+    let _ = std::fs::remove_file(dir.join(BASE_SYNC_CONFLICT_FILE));
+    if base_sync_resolution_logged(dir, &found.commit) {
+        return Ok(());
+    }
+    log_base_sync(
+        dir,
+        "resolved",
+        certified,
+        default_tip,
+        Some(&found.commit),
+        &found.conflicted,
+        0,
+    )
+}
+
+fn base_sync_conflict_refusal(
+    top: &Path,
+    dir: &Path,
+    number: u64,
+    draft: bool,
+    default_tip: &str,
+    files: &[String],
+) -> Result<Outcome, Refusal> {
+    let default = default_branch_name(top);
+    let record = json!({
+        "schema": "adlc.base-sync-conflict/1",
+        "defaultTip": default_tip,
+        "files": files,
+    });
+    std::fs::write(dir.join(BASE_SYNC_CONFLICT_FILE), format!("{record}\n"))
+        .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+    let list = files.join(", ");
+    let resolve = format!(
+        "Run `git merge origin/{default}` in the run's checkout. Resolve only the conflicting files: {list}. Then commit the resolution with a plain commit (`git commit -a -m \"…\"` or `git commit -a --no-edit`), run a plain push (`git push origin HEAD`), and call done. If the conflict is hard, run `git merge --abort` and report the blocker to the owner."
+    );
+    if draft {
+        Ok(not_ready(
+            format!(
+                "The run branch conflicts with origin's `{default}` branch in: {list}. ADLC did not update the branch, and pull request {number} stays a draft."
+            ),
+            resolve,
+        ))
+    } else {
+        Ok(not_ready(
+            format!(
+                "The run branch conflicts with origin's `{default}` branch in: {list}. ADLC did not update the branch, and pull request {number} is ready for review."
+            ),
+            format!(
+                "Run `gh pr ready {number} --undo` to keep the pull request a draft. {resolve}"
+            ),
+        ))
+    }
+}
+
+fn resolution_at(
+    top: &Path,
+    certified: &str,
+    commit: &str,
+    default_tip: &str,
+) -> Option<Resolution> {
+    resolution::find(top, certified, commit, default_tip)
+        .ok()
+        .flatten()
+}
+
 pub fn check(ctx: &CheckCtx) -> Outcome {
     if !ctx.on_done {
         return not_ready(
@@ -1249,13 +1387,40 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             .ok_or_else(certificate_error)?;
         let head = read_git(ctx.top, &["rev-parse", "HEAD"])?;
         let branch_head = read_git(ctx.top, &["rev-parse", &format!("refs/heads/{branch}")])?;
+        let mut tip_cache: Option<String> = None;
+        let mut resolution: Option<Resolution> = None;
         if head != certified || branch_head != certified {
-            return Ok(not_ready(
-                "HEAD moved after the certificate.",
-                format!(
-                    "Restore the certified commit {certified} on {branch} (review changes before git reset), or start a new run; then call done."
-                ),
-            ));
+            let mut accepted = false;
+            if head == branch_head {
+                tip_cache = crate::reopen::default_tip(ctx.top);
+                if let Some(found) = tip_cache
+                    .as_deref()
+                    .and_then(|tip| resolution_at(ctx.top, certified, &head, tip))
+                {
+                    match found.tier {
+                        Tier::Outside => {
+                            return Ok(not_ready(
+                                "The conflict resolution changes files outside the conflict.",
+                                format!(
+                                    "Redo the merge with only the conflict resolution, or restore the certified commit with `git reset --keep {certified}`, then call done."
+                                ),
+                            ));
+                        }
+                        Tier::Mechanical | Tier::Edited => {
+                            resolution = Some(found);
+                            accepted = true;
+                        }
+                    }
+                }
+            }
+            if !accepted {
+                return Ok(not_ready(
+                    "HEAD moved after the certificate.",
+                    format!(
+                        "Restore the certified commit {certified} on {branch} (review changes before git reset), or start a new run; then call done."
+                    ),
+                ));
+            }
         }
         let pulls = host.for_commit(certified)?;
         let matching: Vec<_> = pulls.iter().filter(|p| p.head_ref == branch).collect();
@@ -1297,16 +1462,37 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             });
         }
         // ADLC's close-time merge of an update from the default branch keeps the certified
-        // change (contract §9.3, "The run branch").
+        // change (contract §9.3, "The run branch"). A conflict resolution merge over it is
+        // accepted too (contract §6, "Conflict resolutions after the certificate").
+        let mut pr_resolution: Option<Resolution> = None;
         if pr.head_sha != certified
             && !crate::run_merge::updates_certified(ctx.top, &pr.head_sha, certified)
         {
-            return Ok(not_ready(
-                "The pull request head differs from the certified commit.",
-                format!(
-                    "Ask the owner to restore origin's `{branch}` at `{certified}` with a push, then call done."
-                ),
-            ));
+            if tip_cache.is_none() {
+                tip_cache = crate::reopen::default_tip(ctx.top);
+            }
+            let found = tip_cache
+                .as_deref()
+                .and_then(|tip| resolution_at(ctx.top, certified, &pr.head_sha, tip));
+            match found {
+                Some(found) if found.tier == Tier::Outside => {
+                    return Ok(not_ready(
+                        "The pull request head holds a conflict resolution that changes files outside the conflict.",
+                        format!(
+                            "Redo the merge with only the conflict resolution, or restore origin's `{branch}` at `{certified}` with `git reset --keep {certified}`, then call done."
+                        ),
+                    ));
+                }
+                Some(found) => pr_resolution = Some(found),
+                None => {
+                    return Ok(not_ready(
+                        "The pull request head differs from the certified commit.",
+                        format!(
+                            "Ask the owner to restore origin's `{branch}` at `{certified}` with a push, then call done."
+                        ),
+                    ));
+                }
+            }
         }
         // An open design change, or an Appendix check that changed after the plan approval,
         // keeps the pull request a draft until the owner decides (contract §6, "Review: design
@@ -1316,15 +1502,135 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let ids = crate::review_findings::decision_ids(ctx.state_dir);
         // A failed step (verified on the run base or continued by the owner) holds the draft too.
         let on_base = crate::statements::has_continued_failed_step(ctx.top, ctx.run);
-        if let Some((message, next)) = ready_refusal(
-            ctx.state_dir,
-            pr.number,
-            pr.draft,
-            &ids,
-            &checks,
-            on_base,
-            settings.pull_request_draft,
-        ) {
+        let resolution_tier = resolution
+            .as_ref()
+            .map(|found| found.tier)
+            .into_iter()
+            .chain(pr_resolution.as_ref().map(|found| found.tier))
+            .max();
+        if let Some(found) = resolution.as_ref().or(pr_resolution.as_ref()) {
+            if tip_cache.is_none() {
+                tip_cache = crate::reopen::default_tip(ctx.top);
+            }
+            log_resolution(ctx.state_dir, found, certified, tip_cache.as_deref())?;
+        }
+        if resolution_tier == Some(Tier::Edited) && !pr.draft {
+            return Ok(not_ready(
+                format!(
+                    "Pull request {} is ready for review, but the run branch holds an edited conflict resolution that ADLC has not checked.",
+                    pr.number
+                ),
+                format!(
+                    "Run `gh pr ready {} --undo` to keep it a draft, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        let expected = expected_draft(ctx.state_dir, &checks, on_base, settings.pull_request_draft);
+        if expected == Some(false) {
+            let stack = crate::signals::active_stack(ctx.top, ctx.state_dir, &head);
+            if stack.is_some() {
+                log_base_sync(
+                    ctx.state_dir,
+                    "skipped",
+                    certified,
+                    None,
+                    Some(&head),
+                    &[],
+                    0,
+                )?;
+            } else {
+                match adlc_evidence::has_origin(ctx.top) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        let (sync, ms) = crate::timing::phase("base-sync", || {
+                            let at = adlc_base::clock::now();
+                            let result = adlc_evidence::sync_run_branch(ctx.top, branch, certified);
+                            let ms = adlc_base::clock::since(at)
+                                .as_millis()
+                                .min(u64::MAX as u128) as u64;
+                            (result, ms)
+                        });
+                        match sync {
+                            Ok(adlc_evidence::BaseSync::Current) => {
+                                log_base_sync(
+                                    ctx.state_dir,
+                                    "current",
+                                    certified,
+                                    None,
+                                    Some(&head),
+                                    &[],
+                                    ms,
+                                )?;
+                            }
+                            Ok(adlc_evidence::BaseSync::Updated {
+                                head: new_head,
+                                default_tip,
+                                files,
+                            }) => {
+                                log_base_sync(
+                                    ctx.state_dir,
+                                    "updated",
+                                    certified,
+                                    Some(&default_tip),
+                                    Some(&new_head),
+                                    &files,
+                                    ms,
+                                )?;
+                                return Ok(not_ready(
+                                    "ADLC updated the branch.",
+                                    "ADLC updated the branch; call done again.",
+                                ));
+                            }
+                            Ok(adlc_evidence::BaseSync::Conflict { default_tip, files }) => {
+                                log_base_sync(
+                                    ctx.state_dir,
+                                    "conflict",
+                                    certified,
+                                    Some(&default_tip),
+                                    None,
+                                    &files,
+                                    ms,
+                                )?;
+                                return base_sync_conflict_refusal(
+                                    ctx.top,
+                                    ctx.state_dir,
+                                    pr.number,
+                                    pr.draft,
+                                    &default_tip,
+                                    &files,
+                                );
+                            }
+                            Ok(adlc_evidence::BaseSync::Failed) | Err(_) => {
+                                log_base_sync(
+                                    ctx.state_dir,
+                                    "failed",
+                                    certified,
+                                    None,
+                                    None,
+                                    &[],
+                                    ms,
+                                )?;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        log_base_sync(ctx.state_dir, "failed", certified, None, None, &[], 0)?;
+                    }
+                }
+            }
+        }
+        if resolution_tier != Some(Tier::Edited)
+            && let Some((message, next)) = ready_refusal(
+                ctx.state_dir,
+                pr.number,
+                pr.draft,
+                &ids,
+                &checks,
+                on_base,
+                settings.pull_request_draft,
+            )
+        {
             return Ok(not_ready(message, next));
         }
         // Retroactive mode: the personal setting or the owner's answer in planning says whether
@@ -1556,7 +1862,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             })?;
             return Ok(not_ready(message, next));
         }
-        Ok(Outcome::Pass)
+        if resolution_tier == Some(Tier::Edited) {
+            Ok(Outcome::PullRequestResolution)
+        } else {
+            Ok(Outcome::Pass)
+        }
     }();
     match result {
         Ok(outcome) => outcome,

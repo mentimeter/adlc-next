@@ -708,6 +708,26 @@ fn replay_json(row: &Row, now: u64) -> Value {
                 json!({"at": at, "kind": "approval", "text": "Plan approved"}),
             ));
         }
+        if line["event"] == "base-sync"
+            && let Some(at) = line["ts"].as_u64()
+        {
+            let result = line["result"].as_str().unwrap_or_default();
+            let text = match result {
+                "updated" => "Run branch updated from the default branch",
+                "current" => "Run branch is up to date with the default branch",
+                "conflict" => "Run branch conflicts with the default branch",
+                "resolved" => "Run branch conflict resolved",
+                "skipped" => "Run branch update skipped",
+                "failed" => "Run branch update failed",
+                _ => "Run branch update",
+            };
+            let mut entry = json!({"at": at, "kind": "base-sync", "text": text});
+            entry["result"] = json!(result);
+            if let Some(ms) = line["ms"].as_u64() {
+                entry["durationMs"] = json!(ms);
+            }
+            events.push((at, 2, entry));
+        }
     }
     let pull_request_step_at = || {
         crate::timing::step_stats(&entries, now)

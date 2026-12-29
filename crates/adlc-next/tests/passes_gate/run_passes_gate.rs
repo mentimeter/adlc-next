@@ -10420,3 +10420,268 @@ fn conflict_resolution_rows(rows: &[(&str, &str, bool, &str)]) {
         );
     }
 }
+
+/// At `pull-request`, an edited base-sync conflict resolution holds the draft and takes a
+/// resolution round. The run checks it again, and marks the pull request ready only after the
+/// round's new certificate.
+#[cfg(unix)]
+#[test]
+fn an_edited_base_sync_resolution_is_checked_before_ready() {
+    if fixture::isolated("run_passes_gate::an_edited_base_sync_resolution_is_checked_before_ready")
+    {
+        return;
+    }
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("publication".into(), json!({"pushRunBranch": true}));
+    });
+    let mut run = scoped_review_open();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    // Finish the checked steps while the pull request stays held.
+    let mut packet = run.call(&["done"]);
+    let mut seen = Vec::new();
+    while let Some(step) = packet["step"].as_str() {
+        assert!(seen.len() < 8, "{seen:?} {packet}");
+        assert_eq!(packet["ok"], true, "{packet}");
+        seen.push(step.to_owned());
+        packet = run.call(&["done"]);
+    }
+    assert_eq!(packet["ok"], true, "{packet}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &run.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
+    );
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change"]),
+        certified
+    );
+
+    // A person changes the same line on origin's default branch.
+    let clone = run.repo.0.join(".git/person");
+    git(
+        &run.repo.0,
+        &[
+            "clone",
+            "--quiet",
+            run.remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let person = |args: &[&str]| {
+        let mut all = vec![
+            "-c",
+            "user.name=Person",
+            "-c",
+            "user.email=person@example.org",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        git(&clone, &all)
+    };
+    std::fs::write(clone.join("src/lib.rs"), "pub fn answer() -> u32 { 7 }\n").unwrap();
+    person(&["commit", "--quiet", "-am", "Change the default branch"]);
+    person(&["push", "--quiet", "origin", "main"]);
+    let main = person(&["rev-parse", "HEAD"]);
+
+    let server = existing_steps::pull_server::Server::new();
+    let token = ["synthetic", "pull", "token"].join("-");
+    let env: Vec<(&str, std::ffi::OsString)> = vec![
+        ("GITHUB_API_URL", server.url.clone().into()),
+        ("GITHUB_REPOSITORY", "example/project".into()),
+        ("GH_TOKEN", token.into()),
+    ];
+    let env_refs: Vec<(&str, &std::ffi::OsStr)> = env
+        .iter()
+        .map(|(key, value)| (*key, value.as_os_str()))
+        .collect();
+    let respond_pr =
+        |server: &existing_steps::pull_server::Server, head: &str, draft: bool, body: &str| {
+            server.respond(json!([{
+                "number": 7,
+                "html_url": "https://github.com/example/project/pull/7",
+                "head": {"ref": "change", "sha": head, "repo": {"full_name": "example/project"}},
+                "state": "open",
+                "merged_at": null,
+                "draft": draft,
+                "title": "Synthetic change",
+                "body": body,
+            }]));
+        };
+    let spec_body = |head: &str| {
+        format!(
+            "Synthetic change.\n\n- See [spec](https://github.com/example/project/blob/{head}/.adlc/changes/{}/spec.md).\n",
+            adlc_evidence::run_folder::name(&run.id, None)
+        )
+    };
+    respond_pr(&server, &certified, true, &spec_body(&certified));
+
+    // Release the hold so the pull request step runs.
+    let released = run.serve_as(
+        "cli",
+        json!({
+            "id": "1",
+            "op": "next",
+            "overrides": [{"key": "pullRequest.hold", "value": "false", "quote": "open the pull request"}],
+        }),
+        &env_refs,
+    );
+    assert_eq!(released["step"], "pull-request", "{released}");
+
+    // The conflict refusal names the file and keeps the pull request a draft.
+    let refused = run.call_with_envs(&["done"], &env_refs);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let text = refused["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("git merge origin/main") && text.contains("src/lib.rs"),
+        "{refused}"
+    );
+    assert!(run.dir().join("base-sync-conflict.json").exists());
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| line["event"] == "base-sync" && line["result"] == "conflict"),
+        "{log}"
+    );
+
+    // The agent merges the default branch and resolves the conflict with a new line.
+    let started = fixture::output(
+        &run.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--no-ff",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+        &[],
+    );
+    assert!(!started.status.success(), "the two sides conflict");
+    std::fs::write(
+        run.repo.0.join("src/lib.rs"),
+        "pub fn answer() -> u32 { 42 } // Keeps the change.\n",
+    )
+    .unwrap();
+    git(&run.repo.0, &["add", "--", "src/lib.rs"]);
+    git(
+        &run.repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "--no-edit"],
+    );
+    let resolution = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &run.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
+    );
+    let mut body = spec_body(&resolution);
+    respond_pr(&server, &resolution, true, &body);
+
+    // The edited resolution passes with the resolution flag and opens a resolution round on
+    // the record of the pull request.
+    let mut packet = run.call_with_envs(&["done"], &env_refs);
+    let mut guard = 0;
+    while packet["ok"] != true || packet["step"] != "build" {
+        let next = packet["refusal"]["next"].as_str().unwrap_or_default();
+        assert!(
+            next.contains("--body-file"),
+            "expected the resolution round or a footer refusal: {packet}"
+        );
+        body = std::fs::read_to_string(run.dir().join("pull-request-body.md"))
+            .unwrap_or_else(|error| panic!("{error}: {packet}"));
+        respond_pr(&server, &resolution, true, &body);
+        packet = run.call_with_envs(&["done"], &env_refs);
+        guard += 1;
+        assert!(guard < 6, "{packet}");
+    }
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(!run.dir().join("base-sync-conflict.json").exists());
+    let chain = run.chain();
+    let (_, tip) = chain.last().unwrap();
+    assert_eq!(tip.predicate.step, adlc_evidence::RESOLUTION_STEP);
+    assert_eq!(tip.subject[0].digest.git_commit, resolution);
+    let record = run.evidence(adlc_evidence::RESOLUTION_STEP, "resolution");
+    assert_eq!(record["certified"], certified.as_str(), "{record}");
+    assert_eq!(record["commit"], resolution.as_str(), "{record}");
+    assert_eq!(record["kind"], "merge", "{record}");
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", "HEAD"]),
+        resolution,
+        "the pull request is not ready yet"
+    );
+
+    // The resolution round checks only the resolution and reaches the new certificate at the
+    // pull request step.
+    run.models = Stub::start(vec![review_reply(json!([])), review_reply(json!([]))]);
+    let mut round = Vec::new();
+    let mut packet = run.call_with_envs(&["done"], &env_refs);
+    while let Some(step) = packet["step"].as_str() {
+        assert!(round.len() < 8, "{round:?} {packet}");
+        assert_eq!(packet["ok"], true, "{packet}");
+        if step == "pull-request" {
+            break;
+        }
+        round.push(step.to_owned());
+        packet = run.call_with_envs(&["done"], &env_refs);
+    }
+    assert_eq!(packet["step"], "pull-request", "{packet}");
+    assert!(round.contains(&"review".to_string()), "{round:?}");
+    let ready_head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    assert_ne!(ready_head, resolution);
+    assert!(
+        fixture::output(
+            &run.repo.0,
+            &["merge-base", "--is-ancestor", &resolution, &ready_head],
+            &[],
+        )
+        .status
+        .success()
+    );
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+    assert_eq!(
+        run.chain().last().unwrap().1.subject[0].digest.git_commit,
+        ready_head
+    );
+
+    // Only now, with the resolution checked, the pull request becomes ready and passes.
+    respond_pr(&server, &ready_head, false, &body);
+    let mut passed = run.call_with_envs(&["done"], &env_refs);
+    let mut guard = 0;
+    while passed["ok"] != true || passed["step"].is_string() {
+        let next = passed["refusal"]["next"].as_str().unwrap_or_default();
+        assert!(next.contains("--body-file"), "{passed}");
+        body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
+        respond_pr(&server, &ready_head, false, &body);
+        passed = run.call_with_envs(&["done"], &env_refs);
+        guard += 1;
+        assert!(guard < 6, "{passed}");
+    }
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert!(passed["step"].is_null(), "{passed}");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("pull-request.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["headSha"], ready_head.as_str(), "{record}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    assert!(
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| line["event"] == "base-sync" && line["result"] == "resolved"),
+        "{log}"
+    );
+    let output = run.verify_at(&main);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains(&format!(
+            "carried through conflict resolution at `{resolution}` (resolution round)"
+        )),
+        "{text}"
+    );
+}

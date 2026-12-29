@@ -2249,6 +2249,7 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
         json!({"ts": t0 + 2000, "request": {"op": "answer"}, "reply": {"ok": true, "step": "plan", "waitingFor": "agent"}, "ms": 5}),
         json!({"ts": t0 + 3000, "request": {"op": "next"}, "reply": {"ok": true, "step": "test-first", "waitingFor": "agent"}, "ms": 5}),
         json!({"ts": t0 + 4000, "request": {"op": "next"}, "reply": {"ok": true, "step": "pull-request", "waitingFor": "agent"}, "ms": 5}),
+        json!({"ts": t0 + 4400, "event": "base-sync", "step": "pull-request", "result": "updated", "ms": 123, "certified": "abc", "defaultTip": "def", "head": "ghi", "files": []}),
         json!({"ts": t0 + 4500, "event": "pull-request", "number": 57, "url": "https://github.com/acme/billing-api/pull/57"}),
     ];
     std::fs::write(
@@ -2343,6 +2344,12 @@ fn run_rows_carry_their_chats_pull_request_and_replay() {
     let pr = entries.iter().find(|e| e["kind"] == "pr").unwrap();
     assert_eq!(pr["url"], "https://github.com/acme/billing-api/pull/57");
     assert_eq!(pr["text"], "Pull request #57 opened");
+    let sync = entries
+        .iter()
+        .find(|e| e["kind"] == "base-sync")
+        .expect("base-sync replay entry");
+    assert_eq!(sync["durationMs"], 123);
+    assert_eq!(sync["text"], "Run branch updated from the default branch");
     // Times are oldest first.
     let times: Vec<u64> = entries.iter().filter_map(|e| e["at"].as_u64()).collect();
     let mut sorted = times.clone();

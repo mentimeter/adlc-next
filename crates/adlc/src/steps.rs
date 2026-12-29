@@ -150,6 +150,9 @@ pub enum Outcome {
     Pass,
     /// The pull request step passed without publication because the run is held.
     PullRequestHeld,
+    /// The pull request passed and stays a draft until an edited base-sync conflict
+    /// resolution takes a resolution round.
+    PullRequestResolution,
     MutationPassed {
         totals: serde_json::Value,
     },
@@ -224,8 +227,15 @@ pub struct StepTable {
 }
 
 impl Step {
-    /// The globs the agent may write, with `{run}` and `{folder}` filled in.
-    pub fn may_write_for(&self, run: &str, folder: &str) -> Vec<String> {
+    /// The globs the agent may write, with `{run}` and `{folder}` filled in. At
+    /// `pull-request`, while a base-sync conflict is open, only its conflicting files.
+    pub fn may_write_for(&self, run: &str, folder: &str, run_dir: Option<&Path>) -> Vec<String> {
+        if self.id == "pull-request"
+            && let Some(files) =
+                run_dir.and_then(crate::pull_request_step::base_sync_conflict_files)
+        {
+            return files;
+        }
         self.may_write
             .iter()
             .map(|g| fill(g, run, folder))
@@ -248,7 +258,7 @@ pub fn test_step_may_write(
     run: &str,
     folder: &str,
 ) -> Vec<String> {
-    let mut paths = step.may_write_for(run, folder);
+    let mut paths = step.may_write_for(run, folder, Some(run_dir));
     paths.extend(adlc_packs::steps::test_data_globs(top, run_dir));
     if matches!(step.id, "test-first" | "base-proof") {
         paths.extend(adlc_packs::steps::test_module_files(top));

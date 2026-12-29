@@ -377,6 +377,95 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
     }
 }
 
+/// The git commands that resolve an open base-sync conflict at `pull-request`: `git merge
+/// origin/<default>`, `git merge --abort` and a plain commit with `--no-edit`, `-m` or `-F`.
+pub(crate) fn base_sync_resolution(command: &str) -> Lone<()> {
+    match lone_args(command, &["merge"]) {
+        Ok(Some(args)) => {
+            return match merge_resolution(&args) {
+                Ok(()) => Lone::Form(()),
+                Err(why) => Lone::Refused(why),
+            };
+        }
+        Err(why) => return Lone::Refused(why),
+        Ok(None) => {}
+    }
+    match lone_args(command, &["commit"]) {
+        Ok(Some(args)) => match commit_resolution(&args) {
+            Ok(()) => Lone::Form(()),
+            Err(why) => Lone::Refused(why),
+        },
+        Err(why) => Lone::Refused(why),
+        Ok(None) => Lone::Other,
+    }
+}
+
+fn merge_resolution(args: &[Word]) -> Result<(), String> {
+    let words: Vec<&str> = args
+        .iter()
+        .map(|word| {
+            if word.ansi_escape || word.backslash {
+                return Err("a word has an escape that the guard does not read".into());
+            }
+            word.literal()
+        })
+        .collect::<Result<_, String>>()?;
+    if words == ["--abort"] {
+        return Ok(());
+    }
+    let [reference] = words.as_slice() else {
+        return Err("use `git merge origin/<default>` or `git merge --abort`".into());
+    };
+    let Some(branch) = reference.strip_prefix("origin/") else {
+        return Err("merge only `origin/<default>`, not another ref".into());
+    };
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || !branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+    {
+        return Err("the merged ref must be `origin/<default>`".into());
+    }
+    Ok(())
+}
+
+fn commit_resolution(args: &[Word]) -> Result<(), String> {
+    let mut message = false;
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        if word.ansi_escape || word.backslash {
+            return Err("a word has an escape that the guard does not read".into());
+        }
+        let text = word.literal()?;
+        match text {
+            "-a" | "--all" | "-q" | "--quiet" => at += 1,
+            "--no-edit" => {
+                message = true;
+                at += 1;
+            }
+            "-m" | "-F" => {
+                let value = args
+                    .get(at + 1)
+                    .ok_or_else(|| format!("`{text}` needs a value"))?;
+                if value.ansi_escape || value.backslash || value.literal()?.is_empty() {
+                    return Err(format!("`{text}` needs a nonempty literal value"));
+                }
+                message = true;
+                at += 2;
+            }
+            other => {
+                return Err(format!("the option or path `{other}` is not allowed"));
+            }
+        }
+    }
+    if message {
+        Ok(())
+    } else {
+        Err("use `--no-edit`, `-m` or `-F`".into())
+    }
+}
+
 /// `git branch` and `git remote` in the forms that only list: `branch` with the flags
 /// `-a`, `-r`, `-v`, `-vv`, `--all`, `--remotes`, `--verbose` and `--show-current`, with
 /// `--list` and patterns, or with `--contains`, `--merged` or `--no-merged` and one

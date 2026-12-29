@@ -2550,3 +2550,456 @@ fn finished_message_reaches_each_session_once() {
         }
     }
 }
+
+/// A certified run on branch `change`, with origin a bare repository and a certified change to
+/// `src/lib.rs`. `default_changes` advance origin's default branch `main` in a clone.
+struct BaseSyncRepo {
+    repo: Repo,
+    dir: std::path::PathBuf,
+    base: String,
+    certified: String,
+    default_tip: String,
+}
+
+fn base_sync_repo(default_changes: &[(&str, &str)]) -> BaseSyncRepo {
+    let repo = Repo::new();
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    let remote = repo.bare();
+    git(&repo.0, &["push", "--quiet", "origin", "main"]);
+    git(&repo.0, &["checkout", "--quiet", "-b", "change"]);
+    let dir = repo.0.join(".git/run");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.json"), r#"{"branch":"change"}"#).unwrap();
+    adlc_packs::changes::record_base(&repo.0, &dir).unwrap();
+    commit_file(&repo, "src/lib.rs", "pub fn run() -> u32 { 1 }\n");
+    let certified = git(&repo.0, &["rev-parse", "HEAD"]);
+    adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: &repo.0,
+        ticket: RUN,
+        branch: Some("change"),
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
+    });
+    let default_tip = if default_changes.is_empty() {
+        git(&remote, &["rev-parse", "refs/heads/main"])
+    } else {
+        let clone = repo.0.join(".git/person");
+        git(
+            &repo.0,
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        git(&clone, &["config", "user.name", "Person"]);
+        git(&clone, &["config", "user.email", "person@example.org"]);
+        git(&clone, &["config", "commit.gpgsign", "false"]);
+        for (path, text) in default_changes {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(clone.join(parent)).unwrap();
+            }
+            std::fs::write(clone.join(path), text).unwrap();
+            git(&clone, &["add", "--", path]);
+            git(
+                &clone,
+                &[
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Change the default branch",
+                    "--",
+                    path,
+                ],
+            );
+        }
+        git(&clone, &["push", "--quiet", "origin", "main"]);
+        git(&clone, &["rev-parse", "HEAD"])
+    };
+    BaseSyncRepo {
+        repo,
+        dir,
+        base,
+        certified,
+        default_tip,
+    }
+}
+
+fn base_sync_pull(head: &str, draft: bool) -> PullRequest {
+    PullRequest {
+        number: 7,
+        url: "https://github.com/example/project/pull/7".into(),
+        head_ref: "change".into(),
+        head_sha: head.into(),
+        state: "open".into(),
+        merged: false,
+        draft,
+        title: "Synthetic title".into(),
+        body: "Synthetic change".into(),
+    }
+}
+
+fn base_sync_check(fixture: &BaseSyncRepo, pulls: Vec<PullRequest>, settings: Settings) -> Outcome {
+    let ctx_folder = adlc_evidence::run_folder::name(RUN, None);
+    let ctx = CheckCtx {
+        eval: None,
+        top: &fixture.repo.0,
+        run: RUN,
+        folder: &ctx_folder,
+        state_dir: &fixture.dir,
+        answers: &[],
+        on_done: true,
+    };
+    check_with(&ctx, &Host(pulls), &settings)
+}
+
+fn base_sync_events(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "base-sync")
+        .collect()
+}
+
+fn stack_signals(dir: &std::path::Path, base: &str) {
+    let signals = serde_json::json!({
+        "base": base,
+        "signals": [],
+        "steps": [],
+        "notRun": [],
+        "reviewers": [],
+        "size": "full",
+        "stackBase": {"branch": "parent", "tip": base},
+    });
+    std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+}
+
+#[test]
+fn base_sync_before_ready() {
+    // Behind: ADLC merges origin's default branch, pushes the merge, keeps HEAD at the
+    // certified commit and asks for done again.
+    let behind = base_sync_repo(&[("default-only.md", "# Default branch\n")]);
+    let outcome = base_sync_check(
+        &behind,
+        vec![base_sync_pull(&behind.certified, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("ADLC updated the branch; call done again")),
+        "{outcome:?}"
+    );
+    let pushed = git(&behind.repo.0, &["rev-parse", "refs/heads/change"]);
+    let remote_path = behind.repo.0.join(".git/remote.git");
+    let remote = git(&remote_path, &["rev-parse", "refs/heads/change"]);
+    assert_eq!(pushed, behind.certified);
+    assert_ne!(remote, behind.certified);
+    assert_eq!(
+        git(&remote_path, &["rev-parse", "refs/heads/change^1"]),
+        behind.certified
+    );
+    assert_eq!(
+        git(&remote_path, &["rev-parse", "refs/heads/change^2"]),
+        behind.default_tip
+    );
+    let events = base_sync_events(&behind.dir);
+    let event = events.last().expect("base-sync event");
+    assert_eq!(event["result"], "updated");
+    assert_eq!(event["certified"], behind.certified.as_str());
+    assert_eq!(event["defaultTip"], behind.default_tip.as_str());
+    assert_eq!(event["head"], remote.as_str());
+    assert!(
+        event["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file == "default-only.md"),
+        "{event}"
+    );
+    assert!(event["ms"].is_u64(), "{event}");
+
+    // Current: the default branch tip is already in the run branch, and the step passes.
+    let current = base_sync_repo(&[]);
+    let outcome = base_sync_check(
+        &current,
+        vec![base_sync_pull(&current.certified, false)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    let events = base_sync_events(&current.dir);
+    let event = events.last().expect("base-sync event");
+    assert_eq!(event["result"], "current");
+    assert_eq!(event["certified"], current.certified.as_str());
+    assert_eq!(
+        git(
+            &current.repo.0.join(".git/remote.git"),
+            &["rev-parse", "refs/heads/change"]
+        ),
+        current.certified
+    );
+
+    // A draft that the owner's setting holds is not updated and logs no base-sync event.
+    let held = base_sync_repo(&[("default-only.md", "# Default branch\n")]);
+    let settings = Settings {
+        pull_request_draft: true,
+        ..Settings::default()
+    };
+    let outcome = base_sync_check(&held, vec![base_sync_pull(&held.certified, true)], settings);
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(base_sync_events(&held.dir).is_empty());
+    assert_eq!(
+        git(
+            &held.repo.0.join(".git/remote.git"),
+            &["rev-parse", "refs/heads/change"]
+        ),
+        held.certified
+    );
+
+    // A stacked run is not updated and records the skip.
+    let stacked = base_sync_repo(&[("default-only.md", "# Default branch\n")]);
+    stack_signals(&stacked.dir, &stacked.base);
+    let mut outcome = base_sync_check(
+        &stacked,
+        vec![base_sync_pull(&stacked.certified, false)],
+        Settings::default(),
+    );
+    if matches!(outcome, Outcome::NotReady { ref message, .. } if message.contains("footer block"))
+    {
+        let body = std::fs::read_to_string(stacked.dir.join("pull-request-body.md")).unwrap();
+        let mut pull = base_sync_pull(&stacked.certified, false);
+        pull.body = body;
+        outcome = base_sync_check(&stacked, vec![pull], Settings::default());
+    }
+    assert_eq!(outcome, Outcome::Pass);
+    let events = base_sync_events(&stacked.dir);
+    let event = events.last().expect("base-sync event");
+    assert_eq!(event["result"], "skipped");
+    assert_eq!(event["certified"], stacked.certified.as_str());
+    assert_eq!(
+        git(
+            &stacked.repo.0.join(".git/remote.git"),
+            &["rev-parse", "refs/heads/change"]
+        ),
+        stacked.certified
+    );
+
+    // A conflict on a draft: the pull request stays a draft, ADLC writes the conflict file and
+    // asks the agent to resolve it.
+    let conflict = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let outcome = base_sync_check(
+        &conflict,
+        vec![base_sync_pull(&conflict.certified, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("conflicts") && message.contains("src/lib.rs")
+                && next.contains("git merge origin/main")
+                && next.contains("git merge --abort")
+                && next.contains("blocker")),
+        "{outcome:?}"
+    );
+    let file: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(conflict.dir.join("base-sync-conflict.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["files"], serde_json::json!(["src/lib.rs"]));
+    assert_eq!(file["defaultTip"], conflict.default_tip.as_str());
+    let events = base_sync_events(&conflict.dir);
+    let event = events.last().expect("base-sync event");
+    assert_eq!(event["result"], "conflict");
+    assert_eq!(event["certified"], conflict.certified.as_str());
+    assert_eq!(event["defaultTip"], conflict.default_tip.as_str());
+    assert_eq!(event["files"], serde_json::json!(["src/lib.rs"]));
+    let ctx_folder = adlc_evidence::run_folder::name(RUN, None);
+    let may_write =
+        adlc::pull_request_step::step().may_write_for(RUN, &ctx_folder, Some(&conflict.dir));
+    assert_eq!(may_write, vec!["src/lib.rs".to_string()]);
+    assert!(
+        adlc::pull_request_step::step()
+            .may_write_for(RUN, &ctx_folder, None)
+            .is_empty()
+    );
+    assert_eq!(
+        git(
+            &conflict.repo.0.join(".git/remote.git"),
+            &["rev-parse", "refs/heads/change"]
+        ),
+        conflict.certified
+    );
+}
+
+/// Resolve the open base-sync conflict in `fixture` with `text`, optionally add `extra`, push
+/// the merge and return its commit.
+fn resolve_base_sync(fixture: &BaseSyncRepo, text: &str, extra: Option<(&str, &str)>) -> String {
+    let started = fixture::output(
+        &fixture.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--no-ff",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+        &[],
+    );
+    assert!(!started.status.success(), "the two sides conflict");
+    std::fs::write(fixture.repo.0.join("src/lib.rs"), text).unwrap();
+    git(&fixture.repo.0, &["add", "--", "src/lib.rs"]);
+    if let Some((path, content)) = extra {
+        std::fs::write(fixture.repo.0.join(path), content).unwrap();
+        git(&fixture.repo.0, &["add", "--", path]);
+    }
+    git(
+        &fixture.repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "--no-edit"],
+    );
+    let resolution = git(&fixture.repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &fixture.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
+    );
+    resolution
+}
+
+#[test]
+fn base_sync_conflict_asks_the_agent_to_resolve() {
+    // A conflict on a ready pull request is refused, and names the undo command.
+    let ready = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let outcome = base_sync_check(
+        &ready,
+        vec![base_sync_pull(&ready.certified, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("src/lib.rs") && message.contains("ready for review")
+                && next.contains("gh pr ready 7 --undo")),
+        "{outcome:?}"
+    );
+
+    // A hard conflict: after the agent aborts, the conflict is still reported as hard until it
+    // is resolved.
+    let hard = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &hard,
+        vec![base_sync_pull(&hard.certified, true)],
+        Settings::default(),
+    );
+    let _ = fixture::output(
+        &hard.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--no-ff",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+        &[],
+    );
+    git(&hard.repo.0, &["merge", "--abort"]);
+    assert_eq!(git(&hard.repo.0, &["rev-parse", "HEAD"]), hard.certified);
+    let outcome = base_sync_check(
+        &hard,
+        vec![base_sync_pull(&hard.certified, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("git merge --abort") && next.contains("blocker")),
+        "{outcome:?}"
+    );
+
+    // Mechanical resolution: taking one side passes, and the conflict file is cleared.
+    let mechanical = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &mechanical,
+        vec![base_sync_pull(&mechanical.certified, true)],
+        Settings::default(),
+    );
+    let resolution = resolve_base_sync(&mechanical, "pub fn run() -> u32 { 1 }\n", None);
+    let outcome = base_sync_check(
+        &mechanical,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(!mechanical.dir.join("base-sync-conflict.json").exists());
+    assert!(
+        base_sync_events(&mechanical.dir)
+            .iter()
+            .any(|event| event["result"] == "resolved" && event["head"] == resolution.as_str())
+    );
+
+    // Edited resolution: new lines in a conflicted file hold the draft and pass with the
+    // resolution flag.
+    let edited = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &edited,
+        vec![base_sync_pull(&edited.certified, true)],
+        Settings::default(),
+    );
+    let resolution = resolve_base_sync(
+        &edited,
+        "pub fn run() -> u32 { 1 } // Keeps the change.\n",
+        None,
+    );
+    let outcome = base_sync_check(
+        &edited,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::PullRequestResolution);
+    assert!(!edited.dir.join("base-sync-conflict.json").exists());
+
+    // Edited resolution on a ready pull request is refused, and names the undo command.
+    let edited_ready = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &edited_ready,
+        vec![base_sync_pull(&edited_ready.certified, true)],
+        Settings::default(),
+    );
+    let resolution = resolve_base_sync(
+        &edited_ready,
+        "pub fn run() -> u32 { 1 } // Keeps the change.\n",
+        None,
+    );
+    let outcome = base_sync_check(
+        &edited_ready,
+        vec![base_sync_pull(&resolution, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("gh pr ready 7 --undo")),
+        "{outcome:?}"
+    );
+
+    // Outside resolution: a change to another file is refused and names the reset.
+    let outside = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &outside,
+        vec![base_sync_pull(&outside.certified, true)],
+        Settings::default(),
+    );
+    let resolution = resolve_base_sync(
+        &outside,
+        "pub fn run() -> u32 { 1 }\n",
+        Some(("NOTES.md", "# Notes\n")),
+    );
+    let outcome = base_sync_check(
+        &outside,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains(&format!("git reset --keep {}", outside.certified))),
+        "{outcome:?}"
+    );
+}
