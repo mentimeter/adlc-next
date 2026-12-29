@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import cases from '../kit/cases.json' with { type: 'json' };
 import { buildBoard, deriveState } from '../kit/derive-state.ts';
 import { badgeCount, statusLine } from '../kit/status-line.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import states from '../kit/states.json' with { type: 'json' };
 import { renderCard } from '../kit/card.ts';
@@ -91,6 +91,33 @@ describe('kit card unread', () => {
     id: 'r1', targetId: 's1', state: 'done', tone: 'success', icon: 'checkbox-circle-line',
     title: 'Done run', meta: 'repo · branch', reason: '', reasonTone: 'default',
   } as any;
+  const css = readFileSync(join(import.meta.dir, '..', 'kit', 'tokens.css'), 'utf8');
+  const dotRule = css.match(/\.ct-unread-dot\s*\{[^}]*\}/)?.[0] ?? '';
+  const pulseKeyframes = css.match(/@keyframes\s+ct-unread-pulse\s*\{(?:[^{}]|\{[^{}]*\})*\}/)?.[0] ?? '';
+  const reducedMotion = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.ct-unread-dot\s*\{[^}]*\}\s*\}/)?.[0] ?? '';
+  test('the unread dot fades slowly', () => {
+    expect(dotRule).toMatch(/animation:[^;]*\bct-unread-pulse\b/);
+    expect(dotRule).toMatch(/animation:[^;]*\b3\.2s\b/);
+    expect(dotRule).toMatch(/animation:[^;]*\bease-in-out\b/);
+    expect(dotRule).toMatch(/animation:[^;]*\binfinite\b/);
+    expect(pulseKeyframes).toMatch(/0%,\s*100%\s*\{\s*opacity:\s*1\s*;\s*\}/);
+    expect(pulseKeyframes).toMatch(/50%\s*\{\s*opacity:\s*0\.45\s*;\s*\}/);
+  });
+  test('the unread dot stays still under reduced motion', () => {
+    expect(reducedMotion).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+    expect(reducedMotion).toMatch(/\.ct-unread-dot\s*\{[^}]*animation:\s*none\s*;?[^}]*\}/);
+  });
+  test('the bundles carry the unread dot rules', () => {
+    expect(dotRule).not.toBe('');
+    expect(pulseKeyframes).not.toBe('');
+    expect(reducedMotion).not.toBe('');
+    for (const surface of ['page', 'panel']) {
+      const bundle = readFileSync(join(import.meta.dir, '..', 'ui', surface, 'main.js'), 'utf8');
+      expect(bundle).toContain(dotRule);
+      expect(bundle).toContain(pulseKeyframes);
+      expect(bundle).toContain(reducedMotion);
+    }
+  });
   test('a card whose only chip is Unread shows a dot before the title and no Unread chip', () => {
     const html = renderCard({ ...model, chips: [{ kind: 'unread', label: 'Unread' }] });
     const dot = html.match(/<span class="ct-unread-dot"[^>]*>/)?.[0] ?? '';
