@@ -572,7 +572,10 @@ struct LogText {
 fn read_log_text(bytes: &[u8]) -> LogText {
     let marker = format!("\n{}\n", command::LOG_CUT_MARKER);
     let marker = marker.as_bytes();
-    if let Some(at) = bytes.windows(marker.len()).position(|window| window == marker) {
+    if let Some(at) = bytes
+        .windows(marker.len())
+        .position(|window| window == marker)
+    {
         let rest = &bytes[at + marker.len()..];
         if rest.len() < command::LOG_BYTES {
             let mut joined = Vec::with_capacity(at + rest.len());
