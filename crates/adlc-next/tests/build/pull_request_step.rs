@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 use crate::fixture;
 use crate::pull_request_checks::checks_since;
 use adlc::{
@@ -96,6 +97,178 @@ fn next(outcome: Outcome, text: &str) {
         "{outcome:?}"
     );
 }
+#[test]
+fn early_draft_pushes_plan_files_with_first_work_commit() {
+    use serde_json::json;
+    if std::env::var_os("ADLC_TEST_EARLY_DRAFT_CHILD").is_some() {
+        early_draft_child();
+        return;
+    }
+    let server = adlc_conformance::pull_server::Server::new();
+    server.respond(json!([]));
+    server.respond_path(
+        "POST /repos/example/project/pulls",
+        201,
+        json!({
+            "number": 9,
+            "html_url": "https://github.com/example/project/pull/9",
+            "user": {"login":"owner"},
+            "state": "open",
+            "draft": true,
+            "head": {"ref":"change","repo":{"full_name":"example/project"}}
+        }),
+    );
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pull_request_step::early_draft_pushes_plan_files_with_first_work_commit",
+            "--nocapture",
+        ])
+        .env("ADLC_TEST_EARLY_DRAFT_CHILD", "1")
+        .env("GH_TOKEN", ["synthetic", "write"].join("-"))
+        .env("GITHUB_API_URL", &server.url)
+        .env("GITHUB_REPOSITORY", "example/project")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bodies = server.bodies.lock().unwrap().clone();
+    let created = bodies
+        .iter()
+        .find(|body| body["head"] == "change")
+        .expect("the early draft pull request");
+    let text = created["body"].as_str().unwrap_or_default();
+    assert!(
+        text.contains(".adlc/changes/") && text.contains("spec.md"),
+        "the draft description reads the spec from the pushed branch: {text}"
+    );
+}
+
+fn early_draft_child() {
+    use adlc::engine::Engine;
+    use adlc::steps::{Outcome, Step, StepTable};
+    use serde_json::{Value, json};
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"pullRequest":{"earlyDraft":true}}"#,
+    )
+    .unwrap();
+    git(&repo.0, &["add", "--", ".adlc/config.json"]);
+    git(&repo.0, &["commit", "--quiet", "-m", "chore: config"]);
+    let origin = repo.0.join(".git/origin.git");
+    git(
+        &repo.0,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(
+        &repo.0,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&repo.0, &["push", "--quiet", "origin", "main"]);
+    git(&repo.0, &["remote", "set-head", "origin", "main"]);
+    git(&repo.0, &["switch", "--quiet", "-c", "change"]);
+    let settings = repo.0.join(".git/settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"pullRequest":{"hold":false},"notify":{"waiting":false}}"#,
+    )
+    .unwrap();
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![
+            Step {
+                id: "build",
+                instruction: "Build.",
+                may_write: &["**"],
+                why: "Synthetic build",
+                check: |_| Outcome::Pass,
+                dispatch: None,
+            },
+            Step {
+                id: "review",
+                instruction: "Review.",
+                may_write: &[],
+                why: "Synthetic review",
+                check: |_| Outcome::Pass,
+                dispatch: None,
+            },
+        ])
+        .unwrap(),
+    )
+    .with_settings(Some(settings));
+    let started = engine.handle(&json!({
+        "session":"early", "op":"start", "request":"Add a synthetic guide"
+    }));
+    assert_eq!(started["step"], "build", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let discovered = adlc::git::discover(&repo.0).unwrap();
+    let folder = adlc::state::load(&discovered.common_dir, run)
+        .unwrap()
+        .folder()
+        .to_owned();
+    let changes = repo.0.join(".adlc/changes").join(&folder);
+    std::fs::create_dir_all(&changes).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    ticket["pullRequestTitle"] = json!("feat(core): early draft");
+    std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(changes.join("spec.md"), crate::support::planning::SPEC).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.0,
+        &folder,
+        &adlc::state::run_dir(&discovered.common_dir, run),
+    )
+    .unwrap();
+    std::fs::write(repo.0.join("guide.md"), "# Synthetic guide\n").unwrap();
+    git(&repo.0, &["add", "--", ".adlc/changes", "guide.md"]);
+    git(
+        &repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "feat(core): synthetic work",
+        ],
+    );
+    let head = git(&repo.0, &["rev-parse", "HEAD"]);
+    let done = engine.handle(&json!({"session":"early", "op":"done"}));
+    assert_eq!(done["earlyDraft"]["ok"], true, "{done}");
+    assert_eq!(done["earlyDraft"]["number"], 9, "{done}");
+    assert_eq!(
+        git(&origin, &["rev-parse", "refs/heads/change"]),
+        head,
+        "the draft pushed the first work commit"
+    );
+    let files = git(
+        &origin,
+        &["ls-tree", "-r", "--name-only", "refs/heads/change"],
+    );
+    for name in ["spec.md", "ticket.json"] {
+        assert!(
+            files.contains(&format!(".adlc/changes/{folder}/{name}")),
+            "the pushed first work commit holds {name}: {files}"
+        );
+    }
+}
+
 #[test]
 fn passes_open_pr_at_certified_head() {
     assert_eq!(scenario(|_, _| {}).1, Outcome::Pass);

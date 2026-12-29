@@ -1,0 +1,150 @@
+{
+  "decisions": [
+    {
+      "answer": "On a ref under refs/adlc/, off the branch and off main.",
+      "by": "context",
+      "id": "D1",
+      "question": "Where does the run record live?",
+      "specSection": "Intent"
+    },
+    {
+      "answer": "No; the target is reached without rewriting pushed or stated commits.",
+      "by": "context",
+      "id": "D2",
+      "question": "May ADLC force-push the run branch?",
+      "specSection": "Out of scope"
+    },
+    {
+      "answer": "Parts 1 to 3 in one pull request that tells the whole story.",
+      "by": "context",
+      "id": "D3",
+      "noChange": true,
+      "question": "One pull request or three?",
+      "specSection": null
+    },
+    {
+      "answer": "Yes; keep clean reviewer answers only as evidence.",
+      "by": "context",
+      "id": "D4",
+      "question": "Drop empty step files such as an empty premortem.json or {\"notFixed\":[]}?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "They ride in the first work commit; team review, retroactive runs and feedback-round plan revisions keep one plan commit.",
+      "by": "context",
+      "id": "D5",
+      "question": "Plan files?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Required.",
+      "by": "context",
+      "id": "D6",
+      "question": "Do not break the early draft pull request opened before review.",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "All three parts",
+      "by": "owner",
+      "id": "D7",
+      "noChange": true,
+      "question": "Which parts must this run ship? The issue has three parts and the empty-file rules.",
+      "specSection": null
+    },
+    {
+      "answer": "Delete the working copy",
+      "by": "owner",
+      "id": "D8",
+      "question": "After done takes a step file, such as a reviewer answer, does ADLC delete the copy in the working tree or keep it?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "New record ref",
+      "by": "owner",
+      "id": "D9",
+      "question": "Which ref holds the run record?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Switch at next done",
+      "by": "owner",
+      "id": "D10",
+      "question": "What does a run that started before this change do when it finishes after it?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Fetch record refs",
+      "by": "owner",
+      "id": "D11",
+      "question": "A normal clone does not fetch refs/adlc/*. How do stats --records and the dashboard see records of runs made on other machines?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MB0W4STY7KB21N6FQE68PZ8J",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3103",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): keep run data off the run branch 🧹",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3103"
+    },
+    "text": "Use the adlc-next skill to run adlc-next on https://github.com/mentimeter/adlc-next/issues/3103 (accepted)."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-base/src/run_data.rs",
+    "crates/adlc/src/run_record.rs",
+    "crates/adlc/src/record_stats.rs",
+    "crates/adlc/src/review_step.rs",
+    "crates/adlc/src/commit_subjects.rs",
+    "crates/adlc/src/plan_hygiene.rs",
+    "crates/adlc/src/dashboard/stats.rs",
+    "crates/adlc/src/pull_request_step/early_draft.rs",
+    "crates/adlc-packs/src/steps.rs",
+    "crates/adlc-packs/src/changes.rs",
+    "crates/adlc-gate/src/checks.rs",
+    "crates/adlc-gate/src/round_scope.rs",
+    "crates/adlc-evidence/src/run_data.rs",
+    "crates/adlc-evidence/src/remote.rs",
+    "crates/adlc-review/src/packet.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "conformance/vectors/run-state/run-record.jsonl",
+    "docs/contract.md",
+    "crates/adlc-next/tests",
+    "crates/adlc-gate/tests/it"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes how ADLC handles run data, records, and plan commits during a run."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep run data off the run branch"
+}

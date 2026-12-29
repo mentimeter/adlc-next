@@ -494,7 +494,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
         .unwrap();
     assert!(
         html.contains("Remove the old run folder for run")
-            && html.contains("3 files in one commit")
+            && html.contains("2 files in one commit")
             && !html.contains(&run),
         "{html}"
     );
@@ -712,7 +712,10 @@ fn stop_and_restart_explain_the_folder_the_gate_mode_and_kept_findings() {
         if pre_review {
             let record: Value = serde_json::from_str(&git(
                 &f.path,
-                &["show", &format!("HEAD:{folder}/run-record.json")],
+                &[
+                    "show",
+                    &format!("refs/adlc/record/{run}:{folder}/run-record.json"),
+                ],
             ))
             .unwrap();
             assert_eq!(reply["keptFindings"]["count"], 1, "{name}: {reply}");

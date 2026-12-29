@@ -912,6 +912,13 @@ pub struct RunState {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub run_files: std::collections::BTreeMap<String, Value>,
+    /// The evidence digest of each run file that `done` took into run state, by file name.
+    #[serde(
+        default,
+        rename = "runFileDigests",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub run_file_digests: std::collections::BTreeMap<String, String>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -2709,6 +2716,7 @@ pub(crate) mod tests {
             resumes: Vec::new(),
             run_record: None,
             run_files: Default::default(),
+            run_file_digests: Default::default(),
             follow_ups: Vec::new(),
             related_tests: BTreeMap::new(),
             flaky_tests: BTreeMap::new(),

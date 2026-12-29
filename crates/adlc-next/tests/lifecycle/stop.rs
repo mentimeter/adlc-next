@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! A person can stop an open run without advancing or certifying it.
 use crate::support;
 
@@ -53,6 +54,66 @@ fn git(path: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn stop_during_planning_commits_plan_files() {
+    let path = support::scratch_repo("stop-planning-commit");
+    std::fs::write(path.join("README.md"), "Synthetic\n").unwrap();
+    git(&path, &["add", "README.md"]);
+    git(&path, &["commit", "-q", "-m", "Base"]);
+    let engine = Engine::new(
+        path.to_path_buf(),
+        steps::StepTable::new(vec![steps::Step {
+            id: "plan",
+            instruction: "Plan the change.",
+            may_write: &["**"],
+            why: "Synthetic planning step",
+            check: |_| steps::Outcome::Pass,
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let started = ask(&engine, "start", json!({"request":"Add a synthetic note"}));
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let folder = adlc_evidence::run_folder::name(run, None);
+    let dir = path.join(format!(".adlc/changes/{folder}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spec.md"), "# Synthetic spec\n").unwrap();
+    std::fs::write(dir.join("ticket.json"), format!("{{\"id\":\"{run}\"}}\n")).unwrap();
+    let repo = git::discover(&path).unwrap();
+    let mut confirm = Choice(true);
+    let stopped = stop::stop(&repo, Some(run), &mut confirm).unwrap();
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(
+        git_out(&path, &["log", "-1", "--format=%s"]).trim(),
+        "chore(plan): update plan files"
+    );
+    let changed = git_out(&path, &["diff", "--name-only", "HEAD^", "HEAD"]);
+    let mut changed: Vec<String> = changed.lines().map(str::to_owned).collect();
+    changed.sort_unstable();
+    assert_eq!(
+        changed,
+        vec![
+            format!(".adlc/changes/{folder}/spec.md"),
+            format!(".adlc/changes/{folder}/ticket.json"),
+        ]
+    );
+    assert!(
+        git_out(
+            &path,
+            &[
+                "status",
+                "--porcelain",
+                "--",
+                &format!(".adlc/changes/{folder}")
+            ]
+        )
+        .is_empty(),
+        "the plan files are committed"
+    );
 }
 
 #[test]
@@ -179,20 +240,26 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     assert!(stopped_at >= stopping, "{stopped_at} < {stopping}");
     expected.stopped_at = Some(stopped_at);
     expected.stopped_step = Some("stub-one".into());
-    // After the stop, ADLC commits the run record on the run branch.
+    // After the stop, ADLC commits the run record on its ref, off the run branch.
     let written = saved
         .run_record
         .clone()
         .expect("the stop writes the record");
     let head = git_out(&path, &["rev-parse", "HEAD"]);
-    assert_eq!(written.commit, head.trim());
+    assert_eq!(
+        written.commit,
+        git_out(&path, &["rev-parse", &format!("refs/adlc/record/{run}")]).trim()
+    );
     let record = run_record::bytes(&saved);
     assert_eq!(written.sha256, adlc_evidence::sha256(&record));
     let committed = git_out(
         &path,
         &[
             "show",
-            &format!("HEAD:{}", run_record::path(saved.folder())),
+            &format!(
+                "refs/adlc/record/{run}:{}",
+                run_record::path(saved.folder())
+            ),
         ],
     );
     assert_eq!(committed.as_bytes(), record);
@@ -211,7 +278,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         "the tree stays clean"
     );
     expected.run_record = Some(written.clone());
-    // A resumption checks the branch against the tip after the record commit.
+    // A resumption checks the branch against the tip that the stop saved.
     expected.stopped_head = Some(head.trim().to_owned());
     // Notifications are on by default, so the stop is the last notified moment.
     expected.last_notified_moment = Some("stopped".to_owned());
@@ -245,8 +312,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
 }
 
 #[test]
-fn a_failed_record_write_keeps_the_stop_and_logs_the_reason() {
-    // The branch has no commit, so ADLC cannot commit the record.
+fn a_stop_on_an_unborn_branch_writes_the_record_ref() {
     let (path, _, run) = setup("stop-record-unborn");
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
@@ -254,15 +320,16 @@ fn a_failed_record_write_keeps_the_stop_and_logs_the_reason() {
     assert_eq!(reply["status"], "stopped", "{reply}");
     let saved = state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(saved.status, RunStatus::Stopped);
-    assert_eq!(saved.run_record, None);
+    let written = saved.run_record.expect("the record is on its ref");
+    assert_eq!(
+        written.commit,
+        git_out(&path, &["rev-parse", &format!("refs/adlc/record/{run}")]).trim()
+    );
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(event["event"], "run-record");
-    assert_eq!(event["outcome"], "failed");
-    assert!(
-        event["reason"].as_str().unwrap().contains("has no commit"),
-        "{event}"
-    );
+    assert_eq!(event["outcome"], "written");
+    assert_eq!(event["commit"], json!(written.commit));
 }
 
 #[test]
@@ -408,12 +475,12 @@ fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
     let written = saved.run_record.expect("the stop writes the record");
     assert_eq!(
         written.commit,
-        git_out(&path, &["rev-parse", "HEAD"]).trim()
+        git_out(&path, &["rev-parse", &format!("refs/adlc/record/{run}")]).trim()
     );
     assert_eq!(
-        git_out(&path, &["rev-parse", "HEAD^"]),
-        fix,
-        "the record commit follows the uncertified fix"
+        git_out(&path, &["rev-parse", "HEAD"]).trim(),
+        fix.trim(),
+        "the record stays off the branch"
     );
     assert_eq!(last_log_event(&dir)["outcome"], "written");
 }

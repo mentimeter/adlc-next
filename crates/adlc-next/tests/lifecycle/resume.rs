@@ -121,7 +121,7 @@ fn a_stopped_review_resumes_at_review_records_both_and_runs_its_check_again() {
     assert_eq!(
         stopped.stopped_head.as_deref(),
         Some(support::git(&path, &["rev-parse", "HEAD"]).as_str()),
-        "the stop saves the branch tip after its record commit"
+        "the stop saves the branch tip, with its record on the record ref"
     );
     // A late retry, a done and next each name the resumption.
     let resume_route = format!("adlc-next resume --run {run}");

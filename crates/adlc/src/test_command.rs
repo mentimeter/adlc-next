@@ -319,7 +319,14 @@ pub(crate) fn repairing(repo: &Repo, st: &RunState) -> bool {
 pub(crate) fn require_clean_for_approval(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     if answered(st) {
         crate::retroactive::local::check_moved(repo, st)?;
-        clean_head(repo, "plan-approval")?;
+        // adlc-lint-ignore run-data-reference -- The test command reads the run's plan files.
+        let prefix = format!(".adlc/changes/{}/", st.folder());
+        let plan_files = ["ticket.json", "spec.md", "questions.json", "practices.json"];
+        let ignore = |path: &str| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|name| !name.contains('/') && plan_files.contains(&name))
+        };
+        crate::statements::clean_head_ignoring(repo, "plan-approval", &ignore)?;
     }
     Ok(())
 }

@@ -754,20 +754,29 @@ impl CleanHead<'_> {
 }
 
 pub(crate) fn clean_head<'a>(repo: &'a Repo, step: &str) -> Result<CleanHead<'a>, Refusal> {
-    require_clean(repo, step, DONE_CLEAN_NEXT)?;
+    clean_head_ignoring(repo, step, &|_| false)
+}
+
+pub(crate) fn clean_head_ignoring<'a>(
+    repo: &'a Repo,
+    step: &str,
+    ignore: &dyn Fn(&str) -> bool,
+) -> Result<CleanHead<'a>, Refusal> {
+    require_clean_with_baseline_ignoring(repo, step, DONE_CLEAN_NEXT, ignore)?;
     Ok(CleanHead {
         repo,
         head: head(repo)?,
     })
 }
 
-pub(crate) fn clean_head_in_scope<'a>(
+pub(crate) fn clean_head_in_scope_ignoring<'a>(
     repo: &'a Repo,
     step: &str,
     may_write: &[String],
     repair: adlc_paths::decide::TestConfigRepair,
+    ignore: &dyn Fn(&str) -> bool,
 ) -> Result<CleanHead<'a>, Refusal> {
-    require_clean_in_scope(repo, step, may_write, repair)?;
+    require_clean_in_scope_ignoring(repo, step, may_write, repair, ignore)?;
     Ok(CleanHead {
         repo,
         head: head(repo)?,
@@ -798,11 +807,12 @@ pub fn require_clean(repo: &Repo, step: &str, next: (&str, &str)) -> Result<(), 
 
 pub(crate) const OUT_OF_SCOPE_NEXT: &str = "Remove any of these changes you made, then retry done. If done creates them again, tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
 
-pub(crate) fn require_clean_in_scope(
+pub(crate) fn require_clean_in_scope_ignoring(
     repo: &Repo,
     step: &str,
     may_write: &[String],
     repair: adlc_paths::decide::TestConfigRepair,
+    ignore: &dyn Fn(&str) -> bool,
 ) -> Result<(), Refusal> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
@@ -816,13 +826,15 @@ pub(crate) fn require_clean_in_scope(
         &mut hidden,
         &mut changed,
     )?;
+    hidden.retain(|path| !ignore(path));
+    changed.retain(|path| !ignore(path));
     if !hidden.is_empty() {
         return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref());
     }
     match crate::tool_ignore::check(repo, step, &changed, may_write)? {
         Some(crate::tool_ignore::Found::Ask(refusal)) => return Err(refusal),
         Some(crate::tool_ignore::Found::Accepted) => {
-            return require_clean_in_scope(repo, step, may_write, repair);
+            return require_clean_in_scope_ignoring(repo, step, may_write, repair, ignore);
         }
         None => {}
     }
@@ -864,8 +876,18 @@ pub(crate) fn require_clean_with_baseline(
     step: &str,
     (next, hidden_next): (&str, &str),
 ) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
+    require_clean_with_baseline_ignoring(repo, step, (next, hidden_next), &|_| false)
+}
+
+/// [`require_clean_with_baseline`], leaving out the paths that `ignore` names.
+pub(crate) fn require_clean_with_baseline_ignoring(
+    repo: &Repo,
+    step: &str,
+    (next, hidden_next): (&str, &str),
+    ignore: &dyn Fn(&str) -> bool,
+) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
-    check_clean_with_baseline(repo, step, (next, hidden_next), baseline)
+    check_clean_with_baseline_ignoring(repo, step, (next, hidden_next), baseline, ignore)
 }
 
 /// A repair must not absorb an untracked root ignore file into its commit.
@@ -886,6 +908,16 @@ fn check_clean_with_baseline(
     next: (&str, &str),
     baseline: Option<crate::ignore_baseline::Baseline>,
 ) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
+    check_clean_with_baseline_ignoring(repo, step, next, baseline, &|_| false)
+}
+
+fn check_clean_with_baseline_ignoring(
+    repo: &Repo,
+    step: &str,
+    next: (&str, &str),
+    baseline: Option<crate::ignore_baseline::Baseline>,
+    ignore: &dyn Fn(&str) -> bool,
+) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
     collect(
@@ -897,6 +929,8 @@ fn check_clean_with_baseline(
         &mut hidden,
         &mut changed,
     )?;
+    hidden.retain(|path| !ignore(path));
+    changed.retain(|path| !ignore(path));
     let nested_next = if step == "start" && hidden.is_empty() {
         start_nested_next(repo, &changed, next.0)
     } else {
@@ -909,7 +943,7 @@ fn check_clean_with_baseline(
             Some(crate::tool_ignore::Found::Ask(refusal)) => return Err(refusal),
             // The baseline now holds the files, so the check reads it again.
             Some(crate::tool_ignore::Found::Accepted) => {
-                return require_clean_with_baseline(repo, step, asked);
+                return require_clean_with_baseline_ignoring(repo, step, asked, ignore);
             }
             None => {}
         }
@@ -2639,8 +2673,16 @@ fn record_inner(
     }
     if let Some(review) = &review {
         // require_clean has already refused uncommitted files. This is the
-        // separate case of a different commit made after the review snapshot.
-        if review.reviewed_tree != digest.git_tree {
+        // separate case of a different commit made after the review snapshot. A tree that
+        // differs only in run data is the reviewed tree.
+        let reviewed_tree_differs = adlc_evidence::run_data::trees_differ(
+            &repo.top,
+            &st.run,
+            &review.reviewed_tree,
+            &digest.git_tree,
+        )
+        .unwrap_or(true);
+        if reviewed_tree_differs {
             if result == StepResult::Pass {
                 result = StepResult::NeedsAttention;
             }
@@ -2650,9 +2692,7 @@ fn record_inner(
         }
         if reviewed_pass && result != StepResult::Pass {
             notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).".into());
-        } else if review.result == StepResult::NeedsAttention
-            && review.reviewed_tree != digest.git_tree
-        {
+        } else if review.result == StepResult::NeedsAttention && reviewed_tree_differs {
             // Only an owner handoff has questions to show. A not-run review
             // that the owner continued has none.
             notices.push(format!(
@@ -2675,6 +2715,12 @@ fn record_inner(
             )
         },
     );
+    for (file, digest) in &st.run_file_digests {
+        evidence.push(adlc_evidence::EvidenceRef {
+            name: adlc_evidence::run_data::evidence_name(file),
+            digest: digest.clone(),
+        });
+    }
     if let Some(error) = tool_error {
         let bytes = serde_json::to_vec(error).map_err(|error| {
             Refusal::new(

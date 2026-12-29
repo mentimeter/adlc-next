@@ -433,6 +433,11 @@ fn stop_locked(
         }
         return Err(error);
     }
+    let dir = state::run_dir(&repo.common_dir, run);
+    let step = crate::state::step_id(&dir, st.open);
+    if step.is_some_and(|step| matches!(step.as_str(), "plan" | "questions" | "plan-approval")) {
+        crate::planning::commit_plan_files(repo, &dir, "plan-approval", &st);
+    }
     crate::run_record::after_stop(repo, &mut st);
     Ok(reply)
 }

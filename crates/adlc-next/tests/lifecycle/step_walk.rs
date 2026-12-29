@@ -1,7 +1,7 @@
-//! One stub agent walks each step table, one row per table sequence. ADLC commits to the run
-//! branch while the agent works: it commits the plan files at each planning step, and it records
-//! the run once, at the finish. The walk fails when a step refuses because of a path or a commit
-//! that ADLC wrote, or when the run holds another record commit than the row names.
+//! One stub agent walks each step table, one row per table sequence. ADLC leaves plan files for
+//! the first work commit and records the run on its ref once, at the finish. The walk fails when
+//! a step refuses because of a path or a commit that ADLC wrote, or when the run holds another
+//! record commit than the row names.
 
 use crate::support;
 use serde_json::{Value, json};
@@ -29,8 +29,8 @@ struct Row {
     name: &'static str,
     /// The steps that the walk must see open, in order. The walk ends after `done` of the last.
     steps: &'static [&'static str],
-    /// The record commits of ADLC on the branch when the walk ends. ADLC records the run at the
-    /// finish and at a stop, never after a step that passes.
+    /// The record commits of ADLC on the branch when the walk ends. ADLC records the run on its
+    /// ref at the finish and at a stop, never on the branch after a step that passes.
     record_commits: usize,
     /// Sends one more `done` after the last step: a finished run must not refuse it because of
     /// what ADLC wrote at the finish.
@@ -50,7 +50,7 @@ const ROWS: &[Row] = &[
     Row {
         name: "build-steps",
         steps: &["test-first", "build", "static-checks", "mutation"],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: false,
         run: |row| walk_build_steps(row, None),
     },
@@ -65,7 +65,7 @@ const ROWS: &[Row] = &[
             "static-checks",
             "mutation",
         ],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: false,
         run: |row| walk_planning(row, None),
     },
@@ -80,35 +80,35 @@ const ROWS: &[Row] = &[
             "static-checks",
             "mutation",
         ],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: false,
         run: |row| walk_planning(row, Some(SUBJECT_PATTERN)),
     },
     Row {
         name: "signals-fixture",
         steps: &["minimal"],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: true,
         run: |row| walk_docs(row, "signals-fixture", None),
     },
     Row {
         name: "builtin, quick docs change",
         steps: &["minimal", "static-checks"],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: true,
         run: |row| walk_docs(row, "builtin", None),
     },
     Row {
         name: "builtin, quick docs change, subject pattern",
         steps: &["minimal", "static-checks"],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: true,
         run: |row| walk_docs(row, "builtin", Some(SUBJECT_PATTERN)),
     },
     Row {
         name: "build-steps, subject pattern",
         steps: &["test-first", "build", "static-checks", "mutation"],
-        record_commits: 1,
+        record_commits: 0,
         after_finish: false,
         run: |row| walk_build_steps(row, Some(SUBJECT_PATTERN)),
     },
@@ -561,7 +561,7 @@ fn walk_planning(row: &Row, pattern: Option<&str>) -> Vec<String> {
                     ),
             )
             .unwrap();
-            // The agent commits nothing: ADLC commits the plan files when `done` passes.
+            // The agent commits nothing: ADLC adds the plan files to the first work commit.
         }
         "questions" => {}
         "plan-approval" => {

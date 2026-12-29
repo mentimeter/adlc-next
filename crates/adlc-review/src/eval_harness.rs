@@ -286,7 +286,7 @@ fn read_answer(
     let path = answer_path(run, slot.n);
     let id = &slot.reviewer;
     let again = format!(
-        "Dispatch the review eval entry for reviewer.{id} again so that it rewrites {path}, commit it, then call done."
+        "Dispatch the review eval entry for reviewer.{id} again so that it rewrites {path}, then call done."
     );
     let file = match std::fs::File::open(top.join(&path)) {
         Ok(file) => file,

@@ -660,8 +660,10 @@ fn approve_person(
         leader_approvable(repo, &st)?;
     }
     let signer = signing::for_person(repo, &st)?.signer;
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;
     if let Source::Remote {
         checks,
@@ -1864,8 +1866,10 @@ pub(crate) fn approve_eval(
         return Err(eval_refusal());
     }
     check_plan_and_answers(repo, st)?;
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, Some(mode))?.signer;
     let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
@@ -2049,8 +2053,10 @@ pub(crate) fn approve_express(
     if question.id != id {
         return Ok(false);
     }
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
     let commit = adlc_evidence::append_express(&repo.top, run, statement, &signer)
@@ -2312,8 +2318,10 @@ pub(crate) fn sign_for_policy(
     let dir = state::run_dir(&repo.common_dir, run);
     let digest = covered.hash();
     let id = format!("approval-{}", &digest[7..19]);
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
     intent(st, gates)?;

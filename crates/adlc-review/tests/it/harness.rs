@@ -855,10 +855,7 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
         } else {
             step::advance(&ctx).unwrap_err()
         };
-        assert!(
-            error.contains("commit") && error.contains("call done"),
-            "{case}: {error}"
-        );
+        assert!(error.contains("call done"), "{case}: {error}");
         for id in ["correctness", "tests"] {
             assert_eq!(
                 error.contains(&format!("reviewer.{id}")),
@@ -875,7 +872,7 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
         if refused.len() > 1 {
             assert!(
                 error.ends_with(
-                    "Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."
+                    "Dispatch only reviewer.correctness, reviewer.tests as given, then call done."
                 ),
                 "{case}: {error}"
             );
@@ -1188,7 +1185,7 @@ fn keyless_answers_with_secrets_or_diff_copies_are_refused_unchanged() {
         assert_eq!(
             error,
             format!(
-                "reviewer.correctness copied a secret or diff into its answer. Dispatch reviewer.correctness again to rewrite {path} without them, commit it, then call done."
+                "reviewer.correctness copied a secret or diff into its answer. Dispatch reviewer.correctness again to rewrite {path} without them, then call done."
             )
         );
         assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
@@ -1275,7 +1272,6 @@ fn keyless_answer_cannot_hide_copied_text_in_duplicate_fields() {
     assert!(
         error.contains("reviewer.correctness")
             && error.contains(&path)
-            && error.contains("commit")
             && error.contains("call done"),
         "{error}"
     );

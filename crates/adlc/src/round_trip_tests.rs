@@ -430,7 +430,8 @@ fn premortem_cover_rows() -> Vec<String> {
             continue;
         }
 
-        // The builder commits the record. ADLC checks it and keeps a copy for the run stats.
+        // The builder writes the record and leaves it uncommitted. ADLC checks it and keeps a
+        // copy for the run stats.
         let folder = top.join(".adlc/changes/T-1");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(COVER_FILE), example.to_string()).unwrap();
@@ -447,11 +448,10 @@ fn premortem_cover_rows() -> Vec<String> {
             other => failures.push(format!("{name}: the saved copy reads back as {other:?}")),
         }
 
-        // After the finish, the record holds the file and a feedback round reads it there.
-        crate::testutil::git(top, &["add", "-A"]).unwrap();
-        crate::testutil::git(top, &["commit", "-q", "--no-gpg-sign", "-m", "Cover"]).unwrap();
+        // At the finish, ADLC takes the file into run state and writes the record. A feedback
+        // round then reads the taken copy.
         std::fs::write(folder.join("ticket.json"), r#"{"id":"T-1"}"#).unwrap();
-        crate::testutil::git(top, &["add", "-A"]).unwrap();
+        crate::testutil::git(top, &["add", "--", ".adlc/changes/T-1/ticket.json"]).unwrap();
         crate::testutil::git(top, &["commit", "-q", "--no-gpg-sign", "-m", "Ticket"]).unwrap();
         let mut st: crate::state::RunState = serde_json::from_value(json!({
             "run": "T-1", "request": "Synthetic request", "session": "s-1", "open": 0,
@@ -460,9 +460,19 @@ fn premortem_cover_rows() -> Vec<String> {
         }))
         .unwrap();
         st.branch = Some("master".into());
+        let taken = crate::git::discover(top)
+            .map_err(|e| e.message)
+            .and_then(|repo| {
+                crate::engine::take_step_files(&repo, &state_dir, &mut st, "build")
+                    .map_err(|refusal| refusal.message)
+            });
+        if let Err(message) = taken {
+            failures.push(format!("{name}: ADLC could not take the file: {message}"));
+            continue;
+        }
         if let Err(refusal) = crate::run_record::write(top, &mut st) {
             failures.push(format!(
-                "{name}: ADLC could not fold the record: {}",
+                "{name}: ADLC could not write the record: {}",
                 refusal.message
             ));
             continue;
@@ -471,11 +481,18 @@ fn premortem_cover_rows() -> Vec<String> {
             failures.push(format!("{name}: the finish left the cover record behind"));
             continue;
         }
+        // A feedback round has the items and the taken copy, but not the copy of the first check.
         let again = crate::testutil::temp_dir("round-trip-cover-state-again");
         std::fs::copy(state_dir.join(ITEMS_FILE), again.join(ITEMS_FILE)).unwrap();
+        std::fs::create_dir_all(again.join("run-files")).unwrap();
+        std::fs::copy(
+            state_dir.join("run-files").join(COVER_FILE),
+            again.join("run-files").join(COVER_FILE),
+        )
+        .unwrap();
         if let Err(refusal) = require_cover(top, &again, "T-1") {
             failures.push(format!(
-                "{name}: a build after the finish cannot read the folded record: {}",
+                "{name}: a build after the finish cannot read the taken record: {}",
                 refusal.message
             ));
         }
