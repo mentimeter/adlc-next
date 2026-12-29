@@ -1,0 +1,1 @@
+{"command":"bun test apps/openchamber/test","paths":["apps/openchamber/**"]}
