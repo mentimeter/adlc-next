@@ -1089,52 +1089,44 @@ fn rounds_html(stats: &Value) -> String {
     )
 }
 
-/// The "Review" section: a funnel from the finding counts to their outcomes, a tag for
-/// each reviewer, and a folded table of the counts by step and reviewer. A tag turns amber
-/// when that reviewer left a follow-up. Empty when no reviewer ran. The run report shows it
-/// right after Follow-ups.
+/// The "Review" section: a funnel from the finding counts to their outcomes and a tag for
+/// each reviewer with its own outcome. A tag turns red when that reviewer left a finding not
+/// fixed, and amber when it left a follow-up. With more than one review round, a tag names the
+/// rounds of its step, such as `R2`. When no reviewer raised anything, the funnel is only the
+/// "nothing to fix" card. Empty when no reviewer ran. The run report shows it right after
+/// Follow-ups.
 pub fn review(stats: &Value) -> String {
-    let mut rows = String::new();
     let mut totals = [0u64; 5];
-    // The reviewers in the order that the stats list them, each with its five counts.
-    let mut reviewers: Vec<(String, [u64; 5])> = Vec::new();
+    // The tag of each reviewer of each review step, in the order that the stats list them.
+    let mut tags = String::new();
+    let mut any = false;
     for step in stats["findings"].as_array().into_iter().flatten() {
-        let name = escape(&one_line(step["step"].as_str().unwrap_or_default(), 40));
+        let rounds = n(step, "rounds");
         for reviewer in step["reviewers"].as_array().into_iter().flatten() {
+            any = true;
             let id = escape(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
             let counts = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
                 .map(|key| n(reviewer, key));
             for (total, count) in totals.iter_mut().zip(counts) {
                 *total += count;
             }
-            let cells: String = counts
-                .map(|count| format!("<td class=\"num\">{count}</td>"))
-                .concat();
-            rows.push_str(&format!("<tr><td>{name}</td><td>{id}</td>{cells}</tr>"));
-            if let Some((_, sum)) = reviewers
-                .iter_mut()
-                .find(|(name, _)| name.as_str() == id.as_str())
-            {
-                for (total, count) in sum.iter_mut().zip(counts) {
-                    *total += count;
-                }
-            } else {
-                reviewers.push((id, counts));
-            }
+            tags.push_str(&reviewer_tag(&id, counts, rounds));
         }
     }
-    if reviewers.is_empty() {
+    if !any {
         return String::new();
     }
     let [raised, confirmed, dismissed, not_fixed, follow_ups] = totals;
     let fixed = confirmed.saturating_sub(not_fixed);
-    let mut text = format!(
-        "<section><h2>🔍 Review</h2><div class=\"funnel\"><div class=\"stage\"><b>{raised}</b><span>raised</span></div>"
-    );
+    let mut text = String::from("<section><h2>🔍 Review</h2><div class=\"funnel\">");
     if raised == 0 {
-        text.push_str("<div class=\"arrow\">→</div><div class=\"stage\"><b class=\"ok\">✓</b><span>nothing to fix</span></div>");
+        text.push_str(
+            "<div class=\"stage\"><b class=\"ok\">✓</b><span>nothing to fix</span></div>",
+        );
     } else {
-        text.push_str("<div class=\"arrow\">→</div>");
+        text.push_str(&format!(
+            "<div class=\"stage\"><b>{raised}</b><span>raised</span></div><div class=\"arrow\">→</div>"
+        ));
         let fixed_tone = if fixed > 0 { "ok" } else { "muted" };
         text.push_str(&format!(
             "<div class=\"stage\"><b class=\"{fixed_tone}\">{fixed}</b><span>fixed</span></div>"
@@ -1152,25 +1144,51 @@ pub fn review(stats: &Value) -> String {
         }
     }
     text.push_str("</div><div class=\"lbl\">Reviewed by</div>");
-    for (id, counts) in &reviewers {
-        let raised = counts[0];
-        if raised == 0 {
-            text.push_str(&format!("<span class=\"pill ok\">✓ {id}</span>"));
-        } else if counts[4] > 0 {
-            text.push_str(&format!(
-                "<span class=\"pill warn\">{id} <span class=\"c\">{raised}</span></span>"
-            ));
-        } else {
-            text.push_str(&format!(
-                "<span class=\"pill\">{id} <span class=\"c\">{raised}</span></span>"
-            ));
-        }
-    }
-    text.push_str("<details><summary>By step and reviewer</summary><div class=\"details-body\"><div class=\"table\"><table><thead><tr><th>Review step</th><th>Reviewer</th><th class=\"num\">Raised</th><th class=\"num\">Confirmed</th><th class=\"num\">Dismissed</th><th class=\"num\">Not fixed</th><th class=\"num\">Follow-ups</th></tr></thead><tbody>");
-    text.push_str(&rows);
-    text.push_str("</tbody></table></div></div></details>");
+    text.push_str(&tags);
     text.push_str("</section>");
     text
+}
+
+/// One reviewer's tag: `✓ security` when it raised nothing, else its raised count and what
+/// became of the findings, such as `correctness 2 → 1 fixed · 1 dismissed`. `id` is escaped;
+/// `counts` are raised, confirmed, dismissed, not fixed and follow-ups. A step with more than
+/// one review round adds its round label, such as `R2`.
+fn reviewer_tag(id: &str, counts: [u64; 5], rounds: u64) -> String {
+    let [raised, confirmed, dismissed, not_fixed, follow_ups] = counts;
+    let round = if rounds > 1 {
+        format!(" <span class=\"r\">R{rounds}</span>")
+    } else {
+        String::new()
+    };
+    if raised == 0 {
+        return format!("<span class=\"pill ok\">✓ {id}{round}</span>");
+    }
+    let fixed = confirmed.saturating_sub(not_fixed);
+    let outcomes: Vec<String> = [
+        (fixed, "fixed", "fixed"),
+        (dismissed, "dismissed", "dismissed"),
+        (not_fixed, "not fixed", "not fixed"),
+        (follow_ups, "follow-up", "follow-ups"),
+    ]
+    .into_iter()
+    .filter(|(count, _, _)| *count > 0)
+    .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+    .collect();
+    let tone = if not_fixed > 0 {
+        " bad"
+    } else if follow_ups > 0 {
+        " warn"
+    } else {
+        ""
+    };
+    let outcome = if outcomes.is_empty() {
+        String::new()
+    } else {
+        format!(" → {}", outcomes.join(" · "))
+    };
+    format!(
+        "<span class=\"pill{tone}\">{id} <span class=\"c\">{raised}</span>{outcome}{round}</span>"
+    )
 }
 
 /// The planned scope line from the stats: how many files changed and how many are outside
