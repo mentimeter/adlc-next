@@ -43,7 +43,7 @@ const HARNESS_BRIEF: &str = "Start in fresh context. Read only `{packet}`. It ho
 pub fn step() -> Step {
     Step {
         id: "premortem",
-        instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{folder}/premortem.json. Commit that file alone with `git add -- <path>` and then `git commit -m \"chore(adlc): record premortem\" -- <path>`, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
+        instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{folder}/premortem.json. Write that file without committing it, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
         may_write: &[".adlc/changes/{folder}/premortem.json"],
         why: "A cheap check names the few ways the approved spec could still fail, so the first test can cover them.",
         check,
@@ -393,7 +393,7 @@ pub fn check_with(ctx: &CheckCtx, subagents: bool) -> Outcome {
     }
     Outcome::Waiting {
         message: format!(
-            "A harness subagent runs the premortem. Dispatch it as given, commit {}, then call done.",
+            "A harness subagent runs the premortem. Dispatch it as given, write {}, then call done.",
             answer_path(ctx.folder)
         ),
     }
@@ -401,13 +401,13 @@ pub fn check_with(ctx: &CheckCtx, subagents: bool) -> Outcome {
 
 fn harness_answer(ctx: &CheckCtx) -> Outcome {
     let path = answer_path(ctx.folder);
-    let again = format!("Dispatch premortem again to rewrite {path}, commit it, then call done.");
+    let again = format!("Dispatch premortem again to rewrite {path}, then call done.");
     let bytes = match std::fs::read(ctx.top.join(&path)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Outcome::Waiting {
                 message: format!(
-                    "The premortem subagent has not written {path}. Dispatch it as given, commit the file, then call done."
+                    "The premortem subagent has not written {path}. Dispatch it as given, then call done."
                 ),
             };
         }
@@ -484,26 +484,6 @@ fn record_harness_spend(state_dir: &Path, check: &str, items: Value) -> std::io:
         .open(state_dir.join("spend.jsonl"))?;
     file.write_all(format!("{line}\n").as_bytes())?;
     file.sync_all()
-}
-
-/// While the step waits for a harness answer, `done` refuses `uncommitted-changes` until the
-/// answer file is committed. A missing file passes here: the check then says that it is missing.
-pub fn require_committed_answer(
-    repo: &crate::git::Repo,
-    state_dir: &Path,
-    folder: &str,
-) -> Result<(), crate::refusal::Refusal> {
-    if !state_dir.join(HARNESS_MARKER).is_file() || state_dir.join(ITEMS_FILE).is_file() {
-        return Ok(());
-    }
-    let path = answer_path(folder);
-    if std::fs::symlink_metadata(repo.top.join(&path)).is_err() {
-        return Ok(());
-    }
-    let next = format!(
-        "Commit {path} alone with `git add -- {path}` and then `git commit -m \"chore(adlc): record premortem\" -- {path}`, each run from the repository root, then call done."
-    );
-    crate::statements::require_clean_under(repo, "premortem", &path, &next)
 }
 
 /// The accepted items for the owner, as `{kind, text}`. Empty when the step did not run.
@@ -728,7 +708,7 @@ pub fn require_cover(
     }
     let path = cover_path(folder);
     let next = format!(
-        "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"chore(adlc): record premortem cover\" -- {path}`, each run from the repository root, then call done.",
+        "Write {path} without committing it, with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}, then call done.",
         crate::path_text::run_path(&state_dir.join(ITEMS_FILE)).display()
     );
     // After a finish, the cover record lives in the run record (contract §7.2, "Folded

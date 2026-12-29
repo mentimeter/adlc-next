@@ -712,7 +712,10 @@ fn stop_and_restart_explain_the_folder_the_gate_mode_and_kept_findings() {
         if pre_review {
             let record: Value = serde_json::from_str(&git(
                 &f.path,
-                &["show", &format!("HEAD:{folder}/run-record.json")],
+                &[
+                    "show",
+                    &format!("refs/adlc/record/{run}:{folder}/run-record.json"),
+                ],
             ))
             .unwrap();
             assert_eq!(reply["keptFindings"]["count"], 1, "{name}: {reply}");

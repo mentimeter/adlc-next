@@ -6,13 +6,38 @@ use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
     () => {
-        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"chore(adlc): record review answers\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
+        "Write each answer file under `.adlc/changes/{folder}/` without committing it; `done` takes it from the working tree. Call done again, and repeat until the review passes. Commit only a mayWrite path of code or tests that changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
     };
 }
 const REVIEW_LOOP: &str = review_loop!();
 
 /// The review instruction for the phase that the saved review state is in.
 /// `None` keeps the step's start instruction: no review has started yet.
+/// Updates the saved review tree after `done` takes the step's answer files from the working
+/// tree, so the next round diffs code only.
+pub(crate) fn refresh_taken_tree(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    step: &str,
+) -> Result<(), crate::refusal::Refusal> {
+    let state_error = |error: String| {
+        crate::refusal::Refusal::new(
+            "state-io",
+            format!("Cannot update the review state: {error}"),
+            "Fix the run state or review files, then call done again.",
+        )
+    };
+    let Some(mut state) = crate::second_opinion_step::load(dir, step).map_err(state_error)? else {
+        return Ok(());
+    };
+    let tree = adlc_review::snapshot::tree_in(top, Some(dir)).map_err(state_error)?;
+    if state.to != tree {
+        state.to = tree;
+        adlc_review::state::save_kind(dir, &state, Kind::for_step(step)).map_err(state_error)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
     use adlc_review::state::Phase;
     let state = adlc_review::state::load(dir).ok().flatten()?;
@@ -57,10 +82,10 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             );
         }
     };
-    // Answers taken from the pre-review are already in their files, and ADLC commits them.
+    // Answers taken from the pre-review are already in their files.
     let staged = if state.phase == Phase::Answering && !state.staged.is_empty() {
         format!(
-            " ADLC took the answers of {} from the pre-review and committed them. If no dispatch is left, call done.",
+            " ADLC took the answers of {} from the pre-review. If no dispatch is left, call done.",
             state
                 .staged
                 .iter()
@@ -108,11 +133,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 },
             );
         }
-        let action = with_context(ctx, provider, |review, signals, plan| {
+        with_context(ctx, provider, |review, signals, plan| {
             advance(ctx, review, Kind::Review, signals, plan)
-        });
-        commit_pre_review_answers(ctx.top, ctx.state_dir, ctx.folder);
-        action
+        })
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,
@@ -204,244 +227,6 @@ fn with_context<T>(
         signals.as_ref(),
         plan.as_ref(),
     )
-}
-
-/// The subject of the commit that records reviewer answers.
-pub(crate) const ANSWERS_SUBJECT: &str = "chore(adlc): record review answers";
-
-/// Folds consecutive unpushed, unstated `chore(adlc): record review answers` commits at the tip
-/// of the run branch into one commit with the same tree (contract §6, review answers). Keeps
-/// the pull request's commit list readable when several reviewers, the verifier, dismissal and
-/// fix-review commit answers in sequence. Never rewrites a pushed commit, a commit covered by a
-/// statement, the run base, a merge commit, or a commit that changed anything outside foldable
-/// run files under `.adlc/changes/{folder}/`. Best effort: any Git or signing failure leaves the
-/// branch unchanged. Returns whether it folded commits.
-pub(crate) fn fold_answer_commits(
-    top: &std::path::Path,
-    dir: &std::path::Path,
-    st: &crate::state::RunState,
-) -> bool {
-    if st.eval {
-        return false;
-    }
-    let Some(branch) = st.branch.as_deref() else {
-        return false;
-    };
-    let reference = format!("refs/heads/{branch}");
-    let git_read = |args: &[&str]| -> Option<Vec<u8>> {
-        let mut command = adlc_evidence::git_read_command(top).ok()?;
-        command.args(args);
-        let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
-        out.status.success().then_some(out.stdout)
-    };
-    let git_text = |args: &[&str]| -> Option<String> {
-        String::from_utf8(git_read(args)?)
-            .ok()
-            .map(|s| s.trim().to_owned())
-    };
-    if git_text(&["symbolic-ref", "-q", "HEAD"]).as_deref() != Some(reference.as_str()) {
-        return false;
-    }
-    let Some(tip) = git_text(&["rev-parse", "--verify", "HEAD^{commit}"]) else {
-        return false;
-    };
-    let Ok(chain) = adlc_evidence::read_chain(top, &st.run) else {
-        return false;
-    };
-    let mut protected = std::collections::BTreeSet::new();
-    for (_, bytes) in chain {
-        let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) else {
-            return false;
-        };
-        for subject in statement.subject {
-            protected.insert(subject.digest.git_commit);
-        }
-    }
-    if let Ok(base) = adlc_packs::changes::base(dir) {
-        protected.insert(base);
-    }
-    if let Some(pushed) = &st.branch_pushed {
-        protected.insert(pushed.clone());
-    }
-    if let Some(draft) =
-        crate::pull_request_step::early_draft::stored(dir).and_then(|record| record.commit)
-    {
-        protected.insert(draft);
-    }
-    let is_pushed = |commit: &str| -> bool {
-        git_read(&[
-            "for-each-ref",
-            "--count=1",
-            "--contains",
-            commit,
-            "refs/remotes/origin/",
-        ])
-        .is_none_or(|out| !out.is_empty())
-    };
-    let prefix = format!(".adlc/changes/{}/", st.folder());
-    let answer_parent = |commit: &str| -> Option<String> {
-        if git_text(&["log", "-1", "--format=%s", "--end-of-options", commit]).as_deref()
-            != Some(ANSWERS_SUBJECT)
-        {
-            return None;
-        }
-        let parents = git_text(&[
-            "rev-list",
-            "--parents",
-            "--max-count=1",
-            "--end-of-options",
-            commit,
-        ])?;
-        let [id, parent] = parents.split(' ').collect::<Vec<_>>()[..] else {
-            return None;
-        };
-        let raw = git_read(&[
-            "diff-tree",
-            "-r",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--end-of-options",
-            parent,
-            id,
-        ])?;
-        let mut fields = raw.split(|b| *b == 0).filter(|field| !field.is_empty());
-        let mut entries = 0usize;
-        while let Some(header) = fields.next() {
-            let header = std::str::from_utf8(header).ok()?;
-            let path = std::str::from_utf8(fields.next()?).ok()?;
-            let [old_mode, new_mode, _, _, _] = header
-                .trim_start_matches(':')
-                .split(' ')
-                .collect::<Vec<_>>()[..]
-            else {
-                return None;
-            };
-            if !matches!(old_mode, "000000" | "100644") || !matches!(new_mode, "000000" | "100644")
-            {
-                return None;
-            }
-            let name = path
-                .strip_prefix(&prefix)
-                .filter(|name| !name.contains('/'))?;
-            if !adlc_evidence::run_data::folds(name) {
-                return None;
-            }
-            entries += 1;
-        }
-        (entries > 0).then(|| parent.to_owned())
-    };
-    let mut current = tip.clone();
-    let mut base_parent = tip.clone();
-    let mut count = 0usize;
-    while !protected.contains(&current) && !is_pushed(&current) {
-        let Some(parent) = answer_parent(&current) else {
-            break;
-        };
-        count += 1;
-        base_parent = parent.clone();
-        current = parent;
-    }
-    if count < 2 {
-        return false;
-    }
-    let Some(tree) = git_text(&["rev-parse", "--verify", &format!("{tip}^{{tree}}")]) else {
-        return false;
-    };
-    let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "true");
-    if sign && adlc_evidence::signing_programs(top).is_err() {
-        return false;
-    }
-    let git_write = |args: &[&str]| -> Option<String> {
-        let mut command = adlc_evidence::git_write_command(top).ok()?;
-        command.args(args);
-        let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
-    let Some(folded) = git_write(&[
-        "commit-tree",
-        if sign { "-S" } else { "--no-gpg-sign" },
-        &tree,
-        "-p",
-        &base_parent,
-        "-m",
-        ANSWERS_SUBJECT,
-    ]) else {
-        return false;
-    };
-    git_write(&[
-        "update-ref",
-        "-m",
-        ANSWERS_SUBJECT,
-        &reference,
-        &folded,
-        &tip,
-    ])
-    .is_some()
-}
-
-/// Commits the round-1 answer files that ADLC took from the pre-review, so `done` does
-/// not refuse them as uncommitted changes (contract §6, "`mutation`: pre-review"). It commits
-/// only those files, each only when it differs from `HEAD`, with the person's own Git config.
-/// It commits nothing when the repository's `commit.subjectPattern` refuses the subject. Any
-/// Git failure leaves the files for the agent to commit. Returns whether it made a commit.
-pub(crate) fn commit_pre_review_answers(
-    top: &std::path::Path,
-    state_dir: &std::path::Path,
-    folder: &str,
-) -> bool {
-    let Some(state) = adlc_review::state::load(state_dir).ok().flatten() else {
-        return false;
-    };
-    let in_head = |path: &str| {
-        adlc_evidence::git_read_command(top)
-            .ok()
-            .and_then(|mut command| {
-                command.args(["cat-file", "blob", &format!("HEAD:{path}")]);
-                adlc_evidence::git_output(&mut command, &[]).ok()
-            })
-            .filter(|output| output.status.success())
-            .map(|output| output.stdout)
-    };
-    let paths: Vec<String> = state
-        .staged
-        .iter()
-        .map(|id| format!(".adlc/changes/{folder}/review-r1-{id}.json"))
-        .filter(|path| {
-            std::fs::read(top.join(path)).is_ok_and(|bytes| in_head(path) != Some(bytes))
-        })
-        .collect();
-    if paths.is_empty() {
-        return false;
-    }
-    match crate::commit_subjects::pattern(top, state_dir) {
-        Ok(None) => {}
-        Ok(Some(pattern)) if pattern.is_match(ANSWERS_SUBJECT) => {}
-        _ => return false,
-    }
-    let git = || adlc_evidence::git_publish_command(top).ok();
-    let (Some(mut add), Some(mut commit)) = (git(), git()) else {
-        return false;
-    };
-    add.args(["--literal-pathspecs", "add", "--"]).args(&paths);
-    commit
-        .args([
-            "--literal-pathspecs",
-            "commit",
-            "--no-verify",
-            "-m",
-            ANSWERS_SUBJECT,
-            "--",
-        ])
-        .args(&paths);
-    [add, commit].iter_mut().all(|command| {
-        let _refs = adlc_evidence::git_runs(command);
-        command.output().is_ok_and(|output| output.status.success())
-    })
 }
 
 /// The pre-review dispatches of `mutation`: read-only reviewers of the later `review` that
@@ -896,209 +681,6 @@ mod tests {
             ),
         ] {
             assert_eq!(super::action(message), next);
-        }
-    }
-
-    /// ADLC commits the pre-review answers that it took, and only those. A subject that
-    /// the repository's pattern refuses, or an answer that `HEAD` already holds, commits nothing.
-    #[test]
-    fn the_core_commits_only_the_pre_review_answers_it_took() {
-        use crate::testutil::git;
-        // (name, the base's commit.subjectPattern, whether the answer is already committed,
-        // whether ADLC commits)
-        let cases = [
-            ("no pattern", None, false, true),
-            (
-                "a pattern that takes the subject",
-                Some("^chore"),
-                false,
-                true,
-            ),
-            (
-                "a pattern that refuses the subject",
-                Some("^feat"),
-                false,
-                false,
-            ),
-            ("an answer that HEAD holds", None, true, false),
-        ];
-        for (name, pattern, committed, commits) in cases {
-            let top = crate::testutil::temp_repo("pre-review-answers-commit");
-            let mut config = serde_json::json!({"signing":{"mode":"unsigned"}});
-            if let Some(pattern) = pattern {
-                config["commit"] = serde_json::json!({"subjectPattern": pattern});
-            }
-            std::fs::create_dir_all(top.join(".adlc")).unwrap();
-            std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
-            git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
-            git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "base"]).unwrap();
-            let base = git(&top, &["rev-parse", "HEAD"]).unwrap();
-            let state_dir = crate::testutil::temp_dir("pre-review-answers-state");
-            std::fs::write(state_dir.join("base"), base.trim()).unwrap();
-            crate::review_findings::tests::write_state(&state_dir, "review", &[]);
-            let file = state_dir.join("review.json");
-            let mut state: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            state["staged"] = serde_json::json!(["correctness"]);
-            std::fs::write(&file, state.to_string()).unwrap();
-            let answer = ".adlc/changes/run-1/review-r1-correctness.json";
-            let other = ".adlc/changes/run-1/review-r1-tests.json";
-            for path in [answer, other] {
-                std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
-                std::fs::write(top.join(path), r#"{"findings":[],"complete":true}"#).unwrap();
-            }
-            if committed {
-                git(&top, &["add", "--", answer]).unwrap();
-                git(&top, &["commit", "-q", "--no-gpg-sign", "-m", "answer"]).unwrap();
-            }
-            let head = git(&top, &["rev-parse", "HEAD"]).unwrap();
-            assert_eq!(
-                super::commit_pre_review_answers(&top, &state_dir, "run-1"),
-                commits,
-                "{name}"
-            );
-            let status = git(&top, &["status", "--porcelain", "--untracked-files=all"]).unwrap();
-            assert_eq!(
-                status.contains("review-r1-correctness"),
-                !commits && !committed,
-                "{name}: {status}"
-            );
-            // A file that the pre-review did not give stays for the agent.
-            assert!(status.contains("review-r1-tests"), "{name}: {status}");
-            let moved = git(&top, &["rev-parse", "HEAD"]).unwrap() != head;
-            assert_eq!(moved, commits, "{name}");
-            if commits {
-                let subject = git(&top, &["log", "-1", "--format=%s"]).unwrap();
-                assert_eq!(subject.trim(), super::ANSWERS_SUBJECT, "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn fold_answer_commits_folds_only_consecutive_unpushed_unstated_answer_commits() {
-        use crate::testutil::{git, temp_dir, temp_repo};
-        let commit_files = |top: &std::path::Path, subject: &str, files: &[(&str, &str)]| {
-            for (path, text) in files {
-                let target = top.join(path);
-                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                std::fs::write(target, text).unwrap();
-            }
-            git(top, &["add", "--all"]).unwrap();
-            git(top, &["commit", "-q", "--no-gpg-sign", "-m", subject]).unwrap();
-            git(top, &["rev-parse", "HEAD"]).unwrap().trim().to_owned()
-        };
-        let a1 = ".adlc/changes/T-1/review-r1-correctness.json";
-        let a2 = ".adlc/changes/T-1/review-r1-security.json";
-        let a3 = ".adlc/changes/T-1/review-verdicts.json";
-        let s = super::ANSWERS_SUBJECT;
-        type Entry<'a> = (&'a str, &'a [(&'a str, &'a str)]);
-        struct Row<'a> {
-            name: &'a str,
-            commits: &'a [Entry<'a>],
-            pushed_idx: Option<usize>,
-            expect_folded: bool,
-            expect_count: usize,
-        }
-        let rows = [
-            Row {
-                name: "three consecutive answer commits fold into one",
-                commits: &[
-                    (s, &[(a1, "{\"findings\":[]}")]),
-                    (s, &[(a2, "{\"findings\":[]}")]),
-                    (s, &[(a3, "{\"verdicts\":[]}")]),
-                ],
-                pushed_idx: None,
-                expect_folded: true,
-                expect_count: 1,
-            },
-            Row {
-                name: "single answer commit stays unchanged",
-                commits: &[(s, &[(a1, "{\"findings\":[]}")])],
-                pushed_idx: None,
-                expect_folded: false,
-                expect_count: 1,
-            },
-            Row {
-                name: "pushed answer commit stops folding",
-                commits: &[
-                    (s, &[(a1, "{\"findings\":[]}")]),
-                    (s, &[(a2, "{\"findings\":[]}")]),
-                    (s, &[(a3, "{\"verdicts\":[]}")]),
-                ],
-                pushed_idx: Some(0),
-                expect_folded: true,
-                expect_count: 2,
-            },
-            Row {
-                name: "answer commit with code change is never folded",
-                commits: &[
-                    (s, &[(a1, "{\"findings\":[]}"), ("src/a.rs", "fn a() {}")]),
-                    (s, &[(a2, "{\"findings\":[]}")]),
-                ],
-                pushed_idx: None,
-                expect_folded: false,
-                expect_count: 2,
-            },
-            Row {
-                name: "answer commit after code commit folds only the answers above code",
-                commits: &[
-                    ("fix(core): fix bug", &[("src/a.rs", "fn a() {}")]),
-                    (s, &[(a1, "{\"findings\":[]}")]),
-                    (s, &[(a2, "{\"findings\":[]}")]),
-                ],
-                pushed_idx: None,
-                expect_folded: true,
-                expect_count: 2,
-            },
-        ];
-        for Row {
-            name,
-            commits,
-            pushed_idx,
-            expect_folded,
-            expect_count,
-        } in rows
-        {
-            let top = temp_repo("fold-review-answers");
-            git(&top, &["switch", "-q", "-c", "feature"]).unwrap();
-            let base = commit_files(&top, "base", &[("README.md", "hi\n")]);
-            let dir = temp_dir("fold-review-answers-dir");
-            std::fs::write(dir.join("base"), &base).unwrap();
-            let mut st: crate::state::RunState = serde_json::from_value(serde_json::json!({
-                "run": "T-1", "request": "Synthetic", "session": "s-1", "branch": "feature",
-                "open": 0, "status": "open", "flail": {}, "waiting_for": "agent",
-                "questions": [], "answers": [],
-            }))
-            .unwrap();
-            let mut ids = Vec::new();
-            for (subject, files) in commits {
-                ids.push(commit_files(&top, subject, files));
-            }
-            if let Some(idx) = pushed_idx {
-                st.branch_pushed = Some(ids[idx].clone());
-            }
-            let tree_before = git(&top, &["rev-parse", "HEAD^{tree}"]).unwrap();
-            assert_eq!(
-                super::fold_answer_commits(&top, &dir, &st),
-                expect_folded,
-                "{name}"
-            );
-            assert_eq!(
-                git(&top, &["rev-parse", "HEAD^{tree}"]).unwrap(),
-                tree_before,
-                "{name}: tree stays identical"
-            );
-            assert_eq!(
-                git(&top, &["status", "--porcelain"]).unwrap(),
-                "",
-                "{name}: working tree stays clean"
-            );
-            let count: usize = git(&top, &["rev-list", "--count", &format!("{base}..HEAD")])
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            assert_eq!(count, expect_count, "{name}");
         }
     }
 }

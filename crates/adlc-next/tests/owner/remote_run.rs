@@ -2133,14 +2133,13 @@ fn a_leader_answer_needs_the_base_the_owners_click_and_the_leader_link() {
     );
     // The run record names the leader and its reason, never the owner.
     let folder = support::planning::folder(&model.repo, &run);
-    let record: Value = serde_json::from_slice(
-        &std::fs::read(
-            model
-                .repo
-                .join(format!(".adlc/changes/{folder}/run-record.json")),
-        )
-        .unwrap(),
-    )
+    let record: Value = serde_json::from_str(&support::git(
+        &model.repo,
+        &[
+            "show",
+            &format!("refs/adlc/record/{run}:.adlc/changes/{folder}/run-record.json"),
+        ],
+    ))
     .unwrap();
     let text = record.to_string();
     assert!(text.contains(r#""source":"leader""#), "{record}");

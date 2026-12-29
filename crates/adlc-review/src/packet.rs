@@ -826,7 +826,7 @@ impl Packet {
     /// Add the `H`-relative test diff and the removal records of a retroactive run. The
     /// `tests` reviewer reads them to confirm that coverage stays after a removal. A run that
     /// is not retroactive adds nothing.
-    pub(crate) fn add_branch_test_removals(&mut self, top: &Path) -> Result<()> {
+    pub(crate) fn add_branch_test_removals(&mut self, top: &Path, run_dir: &Path) -> Result<()> {
         let folder = self.folder.as_str();
         let ticket_path = format!(".adlc/changes/{folder}/ticket.json");
         let Some(ticket) = base_text(top, &self.to, &ticket_path)? else {
@@ -865,7 +865,7 @@ impl Packet {
             Some(text) => Some(text.into_bytes()),
             None => {
                 let record_path = format!(".adlc/changes/{folder}/run-record.json");
-                base_text(top, &self.to, &record_path)?
+                let recorded = base_text(top, &self.to, &record_path)?
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                     .and_then(|record| {
                         let value = record
@@ -876,7 +876,15 @@ impl Packet {
                             Value::String(text) => Some(text.into_bytes()),
                             other => serde_json::to_vec(&other).ok(),
                         }
-                    })
+                    });
+                recorded.or_else(|| {
+                    std::fs::read(
+                        run_dir
+                            .join("run-files")
+                            .join(adlc_packs::test_removal::FILE),
+                    )
+                    .ok()
+                })
             }
         };
         let Some(bytes) = bytes else {

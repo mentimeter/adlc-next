@@ -2466,6 +2466,121 @@ fn plan_approval_on_base_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
+/// A branch test removal whose record is only on the build statement's evidence passes
+/// without a test-removals file or a run record on the branch.
+#[test]
+fn test_removals_without_record_on_branch_pass() {
+    let mut f = crate::retroactive::Fixture::new();
+    f.recorded = f.repo.commit(
+        "tests/behavior.rs",
+        "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n",
+    );
+    f.ticket["retroactive"]["head"] = json!(f.recorded);
+    f.ticket["retroactive"]["owner"]["head"] = json!(f.recorded);
+    f.ticket["retroactive"]["patchId"] = json!(
+        subject(&f.repo.0, &f.recorded, Some(&f.base))
+            .unwrap()
+            .patch_id
+            .unwrap()
+    );
+    f.save();
+    let blob = git(
+        &f.repo.0,
+        &["rev-parse", &format!("{}:tests/behavior.rs", f.recorded)],
+    );
+    std::fs::write(
+        f.repo.0.join("tests/behavior.rs"),
+        "#[test]\nfn stays() {}\n",
+    )
+    .unwrap();
+    git(&f.repo.0, &["add", "--", "tests/behavior.rs"]);
+    git(
+        &f.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove the duplicate",
+        ],
+    );
+    let removing = f.repo.head();
+    f.head = removing.clone();
+    let record = json!({
+        "schema": "adlc.test-removals/1",
+        "removals": [{
+            "path": "tests/behavior.rs",
+            "test": "answer",
+            "blob": blob,
+            "commit": removing,
+            "base": {"result": "passed", "log": "test answer ... ok"},
+            "head": {"result": "absent", "log": "no test named answer"},
+            "reason": {
+                "kind": "duplicate",
+                "detail": "The test duplicates the test that stays."
+            },
+            "replacement": {"path": "tests/behavior.rs", "test": "stays"}
+        }]
+    });
+    let mut record_evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    record_evidence.name = adlc_evidence::run_data::evidence_name("test-removals.json");
+    let confirmed = json!({
+        "schema": adlc_packs::test_removal::CONFIRMATION_SCHEMA,
+        "removals": [{
+            "path": "tests/behavior.rs",
+            "test": "answer",
+            "confirmed": true,
+            "reason": "The other test checks the same answer."
+        }]
+    });
+    let mut confirmation = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        &serde_json::to_vec(&confirmed).unwrap(),
+    )
+    .unwrap();
+    confirmation.name = adlc_packs::test_removal::CONFIRMATION_EVIDENCE.into();
+    f.chain(crate::retroactive::STEPS, |st| {
+        if st.predicate.step == "build" {
+            st.predicate.evidence.push(record_evidence.clone());
+        }
+        if st.predicate.step == "review" {
+            st.predicate.reviewers.push(Reviewer {
+                id: "tests".into(),
+                model: "synthetic".into(),
+                confirmed: 0,
+                dismissed: 0,
+                needs_person: 0,
+                follow_ups: 0,
+            });
+            st.predicate.evidence.push(confirmation.clone());
+        }
+    });
+    // Neither the removal record nor the run record is on the branch.
+    let listed = git(
+        &f.repo.0,
+        &[
+            "ls-tree",
+            "--name-only",
+            "HEAD",
+            &format!(".adlc/changes/{ID}/"),
+        ],
+    );
+    assert!(
+        !listed.contains("test-removals.json") && !listed.contains("run-record.json"),
+        "{listed}"
+    );
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
 const CHECKS_SPEC: &str = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n";
 
 /// A chain whose plan approval, at `time`, carries `evidence`. The head spec is

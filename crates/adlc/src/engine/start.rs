@@ -1382,6 +1382,7 @@ impl Engine {
                 review_level: None,
                 level: None,
                 run_files: Default::default(),
+                run_file_digests: Default::default(),
                 team_review_skip: None,
                 rebases: Vec::new(),
                 base_move: None,

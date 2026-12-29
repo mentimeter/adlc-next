@@ -5639,21 +5639,36 @@ pub fn plan_commit(run_dir: &Path) -> Result<Option<String>, PackError> {
 }
 
 /// The last approval's plan commit, `planCommit` in the run log, and the spec
-/// at it. A run log without one gives none.
+/// that the owner approved, from run state. Older runs read the spec at the plan commit.
+/// A run log without `planCommit` gives none.
 fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     let restart = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
     let Some(commit) = plan_commit(ctx.run_dir)? else {
         return Ok(None);
     };
+    if !adlc_evidence::object_id(&commit) {
+        return Err(PackError::new(
+            format!(
+                "Cannot read spec.md at the approved plan commit {commit}: the run log names no commit."
+            ),
+            restart,
+        ));
+    }
+    if let Ok(text) = std::fs::read_to_string(ctx.run_dir.join("approved-spec.md")) {
+        let spec = spec::parse(&text).map_err(|_| {
+            PackError::new(
+                "Cannot read the approved spec in run state: it does not parse.",
+                restart,
+            )
+        })?;
+        return Ok(Some((commit, spec)));
+    }
     let unreadable = |reason: &str| {
         PackError::new(
             format!("Cannot read spec.md at the approved plan commit {commit}: {reason}."),
             restart,
         )
     };
-    if !adlc_evidence::object_id(&commit) {
-        return Err(unreadable("the run log names no commit"));
-    }
     let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.folder);
     let output = changes::git(ctx.top, &["cat-file", "blob", &object])?;
     if !output.status.success() {

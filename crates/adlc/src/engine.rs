@@ -180,7 +180,7 @@ pub(crate) const SIGNED_APPROVAL_NUDGE: &str = "The owner's plan approval is sig
 
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
-const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
+const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, then call done. Dispatch it again only if it ended without writing the file.";
 const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 /// What the agent does when a planner dispatch ends without handing back a report.
 const PLANNER_WITHOUT_REPORT: &str = " If the planner ends without a report, call done anyway: ADLC checks the plan files, not the report. If done says a plan file is missing, dispatch the planner again with this brief.";
@@ -4638,14 +4638,14 @@ const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs
 
 /// The `questions` instruction after the eval policy answered the planner
 /// questions.
-const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again.";
+const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC adds the plan files to the first work commit. After a refusal, fix the plan files and call done again.";
 
 /// The `plan-approval` instruction after the eval policy approved the plan.
 const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// The `questions` instruction after the human gate policy answered the planner
 /// questions.
-const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again.";
+const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. The planner calls done itself; when it returns, call next. If the step is still questions after the planner returns, call done. ADLC adds the plan files to the first work commit. After a refusal, fix the plan files and call done again.";
 
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";

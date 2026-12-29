@@ -881,20 +881,22 @@ How the tool treats an approval with a schema 2 digest:
 
 #### Appendix checks at build
 
-- Each approval records `planCommit` in its run-log event: the repository HEAD that holds the approved plan (§13).
-  The owner, away answers, express approval and eval approval all record it.
+- Each approval records `planCommit` in its run-log event: the run base commit (§13). The owner, away answers, express
+  approval and eval approval all record it. The approval saves the approved spec in run state as `approved-spec.md`.
 - `build` runs the Appendix checks of the current `spec.md`. A check that changed, was added or was removed after the
   approval never refuses `build`.
 - `build` runs the Appendix checks before the selected test commands (§6, "`build`: the order of the checks").
-- [`checks_changed_after_approval`](../crates/adlc-packs/src/steps.rs) lists each such check. It reads `spec.md` at
-  the last `planCommit` and compares its Appendix checks with the current checks.
+- [`checks_changed_after_approval`](../crates/adlc-packs/src/steps.rs) lists each such check. It reads the approved
+  spec from run state, or for an older run from `spec.md` at the last `planCommit`, and compares its Appendix checks
+  with the current checks.
 - The list also names each repository file that an approved check runs and that changed after the approval (see
   below).
 - The review packet carries the list in its `changedChecks` field
   ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check. It also carries the
   best-effort plan warnings in its `planWarnings` field.
-- The list never refuses a step. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
-  that names a missing commit or a commit without the run's `spec.md`, and approval state that ADLC cannot read.
+- The list never refuses a step. A run approved before `planCommit` existed lists nothing. So does an approval state
+  that ADLC cannot read, and an older run whose `planCommit` names a missing commit or a commit without the run's
+  `spec.md`.
 - The list has two groups
   ([`checks_since_approval`](../crates/adlc-packs/src/steps.rs)):
   - **Changed after approval**: a check that changed, was added or was removed, and a check whose run file changed,
@@ -905,11 +907,11 @@ How the tool treats an approval with a schema 2 digest:
 - While the first group is not empty, `pull-request` keeps the pull request a draft. Each check of the group is an
   open decision for the owner, the same as a design change. The draft hold, the way it ends and the round field
   `checksAtReopen` are in "Review: design changes" (§6). ADLC never asks the owner a question about it.
-- At `pull-request`, a run log with a `planCommit` that ADLC cannot compare holds the pull request a draft too.
-  Examples are a commit that the repository does not hold, a `spec.md` that does not parse and a check file that git
-  cannot read. One line says that ADLC could not compare the checks with the approved plan, gives the reason and
+- At `pull-request`, approval state that ADLC cannot compare holds the pull request a draft too. Examples are an
+  approved spec that does not parse, an older run whose `planCommit` names a missing commit, and a check file that
+  git cannot read. One line says that ADLC could not compare the checks with the approved plan, gives the reason and
   says the next action: call `next` to compare the checks again, or restore the named state. The instruction never
-  says that the checks changed after the plan approval. A run log with no `planCommit` holds nothing.
+  says that the checks changed after the plan approval. A run with no `planCommit` holds nothing.
 - ADLC reads the run's files in its checkout: the worktree that has the run's branch checked out (see
   [`run_checkout`](../crates/adlc/src/git.rs)). When no worktree has it, ADLC uses the checkout that it runs
   in. The packet, the turn-end reminder and `reopen` read the same tree.
@@ -928,14 +930,14 @@ The owner decides on the pull request, after the run:
 | The owner wants | The owner does |
 | --- | --- |
 | The check as it is now | Marks the pull request ready. When a feedback round reopens the run, the check passes as kept as built. |
-| The changed check in the plan | Approves a revised plan. Its `planCommit` holds the check, so the list is empty. |
+| The changed check in the plan | Approves a revised plan. The new approval holds the check, so the list is empty. |
 | The approved check | Starts a new run. |
 
 A check **runs a file** when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
 of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
 [`run_files.rs`](../crates/adlc-paths/src/run_files.rs).
 
-- ADLC compares each such file with the same path at `planCommit`
+- ADLC compares each such file with the same path at the run base named by `planCommit`
   ([`check_files.rs`](../crates/adlc-packs/src/check_files.rs)). A file that changed, was added or was removed is
   listed.
 - For a link, ADLC compares the link and the file it points to.
@@ -3070,9 +3072,9 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | Step | The agent does | ADLC checks | When |
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
-| `plan` | Writes the ticket and the spec; ADLC commits them | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder committed and clean after core updates | Any signal |
-| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question with options has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
-| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder committed and clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
+| `plan` | Writes the ticket and the spec; ADLC adds them to the first work commit | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; plan files left for the first work commit, or one plan commit for team review, retroactive runs and feedback-round revisions | Any signal |
+| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC adds the plan files to the first work commit | Each planner question with options has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; plan files left for the first work commit, or one plan commit for team review, retroactive runs and feedback-round revisions | `owner-decision` |
+| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC adds the plan files to the first work commit | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; plan files left for the first work commit, or one plan commit for team review, `approveElsewhere`, retroactive runs and feedback-round revisions | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when ADLC names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; ADLC keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then ADLC locks the ticket | `behavior-change` except a light change; see also `test-first` after `build` and "Test-first: off" |
@@ -10017,7 +10019,7 @@ report for the rest (see "`pull-request`: artifacts"):
 ```
 
 - The heading is `ADLC`. It starts with 🧭 when no follow-up section comes before it.
-- ADLC reads the run record at `HEAD` for the `stats` section (§7.2, "Run stats").
+- ADLC reads the run record from its record ref, or from `HEAD` for an older run, for the `stats` section (§7.2, "Run stats").
 - Each line shows only when it has a source. A block with no line is left out.
 
 When the latest `build` or `static-checks` statement after the base boundary has valid `base-test-failures` evidence
@@ -10692,7 +10694,7 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 | `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
 | `review-comment` | A comment on a line of the diff | It has words |
 | `comment` | A comment on the pull request | It has words |
-| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed or Follow-ups group (§6, "Review: findings the run does not fix"). A disputed finding is not an item |
+| `finding` | A review finding of the run, from ADLC's review records, or from `followUps` in the run record ref, or at `HEAD` for an older run, when the run folder holds no review records | It is in the Not fixed or Follow-ups group (§6, "Review: findings the run does not fix"). A disputed finding is not an item |
 
 - Each item has a `group`. Checks and statuses are in `ci`.
 - A review, review comment or comment from a bot is in `bot`.
@@ -13126,7 +13128,7 @@ level rules (§12, "Repository `signals`"). Each mode reads its own source:
 | Mode | Reads | Counts |
 |---|---|---|
 | `stats` | The `review-level` lines in `log.jsonl` of each run folder in this clone | The runs of this clone |
-| `stats --records` | The `reviewLevel` of the newest committed run record of each run (§7.2, "Review level in the record") | The runs of every clone whose records reached the history |
+| `stats --records` | The `reviewLevel` of the newest run record of each run, on its record ref or in history (§7.2, "Review level in the record") | The runs whose record refs or history reached the clone |
 
 
 - When a check of `review` or `second-opinion` passes in a run whose level was `light`, ADLC writes a
@@ -13159,13 +13161,15 @@ A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.j
 ##### Run stats from the records
 
 `adlc-next stats --records [--by step|model|month|version] [--json]` shows the run stats that the committed run records
-hold (§7.2, "Run stats"). It reads the git history, not the run folders, so it counts runs from any machine. It writes
-nothing, calls no model and sends nothing off the machine. It takes the other flags of `stats`, but not `--session` or
-`--run`. `--by` without `--records` is a usage error.
+hold (§7.2, "Run stats"). It reads the record refs and the git history, not the run folders, so it counts runs from any
+machine. It first fetches `refs/adlc/record/*` from origin, best effort, and uses the local refs when offline. It
+writes nothing, calls no model and sends nothing off the machine. It takes the other flags of `stats`, but not
+`--session` or `--run`. `--by` without `--records` is a usage error.
 
-It reads every commit that any ref reaches. For each path `.adlc/changes/<run>/run-record.json` it takes the
-newest record that holds a `stats` section, with the trusted git reader. A run counts once. A record without `stats`,
-a record that is not valid JSON and a record of more than 4 MiB count in no row. It reads at most 20000 records.
+It reads every record ref and every commit that any ref reaches. For each path `.adlc/changes/<run>/run-record.json`
+it takes the newest record that holds a `stats` section, with the trusted git reader. A run counts once. A record
+without `stats`, a record that is not valid JSON and a record of more than 4 MiB count in no row. It reads at most
+20000 records.
 
 | `--by` | A row is | `runs` counts | Time columns |
 |---|---|---|---|
@@ -13223,7 +13227,8 @@ it. A part that no section holds has `runs: 0`.
 ##### Levels from the records
 
 `stats --records` also shows the level shares, the most common cause of each raise and the light misses from the
-`level` of the newest committed run record of each run (§7.2, "Level in the record"). A run counts once.
+`level` of the newest run record of each run, on its record ref or in history (§7.2, "Level in the record"). A run
+counts once.
 
 - A run counts when `level.final` is a known level. A record without `level`, or with an unknown `final`, counts as
   no run.
@@ -14863,7 +14868,7 @@ The resumption opens the stopped step again, as a `retry` answer does:
   request.
 - The run record lists the stop and a `resume` entry, in time order (§7.2, "The run record").
 
-At each owner stop, ADLC saves the tip of the run's branch after the record commit as `stoppedHead`. The
+At each owner stop, ADLC saves the tip of the run's branch when it records the stop as `stoppedHead`. The
 resumption compares it with the tip now.
 
 The reply is `{"ok":true,"run":"T-…","status":"open","step":"…","waitingFor":"agent","next":"…"}`. It has a
@@ -17278,8 +17283,12 @@ words (§7.1):
 
 #### The run record
 
-The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only ADLC writes it, from run state and the run folder. It holds these parts:
+The **run record** is `.adlc/changes/<run>/run-record.json`. ADLC keeps it in a commit on
+`refs/adlc/record/<ticket id>`, one ref per run, off the run branch and off `main`. The commit holds only the record
+file. The ref has a branch mirror like every other `refs/adlc/` ref (§9.1, "The branch mirror"). An older run may hold
+the record in a commit on the branch; readers read the ref first, then the branch. The record holds what a clone
+without the run folder needs to know about a run. Only ADLC writes it, from run state and the run folder. It holds
+these parts:
 
 | Key | Holds |
 |---|---|
@@ -17289,23 +17298,23 @@ know about a run. Only ADLC writes it, from run state and the run folder. It hol
 | `flakyTests` | The flaky passes of the run's checks |
 | `unrelatedTests` | The failures of passing checks that fail the same way on the run base |
 | `headFailures` | Each head failure that the run repaired, with the commit that repaired it |
-| `runFiles` | The run files that a record commit folded in |
+| `runFiles` | The foldable run files that ADLC took from the working tree at a step's `done` |
 | `stats` | The run's measurements, once the run has finished |
 | `reviewLevel` | The level of a `light` run after its review checks, for `stats --records` |
 | `level` | The level that `start` chose, each later change with its cause, and the final diff facts, for `stats --records` |
 | `planWarnings` | The best-effort plan warnings: inferred or missing Check links and answers without a spec link |
 | `pullRequest` | The pull request that the run opened, from run state: `url` and `number` |
 
-- `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once a
-  record commit folds it (see "Folded run files").
+- `questions.json` stays the planner's list of questions until plan approval. The record keeps a copy once ADLC
+  takes it at a passing `done` (see "Folded run files").
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
 related-test plan (see "Related tests in the record"), `flakyTests` and `unrelatedTests` when a check passed with
 tests that failed outside the change (see "Tests outside the change"), `headFailures` when the run repaired head
-failures of a retroactive run, `runFiles` once a record commit folds run
-files (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
+failures of a retroactive run, `runFiles` once ADLC takes foldable run
+files at a passing `done` (see "Folded run files"), `stats` once the run has finished (see "Run stats"), `reviewLevel` once a review
 check passed while the run was `light` (see "Review level in the record"), `level` once the run recorded its level
 (see "Level in the record"), `planWarnings` when the plan has warnings, and `pullRequest` once run state holds one: `{"url": ..., "number": ...}`, the same `pullRequest` that run state keeps. It has one entry for each recorded answer,
 in the order ADLC recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
@@ -17354,12 +17363,12 @@ Follow-ups in the record:
   and the version stayed 2. A later section can join in the same way, unless an older reader would read it wrongly. A
   reader skips a key that it does not know.
 - A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`. This
-  includes a run on the `minimal` path, whose branch then holds a run folder with only `run-record.json`. A run with
+  includes a run on the `minimal` path, whose record stays on its ref and whose branch holds no run folder. A run with
   none of these, such as a stopped run with no answer, gets none.
 - The record of a finished run with no decision and no finding holds the stats only. When its commit fails, the
   finish goes on without it, and the run log keeps the reason.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
-  `followUps` of the record at `HEAD`.
+  `followUps` of the record on its ref, or at `HEAD` for an older run.
 
 Related tests in the record:
 
@@ -17475,35 +17484,34 @@ Level in the record:
 
 Folded run files:
 
-A record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
-`ticket.json`, `spec.md` and `run-record.json` in the run folder. ADLC makes one at the finish and at a stop, not
-after a step that passes (see "When ADLC writes the record").
+A run's foldable files are the files in its run folder that [`run_data::folds`](../crates/adlc-base/src/run_data.rs)
+names. They hold review answers, verdicts, mutation notes, test removals and other step data. They stay off the run
+branch: the branch, and `main` after the merge, keep only `ticket.json`, `spec.md` and `practices.json` from the run
+folder.
 
-- The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
-  these three. Each must be a regular file.
-- It keeps each file in `runFiles`, by file name. JSON text keeps its value. Other text keeps a string.
-- It never keeps an empty file: no text, or a JSON value that holds nothing, such as `{"items":[]}`. An object whose
-  only non-empty field is `schema` is empty.
-- It deletes each of those files in the same commit, also an empty one.
-- `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
-- Subagents still write and commit the files, and ADLC reads them from commits until the step passes.
-- A passing `done` folds nothing. The run files stay on the branch, as the agents committed them, until the finish or a
-  stop. The finish folds all of them in the one record commit before the certificate. The [run-record
-  vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps that commit at
-  `done`, and `the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back` in
-  [`run_record.rs`](../crates/adlc/src/run_record.rs) pins the commit.
-- A stop folds them too, so a run that stops after any step leaves only the three files in the run folder. A run that
-  the agent abandons with no stop keeps its run files on the branch.
-- A later check never counts the record commit as a change of the run's step. `mutation` applies it to `built.json`
-  before it compares (§5, "Mutation"). `mutation_never_counts_the_record_commit_and_still_counts_the_agent` in
-  [mutation_step.rs](../crates/adlc-next/tests/build/mutation_step.rs) pins the sequence from `static-checks` through the
-  record commit to `mutation`, with and without an agent commit after it, and a folded file that the agent brings back.
-- The repository's `commit.subjectPattern` does not apply to the record commit (§6, "`pull-request`: the title and
-  commit subjects").
+- At a passing `done` for a step other than `plan` and `questions`, ADLC reads each foldable file from the working
+  tree. Each must be a regular file.
+- ADLC stores the value in run state `runFiles`, by file name: JSON text keeps its value, and other text keeps a
+  string. It records each taken file on the evidence ref as `run-file:<name>`.
+- ADLC never stores an empty file: no text, or a JSON value that holds nothing, such as `{"items":[]}`. An object
+  whose only non-empty field is `schema` is empty. Empty risk-check and fixes files are dropped.
+- A clean reviewer answer stays on the evidence ref only; it is not copied to `runFiles`.
+- ADLC removes the file from the working tree and the index after the step check passes. The clean-tree rule then
+  sees a clean tree.
+- `runFiles` keeps what earlier passes took. A file of the same name replaces the earlier copy. An older run's files
+  that are already committed at `HEAD` stay on the branch.
+- Agents write the step files in the working tree without committing them. The briefs of later agents carry the
+  content they need: the test-first builder gets `premortem.json`, and the `tests` reviewer gets `test-removals.json`
+  ([`crates/adlc-review/src/packet.rs`](../crates/adlc-review/src/packet.rs)).
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps
+  that write nothing to the branch at `done`. `done_takes_step_files_from_the_working_tree` and
+  `empty_step_files_leave_no_copy` in [`review.rs`](../crates/adlc-next/tests/review/review.rs) pin the taken files.
+- A later check never counts the record or taken run files as a change of the run's step. The repository's
+  `commit.subjectPattern` does not apply to the record commit (§6, "`pull-request`: the title and commit subjects").
 - No step refuses a path or a commit that ADLC wrote. `no_step_refuses_what_adlc_wrote` in
   [step_walk.rs](../crates/adlc-next/tests/lifecycle/step_walk.rs) walks each step table with a stub agent and pins it.
-- When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, ADLC
-  makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
+- A run that started before this rule follows it from its next `done`. Step files that it already committed stay on
+  its branch.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
 
 A reader that finds no file reads the copy in the record of the run folder, with `read_run_file` in
@@ -17513,7 +17521,7 @@ A reader that finds no file reads the copy in the record of the run folder, with
 |---|---|
 | `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
 | `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
-| `test-removals.json` | The removal records that ADLC checks and the `tests` reviewer reads. The finish folds them into the run record |
+| `test-removals.json` | The removal records that ADLC checks and the `tests` reviewer reads. ADLC keeps them in the run record's `runFiles` |
 | `questions.json` | Plan checks, the shown-question check, the `owner-decision` signal, the lost-path check of a move onto a newer base, the question ids of the start context and of a retroactive run, the agent's own questions and the plain-words hint |
 
 The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-base/src/run_data.rs).
@@ -17791,69 +17799,56 @@ When ADLC writes the record:
 
 | Moment | What ADLC does |
 |---|---|
-| The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, ADLC takes the run's `stats` and commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
-| The owner or the policy stops the run | After ADLC saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
+| The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, ADLC takes the run's `stats` and writes the record on its record ref. The certificate names the last work commit. The record is pushed with the other run refs, or through its branch mirror. |
+| The owner or the policy stops the run | After ADLC saves the stopped state, it writes the record with the stop entry on its record ref and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
 
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
-- A `done` that passes and does not close the run writes no record. The run files stay on the branch until the finish or
-  a stop. So a run that passes from `plan-approval` to the finish has one record commit, the certificate's subject.
-- A record with no decision and no finding holds `stats` only. ADLC writes it only when the run branch already holds
-  a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
-  finish: the log gets a `run-record` event with `outcome: failed` or `skipped` and the reason, and the run has
-  no section.
-- A retried `done` for `review` or `second-opinion` after a record commit passes on the reviewed change: a tree that
+- A `done` that passes and does not close the run writes no record.
+- A record with no decision and no finding holds `stats` only. ADLC writes it to its ref too, so every finished run
+  counts in the stats. A failed write of such a record does not stop the finish: the log gets a `run-record` event
+  with `outcome: failed` or `skipped` and the reason, and the run has no section.
+- A retried `done` for `review` or `second-opinion` after a record write passes on the reviewed change: a tree that
   differs only in run data is the reviewed tree.
-- A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
-  branch. The run log gets a `run-record` event with `outcome: skipped`.
-- ADLC writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record
-  commit. A run branch that is origin's default branch gets none either: the log gets `outcome: skipped`, and a
-  finish goes on to its certificate.
-- When the checkout's copy of the record, in the working tree or the index, differs from the branch tip and from the
-  new bytes, ADLC keeps it and makes no commit. A finish refuses `run-record-forged`. A stop logs
-  `outcome: skipped`.
+- A stop on a run branch whose tip holds no file in the run folder writes nothing. So a stop never adds a run folder
+  to the branch. The run log gets a `run-record` event with `outcome: skipped`.
+- ADLC writes the record on its ref for any run with a branch, a detached HEAD, an unborn branch and origin's
+  default branch.
+- When the checkout holds a copy of the record with other bytes, in the working tree, the index or `HEAD`, ADLC
+  keeps it and makes no commit. A finish refuses `run-record-forged`. A stop logs `outcome: skipped`.
 - A failed write at a finish refuses `run-record-write` and writes no certificate. The next action names the error.
   `done` tries again.
-- When the certificate is not written after a new record commit, for example because signing failed, ADLC takes the
-  commit back. The branch, the checkout and `runRecord` return to what they were. The log gets a `run-record`
-  event with `outcome: undone`. So the retried `done` checks the same HEAD.
+- When the certificate is not written after a new record write, for example because signing failed, ADLC takes the
+  record ref back. `runRecord` returns to what it was. The log gets a `run-record` event with `outcome: undone`. So
+  the retried `done` checks the same HEAD.
 - A failed write at a stop does not undo the stop. The run log gets a `run-record` event with `outcome: failed`
   and the reason.
 
 How ADLC commits the record:
 
-- The commit has the tip of the run branch as its only parent, or amends that tip when the tip is an unpushed,
-  unreferenced `chore(adlc): record the run` commit of the same run with the shape of a record commit (not pushed to
-  `origin`, not the branch's recorded pushed or early-draft commit, not the run base, and not the subject of any
-  statement). It adds or changes the record, and deletes the folded run files (see "Folded run files"). It changes
-  nothing else. Its message is `chore(adlc): record the run`.
-- During `review` and `second-opinion`, before checking `done`, ADLC folds consecutive unpushed, unreferenced
-  `chore(adlc): record review answers` commits at the tip of the run branch that change only foldable run files under
-  `.adlc/changes/<run>/` into one commit with the same tree. Pushed commits, commits named by a statement, merge commits
-  and commits that touch any other file stay as they are.
-- ADLC writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
-  they are. Git gets no input, so it cannot prompt.
+- ADLC writes a commit on `refs/adlc/record/<ticket id>`. Its tree holds only `.adlc/changes/<run>/run-record.json`.
+  Its parent is the previous tip of that ref, when it has one. Its message is `chore(adlc): record the run`. The run
+  branch and the checkout do not move.
+- The update names the old ref tip. When another writer moved the ref, the update fails and ADLC does not try again.
+  A finish refuses `run-record-write`; a stop logs `outcome: failed`.
+- ADLC writes the commit with Git plumbing and a scratch index. It runs no hooks, leaves the working tree and other
+  staged changes as they are, and gives Git no input, so it cannot prompt.
 - Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
   refuses `replace-ref` while the clone has any ref under `refs/replace/`. The next action deletes that ref.
-- Before the branch moves, ADLC checks that the new commit has the old tip as its only parent, and that it changes
-  the record and deletes exactly the folded run files. Otherwise a finish refuses `run-record-write`.
-- When a worktree of the clone has the branch checked out, ADLC removes the folded files and their index entries
-  there. When ADLC takes the commit back, it restores them.
-- The branch update names the old tip. When another writer moved the branch, the update fails and ADLC does not
-  try again. A finish refuses `run-record-write`; a stop logs `outcome: failed`.
 - When the clone sets `commit.gpgSign`, ADLC signs the commit. Clone or worktree config that names a signing program
   path or `gpg.ssh.defaultKeyCommand` refuses the signed write, as for evidence. When signing fails, a finish refuses
   `run-record-write`, and the next action is to make signing work without a prompt. A stop logs
   `outcome: failed`. Otherwise the commit is not signed.
-- When a worktree of the clone has the run branch checked out, ADLC also writes the file and its index entry
-  there. So that tree stays clean.
-- When the branch tip already holds the same bytes, ADLC makes no commit. A retried `done` or a restarted core
-  makes at most one commit for the same record.
+- ADLC pushes the record ref, or its branch mirror, to origin, best effort.
+- When the ref tip already holds the same bytes, ADLC makes no commit. A retried `done` or a restarted core makes at
+  most one commit for the same record.
 - Each write logs a `run-record` event with `moment` (`finish` or `stop`) and `outcome`:
   `written`, `unchanged`, `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped
   or failed write has `reason`.
 - Run state `runRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
+- Older runs may hold a record commit on the run branch. `committed_stats` and `committed_follow_ups` read the ref
+  first, then the branch, and the branch commit stays as it is.
 
 Answers after certification:
 
@@ -17903,7 +17898,7 @@ A repository can keep links to its private hosts out of the run record. It lists
 tree.
 
 - With the list, each `http` or `https` link in the record whose host is not on the list becomes `[private link]`.
-  This covers every text of the record, the folded run files included.
+  This covers every text of the record, the taken run files included.
 - ADLC reads the host as for links in outside text ("Links in outside text"). A host matches only exactly, so a
   subdomain needs its own entry. A link with no DNS host name, such as an IP address, is never public.
 - Punctuation at the end of a link stays.
@@ -17917,7 +17912,7 @@ The pinning tests are `the_record_hides_links_to_hosts_that_the_run_base_does_no
 and `redact_keeps_only_links_to_public_hosts` in [`public.rs`](../crates/adlc/src/links/public.rs).
 
 The shapes are in [`run_record.rs`](../crates/adlc/src/run_record.rs). The vectors in
-`conformance/vectors/run-state/run-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
+`conformance/vectors/run-state/run-record.jsonl` pin the entries, `runFiles` and the stop entry, for runs with and
 without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `runRecord` shows
 that ADLC's own write record never enters the record. `branchTip`, `certifiedCommits` and `stopCommits` pin
 whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-next/tests/lifecycle/stop.rs) cover a stop after
@@ -20703,29 +20698,40 @@ The pinning tests for the refusals are `planning_dirty_repeats_handover_and_retr
 
 #### Plan files commit
 
-After the step check, ADLC commits the changes under the run folder in one commit. This holds the planner's edits and
-ADLC's own run-field write. A plan needs no commit of the agent and no second `done`.
+A normal planning `done` makes no commit. The plan files stay in the working tree, and the first work commit holds
+them. A plan approval names the run base. A plan needs no commit of the agent and no second `done`.
 
-- The condition: the step is `plan`, `questions` or `plan-approval`, and the ticket is not locked at `plan-approval`.
-  The ticket is locked for the owner there, so ADLC commits nothing.
-- The commit holds the changes under `.adlc/changes/<run>/` only: it adds, changes and deletes files there. It
-  changes nothing outside the folder, and it leaves other staged changes as they are.
-- Its message is `chore(plan): update plan files`. When the folder was clean before the run-field write and
-  `ticket.json` is the only changed path, the message is `chore(plan): update run fields` instead.
-- ADLC commits with the repository's own Git configuration, as for the test command. So the commit is signed when
-  Git is set to sign. ADLC never changes Git settings. It skips Git hooks, so a hook cannot refuse the commit.
+- At a planning `done`, ADLC checks the plan files in the working tree. It does not refuse them for being uncommitted.
+- At the first non-planning `done` after a work commit, ADLC amends that unpushed, unrecorded work commit with the
+  plan files still in the working tree, before the clean-tree check. A commit that holds work and plan files keeps
+  the work subject. A pushed commit, a commit named by a statement, the run base and an early draft are never amended.
+- Team review, `approveElsewhere`, retroactive runs and feedback-round plan revisions keep one plan commit. At a
+  planning `done`, ADLC commits the plan files as `chore(plan): update plan files`. An unpushed, unrecorded plan commit
+  at the tip folds into the new one. When `ticket.json` is the only change and the folder was clean before ADLC's
+  run-field write, the subject is `chore(plan): update run fields` instead.
+- A commit that holds plan files only has one parent and changes only regular plan files in the run folder. A locked
+  ticket at `plan-approval` is owned by the owner, so ADLC commits nothing then.
+- ADLC commits with the repository's own Git configuration, as for the test command. So the commit is signed when Git
+  is set to sign. ADLC never changes Git settings. It skips Git hooks, so a hook cannot refuse the commit.
 - The repository's `commit.subjectPattern` does not apply to either commit (§6, "`pull-request`: the title and commit
   subjects").
-- When Git refuses the commit, ADLC leaves the files as they are. `done` then refuses `uncommitted-changes`. When
+- When Git refuses a plan commit, ADLC leaves the files as they are. `done` then refuses `uncommitted-changes`. When
   the folder was clean before the run-field write, the log cause is `run-fields-updated`.
-- Run fields and HEAD are not in the approval digest, so the commit voids no approval.
+- A stop during planning commits the plan files in one `chore(plan): update plan files` commit.
+- Run fields and HEAD are not in the approval digest, so the plan files and their commits void no approval.
+- ADLC keeps the approved spec in run state when the owner approves the plan. `approved_spec` reads it from run state.
 
-The pinning tests are `draft_with_other_run_fields_passes_done_first`,
-`run_field_rewrite_refusal_has_cause_run_fields_updated` and `uncommitted_plan_files_keep_the_uncommitted_changes_cause`
-in [`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs). The `done_refuses_only_unpushed_run_commits_that_break_the_pattern`
-rows in [`commit_subjects.rs`](../crates/adlc/src/commit_subjects.rs) pin the shape that the commit-subject check
-reads. The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps
-that commit at `done`.
+The pinning tests are `one_plan_commit_cases`, `planning_leaves_plan_files_dirty_until_first_work_commit`,
+`plan_files_ride_in_the_first_work_commit_before_build`, `draft_with_other_run_fields_passes_done_first`,
+`a_planning_done_leaves_the_plan_files_for_the_first_work_commit`,
+`run_field_rewrite_refusal_has_cause_run_fields_updated` and
+`uncommitted_plan_files_keep_the_uncommitted_changes_cause` in
+[`commit_plan_files.rs`](../crates/adlc-next/tests/planning/commit_plan_files.rs), and
+`stop_during_planning_commits_plan_files` in [`stop.rs`](../crates/adlc-next/tests/lifecycle/stop.rs). The
+`done_refuses_only_unpushed_run_commits_that_break_the_pattern` rows in
+[`commit_subjects.rs`](../crates/adlc/src/commit_subjects.rs) pin the shape that the commit-subject check reads. The
+[run-record vectors](../conformance/vectors/run-state/run-record.jsonl) `run-record.done-at-*` pin the steps that
+commit nothing at `done`.
 
 #### Rules for `done`: extra plan files
 
@@ -20734,8 +20740,8 @@ for:
 
 - files not in [`run_data::listed`](../crates/adlc-base/src/run_data.rs);
 - `run-record.json`, which only ADLC writes (see "The run record"), unless it holds the bytes of the record that
-  ADLC last committed (run state `runRecord`). The finish and a stop commit that record (see "Folded run files"),
-  and a planning step can run again after a stop;
+  ADLC last wrote (run state `runRecord`). ADLC keeps the record on its ref, and a planning step can run again after
+  a stop;
 - symlinks and other non-regular artifacts.
 
 Rules:
@@ -20747,13 +20753,14 @@ Rules:
 
 Who commits:
 
-- ADLC commits the planning files, with `ticket.json`, at each passing planning `done`. See "Plan files commit". When
-  the ticket is locked at `plan-approval`, the owner commits.
+- A normal run leaves the planning files in the working tree for the first work commit. Team review, `approveElsewhere`,
+  retroactive runs and feedback-round plan revisions keep one plan commit. A stop during planning commits the plan
+  files. See "Plan files commit". When the ticket is locked at `plan-approval`, the owner commits.
 - ADLC commits the test command, when it asked the owner for it.
 - ADLC commits a safe start ignore repair.
 
 The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `retroactive`
-binding in §4. It does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
+binding in §4. It does not cover HEAD or ordinary run fields. So the plan files and their commits void no approval.
 
 #### Rules for `done`: dirty working tree
 
@@ -26019,6 +26026,7 @@ ADLC keeps one set of refs per ticket.
 | Ref | Points to |
 |---|---|
 | `refs/adlc/cert/<ticket id>` | A chain of signed commits, one per statement. Each holds `statement.json` (§9.3). |
+| `refs/adlc/record/<ticket id>` | One commit per written run record. Its tree holds only the record file (§7.2, "The run record") |
 | `refs/adlc/reviewed/<ticket id>` | Not built yet. The reviewed commit, so it stays fetchable after a squash merge |
 | `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
 | `refs/adlc/runs/<ticket id>` | Not built yet. The state of a run in progress, for resuming on another machine |
@@ -26037,8 +26045,9 @@ countersignature ref only where the trusted base requires it (§10, "Owner count
 Some remotes refuse every ref outside `refs/heads/*`. A run on such a remote publishes to the branch mirror instead.
 
 - The branch mirror of `refs/adlc/<rest>` on origin is `refs/heads/adlc/<rest>`. Examples are
-  `refs/heads/adlc/cert/<ticket id>` and `refs/heads/adlc/evidence/<shard>/<ticket id>`. A remote decision's mirror
-  is `refs/heads/adlc/remote/<ticket id>/<name>`.
+  `refs/heads/adlc/cert/<ticket id>`, `refs/heads/adlc/record/<ticket id>` and
+  `refs/heads/adlc/evidence/<shard>/<ticket id>`. A remote decision's mirror is
+  `refs/heads/adlc/remote/<ticket id>/<name>`.
 - Local refs always stay under `refs/adlc/`. Only the name on origin changes.
 - A run's publication namespace is `refs/adlc/*` or the branch mirror. `start` chooses it once (§9.3). The run never
   changes it.
@@ -26467,7 +26476,7 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
-The record commit deletes these files, other than `ticket.json`, `spec.md`, `practices.json` and `run-record.json` (§7.2, "Folded
+`done` takes these files from the working tree, other than `ticket.json`, `spec.md`, `practices.json` and `run-record.json` (§7.2, "Folded
 run files"). A deletion is run data too, so the patch id stays the same.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-base/src/run_data.rs). Names match byte for byte,
@@ -26881,8 +26890,8 @@ the same rules as the statement check below.
 - A retroactive run measures from the merge-base and never takes the `minimal` path.
 - Work brought back after start still counts as the run's change, for example by a stash pop or cherry-pick. ADLC
   cannot tell it apart.
-- Run files left untracked by a stopped run count as changes, for example under `.adlc/changes/<run>/`. Commit or
-  remove them before start.
+- Run files left in the working tree count as changes, for example under `.adlc/changes/<run>/`. Commit or remove
+  them before start.
 - `start` accepts untracked files that the [ignore baseline](#the-ignore-baseline) saves. These include files that
   only `.git/info/exclude` or `core.excludesFile` hides.
 
@@ -26895,12 +26904,14 @@ and no untracked files.
 - After the check, ADLC refuses a changed HEAD or a dirty tree before it writes a statement. This holds even when
   the check itself reports failure.
 - Plan-approval statements, not-run statements and non-signal-driven step tables are exempt. Planning checks keep
-  their exemptions.
+  their exemptions: a normal planning `done` leaves the plan files in the working tree for the first work commit.
 
 What counts as a change:
 
 - Run state under `.git/adlc-next` does not count.
-- Files under `.adlc/changes/<run>/` are not exempt.
+- Files under `.adlc/changes/<run>/` are not exempt. The exception is a foldable step file that `done` takes at the
+  passing check: the clean check allows it while the step check reads it, and ADLC then removes its working copy and
+  index entry (see "Folded run files").
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
   changes. There are two exceptions. The ignore baseline below exempts files that existed at `start`, or that the
@@ -27263,7 +27274,7 @@ records.
 - When the same owner already approved the same plan with the same checks and the same signals, the existing statement
   and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
-  the repository HEAD at approval (§4).
+  the run base commit (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
 - Approval binds the ticket, the preceding statement, and three evidence entries, in this order:
   `{name: "approved-plan", digest: Covered::hash()}`, `{name: "approved-checks", digest: <checks digest>}` and
@@ -36214,12 +36225,14 @@ A new run does not need statements yet. Full `done` checks also verify the signa
 #### The Stats page
 
 The web dashboard's Stats item, at `/stats`, shows deterministic numbers from the committed run
-records (`.adlc/changes/<run>/run-record.json`) of the registered repositories. It reads no run folders, calls no model
-and sends nothing off the computer.
+records (`.adlc/changes/<run>/run-record.json`) of the registered repositories. It fetches `refs/adlc/record/*` from
+origin first, best effort, then reads the record refs and the history of every ref. It reads no run folders, calls no
+model and sends nothing off the computer.
 
-- `GET /api/stats?days=7|30&scope=me|all&repo=<common dir>` takes the newest record of each run from the history of
-  every ref, and keeps records whose commit time is within the window. `scope=me` keeps records whose commit author
-  email matches the repository's `git config user.email`. Without `repo`, every registered repository counts.
+- `GET /api/stats?days=7|30&scope=me|all&repo=<common dir>` takes the newest record of each run from its record ref or
+  from the history of every ref, and keeps records whose commit time is within the window. `scope=me` keeps records
+  whose commit author email matches the repository's `git config user.email`. Without `repo`, every registered
+  repository counts.
 - The reply holds `runs`, `timed`, `stopped` (a `stop` decision in the record), `grew` (`level.start` different from
   `level.final`), `medianWallMs` (total `wallMs` per timed run), `steps`, `struggles` and `decisions`.
 - `steps` has one row per step: medians of `wallMs`, `adlcMs` and `ownerWaitMs`, and the agent time between them, with

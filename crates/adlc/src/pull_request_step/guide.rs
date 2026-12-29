@@ -708,7 +708,8 @@ pub(crate) fn body_with_footer(
     use std::collections::BTreeMap;
 
     let groups = crate::review_findings::shown(dir);
-    let stats = crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run));
+    let stats =
+        crate::run_record::committed_stats(top, run, &crate::state::folder_in_dir(dir, run));
     // A build that failed only in tests that fail the same way on the run base, and a build
     // failure that the owner continued (contract §6). The lines stay when the footer compacts.
     // The pull request says nothing about mutation, so no mutation line goes here.
@@ -982,7 +983,8 @@ pub(crate) fn save_description(
     }
     if facts.mutation_incomplete
         || super::run_report::current_size(dir).is_some()
-        || crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run)).is_some()
+        || crate::run_record::committed_stats(top, run, &crate::state::folder_in_dir(dir, run))
+            .is_some()
     {
         notices.push_str(" ADLC added the ADLC block.");
     }

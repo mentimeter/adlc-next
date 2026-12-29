@@ -290,68 +290,26 @@ fn an_accepted_harness_answer_writes_one_spend_line_that_stats_counts() {
     assert_eq!((rows[0].acted_on, rows[0].unrecorded), (None, 1));
 }
 
-fn git(top: &Path, args: &[&str]) {
-    let out = adlc_conformance::test_env::git()
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(top)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 #[test]
-fn done_waits_for_the_harness_answer_to_be_committed() {
-    let f = Fixture::new("harness-commit");
-    git(&f.top, &["init", "-q", "-b", "main"]);
-    git(&f.top, &["add", "-A"]);
-    git(&f.top, &["commit", "-q", "-m", "chore(plan): plan"]);
-    let repo = adlc::git::discover(&f.top).unwrap();
-    // Before the handover, nothing is required.
-    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
-    premortem_step::check_with(&f.ctx(true), true);
-    // Without the file, the check names the missing file instead.
-    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
-    f.harness_answer(&two_items().to_string());
-    let answer = format!(".adlc/changes/{RUN}/premortem.json");
-    let refusal = premortem_step::require_committed_answer(&repo, &f.state, RUN)
-        .expect_err("an untracked answer refuses");
-    assert_eq!(refusal.code, "uncommitted-changes");
-    assert!(refusal.message.contains(&answer), "{}", refusal.message);
-    assert!(
-        refusal.next.contains(&format!("git add -- {answer}")),
-        "{}",
-        refusal.next
-    );
-    git(&f.top, &["add", "--", &answer]);
-    git(&f.top, &["commit", "-q", "-m", "Premortem", "--", &answer]);
-    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
-    // A later change to the committed answer refuses again.
-    f.harness_answer(&json!({"items": []}).to_string());
+fn done_takes_the_harness_answer_from_the_working_tree() {
+    let f = Fixture::new("harness-answer");
     assert_eq!(
-        premortem_step::require_committed_answer(&repo, &f.state, RUN)
-            .unwrap_err()
-            .code,
-        "uncommitted-changes"
+        premortem_step::check_with(&f.ctx(true), true),
+        Outcome::Waiting {
+            message: "A harness subagent runs the premortem. Dispatch it as given, write .adlc/changes/runs/r1/premortem.json, then call done.".into(),
+        }
     );
-    git(&f.top, &["commit", "-q", "-am", "Premortem again"]);
+    f.harness_answer(&two_items().to_string());
     assert_eq!(
         premortem_step::check_with(&f.ctx(true), true),
         Outcome::Pass
     );
-    // After the step passed, nothing is required.
-    premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+    // The answer stays in the working tree for `done` to take, with no commit.
+    assert!(
+        f.top
+            .join(format!(".adlc/changes/{RUN}/premortem.json"))
+            .is_file()
+    );
 }
 
 fn cover(entries: Vec<Value>) -> Value {

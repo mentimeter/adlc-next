@@ -827,6 +827,13 @@ fn branch_test_removals(
             }
         });
     }
+    if record_bytes.is_none() {
+        let name = adlc_evidence::run_data::evidence_name(adlc_packs::test_removal::FILE);
+        record_bytes = statements
+            .iter()
+            .rev()
+            .find_map(|statement| evidence_blob(reader, top, run, statement, &name));
+    }
     let mut record_problems = Vec::new();
     let records = match record_bytes {
         Some(bytes) => match adlc_packs::test_removal::parse_records(&bytes) {

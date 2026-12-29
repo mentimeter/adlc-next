@@ -29,6 +29,44 @@ pub fn remote_decision_ref(run: &str, name: &str) -> Result<String, Error> {
     Ok(format!("{}/{name}", crate::git::reference("remote", run)?))
 }
 
+/// The local ref of a run's record: `refs/adlc/record/<run>`.
+pub fn record_ref(run: &str) -> Result<String, Error> {
+    crate::git::reference("record", run)
+}
+
+/// Fetches the record refs from origin, best effort, into their local refs. Both the canonical
+/// refs and the branch mirror are read. Returns whether either fetch answered.
+pub fn fetch_record_refs(repo: &Path) -> bool {
+    let Ok(publisher) = crate::program::Publisher::new(repo) else {
+        return false;
+    };
+    let Ok(url) = publisher.text(&["remote", "get-url", "origin"]) else {
+        return false;
+    };
+    let local = crate::program::local_url(&url);
+    let mut answered = false;
+    for (from, to) in [
+        ("refs/adlc/record/*", "refs/adlc/record/*"),
+        ("refs/heads/adlc/record/*", "refs/adlc/record/*"),
+    ] {
+        let pack;
+        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+        if local {
+            let Ok(upload) = publisher.pack("upload-pack", &url) else {
+                continue;
+            };
+            pack = format!("--upload-pack={upload}");
+            args.push(&pack);
+        }
+        let spec = format!("+{from}:{to}");
+        args.extend(["origin", &spec]);
+        if matches!(publisher.bounded_text(&args, LIMIT), Ok(Some(_))) {
+            answered = true;
+        }
+    }
+    answered
+}
+
 /// The ref of the owner's countersignature of a run's closing statement (contract §10,
 /// "Owner countersignature"): `refs/adlc/countersign/<run>/<commit>`, where `commit` is
 /// the full id of the closing statement commit at the tip of the run's certificate chain.
@@ -286,9 +324,9 @@ pub fn publish_countersignature(
     Ok((written, pushed))
 }
 
-/// Pushes a decision's local ref to origin: first to `refs/adlc/…`, then, when origin
+/// Pushes a local `refs/adlc/…` ref to origin: first to `refs/adlc/…`, then, when origin
 /// refuses that, to the branch mirror `refs/heads/adlc/…`. Returns the ref on origin.
-pub fn push_remote_decision(repo: &Path, reference: &str) -> Result<String, Error> {
+pub fn push_ref(repo: &Path, reference: &str) -> Result<String, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
     match crate::evidence::push_specs(&publisher, "origin", &[format!("{reference}:{reference}")]) {
         Ok(()) => Ok(reference.to_string()),
@@ -299,6 +337,12 @@ pub fn push_remote_decision(repo: &Path, reference: &str) -> Result<String, Erro
                 .map_err(|_| first)
         }
     }
+}
+
+/// Pushes a decision's local ref to origin: first to `refs/adlc/…`, then, when origin
+/// refuses that, to the branch mirror `refs/heads/adlc/…`. Returns the ref on origin.
+pub fn push_remote_decision(repo: &Path, reference: &str) -> Result<String, Error> {
+    push_ref(repo, reference)
 }
 
 /// Fetches `refs/heads/<branch>` from origin to `refs/remotes/origin/<branch>` and

@@ -3532,8 +3532,10 @@ fn a_fake_trusted_tool_inside_the_checkout_refuses_with_the_fixture_marker() {
 }
 
 /// The spent-reminder handover at `plan` tells the owner about a refused `done`, and says that
-/// done was never called only when no `done` was refused since the last `retry`. Each row: whether the plan is written but not committed, the refused `done`
-/// calls, whether a `retry` came after them, and the expected start of the handover text. After the cause is fixed and the owner replies `retry`, the step goes on.
+/// done was never called only when no `done` was refused since the last `retry`. Each row:
+/// whether an invalid plan is written, the refused `done` calls, whether a `retry` came after
+/// them, and the expected start of the handover text. After the cause is fixed and the owner
+/// replies `retry`, the step goes on.
 fn handover_names_a_done_refused_before_a_try() {
     const NONE: &str =
         "The agent ended its turn at step `plan` after 3 reminders without calling done.";
@@ -3541,12 +3543,12 @@ fn handover_names_a_done_refused_before_a_try() {
     type Row<'a> = (&'a str, bool, &'a [Value], bool, &'a str, &'a str);
     let cases: [Row; 4] = [
         (
-            "plan files uncommitted, twice",
+            "invalid plan, twice",
             true,
             &[json!({}), json!({})],
             false,
             COUNTED,
-            "uncommitted-changes",
+            "not-ready",
         ),
         (
             "unknown step",
@@ -3563,7 +3565,7 @@ fn handover_names_a_done_refused_before_a_try() {
             &[json!({})],
             true,
             NONE,
-            "uncommitted-changes",
+            "not-ready",
         ),
     ];
     for (name, planned, calls, retried, intro, code) in cases {
@@ -3571,8 +3573,13 @@ fn handover_names_a_done_refused_before_a_try() {
         let run = started(&e);
         let id = run["run"].as_str().unwrap();
         if planned {
-            support::planning::write_plan(&repo, id);
-            support::planning::block_core_commits(&repo);
+            support::planning::write_ticket(&repo, id);
+            let folder = support::planning::folder(&repo, id);
+            std::fs::write(
+                repo.join(format!(".adlc/changes/{folder}/spec.md")),
+                "# Incomplete\n",
+            )
+            .unwrap();
         }
         let mut message = String::new();
         for call in calls {
@@ -3580,8 +3587,7 @@ fn handover_names_a_done_refused_before_a_try() {
             support::model::assert_refusal(&refused, code);
             message = refused["refusal"]["message"].as_str().unwrap().to_owned();
         }
-        // The owner fixes the cause of the refusal, so ADLC can commit again.
-        support::git(&repo, &["config", "commit.gpgsign", "false"]);
+        // The owner fixes the cause of the refusal before the retry.
         if retried {
             spend_nudges(&e);
             assert!(

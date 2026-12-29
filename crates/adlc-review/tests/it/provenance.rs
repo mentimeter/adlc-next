@@ -150,7 +150,9 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     assert!(
         error.contains("ADLC saw no subagent call for reviewer.correctness")
             && error.contains("ADLC saw no subagent call for reviewer.tests")
-            && error.ends_with("Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."),
+            && error.ends_with(
+                "Dispatch only reviewer.correctness, reviewer.tests as given, then call done."
+            ),
         "{error}"
     );
     // A call for a role that the step does not wait for does not count.

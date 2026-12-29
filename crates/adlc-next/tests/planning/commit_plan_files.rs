@@ -4,17 +4,221 @@ use adlc_conformance::model_stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
+/// Team review, retroactive runs and feedback-round plan revisions keep one plan commit,
+/// folding earlier unpushed, unrecorded plan commits into it.
+#[test]
+fn one_plan_commit_cases() {
+    use adlc::engine::Engine;
+    use adlc::steps::{Outcome, Step, StepTable};
+    let rows = ["team review", "retroactive", "feedback round"];
+    for case in rows {
+        let repo = support::scratch_repo("one-plan-commit");
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        let config = if case == "team review" {
+            json!({"signing":{"mode":"unsigned"},"planReview":{"team":true}})
+        } else {
+            json!({"signing":{"mode":"unsigned"}})
+        };
+        std::fs::write(repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        git(&repo, &["add", "--", ".adlc/config.json"]);
+        git(
+            &repo,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+        );
+        let base = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let origin = repo.join(".git/origin.git");
+        git(
+            &repo,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--initial-branch=main",
+                origin.to_str().unwrap(),
+            ],
+        );
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(
+            &repo,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let engine = Engine::new(
+            repo.path.clone(),
+            StepTable::new(vec![
+                Step {
+                    id: "plan",
+                    instruction: "Plan.",
+                    may_write: &["**"],
+                    why: "Synthetic plan",
+                    check: |_| Outcome::Pass,
+                    dispatch: None,
+                },
+                Step {
+                    id: "questions",
+                    instruction: "Questions.",
+                    may_write: &["**"],
+                    why: "Synthetic questions",
+                    check: |_| Outcome::Pass,
+                    dispatch: None,
+                },
+            ])
+            .unwrap(),
+        );
+        let started = engine.handle(&json!({
+            "session":"one-plan","op":"start","request":"Synthetic change"
+        }));
+        assert_eq!(started["step"], "plan", "{case}: {started}");
+        let run = started["run"].as_str().unwrap();
+        let folder = adlc_evidence::run_folder::name(run, None);
+        let changes = repo.join(".adlc/changes").join(&folder);
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        ticket["decisions"] = json!([]);
+        if case == "retroactive" {
+            ticket["retroactive"] = json!({
+                "head": base,
+                "base": base,
+                "baseRef": "refs/remotes/origin/HEAD",
+                "patchId": "0".repeat(40),
+                "commitCount": 1,
+                "commits": [{"sha":base,"subject":"Synthetic base"}],
+                "owner": {
+                    "kind":"runner",
+                    "head":base,
+                    "readAt":"2026-11-12T00:00:00Z",
+                    "reason":"no-open-pull-request"
+                },
+                "intent": {"source":"commits"}
+            });
+        }
+        std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(changes.join("spec.md"), support::planning::SPEC).unwrap();
+        let state_dir = repo.join(".git/adlc-next/runs").join(run);
+        adlc_packs::test_record::accept_planner_ticket(&repo, &folder, &state_dir).unwrap();
+        if case == "retroactive" {
+            let path = state_dir.join("state.json");
+            let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            state["retroactive"] = json!({
+                "head": base,
+                "base": base,
+                "baseRef": "refs/remotes/origin/HEAD",
+                "patchId": "0".repeat(40),
+                "commitCount": 1,
+                "commits": [{"sha":base,"subject":"Synthetic base"}],
+                "owner": {
+                    "kind":"runner",
+                    "head":base,
+                    "readAt":"2026-11-12T00:00:00Z",
+                    "reason":"no-open-pull-request"
+                },
+                "intent": {"source":"commits"}
+            });
+            std::fs::write(path, state.to_string()).unwrap();
+        } else if case == "feedback round" {
+            std::fs::write(
+                state_dir.join("feedback-round.json"),
+                json!({
+                    "schema":"adlc.feedback-round/1",
+                    "round":1,
+                    "base":base,
+                    "head":base,
+                    "build":0,
+                    "planRevision":{"cause":"adopted-commits","needs":["Synthetic need."]}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let planned = engine.handle(&json!({"session":"one-plan","op":"done"}));
+        assert_eq!(planned["ok"], true, "{case}: {planned}");
+        assert_eq!(planned["step"], "questions", "{case}: {planned}");
+        // The plan commit made at `plan` stays, and the second planning done folds it.
+        let first = git(&repo, &["log", "-1", "--format=%s"]);
+        assert_eq!(first.trim(), "chore(plan): update plan files", "{case}");
+        std::fs::write(
+            changes.join("spec.md"),
+            format!("{}\nExtra plan text.\n", support::planning::SPEC),
+        )
+        .unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&repo, &folder, &state_dir).unwrap();
+        let asked = engine.handle(&json!({"session":"one-plan","op":"done"}));
+        assert_eq!(asked["ok"], true, "{case}: {asked}");
+        let log = git(
+            &repo,
+            &["log", "--reverse", "--format=%s", &format!("{base}..HEAD")],
+        );
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            ["chore(plan): update plan files"],
+            "{case}: {log}"
+        );
+        let spec = git(
+            &repo,
+            &["show", &format!("HEAD:.adlc/changes/{folder}/spec.md")],
+        );
+        assert!(spec.contains("Extra plan text."), "{case}: {spec}");
+        assert!(
+            git(
+                &repo,
+                &["show", &format!("HEAD:.adlc/changes/{folder}/ticket.json")]
+            )
+            .contains(run),
+            "{case}: ticket"
+        );
+    }
+}
+
 fn start_shape_plan(
     name: &str,
     behavior: bool,
 ) -> (adlc_conformance::fixture::Scratch, Serve, Value) {
+    start_shape_plan_with(name, behavior, false)
+}
+
+/// A shape plan whose run base enables team review, so the planning `done` keeps a plan commit.
+fn start_shape_team_plan(
+    name: &str,
+    behavior: bool,
+) -> (adlc_conformance::fixture::Scratch, Serve, Value) {
+    start_shape_plan_with(name, behavior, true)
+}
+
+fn start_shape_plan_with(
+    name: &str,
+    behavior: bool,
+    team_review: bool,
+) -> (adlc_conformance::fixture::Scratch, Serve, Value) {
     let repo = support::scratch_repo(name);
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-    std::fs::write(
-        repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-    )
-    .unwrap();
+    let config = if team_review {
+        json!({
+            "signing":{"mode":"unsigned"},
+            "test":{"command":"git status --short"},
+            "planReview":{"team":true}
+        })
+    } else {
+        json!({
+            "signing":{"mode":"unsigned"},
+            "test":{"command":"git status --short"}
+        })
+    };
+    std::fs::write(repo.join(".adlc/config.json"), config.to_string()).unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "Synthetic base"]);
     let verdict = json!({"verdicts":[
@@ -57,7 +261,7 @@ fn block_core_commits(repo: &Path, blocked: bool) {
 
 #[test]
 fn planning_dirty_review_clean_before_test_command_question() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-question", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
@@ -116,7 +320,7 @@ fn planning_dirty_review_clean_before_test_command_question() {
 
 #[test]
 fn planning_dirty_review_skip_worktree_repeat_counts() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-skip", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-skip", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
@@ -163,7 +367,7 @@ fn planning_dirty_review_skip_worktree_repeat_counts() {
 
 #[test]
 fn planning_dirty_repeats_handover_and_retry() {
-    let (repo, mut serve, _started) = start_shape_plan("planning-dirty-repeat", true);
+    let (repo, mut serve, _started) = start_shape_team_plan("planning-dirty-repeat", true);
     block_core_commits(&repo, true);
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
@@ -206,7 +410,7 @@ fn planning_dirty_repeats_handover_and_retry() {
 
 #[test]
 fn planning_dirty_different_message_is_free() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-different", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-different", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
@@ -247,7 +451,7 @@ fn planning_dirty_different_message_is_free() {
 
 #[test]
 fn planning_dirty_counted_try_resets_marker() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-other", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-other", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
@@ -279,7 +483,7 @@ fn planning_dirty_counted_try_resets_marker() {
 
 #[test]
 fn planning_dirty_early_refusal_keeps_marker() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-early", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-early", true);
     let run = started["run"].as_str().unwrap();
     let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
     block_core_commits(&repo, true);
@@ -304,7 +508,7 @@ fn planning_dirty_early_refusal_keeps_marker() {
 
 #[test]
 fn planning_dirty_pass_clears_marker() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-pass", true);
+    let (repo, mut serve, started) = start_shape_team_plan("planning-dirty-pass", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
@@ -323,34 +527,26 @@ fn planning_dirty_pass_clears_marker() {
 }
 
 #[test]
-fn planning_dirty_questions_and_approval_count_repeats() {
+fn planning_leaves_plan_files_dirty_until_first_work_commit() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-stages", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = repo.join(&folder).join("spec.md");
-    block_core_commits(&repo, true);
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    support::planning::commit(&repo, &folder);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
     let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{packet}");
+    assert!(
+        !git(&repo, &["status", "--porcelain", "--", &folder]).is_empty(),
+        "{packet}"
+    );
     let revised =
         support::planning::SPEC.replace("Rows export as plain text.", "Rows export as CSV.");
     std::fs::write(&spec, &revised).unwrap();
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
-    let repeat = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
-    support::planning::commit(&repo, &folder);
     let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "plan-approval", "{packet}");
-    block_core_commits(&repo, false);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{packet}");
     struct Yes;
     impl adlc::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
@@ -360,25 +556,18 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     adlc::approve::approve(&adlc::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
     // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
     // approval is signed").
-    block_core_commits(&repo, true);
     std::fs::write(
         &spec,
         revised.replace("Reuse the existing line writer.", "Write a TSV writer."),
     )
     .unwrap();
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
-    let repeat = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
-    support::planning::commit(&repo, &folder);
-    // Without subagents the premortem records "not run" and passes in the same done.
     let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "test-first", "{packet}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{packet}");
+    assert!(
+        !git(&repo, &["status", "--porcelain", "--", &folder]).is_empty(),
+        "{packet}"
+    );
 }
 
 fn brief_shape(packet: &Value) -> Value {
@@ -438,11 +627,10 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
     );
 }
 
-/// Contract 7.2, "Rules for `done`: planning steps": the planner leaves its plan files
-/// uncommitted. A step-check refusal commits nothing, and the `done` that passes commits the
-/// plan files once, and only the run folder.
+/// Contract 7.2, "Plan files commit": a normal planning `done` makes no commit and leaves the
+/// plan files in the working tree for the first work commit.
 #[test]
-fn a_planning_done_commits_the_plan_files_once() {
+fn a_planning_done_leaves_the_plan_files_for_the_first_work_commit() {
     let (repo, mut serve, started) = start_shape_plan("commit-each-plan-done", true);
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -460,28 +648,27 @@ fn a_planning_done_commits_the_plan_files_once() {
     assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{invalid}");
     std::fs::write(&spec, support::planning::SPEC).unwrap();
-    // A change outside the run folder stays as it is: ADLC commits the run folder only.
+    // A change outside the run folder stays as it is too.
     let outside = repo.join("outside.txt");
     std::fs::write(&outside, "outside\n").unwrap();
     let passed = ask(&mut serve, "done", json!({"step":"plan"}));
     assert_eq!(passed["ok"], true, "{passed}");
     assert_ne!(passed["step"], "plan", "{passed}");
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
-    let range = format!("{}..HEAD", base.trim());
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{passed}");
     assert_eq!(
-        git(&repo, &["log", "--format=%s", &range]).trim(),
-        "chore(plan): update plan files"
+        git(
+            &repo,
+            &["log", "--format=%s", &format!("{}..HEAD", base.trim())]
+        ),
+        ""
     );
-    assert_eq!(
-        git(&repo, &["diff", "--name-only", &range])
-            .lines()
-            .collect::<Vec<_>>(),
-        [format!("{folder}/spec.md"), format!("{folder}/ticket.json")]
+    let status = git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    assert!(status.contains(&format!("?? {folder}/spec.md")), "{status}");
+    assert!(
+        status.contains(&format!("?? {folder}/ticket.json")),
+        "{status}"
     );
-    assert_eq!(
-        git(&repo, &["status", "--porcelain"]).trim(),
-        "?? outside.txt"
-    );
+    assert!(status.contains("?? outside.txt"), "{status}");
 }
 
 #[test]
@@ -495,16 +682,12 @@ fn draft_with_other_run_fields_passes_done_first() {
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan", "{reply}");
-    // ADLC committed its own run-field write, and nothing else.
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
-    let range = format!("{}..HEAD", before.trim());
-    assert_eq!(
-        git(&repo, &["log", "--format=%s", &range]).trim(),
-        "chore(plan): update run fields"
-    );
-    assert_eq!(
-        git(&repo, &["diff", "--name-only", &range]).trim(),
-        format!("{folder}/ticket.json")
+    // ADLC leaves its own run-field write in the working tree for the first work commit.
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before, "{reply}");
+    let status = git(&repo, &["status", "--porcelain", "--", &folder]);
+    assert!(
+        status.contains(&format!(" M {folder}/ticket.json")),
+        "{status}"
     );
 }
 
@@ -559,7 +742,7 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"planReview":{"team":true}}"#,
     )
     .unwrap();
     git(&repo, &["add", "."]);
@@ -627,22 +810,21 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// `done` at a planning step whose plan files are uncommitted. It passes, makes one commit of
-/// ADLC's own with the plan files, and leaves the run folder clean.
-fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value {
+/// `done` at a normal planning step leaves the plan files uncommitted for the first work commit.
+fn finish_planning(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value {
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let before = git(repo, &["rev-parse", "HEAD"]);
     let packet = ask(serve, "done", json!({"step":step}));
-    let range = format!("{}..HEAD", before.trim());
     assert_eq!(
-        git(repo, &["log", "--format=%s", &range])
-            .lines()
-            .collect::<Vec<_>>(),
-        ["chore(plan): update plan files"],
-        "{step}: {packet}"
+        git(repo, &["rev-parse", "HEAD"]),
+        before,
+        "{step}: a normal planning done makes no commit: {packet}"
     );
-    assert!(git(repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    assert!(
+        !git(repo, &["status", "--porcelain", "--", &folder]).is_empty(),
+        "{step}: the plan files stay in the working tree: {packet}"
+    );
     assert_eq!(ask(serve, "status", json!({}))["flail"]["count"], 0);
     packet
 }
@@ -672,7 +854,7 @@ fn build_commit(serve: &mut Serve, repo: &Path, packet: &Value, message: &str, p
 }
 
 #[test]
-fn adlc_commits_planning_files_before_test_first() {
+fn plan_files_ride_in_the_first_work_commit_before_build() {
     let repo = support::scratch_repo("commit-plan-files");
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -701,6 +883,7 @@ fn adlc_commits_planning_files_before_test_first() {
     assert!(lock.status.success());
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "Synthetic base"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
     let verdict = json!({"verdicts":[
         {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
         {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
@@ -725,16 +908,15 @@ fn adlc_commits_planning_files_before_test_first() {
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = support::planning::SPEC.replace("cargo test", "cargo test --offline doubles");
     std::fs::write(repo.join(&folder).join("spec.md"), &spec).unwrap();
-    let mut packet = finish_dirty(&mut serve, &repo, run, "plan");
+    let mut packet = finish_planning(&mut serve, &repo, run, "plan");
     assert_eq!(packet["step"], "questions", "{packet}");
     std::fs::write(
         repo.join(&folder).join("spec.md"),
         spec.replace("Rows export as plain text.", "Rows export as CSV."),
     )
     .unwrap();
-    packet = finish_dirty(&mut serve, &repo, run, "questions");
+    packet = finish_planning(&mut serve, &repo, run, "questions");
     assert_eq!(packet["step"], "plan-approval", "{packet}");
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     // Approval is the owner's action, outside the agent's governed tools.
     struct Yes;
     impl adlc::approve::Confirm for Yes {
@@ -752,10 +934,9 @@ fn adlc_commits_planning_files_before_test_first() {
             .replace("Reuse the existing line writer.", "Write a TSV writer."),
     )
     .unwrap();
-    packet = finish_dirty(&mut serve, &repo, run, "plan-approval");
+    packet = finish_planning(&mut serve, &repo, run, "plan-approval");
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(packet["step"], "test-first", "{packet}");
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     assert!(
         !packet["mayWrite"]
             .as_array()
@@ -772,6 +953,21 @@ fn adlc_commits_planning_files_before_test_first() {
     build_commit(&mut serve, &repo, &packet, "Test", "tests/double.rs");
     packet = ask(&mut serve, "done", json!({"step":"test-first"}));
     assert_eq!(packet["step"], "build", "{packet}");
+    // The first work commit now holds the plan files and the test file.
+    let log = git(
+        &repo,
+        &["log", "--format=%s", &format!("{}..HEAD", base.trim())],
+    );
+    assert_eq!(log.trim(), "Test", "{log}");
+    let files = git(&repo, &["show", "--name-only", "--format=", "HEAD"]);
+    for name in [
+        "tests/double.rs".to_string(),
+        format!("{folder}/spec.md"),
+        format!("{folder}/ticket.json"),
+    ] {
+        assert!(files.lines().any(|file| file == name), "{name}: {files}");
+    }
+    assert!(git(&repo, &["status", "--porcelain"]).is_empty());
     // Build may commit a test that test-first wrote.
     for command in [
         "git commit -m \"Build\" -- tests/double.rs",

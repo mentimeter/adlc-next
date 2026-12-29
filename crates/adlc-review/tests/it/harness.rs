@@ -875,7 +875,7 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
         if refused.len() > 1 {
             assert!(
                 error.ends_with(
-                    "Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."
+                    "Dispatch only reviewer.correctness, reviewer.tests as given, then call done."
                 ),
                 "{case}: {error}"
             );

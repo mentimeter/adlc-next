@@ -948,6 +948,8 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     // character that a shell reads as syntax.
     let branch = st.branch.as_deref().filter(|branch| plain_branch(branch))?;
     let run = &st.run;
+    let dir = crate::state::run_dir(&repo.common_dir, run);
+    crate::planning::commit_plan_files(repo, &dir, "plan-approval", st);
     let pushed = crate::statements::head(repo)
         .and_then(|head| crate::publication::publish_plan(repo, st, &head));
     let approve = format!("adlc-next approve --remote {branch} --run {run}");

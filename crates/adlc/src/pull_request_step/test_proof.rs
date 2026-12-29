@@ -470,7 +470,7 @@ pub(crate) fn for_run(top: &Path, dir: &Path, run: &str, commit: &str) -> Option
                 .collect()
         })
         .unwrap_or_default();
-    let stats = crate::run_record::committed_stats(top, &folder);
+    let stats = crate::run_record::committed_stats(top, run, &folder);
     let base_tests = stats.as_ref().and_then(|stats| stats.get("baseTests"));
     let review = reviewer_result(top, dir, run);
     summary(&spec, Some(&proof), base_tests, &log, review.as_ref())
