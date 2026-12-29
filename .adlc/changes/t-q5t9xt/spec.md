@@ -8,9 +8,9 @@ The pull request comment and run report say "Run" for the level; the CI check sa
 
 1. The ADLC block of the pull request description shows `🏁 **Level**: <meter>`, such as `🏁 **Level**: deep ●●●●`. No line says `**Run**:`.
 2. The run report and code tour headers show `Level: <meter>`. The run report shows the level only in its header.
-3. Without a readable visual record, the run report shows only "Visual evidence unavailable.". The Validation overview shows one line, such as `✓ 6 passed · 0 failed · 1 other`, then a tag per step with its name and result, colored by that result, then the footnote.
+3. Without a readable visual record, the run report shows only "Visual evidence unavailable.". The Validation overview shows one line, such as `✓ 6 passed · 0 failed · 1 other`. A tag per step follows, with its name and result, colored by that result. The footnote ends it.
 4. A run report with its detail shows What is unusual, Follow-ups, Review, then Visual evidence. Other sections keep their order.
-5. ADLC builds Review apart from Run time. Review shows a funnel from raised to fixed, dismissed, not fixed and follow-up counts. Then a "Reviewed by" tag per reviewer, amber when it left a follow-up, and a folded table of counts by step and reviewer. A clean review shows "nothing to fix". Review has no "Changed files" line.
+5. Review, built apart from Run time, shows a funnel from raised counts to their outcomes, or "nothing to fix". Reviewed-by tags follow, amber after a follow-up, and a folded table by step and reviewer. No "Changed files" line.
 6. The run report's Done when table is folded by default.
 
 ## Behavior choices
