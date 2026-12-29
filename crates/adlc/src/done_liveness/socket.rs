@@ -179,7 +179,7 @@ pub(super) fn serve(listener: UnixListener, activity: &Activity) {
                         stream,
                         [0u8; MESSAGE],
                         0,
-                        adlc_base::clock::now() + super::deadline(),
+                        adlc_base::clock::now() + super::probe_limit(),
                     ));
                     if full {
                         break;
@@ -460,7 +460,7 @@ pub(super) fn challenge(
     if !valid_id(id) || !root.is_absolute() || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = adlc_base::clock::now() + super::deadline();
+    let deadline = adlc_base::clock::now() + super::probe_limit();
     let path = path_at(root, id);
     let identity = socket_identity(&path)?;
     let mut stream = connect(&path, deadline)?;

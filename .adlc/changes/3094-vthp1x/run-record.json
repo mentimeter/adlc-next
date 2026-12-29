@@ -1,0 +1,199 @@
+{
+  "decisions": [
+    {
+      "answer": "Guard the new question",
+      "answeredAt": 1798542640251,
+      "askedAt": 1798542614371,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Guard the new question",
+        "Also guide the planner",
+        "Keep current behavior"
+      ],
+      "question": "In the reported run, ADLC received only the word \"Pull\"; the link never reached it. Which question should this change limit?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798542697396,
+      "id": "approval-7917e923edf9",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 1,
+      "lightLines": 150,
+      "lines": 17,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3099,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3099"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MB0QNSQK551XY8MQVCVTHP1X",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "A request with a link or issue reference never gets the \"What should this run change?\" question. Planner questions stay as they are.",
+            "label": "Guard the new question"
+          },
+          {
+            "effect": "As above, and the planner brief says to ask what change you want only when the request, its links, its issue and the chat name nothing.",
+            "label": "Also guide the planner"
+          },
+          {
+            "effect": "No change. The lost link happened before ADLC, so the issue closes with an explanation.",
+            "label": "Keep current behavior"
+          }
+        ],
+        "reason": "The new question can still fire on a link request today; a planner rule would not have helped, since ADLC saw no link.",
+        "recommended": "Guard the new question",
+        "text": "In the reported run, ADLC received only the word \"Pull\"; the link never reached it. Which question should this change limit?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add test cases for start requests that name a repository issue or a ticket key without a web link.",
+          "impact": "A future change could break ticket references on start without any test failing.",
+          "line": 53,
+          "path": "crates/adlc/src/start_goal.rs",
+          "problem": "No test checks that a start request naming only a ticket or issue skips the question about what to change.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "In crates/adlc/src/start_goal.rs:53-58, holds_work checks crate::named_issue::first(request) and crate::named_issue::linear_key(...), and docs/contract.md:18262 states that a request naming an issue is never a new-run request. However, conformance/vectors/planning/start-context.jsonl:23 only tests an https URL ('Pull https://example.org/tasks/42'), which returns true on line 52 via crate::links::find. Neither the GitHub issue reference branch on line 53 nor the Linear key branch on lines 54-58 is exercised by any test."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "rg -n --only-matching '\"requestKind\"\\s*:\\s*\"no-change\"|\"request\"\\s*:\\s*\"[^\" ]*(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)\"|names_no_change\\(|holds_work\\(' crates conformance",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next start_context_vectors",
+                "exit": 0
+              },
+              {
+                "command": "rg -n --only-matching 'no-change|request-kind|start-goal-' crates/adlc-next/tests conformance/vectors crates/adlc/src/start_goal.rs",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/start_goal.rs",
+              "crates/adlc/src/engine/start.rs",
+              "crates/adlc/src/named_issue.rs",
+              "crates/adlc-next/tests/planning/start_context.rs",
+              "crates/adlc-conformance/src/fixture.rs",
+              "conformance/vectors/planning/start-context.jsonl",
+              "docs/contract.md",
+              ".adlc/changes/3094-vthp1x/spec.md"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "The start gate asks for a goal only when names_no_change is true. The contract says a named issue overrides requestKind: no-change, but the only flagged request that names work in the vectors is the web link, which short-circuits holds_work. The example/widgets#17 rows do execute the GitHub check, but they omit the flag and would still skip the goal question if that check stopped recognizing the issue. The Linear URL row also short-circuits through the link check; no flagged bare Linear key tests the override. The existing vector test passed. The proposed fix works with the current runner: it forwards requestKind and checks for no questions and planner dispatch, and the GitHub row can use the existing namedIssue stand-in in a checkout that passes the earlier repository check. These rows would pin existing behavior without changing the approved plan.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.f79c0025fcefdc26d589f1fca63081ece36b80bb",
+        "commitTime": 1798540923,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 12
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":2358,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.4,"otherActive":1,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798542391294,"step":"plan","testMs":0,"usage":[{"costUsd":1.4220062,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":39,"ms":222972,"tokens":18290},"tokens":{"cacheRead":2533466,"cacheWrite":109753,"input":82,"output":11733,"reasoning":6578}}],"wallMs":223130},
+      {"adlcMs":3691,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":2,"otherChecks":0}},"ownerWaitMs":26482,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798542614424,"step":"questions","testMs":0,"usage":[{"costUsd":0.22587229,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":460799,"cacheWrite":16308,"input":18793,"output":4803,"reasoning":473}}],"wallMs":59281},
+      {"adlcMs":1892,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.1,"otherActive":2,"otherChecks":0}},"ownerWaitMs":29188,"phase":1,"refusals":{"no-open-approval":1},"startedAt":1798542673705,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.02810108,"role":"main","tokens":{"cacheRead":184920,"cacheWrite":2870,"input":3738,"output":992,"reasoning":66}}],"wallMs":29188},
+      {"adlcMs":307942,"buildMs":71558,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798542702893,"wallMs":488772},{"startedAt":1798543475473,"wallMs":40162}],"step":"build","testMs":35522,"usage":[{"costUsd":0.02049349,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":565248,"input":45621,"output":6262}}],"wallMs":528934},
+      {"adlcMs":49788,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798543191665,"wallMs":45124},{"startedAt":1798543515635,"wallMs":7850}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00073701,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":45048,"tokens":60},"tokens":{"cacheRead":49152,"input":1725,"output":60}}],"wallMs":52974},
+      {"adlcMs":10337,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798543236789,"wallMs":11519},{"startedAt":1798543523485,"wallMs":144475}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00066894,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":50688,"input":1502,"output":40}}],"wallMs":155994},
+      {"adlcMs":71940,"buildMs":534,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":1}},"phase":5,"refusals":{"reviewer-not-answered":2,"unclassified":1},"startedAt":1798543248308,"step":"review","testMs":38575,"usage":[{"costUsd":0.20258811999999995,"role":"main","tokens":{"cacheRead":2936647,"cacheWrite":41607,"input":54379,"output":12748}},{"costUsd":0.02726725,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":3975,"tokens":170},"tokens":{"cacheRead":32665,"cacheWrite":19724,"input":9,"output":194}},{"costUsd":0.004449519999999999,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":6632,"tokens":1067},"tokens":{"cacheRead":34304,"input":12736,"output":1094}},{"costUsd":0.090373,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":2,"ms":4743,"tokens":404},"tokens":{"cacheRead":53195,"cacheWrite":32223,"input":8,"output":304,"reasoning":144}},{"costUsd":0.14965739999999997,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":31719,"tokens":2192},"tokens":{"cacheRead":36947,"input":24432,"output":2227}},{"costUsd":0.0018514,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":2,"ms":5750,"tokens":951},"tokens":{"cacheRead":46080,"input":2572,"output":978}}],"wallMs":227165}
+    ]
+  }
+}

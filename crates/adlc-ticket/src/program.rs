@@ -380,7 +380,19 @@ fn read_login_path_with(
         }
         let _ = send.send(out);
     });
-    let out = receive.recv_timeout(timeout).ok();
+    // The wait reads the shared clock, so a test with a manual clock decides when it ends.
+    let until = adlc_base::clock::now() + timeout;
+    let out = loop {
+        let remaining = until.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            break None;
+        }
+        match receive.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+            Ok(out) => break Some(out),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+        }
+    };
     let _ = child.kill();
     let _ = child.wait();
     let out = out?;
@@ -428,10 +440,9 @@ mod tests {
     fn the_login_path_is_the_marked_line_within_the_time_limit() {
         let scratch = adlc_conformance::fixture::Scratch::temp("login-path");
         let runs = "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n";
-        let quick = std::time::Duration::from_secs(60);
         // Name, the fake shell's file name, its mode, whether SHELL is relative, its script,
-        // the PATH that ADLC reads, and the time limit.
-        for (name, file, mode, relative, script, expected, timeout) in [
+        // the PATH that ADLC reads.
+        for (name, file, mode, relative, script, expected) in [
             (
                 "startup noise",
                 "zsh",
@@ -439,7 +450,6 @@ mod tests {
                 false,
                 runs,
                 Some("/opt/tools/bin:/usr/bin"),
-                quick,
             ),
             (
                 "no mark",
@@ -448,18 +458,16 @@ mod tests {
                 false,
                 "echo /opt/tools/bin\n",
                 None,
-                quick,
             ),
             (
                 "a shell that hangs",
                 "sh",
                 0o755,
                 false,
-                "exec /bin/sleep 30\n",
+                ": > hang.ready\nexec /bin/sleep 30\n",
                 None,
-                std::time::Duration::from_secs(2),
             ),
-            ("a relative SHELL", "zsh", 0o755, true, runs, None, quick),
+            ("a relative SHELL", "zsh", 0o755, true, runs, None),
             (
                 "a file that is not executable",
                 "zsh",
@@ -467,7 +475,6 @@ mod tests {
                 false,
                 runs,
                 None,
-                quick,
             ),
             (
                 "a name outside the allowlist",
@@ -476,7 +483,6 @@ mod tests {
                 false,
                 runs,
                 None,
-                quick,
             ),
         ] {
             let folder = scratch.join(name.replace(' ', "-"));
@@ -494,15 +500,34 @@ mod tests {
             } else {
                 shell
             };
+            // The time limit reads a manual clock. Only the shell that hangs gets it moved past
+            // the limit, after it writes its ready file, so a busy machine cannot cut a shell
+            // that is still starting.
+            let limit = std::time::Duration::from_secs(2);
+            let manual = adlc_base::clock::Manual::new();
+            let _clock = manual.install();
+            let ready = scratch.join("hang.ready");
+            let _ = std::fs::remove_file(&ready);
+            let helper = (name == "a shell that hangs").then(|| {
+                let (manual, ready) = (manual.clone(), ready.clone());
+                std::thread::spawn(move || {
+                    let waited = std::time::Instant::now();
+                    while !ready.exists() && waited.elapsed() < std::time::Duration::from_secs(10) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    manual.advance(limit);
+                })
+            });
             let started = std::time::Instant::now();
-            let got = read_login_path_with(&shell, &scratch, timeout);
-            assert_eq!(got.as_deref(), expected.map(std::ffi::OsStr::new), "{name}");
-            if name == "a shell that hangs" {
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(20),
-                    "{name}"
-                );
+            let got = read_login_path_with(&shell, &scratch, limit);
+            if let Some(helper) = helper {
+                helper.join().unwrap();
             }
+            assert_eq!(got.as_deref(), expected.map(std::ffi::OsStr::new), "{name}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "{name}"
+            );
         }
     }
 }

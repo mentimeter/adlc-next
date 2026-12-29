@@ -24,7 +24,8 @@ pub const NO_CHANGE: &str = "no-change";
 pub const FIELD_HINT: &str = "Only for start: no-change when the owner's words ask to start a run but name no change to make, such as New run or let's do something. Still pass their words as request, word for word. ADLC then asks the owner what the run should change.";
 
 /// Whether the start call says that its request names no change: the agent's reading in
-/// [`FIELD`], or, as a fallback, a short new-run phrase such as `New run`.
+/// [`FIELD`], or, as a fallback, a short new-run phrase such as `New run`. A request with a
+/// web link or an issue reference names work, so it never names no change.
 pub(crate) fn names_no_change(
     obj: &Map<String, Value>,
     request: Option<&str>,
@@ -42,7 +43,19 @@ pub(crate) fn names_no_change(
             ));
         }
     };
-    Ok(request.is_some_and(|text| flagged || crate::start_context::new_run(text)))
+    Ok(request
+        .is_some_and(|text| !holds_work(text) && (flagged || crate::start_context::new_run(text))))
+}
+
+/// Whether the request holds a web link or names an issue.
+fn holds_work(request: &str) -> bool {
+    !crate::links::find(request).is_empty()
+        || crate::named_issue::first(request).is_some()
+        || request.split_whitespace().any(|word| {
+            crate::named_issue::linear_key(
+                word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-'),
+            )
+        })
 }
 
 /// The question that the owner sees.

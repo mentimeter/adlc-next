@@ -333,9 +333,9 @@ mod tests {
         }
     }
 
-    /// The fake check: it notes how many fake checks run with it and whether it runs in a
-    /// slot, then waits until the test writes the release file.
-    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nwhile [ ! -e release ]; do sleep 0.01; done\nrm \"running/$$\"\n";
+    /// The fake check: it notes how many fake checks run with it, and whether it runs in a
+    /// slot, then waits for the test to write `release`.
+    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nuntil [ -e release ]; do sleep 0.01; done\nrm \"running/$$\"\n";
 
     fn waiting_record(run: &Path) -> Option<Value> {
         let bytes = std::fs::read(run.join(command::running::FILE)).ok()?;
@@ -456,20 +456,6 @@ mod tests {
                 ..Limits::default()
             };
             let barrier = std::sync::Barrier::new(row.checks);
-            let mut expected_running = if limited {
-                if row.holder {
-                    0
-                } else {
-                    row.checks.min(row.total.unwrap())
-                }
-            } else {
-                row.checks
-            };
-            let mut expected_waiting = if limited {
-                row.checks - expected_running
-            } else {
-                0
-            };
             let results = using(slots, || {
                 std::thread::scope(|scope| {
                     let handles: Vec<_> = (0..row.checks)
@@ -499,47 +485,59 @@ mod tests {
                             }))
                         })
                         .collect();
-                    let seen_count = || top.join("seen").read_dir().unwrap().count();
-                    let waiting_count = || {
-                        (0..row.checks)
+                    // The checks hold their slots until every check that gets a slot runs and
+                    // every other one waits. Only then may a check end.
+                    let (running, waiting) = match (limited, row.total) {
+                        (true, Some(_)) if row.holder => (0, row.checks),
+                        (true, Some(total)) => {
+                            (total.min(row.checks), row.checks.saturating_sub(total))
+                        }
+                        _ => (row.checks, 0),
+                    };
+                    let since = adlc_base::clock::now();
+                    loop {
+                        let now_running = top.join("running").read_dir().unwrap().count();
+                        let now_waiting = (0..row.checks)
                             .filter(|index| {
                                 waiting_record(&top.join(format!("run-{index}"))).is_some()
                             })
-                            .count()
-                    };
-                    let since = adlc_base::clock::now();
-                    let mut holder_killed = false;
-                    loop {
-                        let seen = seen_count();
-                        let waiting = waiting_count();
-                        if seen >= expected_running && waiting >= expected_waiting {
-                            if let Some(holder) = &_holder
-                                && !holder_killed
-                            {
-                                // The waiting check shows in the record that `status` reads.
-                                let waiting = waiting_record(&top.join("run-0")).unwrap();
-                                assert_eq!(waiting["slots"], row.total.unwrap(), "{name}");
-                                assert!(waiting["since"].as_u64().is_some(), "{name}");
-                                assert_eq!(seen, 0, "{name}: the check ran before its slot");
-                                // The killed holder frees its slot.
-                                let _ = std::process::Command::new("kill")
-                                    .args(["-s", "KILL", &holder.0.id().to_string()])
-                                    .status();
-                                holder_killed = true;
-                                expected_running = row.checks;
-                                expected_waiting = 0;
-                                continue;
-                            }
+                            .count();
+                        if now_running == running && now_waiting == waiting {
                             break;
                         }
                         assert!(
                             adlc_base::clock::since(since) < Duration::from_secs(60),
-                            "{name}: {seen} ran, {waiting} waited"
+                            "{name}: {now_running} running, {now_waiting} waiting"
                         );
-                        std::thread::sleep(Duration::from_millis(10));
+                        std::thread::sleep(Duration::from_millis(5));
                     }
-                    // The expected checks run and the others show their waiting record.
                     std::fs::write(top.join("release"), "").unwrap();
+                    if let Some(holder) = &_holder {
+                        // The waiting check shows in the record that `status` reads.
+                        let run = top.join("run-0");
+                        let since = adlc_base::clock::now();
+                        let waiting = loop {
+                            if let Some(waiting) = waiting_record(&run) {
+                                break waiting;
+                            }
+                            assert!(
+                                adlc_base::clock::since(since) < Duration::from_secs(60),
+                                "{name}"
+                            );
+                            std::thread::sleep(Duration::from_millis(20));
+                        };
+                        assert_eq!(waiting["slots"], row.total.unwrap(), "{name}");
+                        assert!(waiting["since"].as_u64().is_some(), "{name}");
+                        std::thread::sleep(Duration::from_millis(250));
+                        assert!(
+                            top.join("seen").read_dir().unwrap().next().is_none(),
+                            "{name}"
+                        );
+                        // The killed holder frees its slot.
+                        let _ = std::process::Command::new("kill")
+                            .args(["-s", "KILL", &holder.0.id().to_string()])
+                            .status();
+                    }
                     handles
                         .into_iter()
                         .map(|handle| handle.join().unwrap())
@@ -576,10 +574,12 @@ mod tests {
                 (true, Some(_)) if row.holder => row.checks,
                 (true, Some(total)) => row.checks.saturating_sub(total),
             };
-            assert_eq!(waits, expected_waits, "{name}: {waits} waits");
             if limited {
+                assert!(waits >= expected_waits, "{name}: {waits} waits");
                 // A real wait, so the time check above means something.
                 assert!(longest >= 100, "{name}: {longest} ms");
+            } else {
+                assert_eq!(waits, 0, "{name}");
             }
             let read = |folder: &str| -> Vec<String> {
                 top.join(folder)

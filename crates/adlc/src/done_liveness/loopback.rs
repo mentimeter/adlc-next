@@ -57,7 +57,7 @@ pub(super) fn serve(listener: TcpListener, activity: &Activity, key: apple_key::
                         stream,
                         [0u8; MESSAGE],
                         0,
-                        adlc_base::clock::now() + super::deadline(),
+                        adlc_base::clock::now() + super::probe_limit(),
                     ));
                     if full {
                         break;
@@ -115,7 +115,7 @@ pub(super) fn challenge(
     if port == 0 || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = adlc_base::clock::now() + super::deadline();
+    let deadline = adlc_base::clock::now() + super::probe_limit();
     let mut request = [0u8; MESSAGE];
     request[..32].copy_from_slice(&crate::forward::random()?);
     request[32..].copy_from_slice(&digest);

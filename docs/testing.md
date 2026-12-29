@@ -30,13 +30,17 @@ targets through [clippy.toml](../clippy.toml). A kept direct read carries
 
 A test that starts ADLC as a separate process cannot install a manual clock. A test build reads
 `ADLC_NEXT_TEST_LIMITS` for the Git start check (`git-start`), the doctor probes (`github-token`, `github-read`,
-`version`), the zsh check (`zsh`), the `__complete` budget (`complete`) and the session title budget
-(`session-title`). The value is a comma-separated list of `name=milliseconds` entries. A release build has no code
-that reads it.
+`version`), the zsh check (`zsh`), the `__complete` budget (`complete`), the session title budget
+(`session-title`) and the `done` liveness probe and responder (`liveness-probe`, `liveness-start`, `liveness-stop`).
+The value is a comma-separated list of `name=milliseconds` entries. A release build has no code that reads it.
 
 A test that checks an answer sets a limit that no answer reaches, or installs a manual clock in process. A test that
 checks a late answer sets the limit to `0`. No test judges whether a real answer arrives in time, because a busy
 machine decides that.
+
+A curl request has a real time limit that a manual clock cannot stop. A test that calls the dashboard's OpenCode
+requests in its own process installs `opencode::Limits` with a limit that no answer of its fake server reaches. A
+check of a request that gets no answer installs a short limit for that request only.
 
 A command that waits writes a ready file and waits for a release file. It does not sleep for a time limit.
 Keep one real test for each process mechanism, such as a killed process group, a detached child, a core kill and a

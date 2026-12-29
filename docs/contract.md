@@ -18258,7 +18258,8 @@ holds the chat that agreed the plan, so ADLC never asks the owner what to build:
 
 A **new-run request** asks to start a run but names no change to make, such as `New run`. The agent reads the owner's
 words in the chat and says so: it passes their words as the request and sets `requestKind` to `no-change` (on the
-command line, `start --request-kind no-change`). Any other value of `requestKind` refuses `bad-request`.
+command line, `start --request-kind no-change`). Any other value of `requestKind` refuses `bad-request`. A request
+that holds a link or names an issue is never a new-run request, whatever the agent sets `requestKind` to.
 
 As a fallback, ADLC also counts a short phrase as a new-run request when the agent did not set `requestKind`. The phrase
 has at most six words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it
@@ -35909,10 +35910,16 @@ process tree of its own, and ends the whole tree.
 #### Test-build limits
 
 A release build reads each time limit from its constant. A test build can change the Git start check, the doctor
-probes, the zsh check, the `__complete` budget and the session title budget with `ADLC_NEXT_TEST_LIMITS`. The value
-is a comma-separated list of `name=milliseconds` entries: `git-start`, `github-token`, `github-read`, `version`,
-`zsh`, `complete` and `session-title`. A missing or other entry keeps the limit.
+probes, the zsh check, the `__complete` budget, the session title budget and the `done` liveness limits with
+`ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds` entries: `git-start`,
+`github-token`, `github-read`, `version`, `zsh`, `complete`, `session-title`, `liveness-probe`, `liveness-start` and
+`liveness-stop`. A missing or other entry keeps the limit.
 A release build has no code that reads the variable.
+
+A test that calls the dashboard's OpenCode requests in its own process can replace their request limit, total limit
+and patient limit on its thread with `Limits::install` in
+[`opencode.rs`](../crates/adlc/src/dashboard/opencode.rs). Each request reads the limits when it starts. A release
+build has no code that replaces them.
 
 CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
 carries an expectation with its reason. Test code may read the system clock. See

@@ -20,32 +20,63 @@ const PATIENT_TIMEOUT: Duration = Duration::from_secs(8);
 /// The biggest reply of a page that the owner reads in the web view.
 const PATIENT_MAX_REPLY: u64 = 32 * 1024 * 1024;
 
+/// The time limits of the requests to the server.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// The wait for one reply of a list or an owner action.
+    pub request: Duration,
+    /// The wait for all requests of one budget.
+    pub total: Duration,
+    /// The wait for one reply of a page that the owner reads.
+    pub patient: Duration,
+}
+
+impl Limits {
+    /// The limits of a release build.
+    pub const PRODUCT: Self = Self {
+        request: REQUEST_TIMEOUT,
+        total: TOTAL_BUDGET,
+        patient: PATIENT_TIMEOUT,
+    };
+}
+
 #[cfg(feature = "fixture-tables")]
 thread_local! {
-    static LIMITS: std::cell::Cell<Option<(Duration, Duration)>> = const { std::cell::Cell::new(None) };
+    static TEST_LIMITS: std::cell::Cell<Option<Limits>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `f` with `request` and `total` as the request timeout and total budget of the server
-/// lookups on this thread. A test uses this to give a local stand-in server enough time.
 #[cfg(feature = "fixture-tables")]
-pub fn with_limits<T>(request: Duration, total: Duration, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<(Duration, Duration)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            LIMITS.with(|limits| limits.set(self.0));
+impl Limits {
+    /// Test builds: makes the requests on this thread use these limits, so a test can set a
+    /// limit that no answer of its fake server reaches. Each request reads the limits when it
+    /// starts. The returned guard restores the limits that were active before, also on unwind.
+    pub fn install(self) -> LimitsGuard {
+        LimitsGuard {
+            previous: TEST_LIMITS.replace(Some(self)),
         }
     }
-    let previous = LIMITS.with(|limits| limits.replace(Some((request, total))));
-    let _restore = Restore(previous);
-    f()
 }
 
-fn limits() -> (Duration, Duration) {
+/// Restores the limits that were active before [`Limits::install`].
+#[cfg(feature = "fixture-tables")]
+pub struct LimitsGuard {
+    previous: Option<Limits>,
+}
+
+#[cfg(feature = "fixture-tables")]
+impl Drop for LimitsGuard {
+    fn drop(&mut self) {
+        TEST_LIMITS.set(self.previous.take());
+    }
+}
+
+/// The limits that a request uses now.
+fn limits() -> Limits {
     #[cfg(feature = "fixture-tables")]
-    if let Some(limits) = LIMITS.with(|limits| limits.get()) {
+    if let Some(limits) = TEST_LIMITS.get() {
         return limits;
     }
-    (REQUEST_TIMEOUT, TOTAL_BUDGET)
+    Limits::PRODUCT
 }
 
 /// Whether `id` is safe in a URL path.
@@ -341,10 +372,8 @@ pub fn server() -> Option<Server> {
 pub struct Server {
     registration: Registration,
     deadline: Instant,
-    /// The longest wait for one reply.
-    timeout: Duration,
-    /// The biggest reply that is read.
-    max_reply: u64,
+    /// Whether it waits longer and reads bigger replies, for a page that the owner reads.
+    patient: bool,
 }
 
 impl Server {
@@ -356,12 +385,10 @@ impl Server {
         if proc.join("self").exists() && !proc.join(registration.pid.to_string()).exists() {
             return None;
         }
-        let (timeout, total) = limits();
         let mut server = Self {
             registration,
-            deadline: adlc_base::clock::now() + total,
-            timeout,
-            max_reply: MAX_REPLY,
+            deadline: adlc_base::clock::now() + limits().total,
+            patient: false,
         };
         // The first probe carries no password: the port may now belong to another program.
         let password = server.registration.password.take();
@@ -505,15 +532,14 @@ impl Server {
 
     /// Give each request of this server a fresh budget, for an action the owner asked for.
     pub fn renew(&mut self) {
-        self.deadline = adlc_base::clock::now() + TOTAL_BUDGET;
+        self.deadline = adlc_base::clock::now() + limits().total;
     }
 
     /// Wait longer and read bigger replies, for a page that the owner is reading: a page of
     /// messages can hold long tool output.
     pub fn patient(&mut self) {
-        self.timeout = PATIENT_TIMEOUT;
-        self.max_reply = PATIENT_MAX_REPLY;
-        self.deadline = adlc_base::clock::now() + PATIENT_TIMEOUT * 2;
+        self.patient = true;
+        self.deadline = adlc_base::clock::now() + limits().patient * 2;
     }
 
     /// One page of the messages of session `id`, newest first, from `cursor` when given.
@@ -548,10 +574,15 @@ impl Server {
     /// The status code and JSON body of a reply. The password and the body go to curl on
     /// stdin, not argv.
     fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<(u16, Value)> {
+        let (timeout, max_reply) = if self.patient {
+            (limits().patient, PATIENT_MAX_REPLY)
+        } else {
+            (limits().request, MAX_REPLY)
+        };
         let limit = self
             .deadline
             .checked_duration_since(adlc_base::clock::now())?
-            .min(self.timeout);
+            .min(timeout);
         if limit.is_zero() {
             return None;
         }
@@ -585,7 +616,7 @@ impl Server {
         let read = child
             .stdout
             .take()?
-            .take(self.max_reply + 1)
+            .take(max_reply + 1)
             .read_to_end(&mut out);
         let _ = child.kill();
         let _ = child.wait();
@@ -593,7 +624,7 @@ impl Server {
         let text = String::from_utf8(out).ok()?;
         let (body, status) = text.rsplit_once('\n')?;
         let status: u16 = status.parse().ok()?;
-        if text.len() as u64 > self.max_reply {
+        if text.len() as u64 > max_reply {
             return None;
         }
         Some((status, serde_json::from_str(body).ok()?))
@@ -602,14 +633,29 @@ impl Server {
 
 #[cfg(test)]
 mod budget_tests {
-    // The dashboard tests check that a silent server cannot hold the load past these budgets by
-    // a wide margin; this pins the budgets themselves.
+    use super::{Limits, limits};
+    use std::time::Duration;
+
+    // The dashboard tests install their own limits, so a busy machine cannot end a request.
+    // This pins the limits that every request uses without them.
     #[test]
     fn loading_waits_at_most_half_a_second_per_request_and_1500_ms_in_all() {
-        assert_eq!(
-            super::REQUEST_TIMEOUT,
-            std::time::Duration::from_millis(500)
-        );
-        assert_eq!(super::TOTAL_BUDGET, std::time::Duration::from_millis(1500));
+        let product = Limits {
+            request: Duration::from_millis(500),
+            total: Duration::from_millis(1500),
+            patient: Duration::from_secs(8),
+        };
+        assert_eq!(Limits::PRODUCT, product);
+        assert_eq!(limits(), product);
+        let test = Limits {
+            request: Duration::from_millis(1),
+            total: Duration::from_millis(2),
+            patient: Duration::from_millis(3),
+        };
+        {
+            let _guard = test.install();
+            assert_eq!(limits(), test);
+        }
+        assert_eq!(limits(), product);
     }
 }
