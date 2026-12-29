@@ -3230,6 +3230,7 @@ mod tests {
         )));
         crate::state::save_atomic(&dir, &state).unwrap();
         let folder = state.folder().to_owned();
+        // adlc-lint-ignore run-data-reference -- test fixture that builds a fake run folder
         let changes = top.join(format!(".adlc/changes/{folder}"));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
