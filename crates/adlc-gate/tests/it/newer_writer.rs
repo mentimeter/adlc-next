@@ -78,7 +78,7 @@ struct Fixture {
 impl Fixture {
     fn new(config: &str, policy: Option<&str>) -> Self {
         let repo = Repo::new();
-        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap(); // adlc-lint-ignore run-data-reference -- The test builds a synthetic run folder for its fixture.
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
         if let Some(policy) = policy {
             repo.commit(".adlc/policy.json", policy);
@@ -86,6 +86,7 @@ impl Fixture {
         let base = repo.commit(".adlc/config.json", config);
         let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
         repo.commit(
+            // adlc-lint-ignore run-data-reference -- The test commits a synthetic run ticket to its fixture.
             &format!(".adlc/changes/{ID}/ticket.json"),
             &ticket.to_string(),
         );
