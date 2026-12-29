@@ -3131,6 +3131,17 @@ fn turn_ended_nudges_again_after_progress() {
 
 fn turn_ended_keeps_count_after_uncommitted_changes() {
     let (repo, e) = engine();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"planReview":{"team":true}}"#,
+    )
+    .unwrap();
+    support::git(&repo, &["add", ".adlc/config.json"]);
+    support::git(
+        &repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Synthetic base"],
+    );
     let run = started(&e);
     for _ in 0..3 {
         let reply = turn(&e, "s-1");

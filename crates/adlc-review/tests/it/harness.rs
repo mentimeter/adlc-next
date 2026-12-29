@@ -1188,7 +1188,7 @@ fn keyless_answers_with_secrets_or_diff_copies_are_refused_unchanged() {
         assert_eq!(
             error,
             format!(
-                "reviewer.correctness copied a secret or diff into its answer. Dispatch reviewer.correctness again to rewrite {path} without them, commit it, then call done."
+                "reviewer.correctness copied a secret or diff into its answer. Dispatch reviewer.correctness again to rewrite {path} without them, then call done."
             )
         );
         assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
@@ -1275,7 +1275,6 @@ fn keyless_answer_cannot_hide_copied_text_in_duplicate_fields() {
     assert!(
         error.contains("reviewer.correctness")
             && error.contains(&path)
-            && error.contains("commit")
             && error.contains("call done"),
         "{error}"
     );
