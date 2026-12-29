@@ -225,9 +225,20 @@ fn a_merged_branch_request_hands_off_as_new_work() {
         "{status}"
     );
 
+    // New work on a dirty merged branch still hands off, and the checkout keeps its files. A
+    // request about this branch meets the clean-tree check.
     let dirty = f.main.join("draft.txt");
     fs::write(&dirty, "Uncommitted draft\n").unwrap();
     let reply = f.start(&f.main, "reuse", &[]);
+    f.assert_handoff(&reply, &tip);
+    assert_eq!(fs::read_to_string(&dirty).unwrap(), "Uncommitted draft\n");
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    let reply = f.ask(
+        &f.main,
+        "reuse",
+        &[],
+        json!({"op":"start","request":"continue this branch"}),
+    );
     assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     f.assert_no_run(&reply);
 }

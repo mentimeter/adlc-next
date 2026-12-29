@@ -13460,7 +13460,8 @@ The check is `the_command_reply_hands_the_request_to_the_worktree` in
 [`worktree.rs`](../crates/adlc-next/tests/lifecycle/worktree.rs).
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
-Its clean-tree check still applies. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
+On a dirty working tree, new work hands off as on any other branch, and a request that keeps the clean-tree check
+refuses. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
 as new work. Without a request, the agent asks the owner for the next request where it is.
 
 **Hand-off of new work.** ADLC takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
