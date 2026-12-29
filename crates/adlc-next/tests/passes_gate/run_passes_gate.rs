@@ -9584,7 +9584,28 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
     // Before the first test-first pass, the run has no build work to hold back.
     let holds = open != "test-first" && !light;
     assert_eq!(run.call(&["next"])["step"], open, "{name}");
+    let folder = format!(
+        ".adlc/changes/{}",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
+    if !git(&run.repo.0, &["status", "--porcelain", "--", &folder]).is_empty() {
+        git(&run.repo.0, &["add", "--", &folder]);
+        git(
+            &run.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "chore(plan): update plan files",
+                "--",
+                &folder,
+            ],
+        );
+    }
     let head = run.repo.head();
+    // The run branch was already pushed to origin, as after an early draft or a manual push.
+    git(&run.repo.0, &["push", "--quiet", "origin", "change"]);
     let mut upstream = vec![
         (
             ".github/workflows/verify.yml".to_string(),
