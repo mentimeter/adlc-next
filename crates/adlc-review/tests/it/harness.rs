@@ -855,10 +855,7 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
         } else {
             step::advance(&ctx).unwrap_err()
         };
-        assert!(
-            error.contains("commit") && error.contains("call done"),
-            "{case}: {error}"
-        );
+        assert!(error.contains("call done"), "{case}: {error}");
         for id in ["correctness", "tests"] {
             assert_eq!(
                 error.contains(&format!("reviewer.{id}")),

@@ -1728,8 +1728,18 @@ impl Engine {
             crate::planning::amend_plan_files_into_head(repo, &dir, st);
         }
         // A done takes the run's step files from the working tree after the step's check passes.
-        // The clean checks allow them while the step check reads them.
+        // The clean checks allow them while the step check reads them. Plan files that wait for
+        // the first work commit are allowed too.
         let ignore_step_files = ignore_step_files(st.folder());
+        let ignore_pending_plan = crate::planning::plan_files_pending(repo, &dir, st);
+        let plan_prefix = format!(".adlc/changes/{}/", st.folder());
+        let ignore_step_files = move |path: &str| {
+            ignore_step_files(path)
+                || (ignore_pending_plan
+                    && path.strip_prefix(&plan_prefix).is_some_and(|name| {
+                        !name.contains('/') && adlc_evidence::run_data::KEPT.contains(&name)
+                    }))
+        };
         // Only ADLC writes the run record, so ADLC puts back a changed copy before it
         // records the checked HEAD (contract §7.2, "The run record").
         restore_run_record(&repo.top, &dir, st, open.id);

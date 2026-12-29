@@ -882,14 +882,6 @@ pub(crate) fn amend_plan_files_into_head(
     let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
         return false;
     };
-    // A plan commit or an earlier amendment already holds the plan files.
-    let plan_at_head = plan_git_read(
-        &repo.top,
-        &["cat-file", "-e", &format!("{head}:{prefix}/spec.md")],
-    );
-    if plan_at_head.is_some() {
-        return true;
-    }
     let protected = plan_protected(&repo.top, dir, st);
     if protected.contains(&head) || plan_commit_pushed(&repo.top, &head) {
         return true;
@@ -955,6 +947,29 @@ pub(crate) fn amend_plan_files_into_head(
         return false;
     }
     plan_update_index(&repo.top, &blobs)
+}
+
+/// Whether plan files are still waiting for the first work commit because `HEAD` is the run base
+/// or a commit that ADLC must not amend, such as a plan commit named by an approval statement.
+pub(crate) fn plan_files_pending(
+    repo: &crate::git::Repo,
+    dir: &std::path::Path,
+    st: &crate::state::RunState,
+) -> bool {
+    let prefix = format!(".adlc/changes/{}", st.folder());
+    let Some(paths) = plan_changed_paths(repo, "build", &prefix) else {
+        return false;
+    };
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
+        return false;
+    };
+    if adlc_packs::changes::base(dir).ok().as_deref() == Some(head.as_str()) {
+        return true;
+    }
+    plan_protected(&repo.top, dir, st).contains(&head) || plan_commit_pushed(&repo.top, &head)
 }
 
 /// Whether the ticket is locked, so that only the owner commits plan files at `plan-approval`.
