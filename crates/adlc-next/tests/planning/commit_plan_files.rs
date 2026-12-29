@@ -9,6 +9,9 @@ use std::{cell::RefCell, path::Path, process::Command, time::Duration};
 /// each full run passes `verify`.
 #[test]
 fn one_plan_commit_cases() {
+    if crate::fixture::isolated("commit_plan_files::one_plan_commit_cases") {
+        return;
+    }
     let team = open_normal_run("one-plan-team-review", true, false);
     assert_eq!(
         plan_commit_count(&team.repo, &team.base),
@@ -192,7 +195,7 @@ fn open_normal_run(label: &str, team_review: bool, feedback: bool) -> FullRun {
     std::fs::write(&ticket_path, ticket.to_string()).unwrap();
     std::fs::write(
         changes.join("spec.md"),
-        support::planning::SPEC.replace("cargo test", "cargo test --offline"),
+        support::planning::SPEC.replace("cargo test", "cargo test --offline expected"),
     )
     .unwrap();
     let dir = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
