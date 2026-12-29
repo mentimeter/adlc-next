@@ -557,17 +557,57 @@ fn jest_reports_failed_test(output: &str) -> bool {
         && failed_count("Tests:")
 }
 
+/// The text of a command log, and whether ADLC dropped its middle.
+struct LogText {
+    /// The kept log as text. When ADLC dropped the middle, the cut marker stays between the
+    /// kept first and last parts.
+    text: String,
+    /// Whether ADLC dropped the middle of the output.
+    dropped: bool,
+}
+
+/// Reads the bytes of a command log. When the part after the cut marker is shorter than
+/// `LOG_BYTES`, nothing was dropped: the helper removes the marker line, which also rejoins
+/// the line it split. Otherwise the two kept parts stay apart.
+fn read_log_text(bytes: &[u8]) -> LogText {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let marker = format!("\n{}\n", command::LOG_CUT_MARKER);
+    let Some(at) = text.find(&marker) else {
+        return LogText {
+            text,
+            dropped: false,
+        };
+    };
+    let rest = &text[at + marker.len()..];
+    if rest.len() < command::LOG_BYTES {
+        LogText {
+            text: format!("{}{}", &text[..at], rest),
+            dropped: false,
+        }
+    } else {
+        LogText {
+            text,
+            dropped: true,
+        }
+    }
+}
+
 /// Whether a failed command reported a test failure, for Run A (`base_id` `run-a`) and Run B.
 /// The end of the output gives the runner reports that fit in it. A nextest command is also
 /// read from the whole log with the parser of [`crate::nextest`], because nextest prints its
-/// summary far from the end of the log. A log cut at its size limit (`whole` is `None`) is not
-/// read in full.
-fn reads_test_failure(command: &str, tail: &str, whole: Option<&str>, base_id: &str) -> bool {
+/// summary far from the end of the log. For a log whose middle ADLC dropped, a lenient nextest
+/// reader reads the kept parts.
+fn reads_test_failure(command: &str, tail: &str, whole: Option<&LogText>, base_id: &str) -> bool {
     crate::mutation::test_report::reports_failed_test(tail)
         || (base_id == "run-a" && jest_reports_failed_test(tail))
         || (crate::nextest::is_nextest_run(command)
-            && whole.is_some_and(|output| {
-                crate::nextest::parse_output(output).is_some_and(|report| !report.failed.is_empty())
+            && whole.is_some_and(|log| {
+                if log.dropped {
+                    !crate::nextest::lenient_failed(&log.text).is_empty()
+                } else {
+                    crate::nextest::parse_output(&log.text)
+                        .is_some_and(|report| !report.failed.is_empty())
+                }
             }))
 }
 
@@ -582,7 +622,10 @@ pub struct LogRead {
 
 /// Reads the whole `output` of `command` as Run A (`run_id` `run-a`) or Run B reads its log:
 /// the report that the last 4 KiB of the output holds, or the whole log of a nextest run.
+/// The log is cut the way the command log keeps it: its first `LOG_BYTES`, the cut marker,
+/// and its last `LOG_BYTES`.
 pub fn read_log(command: &str, output: &str, run_id: &str) -> LogRead {
+    let log = read_log_text(&kept_log(output));
     let mut start = output
         .len()
         .saturating_sub(command::Limits::default().tail_bytes);
@@ -590,8 +633,46 @@ pub fn read_log(command: &str, output: &str, run_id: &str) -> LogRead {
         start += 1;
     }
     LogRead {
-        reported_test_failure: reads_test_failure(command, &output[start..], Some(output), run_id),
-        failed: crate::failed_tests::names_of(command, output),
+        reported_test_failure: reads_test_failure(command, &output[start..], Some(&log), run_id),
+        failed: log_names(command, &log),
+    }
+}
+
+/// The bytes of a command log that the command keeps for `output`: the first `LOG_BYTES`,
+/// then the cut marker and the last `LOG_BYTES` when the output is longer.
+fn kept_log(output: &str) -> Vec<u8> {
+    let bytes = output.as_bytes();
+    if bytes.len() <= command::LOG_BYTES {
+        return bytes.to_vec();
+    }
+    let marker = format!("\n{}\n", command::LOG_CUT_MARKER);
+    let mut kept = Vec::with_capacity(command::LOG_BYTES * 2 + marker.len());
+    kept.extend_from_slice(&bytes[..command::LOG_BYTES]);
+    kept.extend_from_slice(marker.as_bytes());
+    let rest = &bytes[command::LOG_BYTES..];
+    let start = rest.len().saturating_sub(command::LOG_BYTES);
+    kept.extend_from_slice(&rest[start..]);
+    kept
+}
+
+/// The failed tests that `log` names for `command`.
+fn log_names(command: &str, log: &LogText) -> Vec<String> {
+    if log.dropped && crate::nextest::is_nextest_run(command) {
+        let mut names: Vec<String> = Vec::new();
+        for failure in crate::nextest::lenient_failed(&log.text) {
+            let name = failure.name;
+            if !name.is_empty()
+                && name.len() <= 512
+                && !name.chars().any(|c| c.is_control() || c == '`')
+                && !names.contains(&name)
+                && names.len() < crate::failed_tests::NAMES_LIMIT
+            {
+                names.push(name);
+            }
+        }
+        names
+    } else {
+        crate::failed_tests::names_of(command, &log.text)
     }
 }
 
@@ -751,12 +832,12 @@ fn run_one_in_tree(
         None,
     )?;
     let output = whole_output(&limits);
-    let reported_test_failure = reads_test_failure(command, &ran.tail, output.as_deref(), base_id);
+    let reported_test_failure = reads_test_failure(command, &ran.tail, output.as_ref(), base_id);
     let no_test_ran = !reported_test_failure
         && matches!(ran.exit, Exit::Code(code) if code != 0)
         && output
-            .as_deref()
-            .is_some_and(|output| !crate::mutation::test_report::shows_test_run(output));
+            .as_ref()
+            .is_some_and(|log| !crate::mutation::test_report::shows_test_run(&log.text));
     let complete = matches!(ran.exit, Exit::Code(_))
         && !ran.late_output
         && ran.stderr.is_some()
@@ -764,7 +845,7 @@ fn run_one_in_tree(
     let tests_ran = !matches!(
         crate::related_results::classify(
             steps::selected_runner(command),
-            output.as_deref().unwrap_or(""),
+            output.as_ref().map_or("", |log| log.text.as_str()),
             complete,
         ),
         crate::related_results::Count::KnownZero
@@ -781,11 +862,11 @@ fn run_one_in_tree(
     ))
 }
 
-/// The whole output of a command from its log, or `None` when the log is missing or cut
-/// at its size limit.
-fn whole_output(limits: &command::Limits) -> Option<String> {
+/// The output of a command from its log, or `None` when the log is missing. A long log keeps
+/// its first and last 1 MiB around the cut marker.
+fn whole_output(limits: &command::Limits) -> Option<LogText> {
     let bytes = command::read_regular(limits.log.as_ref()?).ok()?;
-    (bytes.len() < command::LOG_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    Some(read_log_text(&bytes))
 }
 
 /// A duration in seconds for a refusal.
@@ -1970,11 +2051,11 @@ fn note_failure(ctx: &Ctx, cause: &str) {
     let output = log_path
         .as_ref()
         .and_then(|path| command::read_regular(path).ok())
-        .filter(|bytes| bytes.len() < command::LOG_BYTES)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+        .map(|bytes| read_log_text(&bytes));
     let tests = if cause == "base-proof-base-red" || cause == "base-proof-command-failed" {
-        crate::failed_tests::names_of(command, &output)
+        output
+            .as_ref()
+            .map_or_else(Vec::new, |log| log_names(command, log))
     } else {
         Vec::new()
     };
@@ -1989,7 +2070,15 @@ fn note_failure(ctx: &Ctx, cause: &str) {
         },
     );
     if let Ok(head) = tree::resolve(ctx.top, "HEAD") {
-        crate::head_failures::save(ctx.run_dir, &head, command, &exit, &tests, &output, &log);
+        crate::head_failures::save(
+            ctx.run_dir,
+            &head,
+            command,
+            &exit,
+            &tests,
+            output.as_ref().map_or("", |log| log.text.as_str()),
+            &log,
+        );
     }
 }
 

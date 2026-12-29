@@ -770,6 +770,38 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
 }
 
 #[test]
+fn read_log_rejoins_a_line_that_the_cut_marker_split() {
+    const MIB: usize = 1024 * 1024;
+    let report = [
+        r#"{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+        r#"{"type":"test","event":"started","name":"demo::demo$a_failed_test"}"#,
+        r#"{"type":"test","event":"failed","name":"demo::demo$a_failed_test","stdout":"panic"}"#,
+        r#"{"type":"suite","event":"failed","passed":0,"failed":1,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.1,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+    ]
+    .join("\n");
+    let mut output = format!("{}\n{}", "p".repeat(MIB - 10), report);
+    output.push('\n');
+    assert!(output.len() > MIB && output.len() < 2 * MIB);
+    let read = base_proof::read_log("cargo nextest run", &output, "run-a");
+    assert!(read.reported_test_failure, "{read:?}");
+    assert_eq!(read.failed, ["a_failed_test"]);
+}
+
+#[test]
+fn read_log_reads_a_cut_log_from_its_kept_parts() {
+    const MIB: usize = 1024 * 1024;
+    let output = format!(
+        "{}\n{}\n{}\n",
+        r#"{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+        "p".repeat(2 * MIB),
+        r#"{"type":"test","event":"failed","name":"demo::demo$a_failed_test","stdout":"panic"}"#,
+    );
+    let read = base_proof::read_log("cargo nextest run", &output, "run-a");
+    assert!(read.reported_test_failure, "{read:?}");
+    assert_eq!(read.failed, ["a_failed_test"]);
+}
+
+#[test]
 fn base_proof_vectors_run_in_process() {
     for line in include_str!("../../../../conformance/vectors/retroactive/base-proof.jsonl").lines()
     {

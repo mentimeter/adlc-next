@@ -1523,7 +1523,11 @@ pub(crate) fn checked_pack_context<'a>(ctx: &CheckCtx<'a>) -> Result<Ctx<'a>, Ou
     Ok(pack)
 }
 
-fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) -> Outcome {
+pub(crate) fn check_outcome(
+    ctx: &CheckCtx,
+    step: &str,
+    run: impl FnOnce(&Ctx) -> Outcome,
+) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
             message: "ADLC runs this check on done.".into(),
@@ -1623,7 +1627,10 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         if step == "mutation" && static_tree.is_some() {
             pack.built_tree = static_tree;
         }
+        let accepted_note =
+            step == "build" && adlc_packs::base_note::accepted(ctx.state_dir).is_some();
         if !matches!(step, "test-first" | "base-proof")
+            && !accepted_note
             && scheduled.is_some_and(|(proof, skipped)| {
                 proof.is_some() || (pack.tests_required && !skipped)
             })

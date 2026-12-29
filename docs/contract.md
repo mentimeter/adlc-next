@@ -3876,7 +3876,8 @@ The failed-test reports that count for mutation also count for `base-proof`, vit
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
 `no-test-report`. A nextest run is the exception: Run A and Run B read it from the whole log with the parser of §11.1,
 "Rerun of failed tests by name", because nextest prints its summary far from the end of the log. A whole log that names
-at least one failed test is a reported test failure. A log cut at its size limit is not read in full. Run A also
+at least one failed test is a reported test failure. A log cut at its size limit is read from its kept first and last
+parts for a nextest command. Run A also
 recognizes a Jest report with failed test suites and failed tests, unless a suite failed to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
@@ -3992,8 +3993,9 @@ default). This holds for the causes `base-proof-base-red`, `base-proof-command-f
    must make pass. ADLC accepts the note, spends no try, dispatches no triage judge, asks no question and opens the next
    step. It logs `base-proof-noted` with `by: "core"`. The run has no `base-proof` statement yet.
 2. **Repair in `build`.** The `build` packet names the noted command and each noted failed test. The builder makes each
-   noted test that fails at HEAD pass, and repairs the local, untracked tool setup that the command needs. After the
-   checks of `build` pass, ADLC runs the base proof once more. This second run saves no new note.
+   noted test that fails at HEAD pass, and repairs the local, untracked tool setup that the command needs. The `build`
+   check runs while the run holds an accepted note, and skips the refusal for a missing passing proof statement. After
+   the checks of `build` pass, ADLC runs the base proof once more. This second run saves no new note.
 3. **Flag.** The second base proof decides the `base-proof` statement. It is recorded before the statement of `build`.
    - With a proof, the statement is `pass`, and ADLC logs `base-proof-proved`.
    - With no proof, the statement is `fail` with `flagged: true` and one `build-failure-continued` evidence entry that
@@ -4796,8 +4798,12 @@ A failed test command in any step keeps its failed tests, so nobody has to run a
   header without ` > ` names no test. A test of the run matches such a name by its file: the run file is the file, or
   ends with `/<file>`.
 - The record reads the whole saved log of the command. A test command's log over 1 MiB keeps its first 1 MiB, a marker
-  line and its last 1 MiB, so the failure summary at the end of a long output stays in the log. Per-test proof at
-  `build` ("Per-test results at `build`") reads only the first 1 MiB: a result line after the marker proves nothing.
+  line and its last 1 MiB, so the failure summary at the end of a long output stays in the log. When the part after the
+  marker is shorter than 1 MiB, ADLC removes the marker line and rejoins the line it split. `base-proof` also reads
+  past the marker for a nextest log of 1 MiB or more: a log whose middle ADLC dropped is read from its kept parts, a
+  failed test line in either part counts, and its target is known only when the start line of its test binary is kept.
+  Per-test proof at `build` ("Per-test results at `build`") reads only the first 1 MiB: a result line after the marker
+  proves nothing.
 - The refusal names the failed tests of each command and the record.
 - At the mutation baseline, when no failed test is a test of the run, the next action says that the failure is
   outside the change. It says to call done once more, as such a failure can be flaky, and to ask the owner when the
