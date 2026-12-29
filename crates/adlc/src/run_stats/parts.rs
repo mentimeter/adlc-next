@@ -318,6 +318,9 @@ pub(super) fn feedback_rounds(
                     *items.entry(item_kind(id)).or_default() += 1;
                 }
             }
+            if event["ownerRequest"] == true {
+                *items.entry("owner-request").or_default() += 1;
+            }
             let mut round = Map::new();
             round.insert("round".into(), event["round"].clone());
             round.insert(

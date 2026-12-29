@@ -45,12 +45,12 @@ fn repo_list(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, Strin
     (dir, path, text)
 }
 
-struct ListedRun {
-    repo: adlc_conformance::fixture::Scratch,
+pub(crate) struct ListedRun {
+    pub(crate) repo: adlc_conformance::fixture::Scratch,
     _list_dir: adlc_conformance::fixture::Scratch,
-    common_dir: PathBuf,
+    pub(crate) common_dir: PathBuf,
     list_text: String,
-    run: String,
+    pub(crate) run: String,
     folder: String,
 }
 
@@ -867,7 +867,7 @@ const LOOKUP_REPOSITORY: &str = "example/project";
 
 /// A finished run with a certificate, a pull request record and a `build` step, ready for
 /// `reopen`.
-fn finished_certified_run(label: &str) -> (ListedRun, String) {
+pub(crate) fn finished_certified_run(label: &str) -> (ListedRun, String) {
     let listed = listed_run(label, "Add a note", true);
     let folder = listed
         .repo
@@ -882,6 +882,38 @@ fn finished_certified_run(label: &str) -> (ListedRun, String) {
     );
     let head = support::git(listed.repo.path(), &["rev-parse", "HEAD"]);
     let branch = support::git(listed.repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    // The checks that passed before the certificate, so a round can run them again.
+    for step in ["mutation", "review"] {
+        let subject = adlc_evidence::subject(listed.repo.path(), "HEAD", None).unwrap();
+        let statement = adlc_evidence::Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            subject: vec![adlc_evidence::Subject {
+                name: "change".into(),
+                digest: subject,
+            }],
+            predicate: adlc_evidence::Predicate {
+                eval: false,
+                ticket: listed.run.clone(),
+                step: step.into(),
+                result: adlc_evidence::StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: adlc_evidence::Tool::this_build(),
+                previous: None,
+                time: adlc_evidence::timestamp(),
+            },
+        };
+        adlc_evidence::append_local(
+            listed.repo.path(),
+            &listed.run,
+            statement,
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+    }
     let signals = ["behavior-change".to_string()];
     let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
         repo: listed.repo.path(),
@@ -921,7 +953,7 @@ fn finished_certified_run(label: &str) -> (ListedRun, String) {
     (listed, head)
 }
 
-fn stub_reopen_feedback(server: &crate::pull_server::Server, head: &str) {
+pub(crate) fn stub_reopen_feedback(server: &crate::pull_server::Server, head: &str) {
     let base = format!("/repos/{LOOKUP_REPOSITORY}");
     server.respond_path(
         &format!("{base}/pulls/7"),
