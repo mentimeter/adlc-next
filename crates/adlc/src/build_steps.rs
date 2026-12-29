@@ -903,7 +903,7 @@ fn repair_tests_pending(
 /// Whether the retroactive plan uses the person-approved preserved-behaviour no-new-test
 /// route: a nonblank `- No new test:` reason and at least one `- Keeps:` behaviour.
 fn preserved_route_planned(ctx: &CheckCtx) -> bool {
-    if retro_base_head(ctx).is_none() {
+    if retro_base_head(ctx).is_none() || crate::ignored_prose::ctx_reason(ctx).is_some() {
         return false;
     }
     let path = ctx
@@ -2177,7 +2177,10 @@ fn preserved_behaviour_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, 
     let mut failed = None;
     let work = {
         let mut checked = || -> Option<steps::Retroactive> {
-            if ctx.eval.is_some() || !pack.tests_required {
+            if ctx.eval.is_some()
+                || !pack.tests_required
+                || crate::ignored_prose::ctx_reason(ctx).is_some()
+            {
                 return None;
             }
             let spec_path = format!(".adlc/changes/{}/spec.md", ctx.folder);

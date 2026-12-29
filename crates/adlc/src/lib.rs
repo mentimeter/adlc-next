@@ -60,6 +60,7 @@ pub mod host_load;
 pub mod human_output;
 pub mod ids;
 mod ignore_baseline;
+mod ignored_prose;
 pub mod init;
 pub mod issue_done_when;
 pub mod iterm_icon;

@@ -3569,6 +3569,11 @@ paths in the ticket's `scope` and this run's own folder. No test file that exist
 changed beyond an append in `B..H` or `H..HEAD`; ADLC and gate recompute this from git with the prefix rule of
 `existing-test-change` (§5).
 
+When the plan updates existing tests, either in `## Changed tests` or in `B..H`, the claim contradicts the change. ADLC
+ignores the `- No new test:` and `- Keeps:` lines: it keeps the plan text, runs the normal proof route and shows the
+owner in the chat: ``Ignored in the plan: `No new test` — the change updates existing tests, so tests are still
+required.`` The gate treats the route as not requested for that run.
+
 ADLC runs Run A with the configured test command on the base alone. Run B and Run C do not run. When Run A passes
 and the checks above hold, `base-proof` records kind `preserved-behaviour`, with `runA` 0 and `runB` and `runC` null,
 then locks the ticket. A failed Run A refuses as for a normal proof. The route makes no claim that a test failed on the
