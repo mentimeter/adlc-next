@@ -35914,6 +35914,11 @@ is a comma-separated list of `name=milliseconds` entries: `git-start`, `github-t
 `zsh`, `complete` and `session-title`. A missing or other entry keeps the limit.
 A release build has no code that reads the variable.
 
+A test that calls the dashboard's OpenCode requests in its own process can replace their request limit, total limit
+and patient limit on its thread with `Limits::install` in
+[`opencode.rs`](../crates/adlc/src/dashboard/opencode.rs). Each request reads the limits when it starts. A release
+build has no code that replaces them.
+
 CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
 carries an expectation with its reason. Test code may read the system clock. See
 [testing](testing.md#time-limits-in-tests).
