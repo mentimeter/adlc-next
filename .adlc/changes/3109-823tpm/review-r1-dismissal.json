@@ -1,1 +1,0 @@
-{"checks":[{"id":"R1-correctness-1","upheld":false,"reason":"The diff saves the facts returned by facts_now without setting cause. The dismissal depends on facts_now recovering the cause from the active trace, but neither that lookup nor the trace setup is shown, and the cited tests do not cover report admission."}]}
