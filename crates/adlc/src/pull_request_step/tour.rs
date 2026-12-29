@@ -1225,7 +1225,7 @@ pub(crate) fn render(
         format!(" · <a href=\"{}\">Pull request #{number}</a>", e(url))
     });
     let size = size.map_or_else(String::new, |size| {
-        format!(" · Run: {}", e(&super::run_report::size_meter(size)))
+        format!(" · Level: {}", e(&super::run_report::size_meter(size)))
     });
     let _ = write!(
         out,
@@ -1986,32 +1986,42 @@ mod tests {
                 !body.lines().any(|line| line.starts_with("Size:")),
                 "{saved:?}"
             );
-            if expected.is_none() {
-                assert!(!summary.contains(" · Run:"), "{saved:?}");
-                assert!(!detail.contains("<span>Run:</span>"), "{saved:?}");
-                assert!(!tour.contains(" · Run:"), "{saved:?}");
-                assert!(
-                    !body.lines().any(|line| line.starts_with("- 🏁 **Run**:")),
-                    "{saved:?}"
-                );
-            }
             for level in ["quick", "light", "full", "deep"] {
                 let meter = super::super::run_report::size_meter(level);
-                let line = format!("Run: {meter}");
-                let item = format!("- 🏁 **Run**: {meter}");
-                let stat = format!("<span>Run:</span><strong>{meter}</strong>");
+                let header = format!("<p class=\"meta\">Level: {meter}");
+                let tour_line = format!(" · Level: {meter}");
+                let item = format!("- 🏁 **Level**: {meter}");
                 assert_eq!(
-                    summary.contains(&line),
+                    summary.contains(&header),
                     expected == Some(level),
                     "{saved:?}"
                 );
-                assert_eq!(detail.contains(&stat), expected == Some(level), "{saved:?}");
-                assert_eq!(tour.contains(&line), expected == Some(level), "{saved:?}");
+                assert_eq!(
+                    detail.contains(&header),
+                    expected == Some(level),
+                    "{saved:?}"
+                );
+                assert!(
+                    !detail.contains("<span>Run:</span>")
+                        && !detail.contains("<span>Level:</span>"),
+                    "{saved:?}"
+                );
+                assert_eq!(
+                    tour.contains(&tour_line),
+                    expected == Some(level),
+                    "{saved:?}"
+                );
                 assert_eq!(
                     body.lines().any(|line| line == item),
                     expected == Some(level),
                     "{saved:?}"
                 );
+            }
+            for legacy in ["Run: ", "**Run**:"] {
+                assert!(!summary.contains(legacy), "{saved:?}");
+                assert!(!detail.contains(legacy), "{saved:?}");
+                assert!(!tour.contains(legacy), "{saved:?}");
+                assert!(!body.contains(legacy), "{saved:?}");
             }
         }
         // A level floor that sets the level shows its rule in the run report and the pull
@@ -2039,24 +2049,26 @@ mod tests {
             )
             .unwrap();
             let note = " <span>(repo rule: <code>db/migrations/**</code>)</span>";
+            for page in [&summary, &detail] {
+                assert_eq!(
+                    page.contains(&format!("<p class=\"meta\">Level: deep ●●●●{note}")),
+                    shown,
+                    "{rule_level}"
+                );
+                assert!(
+                    !page.contains("<span>Run:</span>") && !page.contains("<span>Level:</span>"),
+                    "{rule_level}"
+                );
+            }
             assert_eq!(
-                summary.contains(&format!("<p class=\"meta\">Run: deep ●●●●{note}")),
+                body.lines().any(
+                    |line| line == "- 🏁 **Level**: deep ●●●● (repo rule: `db/migrations/**`)"
+                ),
                 shown,
                 "{rule_level}"
             );
             assert_eq!(
-                detail.contains(&format!("<strong>deep ●●●●</strong>{note}")),
-                shown,
-                "{rule_level}"
-            );
-            assert_eq!(
-                body.lines()
-                    .any(|line| line == "- 🏁 **Run**: deep ●●●● (repo rule: `db/migrations/**`)"),
-                shown,
-                "{rule_level}"
-            );
-            assert_eq!(
-                body.lines().any(|line| line == "- 🏁 **Run**: deep ●●●●"),
+                body.lines().any(|line| line == "- 🏁 **Level**: deep ●●●●"),
                 !shown,
                 "{rule_level}"
             );
