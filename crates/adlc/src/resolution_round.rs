@@ -64,6 +64,16 @@ pub(crate) fn start(repo: &git::Repo, run: &str, table: &StepTable) -> Result<bo
     }
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
+    start_locked(repo, run, table)
+}
+
+/// [`start`] for a caller that already holds the run lock and has saved the finished state.
+pub(crate) fn start_locked(
+    repo: &git::Repo,
+    run: &str,
+    table: &StepTable,
+) -> Result<bool, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, run);
     let mut st = state::load(&repo.common_dir, run)?;
     if st.eval || st.status != state::RunStatus::Finished {
         return Ok(false);

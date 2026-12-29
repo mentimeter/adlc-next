@@ -1,0 +1,23 @@
+{
+  "verdicts": [
+    {
+      "id": "R2-correctness-1",
+      "verdict": "confirmed",
+      "reason": "The focused conflict test passed. It checks the undo instruction for a ready PR without a local resolution, and the push instruction for an unpushed local resolution on a draft PR, but not the combination. In check_with, the edited-resolution guard does not catch a mechanical resolution. When sync reports that the remote branch still conflicts and local_resolution_needs_push is true, check_with returns a push-only refusal before reaching base_sync_conflict_refusal. That leaves a ready PR ready until the agent pushes. The proposed order fits the existing workflow: branch on pr.draft at that early return and, for a ready PR, direct the agent to run gh pr ready <n> --undo before pushing the existing commit. Routing through the ordinary conflict refusal unchanged would also instruct the agent to merge again unnecessarily. This is a local fix within the approved draft-on-conflict behavior.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/t-3tn07t/spec.md",
+          ".adlc/changes/t-3tn07t/review-verdicts.json",
+          "crates/adlc/src/pull_request_step.rs",
+          "crates/adlc-next/tests/build/pull_request_step.rs",
+          "crates/adlc-paths/src/shell/mod.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "cargo test -p adlc-next --test build base_sync_conflict_asks_the_agent_to_resolve", "exit": 0}
+        ]
+      }
+    }
+  ]
+}

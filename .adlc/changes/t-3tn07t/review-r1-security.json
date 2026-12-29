@@ -1,0 +1,38 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-paths/src/shell/git.rs",
+      "line": 447,
+      "text": "commit_resolution accepts `-F <path>` with any nonempty literal value, and `decide_line` returns Decision::Allow for it without further path checks. While a base-sync conflict is open the agent can run `git commit -a -F /any/readable/file` (or `-F -` reading stdin). Git then copies that file into the commit message, and the plain push the refusal text asks for publishes it to origin. This is an arbitrary file read that ends in a public commit message, and it avoids any read guard that applies to other tools. The vector only needs `-F .git/MERGE_MSG`. I did not check the read rules that apply elsewhere.",
+      "problem": "A conflict-time commit may read any file as its message, and the push then publishes that file's text.",
+      "impact": "A private file, such as a credential, could end up in a public commit on the remote.",
+      "fix": "Allow the message file option only for the merge message file that git writes, or drop it and keep only the other message options.",
+      "risk": "arbitrary-file-read",
+      "tag": "sensitive"
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-paths/src/shell/git.rs",
+      "line": 419,
+      "text": "merge_resolution accepts `git merge origin/<anything>` whose name uses only letters, digits and `._-/`. It does not compare the name with the default branch. The deny text and the vector `base-sync-merge-other-ref-denied` say only the default branch is allowed, but `git merge origin/other-feature` passes the guard and merges unrelated remote code into the run branch. `resolution::find` later refuses a head whose second parent is not the default tip, so the damage is limited, but the guard is weaker than its text and than the spec (check 7: only the merge of the default branch). The guard has no default branch name to compare with, so the name would have to be passed in.",
+      "problem": "The guard allows a merge of any origin branch, not only the default branch that the rule names.",
+      "impact": "An agent could pull unrelated remote work into the run branch. A later check should refuse it, so the risk is small.",
+      "fix": "Pass the default branch name to the guard and allow only that one remote branch. Check that a merge of another origin branch is then refused.",
+      "risk": "weak-guard",
+      "tag": null
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc/src/pull_request_step.rs",
+      "line": 1295,
+      "text": "base_sync_conflict_refusal writes the conflicting file names and the origin default branch name into the instruction text for the agent, unquoted and unescaped. Git paths can hold spaces, backticks and newlines, and a contributor to the default branch controls them. A crafted path can add text that reads like an instruction to the agent. The agent should treat these names as data. Also, base-sync-conflict.json stores the same paths, and `may_write_for` returns them unescaped as write globs. A path with `*`, `?` or `[` (for example a Next.js `[id].tsx` route) then matches other files, or fails to match its own file if the glob is read as a pattern. I did not check how may_write entries are matched.",
+      "problem": "File names from the default branch go into agent instructions and write rules without quoting or escaping.",
+      "impact": "A crafted file name could steer the agent or widen what it may write. The writer must already be able to push to the default branch.",
+      "fix": "Quote or escape the file names in the message and escape glob characters in the write list. Check that a name like [id].tsx matches only itself.",
+      "risk": "unescaped-untrusted-text",
+      "tag": null
+    }
+  ]
+}

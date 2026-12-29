@@ -97,12 +97,13 @@ pub use close::{
     close_run_with_usage,
 };
 pub use evidence::{
-    Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, RunBranchPush, UsageCheck, UsageError,
-    check_usage, check_usage_entries, fetch_branch_tip, in_branch_mirror, kept_probe_ref,
-    local_refs, local_refs_live, mirror_clash, mirror_name, only_run_data_since_push,
-    origin_head_branch, probe_publication, probe_publication_cache, probe_publication_reading,
-    probe_publication_with, publish, publish_plan_branch, publish_to, push, push_run_branch,
-    put_evidence, remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
+    BaseSync, Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, RunBranchPush, UsageCheck,
+    UsageError, check_usage, check_usage_entries, fetch_branch_tip, has_origin, in_branch_mirror,
+    kept_probe_ref, local_refs, local_refs_live, mirror_clash, mirror_name,
+    only_run_data_since_push, origin_head_branch, probe_publication, probe_publication_cache,
+    probe_publication_reading, probe_publication_with, publish, publish_plan_branch, publish_to,
+    push, push_run_branch, put_evidence, remove_created_refs, set_reviewed, sync_run_branch,
+    unreferenced_usage, usage_bytes_safe,
 };
 pub use retroactive::{retroactive_bytes, retroactive_digest};
 /// The evidence name of a statement whose broad tests CI runs (contract §9, "Broad tests

@@ -1366,6 +1366,318 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<RunBranc
     Ok(RunBranchPush::Current)
 }
 
+/// Whether the clone has a remote named `origin` (contract §9.1, "The run branch").
+pub fn has_origin(repo: &Path) -> Result<bool, Error> {
+    crate::program::Publisher::new(repo)?.has_origin()
+}
+
+/// What [`sync_run_branch`] found on origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BaseSync {
+    /// Origin's default branch tip is already in origin's run branch.
+    Current,
+    /// ADLC pushed a clean update merge of the default branch.
+    Updated {
+        head: String,
+        default_tip: String,
+        files: Vec<String>,
+    },
+    /// The update merge conflicts. ADLC pushed nothing. `default` is origin's default
+    /// branch name, `head` is the tip of origin's run branch that the resolution builds on,
+    /// and `files` are the conflicting files.
+    Conflict {
+        default: String,
+        default_tip: String,
+        head: String,
+        files: Vec<String>,
+    },
+    /// Origin was unreachable, or the fetch or push failed.
+    Failed,
+}
+
+/// Brings origin's run branch `branch` up to date with origin's default branch for the
+/// certified commit `certified`. ADLC writes and pushes the update merge itself, fast-forward
+/// only and never forced. The local branch stays at the certified commit.
+pub fn sync_run_branch(repo: &Path, branch: &str, certified: &str) -> Result<BaseSync, Error> {
+    let result = sync_run_branch_inner(repo, branch, certified);
+    Ok(result.unwrap_or(BaseSync::Failed))
+}
+
+fn sync_run_branch_inner(repo: &Path, branch: &str, certified: &str) -> Result<BaseSync, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    if !publisher.has_origin()? {
+        return Ok(BaseSync::Current);
+    }
+    let (destinations, _) = push_destinations(&publisher, "origin")?;
+    let mut default_branch: Option<String> = None;
+    let mut default_tip: Option<String> = None;
+    let mut branch_tip: Option<Option<String>> = None;
+    for destination in destinations.lines() {
+        let Some(default) = remote_default(&publisher, destination)? else {
+            return Ok(BaseSync::Failed);
+        };
+        if default == branch {
+            return Ok(BaseSync::Failed);
+        }
+        if default_branch
+            .as_deref()
+            .is_some_and(|earlier| earlier != default)
+        {
+            return Ok(BaseSync::Failed);
+        }
+        default_branch = Some(default.clone());
+        let default_ref = format!("refs/heads/{default}");
+        let branch_ref = format!("refs/heads/{branch}");
+        let listing = ls_remote(
+            &publisher,
+            destination,
+            "--refs",
+            &[default_ref.as_str(), branch_ref.as_str()],
+        )?;
+        let mut found_default = None;
+        let mut found_branch = None;
+        for line in listing.lines() {
+            let Some((oid, reference)) = line.split_once('\t') else {
+                continue;
+            };
+            if !crate::object_id(oid) {
+                continue;
+            }
+            if reference == default_ref {
+                found_default = Some(oid.to_owned());
+            } else if reference == branch_ref {
+                found_branch = Some(oid.to_owned());
+            }
+        }
+        let Some(found_default) = found_default else {
+            return Ok(BaseSync::Failed);
+        };
+        if default_tip
+            .as_deref()
+            .is_some_and(|earlier| earlier != found_default)
+            || branch_tip
+                .as_ref()
+                .is_some_and(|earlier| *earlier != found_branch)
+        {
+            return Ok(BaseSync::Failed);
+        }
+        default_tip = Some(found_default);
+        branch_tip = Some(found_branch);
+    }
+    let Some(default_tip) = default_tip else {
+        return Ok(BaseSync::Failed);
+    };
+    let Some(default_branch) = default_branch else {
+        return Ok(BaseSync::Failed);
+    };
+    let branch_tip = branch_tip.flatten();
+    // Fetch the tips when the clone does not hold them, without moving any ref yet.
+    let have = |oid: &str| {
+        git::resolve(repo, &format!("{oid}^{{commit}}"))
+            .ok()
+            .flatten()
+            .is_some()
+    };
+    let mut needed = Vec::new();
+    if !have(&default_tip) {
+        needed.push(format!("refs/heads/{default_branch}"));
+    }
+    if branch_tip.as_deref().is_some_and(|tip| !have(tip)) {
+        needed.push(format!("refs/heads/{branch}"));
+    }
+    if !needed.is_empty() {
+        fetch_object_refs(&publisher, &destinations, &needed)?;
+    }
+    if !have(&default_tip) || branch_tip.as_deref().is_some_and(|tip| !have(tip)) {
+        return Ok(BaseSync::Failed);
+    }
+    track_default(repo, &default_branch, &default_tip)?;
+    if let Some(tip) = branch_tip.as_deref()
+        && (tip == default_tip || crate::update_merge::is_ancestor(repo, &default_tip, tip)?)
+    {
+        return Ok(BaseSync::Current);
+    }
+    let first = match branch_tip.as_deref() {
+        Some(tip) if tip != certified => {
+            if crate::update_merge::merge_drivers(repo)? {
+                return Ok(BaseSync::Failed);
+            }
+            if !crate::update_merge::is_update_merge(repo, tip, certified, &default_tip)? {
+                return Ok(BaseSync::Failed);
+            }
+            tip
+        }
+        _ => certified,
+    };
+    if crate::update_merge::merge_drivers(repo)? {
+        return Ok(BaseSync::Failed);
+    }
+    let Some(head) = write_merge(repo, first, &default_tip, BASE_SYNC_MERGE_MESSAGE)? else {
+        let files = conflict_files(repo, first, &default_tip)?;
+        return Ok(BaseSync::Conflict {
+            default: default_branch,
+            default_tip,
+            head: first.to_owned(),
+            files,
+        });
+    };
+    let reference = format!("refs/heads/{branch}");
+    if push_specs(&publisher, "origin", &[format!("{head}:{reference}")]).is_err() {
+        return Ok(BaseSync::Failed);
+    }
+    let files = changed_files(repo, first, &head)?;
+    Ok(BaseSync::Updated {
+        head,
+        default_tip,
+        files,
+    })
+}
+
+/// The message of ADLC's merge of origin's default branch into the run branch at `pull-request`.
+pub(crate) const BASE_SYNC_MERGE_MESSAGE: &str =
+    "Merge origin's default branch into the run branch";
+
+fn fetch_object_refs(
+    publisher: &crate::program::Publisher,
+    destinations: &str,
+    refs: &[String],
+) -> Result<(), Error> {
+    let destination = destinations.lines().next().unwrap_or("origin");
+    let pack;
+    let mut args = vec![
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-prune",
+        "--no-recurse-submodules",
+        "--no-auto-maintenance",
+        "--no-write-fetch-head",
+        "--refmap=",
+    ];
+    if crate::program::local_url(destination) {
+        pack = format!(
+            "--upload-pack={}",
+            publisher.pack("upload-pack", destination)?
+        );
+        args.push(&pack);
+    }
+    args.extend(["--", destination]);
+    args.extend(refs.iter().map(String::as_str));
+    publisher.text(&args)?;
+    Ok(())
+}
+
+/// Moves the local `refs/remotes/origin/<branch>` ref to `tip`, as `git fetch` would, also
+/// when origin's default branch was rewritten.
+fn track_default(repo: &Path, branch: &str, tip: &str) -> Result<(), Error> {
+    if branch.is_empty() {
+        return Ok(());
+    }
+    let reference = format!("refs/remotes/origin/{branch}");
+    let old = git::resolve(repo, &reference)?;
+    match old {
+        Some(old) if old == tip => {}
+        Some(old) => {
+            git::text(
+                repo,
+                &[
+                    "update-ref",
+                    "-m",
+                    "adlc-next: base sync",
+                    &reference,
+                    tip,
+                    &old,
+                ],
+                &[],
+            )?;
+        }
+        None => {
+            git::text(
+                repo,
+                &["update-ref", "-m", "adlc-next: base sync", &reference, tip],
+                &[],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn conflict_files(repo: &Path, ours: &str, theirs: &str) -> Result<Vec<String>, Error> {
+    let out = git::output(
+        repo,
+        &[
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--name-only",
+            "--no-messages",
+            "--end-of-options",
+            ours,
+            theirs,
+        ],
+        &[],
+    )?;
+    let mut files = std::collections::BTreeSet::new();
+    if out.status.code() == Some(1) {
+        let mut fields = out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty());
+        let _tree = fields.next();
+        for field in fields {
+            files.insert(String::from_utf8_lossy(field).into_owned());
+        }
+    }
+    Ok(files.into_iter().collect())
+}
+
+fn changed_files(repo: &Path, from: &str, to: &str) -> Result<Vec<String>, Error> {
+    let bytes = git::run(
+        repo,
+        &["diff", "--name-only", "-z", "--no-renames", from, to, "--"],
+        &[],
+    )?;
+    let set: std::collections::BTreeSet<String> = bytes
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    Ok(set.into_iter().collect())
+}
+
+/// Writes a merge commit with `first` and `second` as parents, signed as the clone signs its
+/// commits. `None` when the merge conflicts.
+fn write_merge(
+    repo: &Path,
+    first: &str,
+    second: &str,
+    message: &str,
+) -> Result<Option<String>, Error> {
+    let Some(tree) = crate::update_merge::clean_merge(repo, first, second)? else {
+        return Ok(None);
+    };
+    let sign = git::output(repo, &["config", "--bool", "commit.gpgSign"], &[])
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
+    if sign {
+        crate::program::signing_programs(repo)?;
+    }
+    let commit = git::text(
+        repo,
+        &[
+            "commit-tree",
+            if sign { "-S" } else { "--no-gpg-sign" },
+            &tree,
+            "-p",
+            first,
+            "-p",
+            second,
+            "-m",
+            message,
+        ],
+        &[],
+    )?;
+    Ok(Some(commit))
+}
+
 /// Whether every path that differs between the last pushed head and `head` is run data, so a
 /// push of `head` would start CI on code that did not change (contract §9.1, "The run branch at
 /// done").

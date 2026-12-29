@@ -49,6 +49,8 @@ pub struct GuardedStep {
     /// The configured test commands that the guard may skip at a builder step, and their
     /// limited commands for the changed tests.
     pub broad_test: Option<BroadTestCommands>,
+    /// Origin's default branch while a base-sync conflict is open at `pull-request`.
+    pub base_sync_default: Option<String>,
 }
 
 /// How the guard treats configured broad test commands at a builder step.
@@ -428,7 +430,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 /// Decides one tool call, with the commands listed for this run.
 pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
-    decide_guarded(ctx, listed, tool, args, TestConfigRepair::Inactive)
+    decide_guarded(ctx, listed, tool, args, TestConfigRepair::Inactive, None)
 }
 
 pub(crate) fn decide_guarded(
@@ -437,8 +439,17 @@ pub(crate) fn decide_guarded(
     tool: &str,
     args: &Value,
     test_config_repair: TestConfigRepair,
+    base_sync_default: Option<&str>,
 ) -> Decision {
-    decide_guarded_broad(ctx, listed, tool, args, test_config_repair, None)
+    decide_guarded_broad(
+        ctx,
+        listed,
+        tool,
+        args,
+        test_config_repair,
+        None,
+        base_sync_default,
+    )
 }
 
 pub(crate) fn decide_guarded_broad(
@@ -448,6 +459,7 @@ pub(crate) fn decide_guarded_broad(
     args: &Value,
     test_config_repair: TestConfigRepair,
     broad_test: Option<&BroadTestCommands>,
+    base_sync_default: Option<&str>,
 ) -> Decision {
     if let Some(broad) = broad_test
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -473,6 +485,7 @@ pub(crate) fn decide_guarded_broad(
                     args,
                     test_config_repair,
                     home_folder().as_deref(),
+                    base_sync_default,
                 );
                 return match decision {
                     Decision::Allow => Decision::AllowWithWarning { warning: message },
@@ -489,6 +502,7 @@ pub(crate) fn decide_guarded_broad(
         args,
         test_config_repair,
         home_folder().as_deref(),
+        base_sync_default,
     )
 }
 
@@ -504,6 +518,7 @@ fn decide_at_home(
     args: &Value,
     test_config_repair: TestConfigRepair,
     home: Option<&std::path::Path>,
+    base_sync_default: Option<&str>,
 ) -> Decision {
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(command) = args.get("command").and_then(Value::as_str)
@@ -521,9 +536,23 @@ fn decide_at_home(
     {
         let mut expanded_args = args.clone();
         expanded_args["command"] = Value::String(expanded);
-        return decide_expanded(ctx, listed, tool, &expanded_args, test_config_repair);
+        return decide_expanded(
+            ctx,
+            listed,
+            tool,
+            &expanded_args,
+            test_config_repair,
+            base_sync_default,
+        );
     }
-    decide_expanded(ctx, listed, tool, args, test_config_repair)
+    decide_expanded(
+        ctx,
+        listed,
+        tool,
+        args,
+        test_config_repair,
+        base_sync_default,
+    )
 }
 
 fn decide_expanded(
@@ -532,6 +561,7 @@ fn decide_expanded(
     tool: &str,
     args: &Value,
     test_config_repair: TestConfigRepair,
+    base_sync_default: Option<&str>,
 ) -> Decision {
     // A `PATH` prefix of allowed folders leaves the command to decide on its own (contract
     // section 8, "A `PATH` prefix").
@@ -553,13 +583,27 @@ fn decide_expanded(
                     None => {
                         let mut rest_args = args.clone();
                         rest_args["command"] = Value::String(rest.to_owned());
-                        return decide_expanded(ctx, listed, tool, &rest_args, test_config_repair);
+                        return decide_expanded(
+                            ctx,
+                            listed,
+                            tool,
+                            &rest_args,
+                            test_config_repair,
+                            base_sync_default,
+                        );
                     }
                 }
             }
         };
         if let Some(folder) = refused {
-            return match decide_unprefixed(ctx, listed, tool, args, test_config_repair) {
+            return match decide_unprefixed(
+                ctx,
+                listed,
+                tool,
+                args,
+                test_config_repair,
+                base_sync_default,
+            ) {
                 Decision::Allow => Decision::Allow,
                 Decision::AllowWithWarning { warning } => Decision::AllowWithWarning { warning },
                 Decision::Deny { reason, .. } => deny(
@@ -572,7 +616,14 @@ fn decide_expanded(
             };
         }
     }
-    decide_unprefixed(ctx, listed, tool, args, test_config_repair)
+    decide_unprefixed(
+        ctx,
+        listed,
+        tool,
+        args,
+        test_config_repair,
+        base_sync_default,
+    )
 }
 
 fn decide_unprefixed(
@@ -581,6 +632,7 @@ fn decide_unprefixed(
     tool: &str,
     args: &Value,
     test_config_repair: TestConfigRepair,
+    base_sync_default: Option<&str>,
 ) -> Decision {
     // A commit never skips the repository's hooks, in any step (contract section 8, "Commit
     // hooks").
@@ -606,9 +658,23 @@ fn decide_unprefixed(
     {
         let mut inner_args = args.clone();
         inner_args["command"] = Value::String(inner);
-        return decide_unprefixed(ctx, listed, tool, &inner_args, test_config_repair);
+        return decide_unprefixed(
+            ctx,
+            listed,
+            tool,
+            &inner_args,
+            test_config_repair,
+            base_sync_default,
+        );
     }
-    let decision = decide_line(ctx, listed, tool, args, test_config_repair);
+    let decision = decide_line(
+        ctx,
+        listed,
+        tool,
+        args,
+        test_config_repair,
+        base_sync_default,
+    );
     if decision == Decision::Allow
         || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
     {
@@ -636,6 +702,7 @@ fn decide_unprefixed(
             "adlc_next",
             &serde_json::json!({ "action": verb }),
             test_config_repair,
+            base_sync_default,
         )
     };
     if let Some(verb) = agent_verb(command) {
@@ -653,7 +720,15 @@ fn decide_unprefixed(
             let mut rest_args = args.clone();
             rest_args["command"] = Value::String(rest.to_owned());
             rest_args["workdir"] = Value::String(ctx.root.clone());
-            if decide_line(ctx, listed, tool, &rest_args, test_config_repair) == Decision::Allow {
+            if decide_line(
+                ctx,
+                listed,
+                tool,
+                &rest_args,
+                test_config_repair,
+                base_sync_default,
+            ) == Decision::Allow
+            {
                 return Decision::Allow;
             }
         }
@@ -720,7 +795,14 @@ fn decide_unprefixed(
                     || crate::read_only::proven_without_assignments(part)
                     || bare_json_tool_read(ctx, &part_args)
                     || build_read));
-        kind && decide_line(ctx, listed, tool, &part_args, test_config_repair) == Decision::Allow
+        kind && decide_line(
+            ctx,
+            listed,
+            tool,
+            &part_args,
+            test_config_repair,
+            base_sync_default,
+        ) == Decision::Allow
     });
     if every_part_passes {
         Decision::Allow
@@ -858,6 +940,7 @@ fn decide_line(
     tool: &str,
     args: &Value,
     test_config_repair: TestConfigRepair,
+    base_sync_default: Option<&str>,
 ) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
@@ -874,6 +957,20 @@ fn decide_line(
                 "Merging a pull request is reserved for the owner.".into(),
                 "Tell the owner that the pull request is ready. The owner merges it.".into(),
             );
+        }
+        if ctx.step == "pull-request" && !ctx.may_write.is_empty() {
+            match shell::base_sync_resolution(command, base_sync_default) {
+                shell::Lone::Other => {}
+                shell::Lone::Form(()) => return Decision::Allow,
+                shell::Lone::Refused(why) => {
+                    return deny(
+                        format!(
+                            "While the base-sync conflict is open, this git command is not allowed: {why}."
+                        ),
+                        "Run only `git merge origin/<default>`, `git merge --abort`, or a plain `git commit` with `--no-edit` or `-m` (and `-a` to stage the resolved files).".into(),
+                    );
+                }
+            }
         }
         // The owner has not approved the plan yet, so these steps only read GitHub (contract
         // section 8, "GitHub before plan approval"). A home path to `gh` is read by its name,
@@ -3521,6 +3618,7 @@ pub trait RunLookup {
                             test_config_repair: TestConfigRepair::Inactive,
                             restore: None,
                             broad_test: None,
+                            base_sync_default: None,
                         },
                     )
                 })
@@ -3585,6 +3683,7 @@ pub fn decide_for_session(
             test_config_repair,
             restore,
             broad_test,
+            base_sync_default,
         },
         call_args,
     ) in steps
@@ -3597,6 +3696,7 @@ pub fn decide_for_session(
                 test_config_repair,
                 restore,
                 broad_test,
+                base_sync_default,
             } = guarded;
             (
                 run,
@@ -3605,6 +3705,7 @@ pub fn decide_for_session(
                     test_config_repair,
                     restore,
                     broad_test,
+                    base_sync_default,
                 },
                 args,
             )
@@ -3625,6 +3726,7 @@ pub fn decide_for_session(
                     &call_args,
                     test_config_repair,
                     broad_test.as_ref(),
+                    base_sync_default.as_deref(),
                 )
             });
         match decision {
@@ -4011,6 +4113,7 @@ mod home_variable_tests {
                 &serde_json::json!({ "command": command }),
                 TestConfigRepair::Inactive,
                 Some(&root),
+                None,
             );
             assert_eq!(decision == Decision::Allow, allowed, "{name}: {decision:?}");
         }

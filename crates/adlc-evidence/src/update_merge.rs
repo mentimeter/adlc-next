@@ -42,7 +42,9 @@ fn check(
     let Some((first, second)) = two_parents(repo, merge)? else {
         return Ok(false);
     };
-    if !is_ancestor(repo, &first, head)? {
+    let from_head = is_ancestor(repo, &first, head)?
+        || (depth < NESTED_LIMIT && check(repo, &first, head, default_tip, depth + 1)?);
+    if !from_head {
         return Ok(false);
     }
     let from_default = is_ancestor(repo, &second, default_tip)?

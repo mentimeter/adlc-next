@@ -1,0 +1,15 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/build/pull_request_step.rs",
+      "line": 2678,
+      "text": "Done-when item 2 requires that a run branch that already holds an earlier update merge on GitHub gets the next update on top of it and that the run still accepts the branch, using the non-certified `branch_tip` path in `crates/adlc-evidence/src/evidence.rs:1461-1474`. `publication_probe.rs` only tests `update_merge` acceptance of a manually crafted nested merge, while `base_sync_before_ready` only tests a single update from the certified commit and never calls `sync_run_branch` / `check_with` when origin's run branch is already at an earlier update merge.",
+      "problem": "No test verifies that the branch sync can add a second update on top of an earlier update merge.",
+      "impact": "A bug in chaining a second update onto an already-updated remote branch could go unnoticed.",
+      "fix": "Add a test case in the branch sync test where the default branch advances a second time after an initial update.",
+      "risk": "missing-test"
+    }
+  ]
+}

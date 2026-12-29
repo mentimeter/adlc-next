@@ -1,0 +1,38 @@
+[
+  {
+    "id": "D1",
+    "text": "Git cannot merge the default branch into the run branch on its own. What should the run do then?",
+    "options": [
+      {
+        "label": "Keep draft, tell owner",
+        "effect": "The pull request stays a draft and the run finishes. The finished message names the conflicting files, and the owner resolves them."
+      },
+      {
+        "label": "Pause and ask owner",
+        "effect": "The step waits with an owner question until the owner resolves the conflict, then checks again."
+      },
+      {
+        "label": "Agent resolves conflicts",
+        "effect": "The agent edits the conflicted files. ADLC then checks the result in a resolution round before marking ready."
+      }
+    ],
+    "recommended": "Keep draft, tell owner",
+    "reason": "It reuses the existing draft hold, and the existing resolution round checks the owner's fix later."
+  },
+  {
+    "id": "D2",
+    "text": "Who writes the update of the run branch?",
+    "options": [
+      {
+        "label": "ADLC merges and pushes",
+        "effect": "ADLC writes the same clean merge that it writes when a run closes, and pushes it. It logs the time it took."
+      },
+      {
+        "label": "Agent uses GitHub button",
+        "effect": "The agent runs GitHub's update-branch command. ADLC only checks the result, so it cannot time the update itself."
+      }
+    ],
+    "recommended": "ADLC merges and pushes",
+    "reason": "ADLC already writes this merge at close, and only ADLC can log the update with its own duration."
+  }
+]

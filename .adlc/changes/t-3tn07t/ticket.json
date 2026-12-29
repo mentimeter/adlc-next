@@ -1,0 +1,82 @@
+{
+  "decisions": [
+    {
+      "answer": "Agent resolves conflicts",
+      "by": "owner",
+      "id": "D1",
+      "question": "Git cannot merge the default branch into the run branch on its own. What should the run do then?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "ADLC merges and pushes",
+      "by": "owner",
+      "id": "D2",
+      "question": "Who writes the update of the run branch?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MB1E3V1PNQ7N69A71B3TN07T",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): update the run branch before marking ready 🔄",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "When the pull-request step is about to mark the pull request ready for review, ADLC should first bring the run branch up to date with the default branch so the pull request has no merge conflicts. If the branch is behind or conflicts with the default branch, update it automatically before marking ready; if a conflict cannot be resolved automatically, stop and report it to the owner rather than marking the pull request ready while it conflicts."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/pull_request_step.rs",
+    "crates/adlc/src/steps.rs",
+    "crates/adlc-paths/src/decide.rs",
+    "crates/adlc-paths/src/shell/git.rs",
+    "conformance/vectors/path-rules/tool-before.jsonl",
+    "crates/adlc/src/run_merge.rs",
+    "crates/adlc-evidence/src/evidence.rs",
+    "crates/adlc-evidence/src/lib.rs",
+    "crates/adlc-evidence/src/update_merge.rs",
+    "crates/adlc-evidence/tests/it/publication_probe.rs",
+    "crates/adlc/src/timing.rs",
+    "crates/adlc/src/dashboard/web.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/build/pull_request_step.rs",
+    "crates/adlc-next/tests/dashboard/dashboard_web.rs",
+    "crates/adlc/src/engine/done.rs",
+    "crates/adlc-next/tests/passes_gate/run_passes_gate.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request adds new automated branch-sync and conflict-handling behavior before the pull request is marked ready, and can stop the flow when a conflict cannot be resolved."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Update the run branch with the default branch before the pull request is marked ready"
+}

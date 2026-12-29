@@ -492,18 +492,45 @@ pub(crate) fn windows(entries: &[Value], now: u64) -> Option<(Windows, Option<u6
 }
 
 pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+    let base_sync = base_sync_times(entries);
     Value::Object(step_timings(entries).into_iter().map(|(step, timing)| {
         let wall = timing.since.zip(timing.until.unwrap_or(Some(now)))
             .map(|(since, until)| until.saturating_sub(since));
+        let base_sync_ms = base_sync.get(&step).cloned().flatten();
         (step, json!({
             "wallMs": wall,
             "adlcMs": if timing.core_unknown { None } else { Some(timing.core) },
             "machineWaitMs": if timing.machine_wait_unknown { None } else { Some(timing.machine_wait) },
+            "baseSyncMs": base_sync_ms,
             "done": timing.done, "refused": timing.refused,
             "causes": if timing.uncaused > 0 { Value::Null } else { json!(timing.causes) },
             "commands": if timing.commands_unknown { Value::Null } else { json!(timing.commands) },
         }))
     }).collect())
+}
+
+/// The sum of each step's `base-sync` event `ms`. A step without an event is absent; an event
+/// without `ms` gives `None` for its step.
+fn base_sync_times(entries: &[Value]) -> BTreeMap<String, Option<u64>> {
+    let mut times: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for entry in entries {
+        if entry["event"] != "base-sync" {
+            continue;
+        }
+        let Some(step) = entry["step"].as_str() else {
+            continue;
+        };
+        let slot = times.entry(step.to_owned()).or_insert(Some(0));
+        match entry["ms"].as_u64() {
+            Some(ms) => {
+                if let Some(sum) = slot.as_mut() {
+                    *sum = sum.saturating_add(ms);
+                }
+            }
+            None => *slot = None,
+        }
+    }
+    times
 }
 
 /// One round of a step: the time from the packet that opens it to the reply that leaves it.
@@ -717,13 +744,32 @@ mod tests {
         assert_eq!(
             summary(&entries, 100),
             json!({
-                "build":{"wallMs":30,"adlcMs":13,"machineWaitMs":null,"done":2,"refused":1,
+                "build":{"wallMs":30,"adlcMs":13,"machineWaitMs":null,"baseSyncMs":null,"done":2,"refused":1,
                     "causes":{"test-failed":1,"check-failed":1},"commands":{"test":1,"check":1}},
-                "review":{"wallMs":10,"adlcMs":6,"machineWaitMs":null,"done":1,"refused":0,"causes":{},"commands":{}}
+                "review":{"wallMs":10,"adlcMs":6,"machineWaitMs":null,"baseSyncMs":null,"done":1,"refused":0,"causes":{},"commands":{}}
             })
         );
         // The `start` that opened build ran before build's wall time, so it is its own.
         assert_eq!(start_adlc(&entries), Some(2));
+    }
+
+    #[test]
+    fn the_base_sync_has_its_own_time() {
+        let entries = vec![
+            json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":2}),
+            json!({"ts":15,"request":{"op":"done"},"reply":{"ok":true,"step":"pull-request"},"ms":1,"commands":[]}),
+            json!({"ts":16,"event":"base-sync","step":"pull-request","result":"updated","ms":40}),
+            json!({"ts":20,"event":"base-sync","step":"pull-request","result":"conflict","ms":60}),
+            json!({"ts":25,"event":"base-sync","step":"pull-request","result":"resolved","ms":7}),
+        ];
+        let got = summary(&entries, 100);
+        assert_eq!(got["pull-request"]["baseSyncMs"], 107);
+        assert!(got["build"]["baseSyncMs"].is_null());
+        let missing = vec![
+            json!({"ts":15,"request":{"op":"done"},"reply":{"ok":true,"step":"pull-request"},"ms":1,"commands":[]}),
+            json!({"ts":16,"event":"base-sync","step":"pull-request","result":"failed"}),
+        ];
+        assert!(summary(&missing, 100)["pull-request"]["baseSyncMs"].is_null());
     }
 
     #[test]

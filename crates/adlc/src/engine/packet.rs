@@ -190,7 +190,11 @@ impl Engine {
             Some(step) => (
                 json!(step.id),
                 step.instruction_for(&st.run, st.folder()),
-                step.may_write_for(&st.run, st.folder()),
+                step.may_write_for(
+                    &st.run,
+                    st.folder(),
+                    Some(&state::run_dir(&repo.common_dir, &st.run)),
+                ),
             ),
             None if st.status == RunStatus::Stopped => (
                 Value::Null,

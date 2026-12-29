@@ -9663,13 +9663,36 @@ that the run opened and wants ready for review: the check refuses it and names `
 
 - Its head repository matches the selected repository, ignoring case.
 - Its head branch is the run's branch.
-- Its head commit is the certified commit.
+- Its head commit is the certified commit, an update merge over it, or a conflict resolution over it.
 - Its description is not blank.
 - Its description passes the structure rules of "`pull-request`: the description check".
 - Its description ends with ADLC's current footer block (see "`pull-request`: the footer block").
 - Its title matches the repository's `pullRequest.titlePattern` (§12), when the run base sets one.
 
-HEAD and the run branch must also still name the certified commit.
+HEAD and the run branch must also still name the certified commit, an update merge over it, or a conflict
+resolution over it.
+
+When the run wants its pull request ready for review, ADLC first brings origin's run branch up to date with origin's
+default branch (§9.1, "Update merges"). ADLC writes and pushes the update merge itself, inside the `base-sync`
+phase. After a clean update, the local branch stays at the certified commit. A stacked run is not updated and logs
+`result: skipped`. A branch that already holds the default branch tip is left as it is and logs `result: current`. A
+branch that is behind is updated and logs `result: updated`; the check then refuses and asks for `done` again. A
+failed fetch or push logs `result: failed` and keeps the previous behavior. ADLC moves the local
+`refs/remotes/origin/<default>` ref to the default branch tip it checked, also when origin's default branch was
+rewritten.
+
+When the merge conflicts, the pull request stays a draft and a ready pull request is refused with `gh pr ready <n>
+--undo`. ADLC writes `base-sync-conflict.json` in the run folder with the conflicting files, the default branch name
+and its commit, and logs `result: conflict`. When origin's run branch holds an earlier update merge over the
+certified commit, ADLC first moves the local checkout to that merge, so the resolution builds on it and the push is a
+fast-forward. The refusal names the files, `git merge origin/<default>`, a plain push, and the blocker report with
+`git merge --abort` when the conflict is hard. While that file exists, `mayWrite` at `pull-request` lists only those
+files, and the shell may run only `git merge origin/<default>` for the recorded default branch, `git merge --abort`
+and a plain `git commit` with `--no-edit` or `-m` (with `-a` or `--all` to stage resolved files). A resolution
+that `resolution::find` accepts logs `result: resolved` and clears the file. A mechanical resolution goes on to
+ready. An edited resolution holds the draft and passes the step with a resolution flag, which opens a resolution
+round after the run finishes (§6, "Conflict resolutions after the certificate"). A resolution that changes another
+file is refused and names `git reset --keep <certified>`.
 
 - When the pull request is stale or empty, the refusal names the command to fix it.
 - When there is no open match but a merged match exists, ADLC asks the owner to stop.
@@ -15509,11 +15532,13 @@ size-based reviewer choices name the `wide-change` signal instead.
 #### `status`: timing
 
 `status` adds `timing`. ADLC derives it from the log. It holds per-step `wallMs`, `adlcMs`, `machineWaitMs`,
-`done`, `refused`, `causes` and commands by kind.
+`baseSyncMs`, `done`, `refused`, `causes` and commands by kind.
 
 - `machineWaitMs` is the time that older cores recorded in the `machine-wait` phase of the step's `done` lines.
   Only logs of older cores hold that phase, so a new step shows 0. `adlcMs` does not include it.
 - `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
+- `baseSyncMs` is the sum of the step's `base-sync` event `ms`. It is `null` when the step has no such event, or when
+  an event has no `ms`.
 - A step's `adlcMs` counts the lines that are written while the step is open. The `start` line that opens the first
   step is written before that step's `wallMs` starts. `status` shows its core time, without the `machine-wait` phase,
   as `startAdlcMs`, next to `timing`. It is `null` when the log has no such line, when that line has no `ms`, or when
@@ -20966,7 +20991,8 @@ of the change into review's diff.
 
 - `done` refuses `run-merge` for every step from `build` on when `git rev-list --merges <since>..HEAD` is not empty.
   `<since>` is the run base. In a feedback round, it is the round record's `head`, or its `base` when the round adopted
-  no commit (§6, "Commits made after the certificate").
+  no commit (§6, "Commits made after the certificate"). At `pull-request`, a merge that `resolution::find` accepts
+  over the certified commit is a conflict resolution and is not refused.
 - `review` and `second-opinion` make the same check before they build a packet.
 - The message names the oldest such merge commit.
 - The next action asks the owner to reset the run branch to the merge's first parent with `git reset --keep`, and to
@@ -26291,7 +26317,7 @@ An **update merge** is a merge of origin's default branch into the run branch, s
 that every part uses. Origin's branch tip `M` is an update merge only when all of these hold:
 
 - `M` has exactly two parents.
-- The first parent is in HEAD's history.
+- The first parent is in HEAD's history, or is itself an update merge over HEAD within the same nesting limit.
 - The second parent is in the history of origin's default branch, after a fetch of that branch. Or the second parent
   is itself an update merge, such as ADLC's close-time merge below.
 - `M`'s tree equals `git merge-tree --write-tree <first parent> <second parent>`, and that merge is clean. So nobody
@@ -36668,8 +36694,8 @@ the person confirms.
 A `done` line has these fields:
 
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
-  `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
-  `packet`.
+  `machine-wait`, `clean-before`, `check`, `base-sync`, `clean-after`, `statement`, `signals`, `publish`,
+  `certificate` and `packet`.
   - `lock` is the per-run state lock.
   - Only older cores wrote `machine-wait`: their wait before a heavy step (§13). The current core writes no such
     phase. In those logs, no other phase counts that wait.
@@ -36700,6 +36726,11 @@ A `done` line has these fields:
 - `testSelection`: `{mode, reason, ms}` of a check that resolved `"auto"` (§11.1, "Automatic test selection").
   `mode` is `related` or `configured`; `reason` is the reason id of a `configured` mode, or `null`. `ms` is the time
   from the start of the resolution to the decision. The field is absent otherwise and on lines other than `done`.
+
+The `pull-request` step appends a `base-sync` event for each base update check: `ts`, `step`,
+`result` (`updated`, `current`, `conflict`, `resolved`, `skipped` or `failed`), `certified`, `defaultTip`, `head`,
+`files` (at most 50) and `ms`. The replay view shows each event as its own `base-sync` entry with `durationMs` and a
+text by result.
 
 A review step also writes these events to the run log:
 

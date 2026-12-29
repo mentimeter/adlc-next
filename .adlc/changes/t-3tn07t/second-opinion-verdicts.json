@@ -1,0 +1,53 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-second-opinion-1",
+      "verdict": "confirmed",
+      "reason": "The approved spec limits the narrow guard to an open conflict. The only removal is in log_resolution, and resolution::find does not classify a clean merge as a resolution. After an abort, a default-branch revert can make the next sync clean without any local resolution. Current and Updated leave the file behind, as does the stacked skip. Step::may_write_for and the tool context still read the file on subsequent pull-request checks, so the old restrictions remain. Clearing it in those branches works: clear it before continuing for Current/skipped and before the early return for Updated. The focused integration tests and tool-before vectors passed. The integration tests cover abort with the same conflicting tip and removal after an accepted resolution, not abort followed by a clean update.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/t-3tn07t/spec.md",
+          "crates/adlc/src/pull_request_step.rs",
+          "crates/adlc-evidence/src/evidence.rs",
+          "crates/adlc-evidence/src/resolution.rs",
+          "crates/adlc/src/steps.rs",
+          "crates/adlc/src/lookup.rs",
+          "crates/adlc-paths/src/decide.rs",
+          "crates/adlc-paths/src/shell/git.rs",
+          "crates/adlc-next/tests/build/pull_request_step.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "cargo test -p adlc-next --test build base_sync", "exit": 0},
+          {"command": "cargo test -p adlc-paths tool_before_vectors_pass", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-second-opinion-2",
+      "verdict": "confirmed",
+      "reason": "At pull-request, both the run-merge guard and the local head check can accept a valid resolution before checking origin. The PR head can still be the earlier clean update. sync_run_branch uses that remote head as its first parent and sees the same conflict; prepare_conflict_checkout then refuses the local resolution because it equals neither target nor certified. Its caller asks to check out the certified commit, which would move the run branch off its finished resolution. With target equal to certified, the helper instead returns early and the normal refusal names the push. A distinct push-only refusal can work before checkout preparation: use the already classified local resolution, verify its first parent is the remote target and that it contains the fetched default tip, then ask for a fast-forward push and retry without marking the PR ready. The guard allows a plain non-forced push. The focused tests passed, but the chained test's resolution helper pushes before invoking the check again, so it misses the unpushed case.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/t-3tn07t/spec.md",
+          "crates/adlc/src/pull_request_step.rs",
+          "crates/adlc/src/run_merge.rs",
+          "crates/adlc/src/engine/done.rs",
+          "crates/adlc-evidence/src/evidence.rs",
+          "crates/adlc-evidence/src/resolution.rs",
+          "crates/adlc-evidence/src/update_merge.rs",
+          "crates/adlc-paths/src/decide.rs",
+          "crates/adlc-paths/src/shell/git.rs",
+          "crates/adlc-next/tests/build/pull_request_step.rs",
+          "docs/contract.md"
+        ],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "cargo test -p adlc-next --test build base_sync", "exit": 0},
+          {"command": "cargo test -p adlc-paths tool_before_vectors_pass", "exit": 0}
+        ]
+      }
+    }
+  ]
+}

@@ -8,7 +8,38 @@ use std::path::Path;
 /// run base, or the head that the latest feedback round adopted. A retroactive run certifies
 /// commits that exist, so it is not checked.
 pub(crate) fn check(top: &Path, dir: &Path, retroactive: bool) -> Result<(), Refusal> {
+    check_at(top, dir, None, retroactive)
+}
+
+/// [`check`] at the open step `step` of run `run`. At `pull-request`, a merge that
+/// `resolution::find` accepts over the certified commit is a conflict resolution, not a
+/// stray merge in an open run (contract §6, "Conflict resolutions after the certificate").
+pub(crate) fn check_at_step(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    step: &str,
+    retroactive: bool,
+) -> Result<(), Refusal> {
+    check_at(top, dir, Some((run, step)), retroactive)
+}
+
+fn check_at(
+    top: &Path,
+    dir: &Path,
+    at: Option<(&str, &str)>,
+    retroactive: bool,
+) -> Result<(), Refusal> {
     if retroactive {
+        return Ok(());
+    }
+    if let Some((run, "pull-request")) = at
+        && let Ok(head) = crate::retroactive::local::read(top, &["rev-parse", "HEAD"])
+        && let Some(certified) = crate::pull_request_step::certified_commit(top, run)
+        && let Some(tip) = crate::reopen::default_tip(top)
+        && let Ok(Some(found)) = adlc_evidence::resolution::find(top, &certified, &head, &tip)
+        && found.tier != adlc_evidence::resolution::Tier::Outside
+    {
         return Ok(());
     }
     let Some(since) = since(dir)? else {

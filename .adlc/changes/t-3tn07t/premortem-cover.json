@@ -1,0 +1,20 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "The approved plan keeps a failed fetch or push non-blocking: it logs result failed and falls back to today's behavior, so a network problem never blocks the step."
+    },
+    {
+      "item": 2,
+      "status": "dismissed",
+      "reason": "A plain push on top of an earlier update merge is refused by origin, and the conflict instruction's hard-conflict path tells the agent to run git merge --abort and report the blocker to the owner instead of marking the pull request ready."
+    },
+    {
+      "item": 3,
+      "status": "covered",
+      "by": "base_sync_conflict_asks_the_agent_to_resolve and the base-sync tool-before vectors: the plain commit accepts -a/--all to stage resolved files, and base-sync-conflict.json is cleared when ADLC accepts the resolution."
+    }
+  ]
+}

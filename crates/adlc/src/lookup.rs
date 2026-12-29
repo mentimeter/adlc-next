@@ -926,7 +926,7 @@ impl StoreLookup<'_> {
                     run.folder(),
                 )
             } else {
-                step.may_write_for(&run.run, run.folder())
+                step.may_write_for(&run.run, run.folder(), Some(&state_dir))
             },
             protected: Vec::new(),
             harness_owned,
@@ -949,6 +949,7 @@ impl StoreLookup<'_> {
             test_config_repair,
             restore,
             broad_test,
+            base_sync_default: crate::pull_request_step::base_sync_conflict_default(&state_dir),
         })
     }
 }

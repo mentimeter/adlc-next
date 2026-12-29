@@ -35,6 +35,7 @@ mod worktree_add;
 use crate::quote::shell_quote;
 use crate::tools::Target;
 pub use folder::{code_parts, could_form, line_folders};
+pub(crate) use git::base_sync_resolution;
 use git::*;
 pub(crate) use git_fetch::{fetch_refusal, git_fetch};
 pub(crate) use git_lone::Lone;

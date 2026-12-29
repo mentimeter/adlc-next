@@ -983,6 +983,28 @@ fn update_origin(repo: &Repo, kind: &str) -> String {
     on(&["checkout", "--quiet", "main"]);
     repo.commit("main.txt", "main\n");
     on(&["push", "--quiet", "origin", "main"]);
+    if kind == "update merge over update merge" {
+        on(&["checkout", "--quiet", "--detach", "run/push"]);
+        on(&["merge", "--quiet", "--no-edit", "--no-ff", "main"]);
+        let first = on(&["rev-parse", "HEAD"]);
+        on(&["checkout", "--quiet", "main"]);
+        repo.commit("main.txt", "main two\n");
+        on(&["push", "--quiet", "origin", "main"]);
+        on(&["checkout", "--quiet", "--detach", &first]);
+        on(&["merge", "--quiet", "--no-edit", "--no-ff", "main"]);
+        let tip = on(&["rev-parse", "HEAD"]);
+        on(&[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            "HEAD:refs/heads/run/push",
+        ]);
+        on(&["checkout", "--quiet", "run/push"]);
+        on(&["reflog", "expire", "--expire=now", "--all"]);
+        on(&["gc", "--quiet", "--prune=now"]);
+        return tip;
+    }
     on(&["checkout", "--quiet", "--detach", "run/push"]);
     match kind {
         "update merge" | "hand-edited merge" => {
@@ -1024,6 +1046,7 @@ fn update_origin(repo: &Repo, kind: &str) -> String {
 fn an_update_merge_on_origin_defers_the_push_and_other_changes_keep_a_refusal() {
     for (kind, deferred) in [
         ("update merge", true),
+        ("update merge over update merge", true),
         ("hand-edited merge", false),
         ("merge of another branch", false),
         ("rewritten", false),

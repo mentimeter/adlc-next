@@ -1,0 +1,27 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc/src/pull_request_step.rs",
+      "line": 1270,
+      "text": "The base-sync conflict record (base-sync-conflict.json) is removed only in log_resolution, which runs only when resolution::find accepts the local or pull request head. A later sync that returns Current or Updated, or a stacked skip, leaves the record in place. Path: the sync reports a conflict, the agent runs `git merge --abort` and reports the blocker, then the default branch moves so the next sync merges cleanly (Updated) or the branch becomes current. The record stays, so may_write_for at pull-request still returns only the old conflict files, and decide_line still applies the conflict-only git rules with the recorded baseSyncDefault, also in a later resolution round or reopened pull-request step. Remove the record whenever the sync result is current, updated or skipped, and add a table row for a conflict followed by a clean update.",
+      "problem": "After a conflict is aborted and a later update merges cleanly, the record of the old conflict is never removed.",
+      "impact": "The step keeps its narrow write and command limits for a conflict that no longer exists.",
+      "fix": "Clear the conflict record whenever a later update finds the branch current or updates it cleanly, and test that case.",
+      "risk": "stale-conflict-record",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc/src/pull_request_step.rs",
+      "line": 1336,
+      "text": "prepare_conflict_checkout returns an error when the local HEAD is neither the certified commit nor the target update merge. When origin's run branch holds an earlier update merge and the agent has committed its resolution merge locally but not pushed it yet (or the push failed), the next done reaches the Conflict result again (origin is still at the update merge), the local HEAD is the resolution commit, and the refusal says `Check out <branch> at <certified> with a clean working tree`. Following it discards the agent's resolution. In the case without an earlier update merge, target == certified returns early and the refusal instead names the push. The refusal for a local HEAD that already merges the default tip over the target should ask for the push, not a reset.",
+      "problem": "When a branch already has an earlier update and the agent's fix is not pushed yet, ADLC tells it to reset away the fix.",
+      "impact": "The agent can throw away a finished conflict fix and must redo it.",
+      "fix": "When the local commit already contains the update and the default branch, ask for the push instead of a reset.",
+      "risk": "lost-resolution",
+      "tag": null
+    }
+  ]
+}

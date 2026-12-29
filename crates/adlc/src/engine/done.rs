@@ -2106,7 +2106,13 @@ impl Engine {
         // From build on, the run's local history stays linear (contract §7.2, "Rules for
         // `done`: a merge in an open run").
         if self.table.signal_driven() && steps.iter().take(st.open + 1).any(|id| id == "build") {
-            crate::run_merge::check(&repo.top, &dir, st.retroactive.is_some())?;
+            crate::run_merge::check_at_step(
+                &repo.top,
+                &dir,
+                &st.run,
+                open.id,
+                st.retroactive.is_some(),
+            )?;
         }
         if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
             && let Some(head) = checked_head.as_deref()
@@ -2399,7 +2405,12 @@ impl Engine {
                         .unwrap_or(u64::MAX);
                     // A passing check's time is the reference for the estimate in `status`.
                     if !skip_preflight
-                        && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
+                        && matches!(
+                            outcome,
+                            Outcome::Pass
+                                | Outcome::PullRequestResolution
+                                | Outcome::MutationPassed { .. }
+                        )
                     {
                         let ms = adlc_base::clock::since(checked_at).as_millis();
                         crate::check_times::record_time(
@@ -2874,6 +2885,7 @@ impl Engine {
             }
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
+            | Outcome::PullRequestResolution
             | Outcome::MutationPassed { .. }
             | Outcome::MutationToolError(_)
             | Outcome::FailedOnBase { .. }
@@ -2946,6 +2958,12 @@ impl Engine {
                         st.planning_dirty = None;
                     }
                     st.open += 1;
+                    if matches!(pass, Outcome::PullRequestResolution) {
+                        state::save_atomic(&dir, st).map_err(|error| state_io(&dir, &error))?;
+                        if crate::resolution_round::start_locked(repo, &st.run, &self.table)? {
+                            *st = state::load(&repo.common_dir, &st.run)?;
+                        }
+                    }
                     let mut reply = self.packet(st, repo)?;
                     if let Some(text) = deferred_learn_notice.take() {
                         let combined = reply["notice"]
