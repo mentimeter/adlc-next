@@ -3213,6 +3213,10 @@ pub const SPECS: &[Spec] = &[
             opt("planRevisions", Ty::Count),
             opt("roundApprovals", Ty::Count),
             opt("builds", Ty::Count),
+            opt(
+                "planCase",
+                Ty::OneOf(&["deleted-at-build", "unchanged-old-approval"]),
+            ),
             req("expect", Ty::Obj),
         ],
         check: |v| {

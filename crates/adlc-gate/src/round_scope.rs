@@ -332,8 +332,9 @@ pub(crate) fn check(
         lines.push(line);
         // Each build in a round must run on a plan that the owner approved. A plan other
         // than the round baseline needs an earlier person-signed approval in the round; the
-        // baseline plan needs the owner's approval earlier in the chain. The head plan needs
-        // an approval too.
+        // baseline plan keeps its approval earlier in the chain. A plan that is missing or
+        // unreadable after a readable baseline fails the round, as does a head plan whose
+        // approval is missing.
         let baseline = plan_at(top, base_commit, folder);
         let head_plan = plan_at(top, head, folder);
         let approved = |plan: &(String, String), from: usize, to: usize| {
@@ -355,50 +356,45 @@ pub(crate) fn check(
         };
         let mut plans_ok = true;
         let mut head_checked = false;
-        for (k, statement) in statements
-            .iter()
-            .enumerate()
-            .take(certificate)
-            .skip(index + 1)
-        {
-            if statement.predicate.step != "build" {
-                continue;
+        if baseline.is_some() {
+            for (k, statement) in statements
+                .iter()
+                .enumerate()
+                .take(certificate)
+                .skip(index + 1)
+            {
+                if statement.predicate.step != "build" {
+                    continue;
+                }
+                let commit = change_commit(statement).unwrap_or(head);
+                let Some(plan) = plan_at(top, commit, folder) else {
+                    plans_ok = false;
+                    continue;
+                };
+                if head_plan.as_ref() == Some(&plan) {
+                    head_checked = true;
+                }
+                if baseline.as_ref() != Some(&plan) && !approved(&plan, index + 1, k) {
+                    plans_ok = false;
+                }
             }
-            let commit = change_commit(statement).unwrap_or(head);
-            let Some(plan) = plan_at(top, commit, folder) else {
-                continue;
-            };
-            if head_plan.as_ref() == Some(&plan) {
-                head_checked = true;
-            }
-            let ok = if baseline.as_ref() == Some(&plan) {
-                approved(&plan, 0, k)
-            } else {
-                approved(&plan, index + 1, k)
-            };
-            if !ok {
-                plans_ok = false;
-            }
-        }
-        if let Some(plan) = &head_plan
-            && !head_checked
-        {
-            let deadline = ((index + 1)..certificate)
-                .find(|&k| {
-                    statements[k].predicate.step == "build"
-                        && change_commit(&statements[k])
-                            .and_then(|commit| plan_at(top, commit, folder))
-                            .as_ref()
-                            == Some(plan)
-                })
-                .unwrap_or(certificate);
-            let ok = if baseline.as_ref() == Some(plan) {
-                approved(plan, 0, deadline)
-            } else {
-                approved(plan, index + 1, deadline)
-            };
-            if !ok {
-                plans_ok = false;
+            match &head_plan {
+                None => plans_ok = false,
+                Some(plan) if !head_checked && baseline.as_ref() != Some(plan) => {
+                    let deadline = ((index + 1)..certificate)
+                        .find(|&k| {
+                            statements[k].predicate.step == "build"
+                                && change_commit(&statements[k])
+                                    .and_then(|commit| plan_at(top, commit, folder))
+                                    .as_ref()
+                                    == Some(plan)
+                        })
+                        .unwrap_or(certificate);
+                    if !approved(plan, index + 1, deadline) {
+                        plans_ok = false;
+                    }
+                }
+                Some(_) => {}
             }
         }
         if !plans_ok {

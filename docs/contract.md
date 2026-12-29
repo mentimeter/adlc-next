@@ -28191,12 +28191,14 @@ round's scope, signals, carried risks and second opinion in its comment.
   `second-opinion` statement before the round. When the round changes one of its paths, the gate adds the carried risk
   `confirmed-finding`. An entry whose digest does not match its statement fails the gate.
 - **Plan revisions.** For each feedback round, the gate checks the covered plan and the Appendix checks hash at each
-  `build`'s change commit and at the head. A build whose plan differs from the round baseline's needs an earlier
-  passing person-signed `plan-approval` of that plan in the round. A build on the baseline plan needs the owner's
-  earlier approval of the baseline plan. The head plan needs an owner approval too. Each approval's evidence must
-  cover the plan it approves. A round with two plan approvals passes when each build runs on a plan that the owner
-  approved. A build on an unapproved plan fails with "changed the covered plan without a signed plan revision before
-  its build". The [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin the rule.
+  `build`'s change commit and at the head. When the round's baseline has a readable plan, a build whose plan differs
+  from that baseline needs an earlier passing person-signed `plan-approval` of that plan in the round, and so does a
+  head plan that differs from the baseline. A round that keeps its baseline plan unchanged needs no new approval in
+  the round, and an older approval of that plan still holds. A plan that is missing or unreadable at a build commit
+  or at the head after a readable baseline fails the round. Each approval's evidence must cover the plan it
+  approves. A round with two plan approvals passes when each build runs on a plan that the owner approved. A build on
+  an unapproved plan fails with "changed the covered plan without a signed plan revision before its build". The
+  [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin the rule.
 
 The gate does not see an Appendix check failure from a run folder. That check writes no statement. ADLC records
 that carried risk; the gate trusts ADLC for it.
@@ -29249,9 +29251,10 @@ commits after the parent's tip. The gate passes such a run only after its parent
 | `links.stack.parent` names a run, and the base has no run folder of that run | The parent is not merged: merge it first, then run `adlc-next restack` |
 | The head carries the parent's tip, the base does not hold it, and the base does not hold its changes | The pull request still carries the parent's commits: merge the parent first, then run `adlc-next restack` |
 
-When the head carries the parent's tip and the base holds the parent's changes, the gate passes and adds no restack
-finding. It judges `links.stack.base..head` for signals, patch ids and subjects. A tip that the clone does not hold
-adds no finding. [Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the rule.
+When the head carries the parent's tip, the tip is not on the base, and the base holds the parent's changes, the gate
+passes and adds no restack finding. It judges `links.stack.base..head` for signals, patch ids and subjects. When the
+tip is already on the base, the gate judges the normal merge-base range. A tip that the clone does not hold adds no
+finding. [Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the rule.
 ## 11. Packs
 
 ### 11.1 Language pack

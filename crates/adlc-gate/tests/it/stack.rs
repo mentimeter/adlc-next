@@ -413,6 +413,67 @@ fn merged_parent_commits_stay_out_of_the_judged_range() {
     );
 }
 
+/// A child of a parent run that main merged with a merge commit. Main later adds a commit,
+/// and the child merges main into its branch. The gate judges only the child's own commits,
+/// not main's earlier commit.
+#[test]
+fn merged_parent_after_later_base_merge_judges_child_only() {
+    let repo = Repo::new();
+    write(&repo, ".adlc/config.json", CONFIG);
+    repo.commit(".adlc/config.json", CONFIG);
+    let parent_ticket = ticket(PARENT, None);
+    git(&repo.0, &["checkout", "--quiet", "-b", "parent"]);
+    write(&repo, &ticket_path(PARENT), &parent_ticket);
+    repo.commit(&ticket_path(PARENT), &parent_ticket);
+    let parent_tip = repo.commit("parent.rs", "fn parent() -> u8 { 1 }\n");
+    git(&repo.0, &["checkout", "--quiet", "main"]);
+    git(
+        &repo.0,
+        &["merge", "--quiet", "--no-ff", "--no-edit", "parent"],
+    );
+    write(&repo, "main.rs", "fn main_change() -> u8 { 7 }\n");
+    git(&repo.0, &["add", "--", "main.rs"]);
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "Main change"],
+    );
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &repo.0,
+        &["checkout", "--quiet", "-b", "child", &parent_tip],
+    );
+    let child_ticket = json!({"schema":"adlc.ticket/1","id":CHILD,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":PARENT,"branch":"parent","base":parent_tip}}}).to_string();
+    write(&repo, &ticket_path(CHILD), &child_ticket);
+    repo.commit(&ticket_path(CHILD), &child_ticket);
+    write(&repo, "tests/behavior.rs", "");
+    let first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    let _ = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+    git(
+        &repo.0,
+        &["merge", "--quiet", "--no-ff", "--no-edit", "main"],
+    );
+    let head = git(&repo.0, &["rev-parse", "HEAD"]);
+    chain(&repo, &base, &first, &head);
+    let s = Stack {
+        repo,
+        base,
+        head,
+        parent_tip,
+    };
+    let r = report(&s, Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "Stacked pull request: judged run `{CHILD}` only. Its merged parent runs: `{PARENT}`.\n"
+        )),
+        "{}",
+        r.text
+    );
+}
+
 #[test]
 fn main_change_after_squash_merge_asks_for_restack() {
     for change in ["modified", "reverted"] {

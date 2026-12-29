@@ -182,8 +182,8 @@ pub fn restack_outcome(facts: &ParentFacts) -> RestackOutcome {
 pub(crate) struct ParentJudgment {
     /// The finding, or `None` when the gate judges the run as any other run.
     pub finding: Option<String>,
-    /// The parent tip to judge `..head`, when the branch still carries the parent's commits
-    /// and the base holds their changes.
+    /// The parent tip to judge `..head`, when the branch still carries the parent's commits,
+    /// the tip is not on the base, and the base holds their changes.
     pub judged_base: Option<String>,
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn parent_finding(
     match gate_outcome(&facts) {
         GateOutcome::Pass => Ok(ParentJudgment {
             finding: None,
-            judged_base: tip_on_head.then_some(tip),
+            judged_base: (tip_on_head && !tip_on_base && changes).then_some(tip),
         }),
         GateOutcome::ParentOpen => Ok(ParentJudgment {
             finding: Some(format!(

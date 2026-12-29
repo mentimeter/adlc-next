@@ -82,6 +82,26 @@ fn local_builds_of_listed_builders_go_to_disclosures() {
         );
     }
 
+    // A delegated run-key signature never counts as a listed builder's.
+    if let Some((report, body)) =
+        crate::gate::delegated_builder_report("builder-login", "['builder-login']")
+    {
+        assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+        assert!(
+            report.text.contains("gate.requireOfficialBuild"),
+            "{}",
+            report.text
+        );
+        assert!(
+            !body.contains("<details><summary>Disclosures</summary>"),
+            "{body}"
+        );
+        assert!(
+            visible_comment(&body).contains("An unofficial adlc-next build wrote statements"),
+            "{body}"
+        );
+    }
+
     // A value that does not parse lists no builder and adds one visible warning naming the
     // variable.
     let mut invalid = Fixture::new(GATE_WARNS);

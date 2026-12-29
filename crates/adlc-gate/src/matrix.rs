@@ -443,12 +443,7 @@ pub(crate) struct Cause {
 fn steps_in(text: &str) -> Vec<String> {
     ORDER
         .iter()
-        .filter(|step| {
-            text.contains(&format!("`{step}`"))
-                || text
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                    .any(|word| word == **step)
-        })
+        .filter(|step| text.contains(&format!("`{step}`")))
         .map(|step| (*step).to_string())
         .collect()
 }
@@ -492,10 +487,7 @@ fn classify(line: &str) -> (String, String) {
             "The pull request does not hold one valid ADLC run",
             "Ask your agent to keep one run on this branch and rebase it onto the base.",
         ))
-    } else if lower.contains("test-first")
-        || lower.contains("tests changed")
-        || lower.contains("test changed")
-    {
+    } else if lower.contains("tests changed") || lower.contains("test changed") {
         Some((
             "A test changed outside the approved test-first step",
             "Ask your agent to review the test change with the change, or restore the test.",
@@ -1154,11 +1146,32 @@ mod tests {
             "Missing passing `review` statement.".into(),
             "Missing passing `review` statement.".into(),
             "Synthetic obscure finding.".into(),
+            "Feedback round 1 changed the covered plan without a signed plan revision before its build; ask the owner to approve the revised plan, or restore the plan files.".into(),
         ];
-        let causes = causes(&findings, true);
-        assert_eq!(causes.len(), 2);
-        assert_eq!(causes[0].steps, ["review"]);
-        assert_eq!(causes[1].root, "Synthetic obscure finding.");
-        assert!(causes[0].fail && causes[1].fail);
+        let found = causes(&findings, true);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].steps, ["review"]);
+        assert_eq!(found[1].root, "Synthetic obscure finding.");
+        assert_eq!(
+            found[2].root,
+            "A feedback round changed the plan without the owner's approval"
+        );
+        assert!(
+            found[2].steps.is_empty(),
+            "prose words name no step: {:?}",
+            found[2].steps
+        );
+        assert!(found[0].fail && found[1].fail && found[2].fail);
+
+        let missing = causes(
+            &["Missing passing `test-first` statement.".to_string()],
+            true,
+        );
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            missing[0].root,
+            "The ADLC run is missing a required step or does not match the change"
+        );
+        assert_eq!(missing[0].steps, ["test-first"]);
     }
 }

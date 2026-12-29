@@ -40,10 +40,7 @@ struct BuildParts<'a> {
 }
 
 fn valid_builder_login(login: &str) -> bool {
-    let name = login.strip_suffix("[bot]").unwrap_or(login);
-    !name.is_empty()
-        && name.len() <= 39
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    crate::comment::valid_login(login)
 }
 
 /// Parses `ADLC_BUILDERS`: a JSON array with single or double quotes, or a comma list.
@@ -408,6 +405,16 @@ mod tests {
             "1.0.0+commit.abc".to_owned(),
         ] {
             assert!(parse_build(&bad).is_none(), "{bad}");
+        }
+        for (login, valid) in [
+            ("builder-login", true),
+            ("builder-login[bot]", true),
+            ("-builder", false),
+            ("builder-", false),
+            ("-", false),
+            ("--", false),
+        ] {
+            assert_eq!(valid_builder_login(login), valid, "{login}");
         }
     }
 }

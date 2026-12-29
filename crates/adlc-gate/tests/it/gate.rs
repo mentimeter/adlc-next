@@ -7137,7 +7137,7 @@ fn broad_tests_evidence_checks_stay() {
                 );
                 assert!(!r.text.contains("Broad tests: "), "{case}: {}", r.text);
             }
-            if let Some(comment_finding) = comment_finding {
+            if comment_finding.is_some() {
                 // The comment shows the cause in its root cause table, not the raw report line.
                 assert!(
                     comment.contains("| Root cause | What to do |"),
@@ -7147,7 +7147,12 @@ fn broad_tests_evidence_checks_stay() {
                     !comment.contains(&head),
                     "{case}: comment names the commit: {comment}"
                 );
-                let _ = comment_finding;
+                if mode == Mode::Enforce {
+                    assert!(
+                        comment.contains("| The certificate leaves the broad tests to CI |"),
+                        "{case}: {comment}"
+                    );
+                }
             }
         }
     }
@@ -8625,6 +8630,8 @@ struct Extra {
     policy: Option<serde_json::Value>,
     /// Evidence entries of the certificate: a name and its JSON record.
     closing: Vec<(&'static str, serde_json::Value)>,
+    /// Extra `gate` settings in the base config.
+    gate: Option<serde_json::Value>,
 }
 
 /// Like [`delegated_report`], with one plan approval statement for each of `approvals`,
@@ -8640,12 +8647,39 @@ fn delegated_chain_report(
     now: &str,
     extra: &Extra,
 ) -> Report {
+    let f = delegated_fixture(
+        owner_key,
+        owner_public,
+        run_key,
+        signing,
+        approvals,
+        later,
+        extra,
+    );
+    with_host_times(None, Some(now), || {
+        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delegated_fixture(
+    owner_key: &std::path::Path,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    signing: serde_json::Value,
+    approvals: &[Approval<'_>],
+    later: &str,
+    extra: &Extra,
+) -> Fixture {
     let mut settings = json!({"mode":"git","emailDomain":"example.org"});
     for (name, value) in signing.as_object().unwrap() {
         settings[name] = value.clone();
     }
     let mut config =
         json!({"signing":settings,"humanGates":{"level":"strict","grantKeys":[owner_public]}});
+    if let Some(gate) = &extra.gate {
+        config["gate"] = gate.clone();
+    }
     if extra.policy.is_some() {
         config["policy"] = json!(ORG_POLICY);
     }
@@ -8727,9 +8761,41 @@ fn delegated_chain_report(
             }
         })
     });
-    with_host_times(None, Some(now), || {
-        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
-    })
+    f
+}
+
+/// Runs a delegated cloud chain with `builders` as `ADLC_BUILDERS`, where the host reports
+/// `login` as the verified committer of every statement. `None` without ssh-keygen.
+pub(crate) fn delegated_builder_report(login: &str, builders: &str) -> Option<(Report, String)> {
+    let (_owner_folder, owner_key, owner_public) = grant_key()?;
+    let (_run_folder, run_key, run_public) = grant_key()?;
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let now = "2026-12-12T00:00:00Z";
+    let mut f = delegated_fixture(
+        &owner_key,
+        &owner_public,
+        &run_key,
+        json!({}),
+        &[one_approval(Some((run_public, "2026-12-18T00:00:00Z")))],
+        "2026-12-10T01:00:00Z",
+        &Extra {
+            gate: Some(json!({"requireOfficialBuild": true})),
+            ..Extra::default()
+        },
+    );
+    f.comments.verified_committer = Some(login.to_owned());
+    let input = Input {
+        base: &f.base,
+        head: &f.head,
+        pr: 7,
+        mode: Some(Mode::Enforce),
+        redactor: &Secret::new(String::new()),
+    };
+    let git = SafeGit(f.repo.0.clone());
+    let report = with_host_times(None, Some(now), || {
+        verify_with_eval_builders(input, &git, &CloudHost, &f.comments, false, Some(builders))
+    });
+    Some((report, f.comments.body()))
 }
 
 #[test]
@@ -9444,7 +9510,13 @@ fn gate_vector(
 
 /// A single feedback round whose plan changes in the round, with one plan approval before
 /// each approved build. `round_approvals` approvals are placed before the first builds.
-fn plan_revision_report(revisions: u64, round_approvals: u64, builds: u64, trim: usize) -> Report {
+fn plan_revision_report(
+    revisions: u64,
+    round_approvals: u64,
+    builds: u64,
+    trim: usize,
+    plan_case: Option<&str>,
+) -> Report {
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"}}).to_string();
     let mut f = Fixture::new(&config);
     let base_spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
@@ -9473,13 +9545,41 @@ fn plan_revision_report(revisions: u64, round_approvals: u64, builds: u64, trim:
             plan_commits.push(commit);
         }
     }
-    let head = plan_commits.last().unwrap().clone();
+    let mut head = plan_commits.last().unwrap().clone();
+    let mut build_target = None;
+    match plan_case {
+        Some("deleted-at-build") => {
+            git(
+                &f.repo.0,
+                &["rm", "--quiet", &format!(".adlc/changes/{ID}/spec.md")],
+            );
+            git(
+                &f.repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic plan deletion",
+                ],
+            );
+            build_target = Some(git(&f.repo.0, &["rev-parse", "HEAD"]));
+            head = f
+                .repo
+                .commit(&format!(".adlc/changes/{ID}/spec.md"), &spec_for(0));
+        }
+        Some("unchanged-old-approval") => build_target = Some(certified.clone()),
+        _ => {}
+    }
     f.head = head.clone();
-    let record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":1,
+    let mut record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":1,
         "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":head},
-        "base":certified,"head":head,"untrusted":true,
-        "items":[{"id":"review-comment-61","untrusted":true}],
-        "adopted":[{"sha":head,"subject":"Synthetic plan revision"}]});
+        "base":certified,"untrusted":true,
+        "items":[{"id":"review-comment-61","untrusted":true}]});
+    if head != certified {
+        record["head"] = json!(head);
+        record["adopted"] = json!([{"sha":head,"subject":"Synthetic plan revision"}]);
+    }
     let mut evidence = put_evidence(
         &f.repo.0,
         ID,
@@ -9518,13 +9618,16 @@ fn plan_revision_report(revisions: u64, round_approvals: u64, builds: u64, trim:
                     (ordinal - 1).min(revisions as usize)
                 };
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
-                st.predicate.evidence = plan_and_checks(
-                    plan_hashes[revision].clone(),
-                    checks_hashes[revision].clone(),
-                );
-                st.predicate
-                    .evidence
-                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+                st.predicate.evidence = if plan_case == Some("unchanged-old-approval") {
+                    vec![entry("approved-plan", plan_hashes[0].clone())]
+                } else {
+                    let mut evidence = plan_and_checks(
+                        plan_hashes[revision].clone(),
+                        checks_hashes[revision].clone(),
+                    );
+                    evidence.push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+                    evidence
+                };
             }
             if st.predicate.step == "build" && index > round_at {
                 let ordinal = steps[..=index]
@@ -9532,8 +9635,12 @@ fn plan_revision_report(revisions: u64, round_approvals: u64, builds: u64, trim:
                     .skip(round_at + 1)
                     .filter(|step| **step == "build")
                     .count();
-                let revision = ordinal.min(revisions.max(1) as usize);
-                let target = &plan_commits[revision];
+                let revision = if round_approvals == 0 {
+                    0
+                } else {
+                    ordinal.min(revisions.max(1) as usize)
+                };
+                let target = build_target.as_ref().unwrap_or(&plan_commits[revision]);
                 if target != &f.head {
                     st.subject[0].digest = subject(&f.repo.0, target, Some(&f.base)).unwrap();
                 }
@@ -9562,10 +9669,15 @@ fn feedback_round_vectors_pass() {
                 "signed" => STEPS.len() - 1,
                 other => panic!("{}: lastRound {other}", case.at()),
             };
+            let plan_case = case
+                .value
+                .get("planCase")
+                .and_then(serde_json::Value::as_str);
             if let Some(revisions) = case
                 .value
                 .get("planRevisions")
                 .and_then(serde_json::Value::as_u64)
+                .or_else(|| plan_case.map(|_| 0))
             {
                 let approvals = case
                     .value
@@ -9577,7 +9689,7 @@ fn feedback_round_vectors_pass() {
                     .get("builds")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(1);
-                return plan_revision_report(revisions, approvals, builds, trim);
+                return plan_revision_report(revisions, approvals, builds, trim, plan_case);
             }
             let rounds = case.get("rounds").as_u64().unwrap();
             let items = ["review-comment-61"];

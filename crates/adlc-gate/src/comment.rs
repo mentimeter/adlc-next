@@ -130,6 +130,16 @@ fn plain_link_part(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
+/// Whether `login` has the shape of a GitHub login, with an optional `[bot]` suffix.
+pub(crate) fn valid_login(login: &str) -> bool {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    !name.is_empty()
+        && name.len() <= 39
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 pub struct GitHubComments(pub GitHub);
 impl GitHubComments {
     fn list_with_cap(&self, pr: u64, max_pages: u32) -> Result<Vec<Comment>, Error> {
@@ -276,12 +286,9 @@ impl Comments for GitHubComments {
             .as_bool()
             .unwrap_or(false)
             && value["commit"]["verification"]["reason"].as_str() == Some("valid");
-        let login = value["committer"]["login"].as_str().filter(|login| {
-            !login.is_empty()
-                && login
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
+        let login = value["committer"]["login"]
+            .as_str()
+            .filter(|login| valid_login(login));
         match (verified, login) {
             (true, Some(login)) => Ok(login.to_owned()),
             _ => Err(error(
@@ -431,10 +438,23 @@ mod tests {
             client.verified_committer(&sha).unwrap()
         });
         assert_eq!(login, "builder-login");
+        let bot = json!({
+            "sha": sha,
+            "committer": {"login": "builder-login[bot]"},
+            "commit": {"verification": {"verified": true, "reason": "valid"}},
+        });
+        let login = serve(&bot.to_string(), "200 OK", |client| {
+            client.verified_committer(&sha).unwrap()
+        });
+        assert_eq!(login, "builder-login[bot]");
         for (verified, reason, login) in [
             (false, "unsigned", "builder-login"),
             (true, "unknown_key", "builder-login"),
             (true, "valid", ""),
+            (true, "valid", "-"),
+            (true, "valid", "--"),
+            (true, "valid", "-builder"),
+            (true, "valid", "builder-"),
         ] {
             let body = json!({
                 "sha": sha,
