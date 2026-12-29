@@ -10318,10 +10318,10 @@ none of them. The summary parts, in order:
 | Summary part | Source |
 |---|---|
 | Follow-ups (counts): the hint `Nothing is needed from you. To act on one, ask your agent to "fix <id>".`, then one card for each finding. A card has a heading line with the id, a badge with the severity, and the link, then the labels `Problem`, `Why it matters`, `Fix` and, when there is one, `Reason`, and a folded `Full reviewer text`. At 720 pixels wide or less, a label and its text stack. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
-| Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope. It comes right after Follow-ups | The `stats` section of the run record |
+| Review: a funnel from the finding counts to their outcomes (fixed, dismissed, not fixed and follow-ups), and a `Reviewed by` tag for each reviewer that turns amber when that reviewer left a follow-up. It comes right after Follow-ups and has no separate scope line | The `stats` section of the run record |
 | Flagged failures (n): each failed check that ADLC flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: ADLC goes on") |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
-| Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
+| Done when (n), folded by default: one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
 | Test proof: a counts line and a folded per-file table, with the path, the base result, the Run B failure, the `Done when` lines and the moved note. A preserved-behaviour run shows the route, the kept behaviours and the tests reviewer's result in place of the table. A run without a `base-proof` statement has no section | The latest passing `base-proof` statement's evidence, the `baseTests` stats, the spec's `- Keeps:` lines, the tests reviewer's result and the run log. See "The Test proof section" below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
 | Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason. A named file that the certified commit holds links to its page there | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
@@ -10360,7 +10360,7 @@ The run time and review rules:
 
 ##### The Done-when table
 
-The Done-when table shows, for each promise of the spec, what backs it. It reads records only: it runs nothing and
+The Done-when table is folded by default and shows, for each promise of the spec, what backs it. It reads records only: it runs nothing and
 calls no model. A run without a readable `spec.md` at the commit has no table. The table is a summary part, not an exception, so it does not switch on the detail.
 
 One row for each Done-when line (§4, "Check lines"), then one for each line of `## Outside states`:
@@ -10434,7 +10434,7 @@ ADLC renders the report from run data only, and no model writes any of it. The d
 | Steps | The statements of the certificate chain, with their results. A mutation that did not complete is incomplete, and an older one is marked as an earlier attempt |
 | Explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
-| Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
+| Validation overview: one line of statement counts by result, then each recorded step as a tag colored by its result | The statements of the certificate chain. It counts statements, not single tests or checks |
 | Visual evidence: each shot and its changed pixels. It comes right after Review | The `visual-check` statement's record. The images stay in `Visual diff` |
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
 

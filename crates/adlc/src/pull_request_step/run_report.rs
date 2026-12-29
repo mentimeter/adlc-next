@@ -731,7 +731,7 @@ impl Report {
     }
 
     /// The "Done when" table: one row for each Done-when line, each outside state and the
-    /// premortem. A page without a readable spec has none.
+    /// premortem. It is folded by default. A page without a readable spec has none.
     fn render_evidence(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         let lines = self
             .evidence
@@ -743,7 +743,7 @@ impl Report {
         }
         let _ = write!(
             out,
-            "<section><h2>🧾 Done when ({})</h2><div class=\"table\"><table><thead><tr><th>#</th><th>Promise</th><th>Backed by</th><th>Record</th></tr></thead><tbody>",
+            "<section><details><summary>🧾 Done when ({})</summary><div class=\"details-body\"><div class=\"table\"><table><thead><tr><th>#</th><th>Promise</th><th>Backed by</th><th>Record</th></tr></thead><tbody>",
             number(lines as u64)
         );
         for row in &self.evidence {
@@ -756,7 +756,7 @@ impl Report {
                 super::report_markdown::inline(&e(&row.record))
             );
         }
-        out.push_str("</tbody></table></div></section>");
+        out.push_str("</tbody></table></div></div></details></section>");
     }
 
     /// The sections that every page holds: the follow-ups, the review, the questions and the
@@ -1099,28 +1099,32 @@ impl Report {
                 .filter(|(_, result)| result == "fail")
                 .count();
             let other = self.steps.len() - passed - failed;
+            let failed_tone = if failed > 0 { "bad" } else { "muted" };
+            let other_tone = if other > 0 { "warn" } else { "muted" };
             let _ = write!(
                 out,
-                "<div class=\"validation-summary\"><span><strong>{}</strong> pass</span><span><strong>{}</strong> fail</span><span><strong>{}</strong> other</span></div><p class=\"note\">Statement results, not individual test or check counts.</p>",
+                "<p class=\"inline\"><span class=\"ok count\">✓ {} passed</span><span class=\"muted\">·</span><span class=\"{failed_tone} count\">{} failed</span><span class=\"muted\">·</span><span class=\"{other_tone} count\">{} other</span></p><p class=\"lbl\">Steps</p>",
                 number(passed as u64),
                 number(failed as u64),
                 number(other as u64)
             );
-            out.push_str("<h3>Steps</h3><ol class=\"steps\">");
             for (step, result) in &self.steps {
-                let tone = match result.as_str() {
-                    result if result.starts_with("pass") => "ok",
-                    "fail" => "bad",
-                    _ => "warn",
-                };
-                let _ = write!(
-                    out,
-                    "<li><code>{}</code> <span class=\"badge {tone}\">{}</span></li>",
-                    e(step),
-                    e(result)
-                );
+                let label = e(&step.replace('-', " "));
+                if result.starts_with("pass") {
+                    let _ = write!(out, "<span class=\"pill ok\">{label}</span>");
+                } else if result == "fail" {
+                    let _ = write!(out, "<span class=\"pill bad\">{label}</span>");
+                } else {
+                    let _ = write!(
+                        out,
+                        "<span class=\"pill warn\">{label}: {}</span>",
+                        e(result)
+                    );
+                }
             }
-            out.push_str("</ol>");
+            out.push_str(
+                "<p class=\"note\">Statement results, not individual test or check counts.</p>",
+            );
         }
         out.push_str("</section>");
 
@@ -1366,8 +1370,8 @@ pub(crate) fn escape(text: &str) -> String {
 const STYLE: &str = r#"
 :root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--add:#1a7f37;--del:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--ok:#1a7f37;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--add:#3fb950;--del:#f85149;--warn:#d29922;--warnbg:#2e2512;--ok:#3fb950;--link:#58a6ff}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.validation-summary{display:flex;flex-wrap:wrap;gap:8px}.validation-summary span{border:1px solid var(--line);border-radius:6px;background:var(--card);padding:6px 12px;font-size:.9em}.validation-summary strong{font-variant-numeric:tabular-nums}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}ol.steps{padding-left:1.4em}ol.steps li{margin:.35em 0}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}.fcards{display:grid;gap:12px;margin:12px 0}.fcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:14px 16px}.fcard h3{margin:0 0 10px;font-size:1em;font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:baseline}.fcard dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;line-height:1.5}.fcard dt{font-weight:600}.fcard dd{margin:0}.fcard details{margin-top:10px;font-size:.9em}.fcard summary{cursor:pointer;color:var(--muted)}.fcard details p{color:var(--muted);margin:.6em 0 0}@media (max-width:720px){.fcard dl{grid-template-columns:1fr}.fcard dd{margin-bottom:6px}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}main{max-width:960px;margin:0 auto;padding:32px 20px 64px}header{padding-bottom:12px}h1{font-size:1.7em;line-height:1.2;margin:.25em 0 .45em;overflow-wrap:anywhere}h2{font-size:1.15em;margin:.2em 0 .7em}h3{font-size:1em;margin:1.2em 0 .4em}section:not(.stats){margin-top:28px}code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);padding:.1em .35em;border-radius:6px;overflow-wrap:anywhere}a{color:var(--link)}.kicker,.eyebrow{margin:0;color:var(--muted);font-size:.75em;font-weight:600;text-transform:uppercase;letter-spacing:.08em}.meta,.muted,.note{color:var(--muted)}.meta{overflow-wrap:anywhere}.note{font-size:.85em}.stats{display:flex;flex-wrap:wrap;gap:8px 24px;border-block:1px solid var(--line);padding:12px 0}.stat{display:flex;gap:7px;align-items:baseline;font-size:.84em}.stat span{color:var(--muted)}.stat strong{font-size:1em;font-variant-numeric:tabular-nums}.stat.add strong,.add{color:var(--add)}.stat.del strong,.del{color:var(--del)}.stat.warn strong{color:var(--warn)}.exceptions-panel{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:8px;padding:16px 18px;background:var(--card)}.exceptions-panel h2{margin-top:0}.exceptions{padding-left:1.3em}.shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}.shot{border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--card);min-width:0}.shot p{font-variant-numeric:tabular-nums;margin:.7em 0;color:var(--muted);font-size:.9em}.shot a{font-size:.85em;margin-right:8px}.funnel{display:flex;gap:4px;align-items:stretch;margin:4px 0 10px}.stage{flex:1;border-radius:6px;padding:7px 10px;background:var(--card);border:1px solid var(--line);text-align:center}.stage b{display:block;font-size:1.25em}.stage span{font-size:.76em;color:var(--muted)}.stage .ok{color:var(--ok)}.stage .warn{color:var(--warn)}.stage .bad{color:var(--del)}.stage .muted{color:var(--muted)}.arrow{align-self:center;color:var(--muted)}.lbl{font-size:.7em;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:12px 0 5px}.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);color:var(--fg);border-radius:999px;padding:2px 10px;font-size:.82em;margin:0 6px 6px 0}.pill.ok{border-color:var(--ok);color:var(--ok)}.pill.warn{border-color:var(--warn);color:var(--warn)}.pill.bad{border-color:var(--del);color:var(--del)}.pill.off{color:var(--muted)}.pill .c,.count{font-weight:600}.inline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0}.inline .ok{color:var(--ok)}.inline .warn{color:var(--warn)}.inline .bad{color:var(--del)}.inline .muted{color:var(--muted)}.package-summary{border:1px solid var(--line);border-radius:8px}.package-summary summary{cursor:pointer;font-weight:600;padding:14px 16px}.details-body{border-top:1px solid var(--line);padding:0 16px 12px}.package-list li{margin:.4em 0}.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.92em}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+tfoot td{font-weight:600;border-bottom:0}tr.unplanned td{background:var(--warnbg)}.badge{display:inline-block;font-size:.75em;padding:.05em .55em;border:1px solid var(--line);border-radius:2em;color:var(--muted)}.badge.warn{color:var(--warn);border-color:var(--warn)}.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--del);border-color:var(--del)}@media (max-width:480px){main{padding:22px 16px 48px}.stats{gap:8px 16px}}@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}.fcards{display:grid;gap:12px;margin:12px 0}.fcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:14px 16px}.fcard h3{margin:0 0 10px;font-size:1em;font-weight:600;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:baseline}.fcard dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;line-height:1.5}.fcard dt{font-weight:600}.fcard dd{margin:0}.fcard details{margin-top:10px;font-size:.9em}.fcard summary{cursor:pointer;color:var(--muted)}.fcard details p{color:var(--muted);margin:.6em 0 0}@media (max-width:720px){.fcard dl{grid-template-columns:1fr}.fcard dd{margin-bottom:6px}}
 "#;
 
 #[cfg(test)]
@@ -1510,7 +1514,11 @@ mod tests {
             ..Report::default()
         }
         .render();
-        assert!(backed.contains("<h2>🧾 Done when (1)</h2>"), "{backed}");
+        assert!(
+            backed.contains("<details><summary>🧾 Done when (1)</summary>"),
+            "{backed}"
+        );
+        assert!(!backed.contains("<details open"), "{backed}");
         rows[5].phase = "P5 Review".into();
         let two = page(&rows);
         for heading in [plan.as_str(), "P5 Review"] {
@@ -1724,6 +1732,14 @@ mod tests {
             "{html}"
         );
         assert_eq!(html.matches("<h2>🔍 Review</h2>").count(), 1, "{html}");
+        // Review shows a funnel and a tag per reviewer, and no repeated scope line.
+        assert!(
+            html.contains(
+                "<div class=\"funnel\"><div class=\"stage\"><b>1</b><span>raised</span></div><div class=\"arrow\">→</div><div class=\"stage\"><b class=\"muted\">0</b><span>fixed</span></div></div><div class=\"lbl\">Reviewed by</div><span class=\"pill\">correctness <span class=\"c\">1</span></span>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("Changed files: 3"), "{html}");
         // The level shows only in the header, and the change statistics have no level.
         assert!(
             html.contains("<p class=\"meta\">Level: deep ●●●●"),
@@ -1765,8 +1781,11 @@ mod tests {
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));
+        // Validation overview shows one-line counts and a result-colored tag per step.
         assert!(
-            html.contains("<span class=\"badge ok\">pass, no failing test needed</span>"),
+            html.contains(
+                "<p class=\"inline\"><span class=\"ok count\">✓ 2 passed</span><span class=\"muted\">·</span><span class=\"muted count\">0 failed</span><span class=\"muted\">·</span><span class=\"muted count\">0 other</span></p><p class=\"lbl\">Steps</p><span class=\"pill ok\">build</span><span class=\"pill ok\">test first</span>"
+            ),
             "{html}"
         );
         assert_eq!(html.matches("class=\"unplanned\"").count(), 2);
@@ -1887,9 +1906,11 @@ mod tests {
             "<strong>+1,274</strong>",
             "−5,678",
             "1,234 changed pixels",
-            "<strong>2</strong> pass",
-            "<strong>1</strong> fail",
-            "<strong>1</strong> other",
+            "<span class=\"ok count\">✓ 2 passed</span>",
+            "<span class=\"bad count\">1 failed</span>",
+            "<span class=\"warn count\">1 other</span>",
+            "<span class=\"pill warn\">visual check: not run</span>",
+            "<span class=\"pill bad\">review</span>",
             "added version",
             "href=\"https://example.com/commit/123\"",
             "href=\"https://example.com/issue/1\"",
