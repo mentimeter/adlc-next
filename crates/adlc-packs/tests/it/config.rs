@@ -1070,8 +1070,8 @@ fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
 
 /// The rules that read the run base (contract §11.1, "Scoped test commands", rule 3, and
 /// "Broad tests in CI"): a config change runs `test.command` only when it changes how the
-/// tests run, and a CI-only file selects no test command unless a scope covers it or it is a
-/// test or test data. Each row: name, the working-tree `test` change, the changed files, the
+/// tests run, and a CI-only file selects no test command unless a more specific scope path
+/// covers it or it is a test or test data. Each row: name, the working-tree `test` change, the changed files, the
 /// frozen test files, the commands, the CI-only files, and whether the selection selects
 /// nothing.
 #[test]
@@ -1086,12 +1086,17 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
         "command":"full",
         "broadTests":"ci",
         "ciChecks":["tests"],
-        "ciOnlyPaths":[".github/**", "tests/**", "data/**", "Gemfile.lock", "docs/**", "skills/**"],
+        "ciOnlyPaths":[
+            ".github/**", "tests/**", "data/**", "Gemfile.lock", "docs/**", "skills/**",
+            "src/generated/**", "pkgs/legacy/**"
+        ],
         "dataFiles":["data/**/*.jsonl"],
         "scopes":[
             {"paths":["src/**"],"command":"src"},
             {"paths":["docs/**"],"command":"docs"},
-            {"paths":["skills/{name}/**"],"command":"skill-{name}"}
+            {"paths":[".github/workflows/release.yml"],"command":"release"},
+            {"paths":["skills/{name}/**"],"command":"skill-{name}"},
+            {"paths":["pkgs/{name}/**"],"command":"pkg-{name}"}
         ]
     }});
     std::fs::write(top.join(".adlc/config.json"), base.to_string()).unwrap();
@@ -1106,7 +1111,7 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
         &'a [&'a str],
         bool,
     );
-    let rows: [Row; 12] = [
+    let rows: [Row; 15] = [
         (
             "a new scope keeps the tests",
             Some((
@@ -1192,22 +1197,49 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
             false,
         ),
         (
-            "a scope takes precedence over a CI-only glob",
+            "an equally specific CI-only glob wins over a scope",
             None,
             &["docs/guide.md"],
             &[],
-            &["docs"],
+            &["full"],
+            &["docs/guide.md"],
+            true,
+        ),
+        (
+            "a more specific scope wins inside a broad CI-only glob",
+            None,
+            &[".github/workflows/release.yml"],
+            &[],
+            &["release"],
             &[],
             false,
         ),
         (
-            "a templated scope takes precedence over a CI-only glob",
+            "a more specific templated scope wins inside a broad CI-only glob",
             None,
             &["skills/demo/file.ts"],
             &[],
             &["skill-demo"],
             &[],
             false,
+        ),
+        (
+            "a more specific CI-only glob carves a file out of a broad scope",
+            None,
+            &["src/generated/api.rs"],
+            &[],
+            &["full"],
+            &["src/generated/api.rs"],
+            true,
+        ),
+        (
+            "a CI-only glob equal to a templated scope's capture carves the package out",
+            None,
+            &["pkgs/legacy/lib.rs"],
+            &[],
+            &["full"],
+            &["pkgs/legacy/lib.rs"],
+            true,
         ),
         (
             "a frozen test stays",

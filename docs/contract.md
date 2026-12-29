@@ -11452,8 +11452,8 @@ to a test data file (`test.dataFiles`) that no entry covers runs `test.command`.
 `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the mutation coverage lines. It
 reads the files that `git ls-files` lists. It keeps the code files that a built-in pack owns, that are not test files
 and that no entry covers, and the test data files that `test.dataFiles` covers and that no entry covers. It leaves out
-the files that `test.ciOnlyPaths` matches, unless they are test files, test data files or covered by a scope
-(§11.1, "CI-only paths").
+the CI-only files that `test.ciOnlyPaths` matches, unless they are test files or test data files (§11.1, "CI-only
+paths").
 
 | Line | When |
 |---|---|
@@ -30112,8 +30112,7 @@ commands from its checked tree:
      narrow its own run.
    - When no other file is left, `build` runs no test command, unless the change is a `test.command` repair. The review
      quick rerun runs none either.
-   - A file that `test.ciOnlyPaths` matches also leaves the changed list, unless a `test.scopes` path matches it
-     ("Broad tests in CI").
+   - A CI-only file also leaves the changed list ("Broad tests in CI").
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
 5. When several entries each cover every remaining file, run the command of each of them, in config order. Identical
    commands run once. Each of these entries also selects the entries it names in `dependents`, as in rule 6. `doctor`
@@ -31187,8 +31186,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   The explicit target is a derived entry that covers the uncovered files, and an inert file needs no target. In any
   other case, such as a root file, a package without the task, a file of another pack, a runner form that ADLC
   cannot read, `nx affected` or a pnpm `[ref]` filter, rule 8 runs `test.command` as before. A change that no entry
-  covers runs `test.command`, because it reads only the changed files then. A file that `test.ciOnlyPaths` matches
-  and that no scope covers has already left the changed list (rule 3), so it needs no target.
+  covers runs `test.command`, because it reads only the changed files then. A CI-only file has already left the
+  changed list (rule 3), so it needs no target.
 - When rule 8 of "Scoped test commands" selects `test.command` and every uncovered file is inert, `build` runs the
   entries that cover the other files instead, and limits them as above. With no such entry, `build` runs no test
   command. CI runs the tests for the inert files. `local` follows the same rule, because an inert file changes no
@@ -31230,11 +31229,14 @@ missing list with `ci`.
 `[".github/**", "Gemfile.lock"]`. It needs `test.broadTests: "ci"` and `test.ciChecks`; without them it refuses. A
 **CI-only file** is a changed file that a glob matches, when it is not one of these:
 
-- a changed file that a configured `test.scopes` path matches;
+- a changed file that a more specific `test.scopes` path matches (see below);
 - a changed test file or test data file (§6, "Test data files" and "Repository test files");
 - a frozen test file or an affected test of the approved plan.
 
-A `test.scopes` entry takes precedence over `test.ciOnlyPaths`: a file that both match runs the scope's test command.
+When a file matches both a CI-only glob and a `test.scopes` path, the more specific glob wins. The more specific glob
+is the one with the longer literal prefix: the bytes before its first `*`, after `{name}` takes its captured value.
+On a tie the file stays CI-only. So a broad CI-only glob such as `.github/workflows/**` can keep one workflow in a
+scope, and a narrow CI-only glob can still take one file or package out of a broader scope.
 Each selection takes the CI-only files out of the changed list before rules 4 to 8 of "Scoped test commands"
 ([`take_ci_only`](../crates/adlc-packs/src/config.rs)). So a CI-only file selects no test command.
 
@@ -34222,8 +34224,8 @@ With `"ask"`, each case keeps the earlier behaviour. See "Tests that fail the sa
 
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests.
 `test.ciOnlyPaths` needs both. It lists the files that CI tests, so that a change to them selects no local test
-command. A file that a `test.scopes` entry covers keeps the test command of that entry. See "Broad tests in CI" in
-§11.1.
+command. A file that a more specific `test.scopes` path covers keeps the test command of that entry. See "Broad
+tests in CI" in §11.1.
 
 `test.selection` is the eighth key of `test`. It is `"auto"`, the default, `"configured"` or `"related"`. Any other
 value, `null` included, refuses. The run reads it from the run's config commit only. See "Related test selection" and

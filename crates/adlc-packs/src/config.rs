@@ -959,8 +959,8 @@ struct TestSettings {
     scopes: Vec<ScopedCommand>,
     git_config: GitConfig,
     known_base_failures: KnownBaseFailuresSetting,
-    /// `test.ciOnlyPaths`: changed files that select no local test command unless a scope
-    /// covers them.
+    /// `test.ciOnlyPaths`: changed files that select no local test command unless a more
+    /// specific scope path covers them.
     ci_only_paths: Vec<String>,
 }
 
@@ -1034,8 +1034,18 @@ fn expand_templates(scopes: &[ScopedCommand], files: &[&String]) -> Vec<ScopedCo
         .collect()
 }
 
-/// The changed files that `test.ciOnlyPaths` takes out of `files`. Files that a configured
-/// `test.scopes` entry covers, changed test files, test data files, frozen tests and the
+/// The length of the literal prefix of the most specific glob of `patterns` that matches
+/// `path`: the bytes before its first `*`. `None` when no glob matches.
+fn most_specific(patterns: &[String], path: &str) -> Option<usize> {
+    patterns
+        .iter()
+        .filter(|pattern| adlc_paths::glob::matches(pattern, path))
+        .map(|pattern| pattern.find('*').unwrap_or(pattern.len()))
+        .max()
+}
+
+/// The changed files that `test.ciOnlyPaths` takes out of `files`. Files that a more specific
+/// `test.scopes` path covers, changed test files, test data files, frozen tests and the
 /// affected tests of the plan stay. Without the setting, or when ADLC cannot read the packs
 /// or the test data, no file leaves.
 fn take_ci_only(
@@ -1057,21 +1067,26 @@ fn take_ci_only(
     else {
         return Vec::new();
     };
-    // A configured scope takes precedence over a CI-only glob. A file that both match keeps
-    // the scope's local test command.
+    // When a file matches both a CI-only glob and a configured scope, the more specific glob
+    // wins: the one with the longer literal prefix. A tie keeps the file CI-only, so a CI-only
+    // glob can still carve a file out of a broader scope.
     let scopes = expand_templates(&test.scopes, files.as_slice());
-    let scoped = |file: &str| {
+    let ci_only_wins = |file: &str| {
+        let Some(ci_only) = most_specific(&test.ci_only_paths, file) else {
+            return false;
+        };
         scopes
             .iter()
-            .any(|scope| adlc_paths::glob::any_match(&scope.paths, file))
+            .filter_map(|scope| most_specific(&scope.paths, file))
+            .max()
+            .is_none_or(|scoped| scoped <= ci_only)
     };
     let mut ci_only = Vec::new();
     files.retain(|file| {
         let skip = input.changed.contains(file)
             && !input.frozen.contains(file)
             && !input.affected.contains(file)
-            && adlc_paths::glob::any_match(&test.ci_only_paths, file)
-            && !scoped(file)
+            && ci_only_wins(file)
             && !crate::test_data::is_test_or_data(packs, &data, file);
         if skip {
             ci_only.push((*file).clone());
