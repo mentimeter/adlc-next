@@ -1,0 +1,1 @@
+{"fixes":[{"review":"ran","size":"light","tier":"cheap"}],"paths":["crates/adlc/src/approval_request.rs","crates/adlc/src/reopen.rs"],"schema":"adlc.fix-paths/1"}
