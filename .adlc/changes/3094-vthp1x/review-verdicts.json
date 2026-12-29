@@ -1,0 +1,27 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-tests-1",
+      "verdict": "confirmed",
+      "reason": "The start gate asks for a goal only when names_no_change is true. The contract says a named issue overrides requestKind: no-change, but the only flagged request that names work in the vectors is the web link, which short-circuits holds_work. The example/widgets#17 rows do execute the GitHub check, but they omit the flag and would still skip the goal question if that check stopped recognizing the issue. The Linear URL row also short-circuits through the link check; no flagged bare Linear key tests the override. The existing vector test passed. The proposed fix works with the current runner: it forwards requestKind and checks for no questions and planner dispatch, and the GitHub row can use the existing namedIssue stand-in in a checkout that passes the earlier repository check. These rows would pin existing behavior without changing the approved plan.",
+      "checked": {
+        "paths": [
+          "crates/adlc/src/start_goal.rs",
+          "crates/adlc/src/engine/start.rs",
+          "crates/adlc/src/named_issue.rs",
+          "crates/adlc-next/tests/planning/start_context.rs",
+          "crates/adlc-conformance/src/fixture.rs",
+          "conformance/vectors/planning/start-context.jsonl",
+          "docs/contract.md",
+          ".adlc/changes/3094-vthp1x/spec.md"
+        ],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "rg -n --only-matching '\"requestKind\"\\s*:\\s*\"no-change\"|\"request\"\\s*:\\s*\"[^\" ]*(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)\"|names_no_change\\(|holds_work\\(' crates conformance", "exit": 0},
+          {"command": "cargo test -p adlc-next start_context_vectors", "exit": 0},
+          {"command": "rg -n --only-matching 'no-change|request-kind|start-goal-' crates/adlc-next/tests conformance/vectors crates/adlc/src/start_goal.rs", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
