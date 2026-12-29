@@ -90,12 +90,18 @@ fn recommended_must_match_exactly_one_option() {
 }
 
 #[test]
-fn free_text_question_needs_a_recommended_answer() {
+fn free_text_question_may_omit_recommended() {
     let mut q = question();
     q["options"] = json!([]);
     assert!(matches!(check(q.clone()), Ok(plan::Progress::Ask(_))));
+    q.as_object_mut().unwrap().remove("recommended");
+    assert!(matches!(check(q.clone()), Ok(plan::Progress::Ask(_))));
+    q["recommended"] = json!(null);
+    assert!(matches!(check(q.clone()), Ok(plan::Progress::Ask(_))));
     q["recommended"] = json!("");
-    refused(q, "non-empty string");
+    refused(q.clone(), "non-empty string");
+    q["recommended"] = json!("State the goal.");
+    assert!(matches!(check(q), Ok(plan::Progress::Ask(_))));
 }
 
 #[test]
