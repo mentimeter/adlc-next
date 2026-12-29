@@ -1,0 +1,1 @@
+{"paths":["crates/adlc-next/tests/dashboard/dashboard.rs","crates/adlc/src/dashboard/repos.rs","crates/adlc/src/github_token.rs"],"schema":"adlc.confirmed-findings/1"}
