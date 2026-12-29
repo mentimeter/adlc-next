@@ -67,6 +67,9 @@ pub(crate) struct Report {
     /// The "Review" section from the run record's stats (see [`crate::run_stats::review`]),
     /// or empty without stats. It comes right after Follow-ups.
     pub review: String,
+    /// The planned scope line from the run record's stats (see [`crate::run_stats::scope_line`]),
+    /// shown in the summary when the page has no detail. Empty without stats scope.
+    pub scope_line: String,
     /// The line that ends the page, from the run record's stats.
     pub version: Option<super::version_line::VersionLine>,
     /// Whether the page holds the detail sections after the summary: the change statistics,
@@ -605,6 +608,7 @@ impl Report {
                 note,
             );
             report.review = crate::run_stats::review(&stats);
+            report.scope_line = crate::run_stats::scope_line(&stats);
         }
         report.mutants = crate::mutation_explanations::list(dir);
         report.tool_owned = crate::tool_ignore::recorded(dir);
@@ -761,7 +765,8 @@ impl Report {
 
     /// The sections that every page holds: the follow-ups, the review, the questions and the
     /// stats. With detail, the change statistics and What is unusual come before Follow-ups,
-    /// and Visual evidence comes after Review.
+    /// and Visual evidence comes after Review. Without detail, a muted line shows the planned
+    /// scope counts from the stats after Review.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         if self.detail {
             self.render_change_statistics(out, e);
@@ -793,6 +798,9 @@ impl Report {
             out.push_str("</section>");
         }
         out.push_str(&self.review);
+        if !self.detail {
+            out.push_str(&self.scope_line);
+        }
         if self.detail {
             self.render_visual_evidence(out, e);
         }
@@ -1110,17 +1118,18 @@ impl Report {
             );
             for (step, result) in &self.steps {
                 let label = e(&step.replace('-', " "));
-                if result.starts_with("pass") {
-                    let _ = write!(out, "<span class=\"pill ok\">{label}</span>");
+                let tone = if result.starts_with("pass") {
+                    "ok"
                 } else if result == "fail" {
-                    let _ = write!(out, "<span class=\"pill bad\">{label}</span>");
+                    "bad"
                 } else {
-                    let _ = write!(
-                        out,
-                        "<span class=\"pill warn\">{label}: {}</span>",
-                        e(result)
-                    );
-                }
+                    "warn"
+                };
+                let _ = write!(
+                    out,
+                    "<span class=\"pill {tone}\">{label}: {}</span>",
+                    e(result)
+                );
             }
             out.push_str(
                 "<p class=\"note\">Statement results, not individual test or check counts.</p>",
@@ -1740,6 +1749,14 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("Changed files: 3"), "{html}");
+        // Review keeps the folded breakdown by step and reviewer.
+        assert!(
+            html.contains("<details><summary>By step and reviewer</summary>")
+                && html.contains(
+                    "<tr><td>review</td><td>correctness</td><td class=\"num\">1</td><td class=\"num\">0</td><td class=\"num\">0</td><td class=\"num\">0</td><td class=\"num\">0</td></tr>"
+                ),
+            "{html}"
+        );
         // The level shows only in the header, and the change statistics have no level.
         assert!(
             html.contains("<p class=\"meta\">Level: deep ●●●●"),
@@ -1784,7 +1801,7 @@ mod tests {
         // Validation overview shows one-line counts and a result-colored tag per step.
         assert!(
             html.contains(
-                "<p class=\"inline\"><span class=\"ok count\">✓ 2 passed</span><span class=\"muted\">·</span><span class=\"muted count\">0 failed</span><span class=\"muted\">·</span><span class=\"muted count\">0 other</span></p><p class=\"lbl\">Steps</p><span class=\"pill ok\">build</span><span class=\"pill ok\">test first</span>"
+                "<p class=\"inline\"><span class=\"ok count\">✓ 2 passed</span><span class=\"muted\">·</span><span class=\"muted count\">0 failed</span><span class=\"muted\">·</span><span class=\"muted count\">0 other</span></p><p class=\"lbl\">Steps</p><span class=\"pill ok\">build: pass</span><span class=\"pill ok\">test first: pass, no failing test needed</span>"
             ),
             "{html}"
         );
@@ -1850,6 +1867,32 @@ mod tests {
         );
         assert!(!summary_only.contains("What is unusual"), "{summary_only}");
         assert!(!summary_only.contains("Visual evidence"), "{summary_only}");
+        // Without detail, the planned scope counts stay in the summary when the stats hold
+        // scope; with detail, the change statistics strip shows them instead.
+        assert_eq!(crate::run_stats::scope_line(&serde_json::json!({})), "");
+        let scope_line = crate::run_stats::scope_line(&serde_json::json!({
+            "scope": {"changed": 3, "unplanned": 1}
+        }));
+        let summary_with_scope = Report {
+            scope_line: scope_line.clone(),
+            ..Report::default()
+        }
+        .render();
+        assert!(
+            summary_with_scope
+                .contains("<p class=\"muted\">Changed files: 3, outside the planned scope: 1.</p>"),
+            "{summary_with_scope}"
+        );
+        let detailed_with_scope = Report {
+            detail: true,
+            scope_line,
+            ..Report::default()
+        }
+        .render();
+        assert!(
+            !detailed_with_scope.contains("Changed files: 3"),
+            "{detailed_with_scope}"
+        );
         let empty = Report {
             detail: true,
             ..Report::default()
@@ -1910,7 +1953,7 @@ mod tests {
             "<span class=\"bad count\">1 failed</span>",
             "<span class=\"warn count\">1 other</span>",
             "<span class=\"pill warn\">visual check: not run</span>",
-            "<span class=\"pill bad\">review</span>",
+            "<span class=\"pill bad\">review: fail</span>",
             "added version",
             "href=\"https://example.com/commit/123\"",
             "href=\"https://example.com/issue/1\"",
@@ -2023,6 +2066,22 @@ mod tests {
                 assert!(!html.contains("Quality repairs:"), "{name}: {html}");
             }
         }
+        std::fs::write(
+            folder.join("run-record.json"),
+            format!(
+                "{{\"schema\":\"{}\",\"stats\":{{\"scope\":{{\"changed\":3,\"unplanned\":1}}}}}}",
+                crate::run_record::SCHEMA
+            ),
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "record"]);
+        let report = Report::read(&repo, &dir, run, "HEAD");
+        assert_eq!(
+            report.scope_line,
+            "<p class=\"muted\">Changed files: 3, outside the planned scope: 1.</p>"
+        );
+        assert!(report.render().contains(&report.scope_line));
     }
 
     /// The summary line of the last check that resolved `test.selection: "auto"` (contract §6,

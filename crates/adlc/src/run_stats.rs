@@ -1089,14 +1089,17 @@ fn rounds_html(stats: &Value) -> String {
     )
 }
 
-/// The "Review" section: a funnel from the finding counts to their outcomes, and a tag for
-/// each reviewer. A tag turns amber when that reviewer left a follow-up. Empty when no
-/// reviewer ran. The run report shows it right after Follow-ups.
+/// The "Review" section: a funnel from the finding counts to their outcomes, a tag for
+/// each reviewer, and a folded table of the counts by step and reviewer. A tag turns amber
+/// when that reviewer left a follow-up. Empty when no reviewer ran. The run report shows it
+/// right after Follow-ups.
 pub fn review(stats: &Value) -> String {
+    let mut rows = String::new();
     let mut totals = [0u64; 5];
     // The reviewers in the order that the stats list them, each with its five counts.
     let mut reviewers: Vec<(String, [u64; 5])> = Vec::new();
     for step in stats["findings"].as_array().into_iter().flatten() {
+        let name = escape(&one_line(step["step"].as_str().unwrap_or_default(), 40));
         for reviewer in step["reviewers"].as_array().into_iter().flatten() {
             let id = escape(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
             let counts = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
@@ -1104,6 +1107,10 @@ pub fn review(stats: &Value) -> String {
             for (total, count) in totals.iter_mut().zip(counts) {
                 *total += count;
             }
+            let cells: String = counts
+                .map(|count| format!("<td class=\"num\">{count}</td>"))
+                .concat();
+            rows.push_str(&format!("<tr><td>{name}</td><td>{id}</td>{cells}</tr>"));
             if let Some((_, sum)) = reviewers
                 .iter_mut()
                 .find(|(name, _)| name.as_str() == id.as_str())
@@ -1159,8 +1166,27 @@ pub fn review(stats: &Value) -> String {
             ));
         }
     }
+    text.push_str("<details><summary>By step and reviewer</summary><div class=\"details-body\"><div class=\"table\"><table><thead><tr><th>Review step</th><th>Reviewer</th><th class=\"num\">Raised</th><th class=\"num\">Confirmed</th><th class=\"num\">Dismissed</th><th class=\"num\">Not fixed</th><th class=\"num\">Follow-ups</th></tr></thead><tbody>");
+    text.push_str(&rows);
+    text.push_str("</tbody></table></div></div></details>");
     text.push_str("</section>");
     text
+}
+
+/// The planned scope line from the stats: how many files changed and how many are outside
+/// the planned scope. Empty when the stats hold no scope. The run report shows it in place
+/// of the change statistics strip when the page has no detail.
+pub fn scope_line(stats: &Value) -> String {
+    let scope = &stats["scope"];
+    if scope.is_object() {
+        format!(
+            "<p class=\"muted\">Changed files: {}, outside the planned scope: {}.</p>",
+            n(scope, "changed"),
+            n(scope, "unplanned")
+        )
+    } else {
+        String::new()
+    }
 }
 
 #[cfg(test)]

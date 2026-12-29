@@ -10318,7 +10318,8 @@ none of them. The summary parts, in order:
 | Summary part | Source |
 |---|---|
 | Follow-ups (counts): the hint `Nothing is needed from you. To act on one, ask your agent to "fix <id>".`, then one card for each finding. A card has a heading line with the id, a badge with the severity, and the link, then the labels `Problem`, `Why it matters`, `Fix` and, when there is one, `Reason`, and a folded `Full reviewer text`. At 720 pixels wide or less, a label and its text stack. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
-| Review: a funnel from the finding counts to their outcomes (fixed, dismissed, not fixed and follow-ups), and a `Reviewed by` tag for each reviewer that turns amber when that reviewer left a follow-up. It comes right after Follow-ups and has no separate scope line | The `stats` section of the run record |
+| Review: a funnel from the finding counts to their outcomes (fixed, dismissed, not fixed and follow-ups), a `Reviewed by` tag for each reviewer that turns amber when that reviewer left a follow-up, and a folded table of the counts by step and reviewer. It comes right after Follow-ups and has no separate scope line | The `stats` section of the run record |
+| Scope, without detail only: a muted line, `Changed files: N, outside the planned scope: M.` | The `scope` of the `stats` section of the run record |
 | Flagged failures (n): each failed check that ADLC flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: ADLC goes on") |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n), folded by default: one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
@@ -10434,7 +10435,7 @@ ADLC renders the report from run data only, and no model writes any of it. The d
 | Steps | The statements of the certificate chain, with their results. A mutation that did not complete is incomplete, and an older one is marked as an earlier attempt |
 | Explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
-| Validation overview: one line of statement counts by result, then each recorded step as a tag colored by its result | The statements of the certificate chain. It counts statements, not single tests or checks |
+| Validation overview: one line of statement counts by result, then each recorded step as a tag with its step name and result, colored by its result | The statements of the certificate chain. It counts statements, not single tests or checks |
 | Visual evidence: each shot and its changed pixels. It comes right after Review | The `visual-check` statement's record. The images stay in `Visual diff` |
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
 
