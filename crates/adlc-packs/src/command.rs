@@ -36,6 +36,9 @@ pub const LOG_CUT_MARKER: &str =
 /// when no process holds an output, so a reader thread that the machine runs late does not
 /// count. Elsewhere the time covers that reader.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
+/// How long ADLC reads an output that a process still holds after [`OUTPUT_SETTLE`],
+/// counted from the command's exit. Then it stops that process.
+const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// The longest wait between two checks of a running command's time limit and state.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
@@ -1174,6 +1177,7 @@ fn execute(
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
     let exited = adlc_base::clock::now();
+    after_exit(AfterExit::Exited);
     // An output has ended when its reader is done, or when no process holds it any more.
     // The reader of a closed output reaches the end of it, however late the machine runs
     // that reader.
@@ -1187,9 +1191,10 @@ fn execute(
     // The exit of the command closed its own output. Output that is still open now is
     // held by a process that the command left behind.
     let late_output = !all_ended();
+    after_exit(AfterExit::Settled);
     // A closed output ends its reader soon, so the wait for it lasts up to the command's
     // own time limit. An output that a process still holds gets a short drain.
-    let drain_deadline = exited + Duration::from_millis(500);
+    let drain_deadline = exited + OUTPUT_DRAIN;
     let closed_deadline = (timer + limits.timeout).max(drain_deadline);
     while !(stdout.is_finished() && stderr.is_finished())
         && adlc_base::clock::now()
@@ -1331,6 +1336,49 @@ fn hold_timer_until_start_marker(timer: &mut Instant) {
     }
     #[cfg(not(test))]
     let _ = timer;
+}
+
+/// A point after a command exits where [`run`] decides on its output by the clock.
+enum AfterExit {
+    /// ADLC noted the exit time. The settle time counts from here.
+    Exited,
+    /// ADLC decided whether the output is late. The drain counts on from the exit.
+    Settled,
+}
+
+#[cfg(test)]
+type AfterExitHook = Box<dyn FnMut(AfterExit)>;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_EXIT: std::cell::RefCell<Option<AfterExitHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `hook` called at each [`AfterExit`] point of a command on this thread.
+/// A test moves its manual clock or releases its fixture there, so the order of events
+/// decides the result, not the speed of the machine.
+#[cfg(test)]
+fn with_after_exit<T>(hook: impl FnMut(AfterExit) + 'static, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            AFTER_EXIT.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    AFTER_EXIT.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
+    let _reset = Reset;
+    f()
+}
+
+fn after_exit(point: AfterExit) {
+    #[cfg(test)]
+    AFTER_EXIT.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(point);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = point;
 }
 
 #[cfg(test)]
@@ -1490,6 +1538,101 @@ mod stop_tests {
         assert!(ran.passed());
         assert!(watched.failed);
         assert_eq!(watched.stopped, None);
+    }
+}
+
+/// The settle time and the drain after a command exits. A manual clock and the
+/// [`AfterExit`] hook decide when each window ends, and a fixture process holds the
+/// output until the test releases it. No result depends on the speed of the machine.
+#[cfg(all(test, unix))]
+mod after_exit_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(top: &Path, name: &str, body: &str) {
+        let path = top.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn limits() -> Limits {
+        // With the manual clock, no real time reaches this limit.
+        Limits {
+            timeout: Duration::from_secs(600),
+            ..Limits::default()
+        }
+    }
+
+    #[test]
+    fn a_process_that_holds_the_output_past_the_settle_time_is_late_output() {
+        let top = adlc_conformance::fixture::Scratch::temp("late-output");
+        // The background process holds the output until the test releases it.
+        script(
+            &top,
+            "late",
+            "(until [ -e release ]; do sleep 0.01; done; echo below) &\necho last >&2\nexit 3",
+        );
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let release = top.join("release");
+        let ran = with_after_exit(
+            move |point| match point {
+                AfterExit::Exited => clock.advance(OUTPUT_SETTLE),
+                // The drain time does not pass, so ADLC reads until the process ends.
+                AfterExit::Settled => std::fs::write(&release, "").unwrap(),
+            },
+            || run(&top, "./late", &limits()),
+        )
+        .unwrap();
+        assert_eq!(ran.exit, Exit::Code(3));
+        assert!(ran.late_output);
+        assert_eq!(ran.stderr.as_deref(), Some("last\n"));
+        assert!(ran.tail.ends_with("below\n"), "{}", ran.tail);
+    }
+
+    #[test]
+    fn a_command_that_leaves_a_process_holding_its_output_fails() {
+        use std::io::Read;
+        let top = adlc_conformance::fixture::Scratch::temp("left-holder");
+        let held = top.join("held");
+        let made = Command::new("mkfifo").arg(&held).status().unwrap();
+        assert!(made.success());
+        // The background process keeps the write end of `held` open while it lives. It
+        // writes to it only after the test releases it, so a stopped process writes nothing.
+        // The command exits after the background process opened `held`.
+        script(
+            &top,
+            "wait",
+            "(exec 3>held; touch ready; until [ -e release ]; do sleep 0.01; done; echo escaped >&3) &\nuntil [ -e ready ]; do sleep 0.01; done\nexit 0",
+        );
+        // Opening a FIFO waits for its writer; reading it ends when the last writer closes.
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            std::fs::File::open(&held)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            text
+        });
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let result = with_after_exit(
+            move |point| match point {
+                AfterExit::Exited => clock.advance(OUTPUT_SETTLE),
+                // The drain time passes while the process still holds the output.
+                AfterExit::Settled => clock.advance(OUTPUT_DRAIN),
+            },
+            || run(&top, "./wait", &limits()),
+        );
+        let error = result.unwrap_err();
+        assert!(error.message.contains("holding its output"), "{error}");
+        // A process that still ran would now write to `held`.
+        std::fs::write(top.join("release"), "").unwrap();
+        assert_eq!(
+            reader.join().unwrap(),
+            "",
+            "the output-holding process must be stopped"
+        );
     }
 }
 
