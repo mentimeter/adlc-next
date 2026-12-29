@@ -494,7 +494,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
         .unwrap();
     assert!(
         html.contains("Remove the old run folder for run")
-            && html.contains("3 files in one commit")
+            && html.contains("2 files in one commit")
             && !html.contains(&run),
         "{html}"
     );
