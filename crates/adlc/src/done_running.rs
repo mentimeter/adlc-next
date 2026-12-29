@@ -47,12 +47,26 @@ impl Marker {
         Self::begin_call(dir, session, step, None, Some(position)).expect("write done marker")
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_call(
         dir: &Path,
         session: &str,
         step: Option<&str>,
         call: Option<&str>,
         position: Option<usize>,
+    ) -> io::Result<Self> {
+        Self::begin_call_with_tip(dir, session, step, call, position, None)
+    }
+
+    /// [`Marker::begin_call`] that also records the certificate chain tip at the start of
+    /// the attempt: `Some("")` for an empty chain, `None` to record no tip.
+    pub(crate) fn begin_call_with_tip(
+        dir: &Path,
+        session: &str,
+        step: Option<&str>,
+        call: Option<&str>,
+        position: Option<usize>,
+        chain_tip: Option<&str>,
     ) -> io::Result<Self> {
         let path = path(dir);
         if exists(&path)? || exists(&dir.join(INTERRUPTED_FILE))? {
@@ -62,7 +76,15 @@ impl Marker {
             ));
         }
         let mut liveness = crate::done_liveness::Liveness::acquire(dir)?;
-        write_marker(&path, session, step, call, position, &mut liveness)?;
+        write_marker(
+            &path,
+            session,
+            step,
+            call,
+            position,
+            chain_tip,
+            &mut liveness,
+        )?;
         Ok(Self {
             path,
             completed: false,
@@ -90,9 +112,22 @@ impl Marker {
         call: Option<&str>,
         position: Option<usize>,
     ) -> io::Result<Self> {
+        Self::retry_call_with_tip(dir, session, step, call, position, None)
+    }
+
+    /// [`Marker::retry_call`] that records the certificate chain tip at the start of the
+    /// retry, as [`Marker::begin_call_with_tip`] does.
+    pub(crate) fn retry_call_with_tip(
+        dir: &Path,
+        session: &str,
+        step: Option<&str>,
+        call: Option<&str>,
+        position: Option<usize>,
+        chain_tip: Option<&str>,
+    ) -> io::Result<Self> {
         clear_stale(dir)?;
         let Some(previous) = interrupted(dir)? else {
-            return Self::begin_call(dir, session, step, call, position);
+            return Self::begin_call_with_tip(dir, session, step, call, position, chain_tip);
         };
         // Save the old identity before replacing it, even when its listener is reachable
         // or its origin record cannot be verified yet.
@@ -103,7 +138,15 @@ impl Marker {
         let mut liveness = crate::done_liveness::Liveness::acquire(dir)?;
         // A failed write leaves the old record. If the process stops after this write,
         // the new record still reports an uncertain outcome to the next caller.
-        write_marker(&saved, session, step, call, position, &mut liveness)?;
+        write_marker(
+            &saved,
+            session,
+            step,
+            call,
+            position,
+            chain_tip,
+            &mut liveness,
+        )?;
         std::fs::rename(saved, &active)?;
         adlc_evidence::sync_dir(dir);
         Ok(Self {
@@ -112,6 +155,17 @@ impl Marker {
             liveness: Some(liveness),
         })
     }
+}
+
+/// The tip commit of the run's checked certificate chain: `Some("")` for an empty chain,
+/// `None` when the chain cannot be read.
+pub(crate) fn chain_tip(top: &Path, run: &str) -> Option<String> {
+    adlc_evidence::read_chain(top, run).ok().map(|entries| {
+        entries
+            .last()
+            .map(|(commit, _)| commit.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// A bounded UUID used only to correlate a harness call with its status snapshot.
@@ -134,6 +188,7 @@ fn write_marker(
     step: Option<&str>,
     call: Option<&str>,
     position: Option<usize>,
+    chain_tip: Option<&str>,
     liveness: &mut crate::done_liveness::Liveness,
 ) -> io::Result<()> {
     let mut marker = json!({
@@ -161,6 +216,9 @@ fn write_marker(
     }
     if let Some(position) = position {
         marker["stepIndex"] = json!(position);
+    }
+    if let Some(tip) = chain_tip {
+        marker["chainTip"] = json!(tip);
     }
     let bytes = marker.to_string().into_bytes();
     liveness.bind(&bytes)?;

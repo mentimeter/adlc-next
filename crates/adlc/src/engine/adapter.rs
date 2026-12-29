@@ -4044,6 +4044,18 @@ mod done_running_tests {
             child.0.wait().unwrap();
             assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 0);
             let restarted = Engine::new(top.to_path_buf(), evidence_crash_table());
+            // An older marker with no chain tip cannot prove which attempt wrote the pass.
+            // The retry refuses and changes nothing.
+            let marker_path = if dir.join("done-running.json").exists() {
+                dir.join("done-running.json")
+            } else {
+                dir.join("done-interrupted.json")
+            };
+            let saved_marker = std::fs::read_to_string(&marker_path).unwrap();
+            let mut old: Value = serde_json::from_str(&saved_marker).unwrap();
+            assert!(old.get("chainTip").is_some(), "{old}");
+            old.as_object_mut().unwrap().remove("chainTip");
+            std::fs::write(&marker_path, old.to_string()).unwrap();
             for request in [
                 json!({"op":"done","session":"s-1"}),
                 json!({"op":"done","session":"s-1","step":"stub-one"}),
@@ -4058,6 +4070,42 @@ mod done_running_tests {
                 assert_eq!(adlc_evidence::checked_chain(&top, &run).unwrap(), before);
                 assert!(crate::done_running::interrupted(&dir).unwrap().is_some());
             }
+            // With the tip that this attempt recorded, the retry finishes the step from the
+            // recorded pass: the check does not run again and no statement is appended.
+            let current_marker = if dir.join("done-running.json").exists() {
+                dir.join("done-running.json")
+            } else {
+                dir.join("done-interrupted.json")
+            };
+            std::fs::write(&current_marker, &saved_marker).unwrap();
+            let reply = ask(&restarted, json!({"op":"done","session":"s-1"}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("evidence-check-attempts")).unwrap(),
+                "1"
+            );
+            let after_chain = adlc_evidence::checked_chain(&top, &run).unwrap();
+            let step_of = |bytes: &[u8]| {
+                serde_json::from_slice::<Value>(bytes).unwrap()["predicate"]["step"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let steps: Vec<_> = after_chain.iter().map(|(_, b)| step_of(b)).collect();
+            assert_eq!(
+                after_chain.iter().take(before.len()).collect::<Vec<_>>(),
+                before.iter().collect::<Vec<_>>(),
+                "{evidence_step}: {steps:?}"
+            );
+            assert!(
+                after_chain.len() == before.len()
+                    || steps
+                        .last()
+                        .is_some_and(|step| adlc_evidence::closing(step)),
+                "{evidence_step}: {steps:?}"
+            );
+            assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
+            assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 1, "{reply}");
         }
     }
 

@@ -15599,10 +15599,14 @@ How ADLC keeps the record:
   mismatched or ambiguous position refuses `interrupted-check` and asks the owner to inspect the state and marker.
 - If the saved interrupted position already passed, a `done` retry with no step, the interrupted step, or the current
   step returns the current step packet without running its check. A position later than the current step also refuses.
-- If the interrupted step is still open and its checked certificate chain already contains a passing statement for
-  that step, or ends in a closing certificate, `done` refuses `interrupted-evidence`. The marker does not prove whether
-  the statement came from this attempt, so ADLC does not rerun the check or append another statement. The owner
-  must inspect the state and chain before recovery.
+- The marker records `chainTip`, the certificate chain tip at the start of the attempt: the last commit, or an empty
+  string for an empty chain.
+- If the interrupted step is still open and the attempt appended a passing statement for that step, or a closing
+  certificate, `done` finishes the step from that recorded statement. It does not rerun the check and appends no
+  statement for that step. A closing certificate that this `done` itself writes is the only statement it can add.
+- Without a recorded tip, or when the tip is no longer in the chain, a passing statement for the open step or a
+  closing certificate refuses `interrupted-evidence`. ADLC does not rerun the check or append another statement. The
+  owner must inspect the state and chain before recovery.
 - An interrupted `advisory-check` at the open position also refuses `interrupted-evidence`. Its verdict or `not-run`
   record can be durable without a pass statement, and the marker does not bind either record to the attempt. The owner
   must inspect the state, advisory record and chain before recovery.
@@ -22798,7 +22802,8 @@ prints ADLC's output unchanged. ADLC holds the mapping:
   Other adapters, OpenCode included, keep the rules of "Turn ended and nudges".
 - A `done` call holds the run lock while it works. After its pre-checks, it writes `done-running.json` in the run
   folder and removes it before it releases the lock. An interrupted retry keeps the previous marker until the retry is
-  ready to check or finds that the step already passed. The marker names the session and the open step. See
+  ready to check or finds that the step already passed. The marker names the session, the open step, the step
+  position and the certificate chain tip at the start of the attempt. See
   [done_running.rs](../crates/adlc/src/done_running.rs).
 - A busy run lock alone does not prove that the marker's `done` still runs. On Linux, a call can use a unique
   local socket in a short private directory. ADLC tries the runtime directory, the temporary directory and
