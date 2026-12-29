@@ -627,6 +627,7 @@
       "timing": {
         "minimal": {
           "adlcMs": "<ms>",
+          "baseSyncMs": null,
           "causes": {},
           "commands": {},
           "done": 1,
@@ -636,6 +637,7 @@
         },
         "plan": {
           "adlcMs": "<ms>",
+          "baseSyncMs": null,
           "causes": {},
           "commands": {},
           "done": 1,
@@ -645,6 +647,7 @@
         },
         "plan-approval": {
           "adlcMs": "<ms>",
+          "baseSyncMs": null,
           "causes": {},
           "commands": {},
           "done": 0,
