@@ -3112,7 +3112,14 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
         &run.repo.0,
         &["update-ref", "refs/remotes/origin/change", &reviewed],
     );
-    std::fs::write(run.dir().join("state.json"), state).unwrap();
+    // The review answers that the first done took keep their evidence digests in run state.
+    let mut restored: Value = serde_json::from_slice(&state).unwrap();
+    let current: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+    if let Some(digests) = current.get("runFileDigests") {
+        restored["runFileDigests"] = digests.clone();
+    }
+    std::fs::write(run.dir().join("state.json"), restored.to_string()).unwrap();
     // The certificate cannot be signed: the last step stays open.
     refused_signer(true);
     let reply = run.call(&["done"]);
