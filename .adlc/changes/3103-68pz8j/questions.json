@@ -1,0 +1,90 @@
+[
+  {
+    "id": "D7",
+    "text": "Which parts must this run ship? The issue has three parts and the empty-file rules.",
+    "options": [
+      {
+        "label": "All three parts",
+        "effect": "This pull request takes step files, the run record and the plan commits off the branch, and drops empty files."
+      },
+      {
+        "label": "Parts 1 and 2",
+        "effect": "Step files and the run record leave the branch. The plan files keep their own commit for now."
+      },
+      {
+        "label": "Part 1 only",
+        "effect": "Only step files leave the branch. The record commit and the plan commits stay for now."
+      }
+    ],
+    "recommended": "All three parts",
+    "reason": "You already chose one pull request for parts 1 to 3, and a split needs code that the next part deletes."
+  },
+  {
+    "id": "D8",
+    "text": "After done takes a step file, such as a reviewer answer, does ADLC delete the copy in the working tree or keep it?",
+    "options": [
+      {
+        "label": "Delete the working copy",
+        "effect": "The clean-tree rule stays as it is. Later agents get the content in their brief."
+      },
+      {
+        "label": "Keep it, exempt it",
+        "effect": "The file stays for agents to read. The clean-tree rule gets an exemption for these file names."
+      }
+    ],
+    "recommended": "Delete the working copy",
+    "reason": "It keeps the clean-tree rule unchanged, so there is no new exemption to secure."
+  },
+  {
+    "id": "D9",
+    "text": "Which ref holds the run record?",
+    "options": [
+      {
+        "label": "New record ref",
+        "effect": "The record goes to refs/adlc/record/<ticket id>, one ref per run, with a branch mirror like the other refs."
+      },
+      {
+        "label": "Reserved runs ref",
+        "effect": "The record goes to refs/adlc/runs/<ticket id>, which the contract reserves for resumable run state."
+      },
+      {
+        "label": "Evidence ref",
+        "effect": "The record joins the run's content-addressed evidence files."
+      }
+    ],
+    "recommended": "New record ref",
+    "reason": "Each ref keeps one purpose, and stats can find all records with one ref pattern."
+  },
+  {
+    "id": "D10",
+    "text": "What does a run that started before this change do when it finishes after it?",
+    "options": [
+      {
+        "label": "Switch at next done",
+        "effect": "The new rules apply from its next done. Step files that it already committed stay on its branch."
+      },
+      {
+        "label": "Old rules until finish",
+        "effect": "The run keeps the answers fold and the record commit, so the old code stays until no such run is left."
+      }
+    ],
+    "recommended": "Switch at next done",
+    "reason": "One code path, and committed step files stay readable through today's record readers."
+  },
+  {
+    "id": "D11",
+    "text": "A normal clone does not fetch refs/adlc/*. How do stats --records and the dashboard see records of runs made on other machines?",
+    "options": [
+      {
+        "label": "Fetch record refs",
+        "effect": "They fetch the record refs from origin first, best effort, and use the local refs when offline."
+      },
+      {
+        "label": "Local refs only",
+        "effect": "They read only the refs in the clone. You fetch other runs' records by hand."
+      }
+    ],
+    "recommended": "Fetch record refs",
+    "reason": "It keeps today's result, where a teammate's merged run counts after a normal pull."
+  }
+]
