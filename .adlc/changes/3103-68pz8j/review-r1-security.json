@@ -1,0 +1,38 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc/src/statements.rs",
+      "line": 830,
+      "risk": "scope-check-bypass",
+      "tag": "sensitive",
+      "text": "require_clean_in_scope_ignoring drops every path that `ignore` names from both `hidden` and `changed` before the scope and cleanliness checks. In done.rs the ignore closure (`ignore_step_files`) accepts any foldable run file name in the run folder at every step, not only the files the open step may write. On the base, an uncommitted write outside the step's mayWrite was refused (`OUT_OF_SCOPE_NEXT`) and a committed one was caught by the changed-path check. Now a fixer, builder or reviewer subagent can leave an uncommitted review-verdicts.json, another reviewer's review-r1-*.json or test-removals.json. The scope check passes, and `take_step_files` (done.rs, run after a pass) stores it in run state `runFiles` and on the evidence ref under `run-file:<name>`. It replaces the earlier copy of the same name. The fix brief still says 'Do not change review verdicts or run state'. Restrict the ignore, and `take_step_files`, to the step file names that the open step is allowed to write, or refuse a taken file that the step's mayWrite does not list. I did not see the gate code that reads these files, so check whether it re-validates them.",
+      "problem": "A step can now leave uncommitted answer or verdict files that other steps own, and they pass the scope check.",
+      "impact": "An agent could overwrite review verdicts or answers and weaken the review without the guard noticing.",
+      "fix": "Allow only the step files that the open step may write, and refuse the others; check that the gate re-validates them."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc/src/planning.rs",
+      "line": 898,
+      "risk": "approval-bypass",
+      "tag": "sensitive",
+      "text": "`amend_plan_files_into_head` runs at every non-planning `done`. It takes any dirty ticket.json, spec.md, questions.json or practices.json from the working tree and amends it into the unpushed HEAD commit. The matching `ignore_pending_plan` exemption in done.rs also lets the clean check skip those files. It does not compare them with what the owner approved. On the base the plan files were committed at the plan commit named by the approval, so an edit after approval left a dirty tree and the clean check refused it, or the agent had to commit it as a visible change. Now an edit made after approval is folded silently into the first work commit. The saved `approved-spec.md` is compared only for the Appendix checks (`checks_changed_after_approval`). The owner-approved text above the `---` line, ticket.json decisions and practices.json are not compared. Before amending, compare the plan files with the approved copy (or its digest from the approval statement) and refuse or flag any difference. I did not see whether the gate re-checks the final spec against the approval digest.",
+      "problem": "Plan files edited after the owner approved the plan are quietly added to the first work commit.",
+      "impact": "The merged plan could differ from what the owner approved, with no refusal and no flag.",
+      "fix": "Compare the plan files with the approved copy before adding them, and refuse or flag any difference."
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-evidence/src/remote.rs",
+      "line": 61,
+      "risk": "record-overwrite",
+      "tag": null,
+      "text": "`fetch_record_refs` builds the refspec `+<from>:<to>`, a forced fetch. It runs it for both `refs/adlc/record/*` and the branch mirror `refs/heads/adlc/record/*` into the same local `refs/adlc/record/*`, and it runs on every `stats` and `stats --records` read (dashboard/stats.rs:78, record_stats.rs:188). The record ref is append-only history: `run_record::write` adds a commit on the previous tip, and `push_ref` after the write is best effort (`let _ =`). A forced fetch can set a local record ref back to an older origin tip when the push failed or the clone is ahead. The next write then builds on the stale tip and drops the newer record commits. The mirror lives in the branch namespace, so anyone with push access can set it, and the forced fetch lets that content replace a local record that feeds the pull request body, run report and follow-ups. A read-only command should not move refs. Fetch without `+` so a non-fast-forward is refused, or fetch into a separate namespace and read from it only when the local ref is missing.",
+      "problem": "Reading stats force-fetches record refs from origin and can replace a newer local run record with an older or forged one.",
+      "impact": "Run history can be lost or replaced by whoever can push branches, and it feeds pull request text.",
+      "fix": "Fetch without force so non-fast-forward changes are refused, and do not let a read command move local record refs."
+    }
+  ]
+}
