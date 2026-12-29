@@ -2371,50 +2371,125 @@ fn finished_message_reaches_each_session_once() {
         .to_string(),
     )
     .unwrap();
-    let review = json!({
-        "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
-        "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
-        "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
-        "evidence": [], "last_id": 1,
-        "unfixed": [{
-            "id": "R1", "group": "follow-up",
-            "finding": {
-                "id": "F-1", "reviewer": "review", "severity": "low",
-                "path": "src/lib.rs", "line": 3, "text": "Name the case."
-            }
-        }],
-    });
-    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let write_review = |text: &str| {
+        let review = json!({
+            "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+            "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+            "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+            "evidence": [], "last_id": 1,
+            "unfixed": [{
+                "id": "R1", "group": "follow-up",
+                "finding": {
+                    "id": "F-1", "reviewer": "review", "severity": "low",
+                    "path": "src/lib.rs", "line": 3, "text": text
+                }
+            }],
+        });
+        std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    };
+    let findings_for = |text: &str| {
+        json!({
+            "followUps": [{
+                "id": "R1", "step": "review", "severity": "low", "reviewer": "review",
+                "path": "src/lib.rs", "line": 3, "text": text
+            }]
+        })
+    };
+    let mut finding_text = "Name the case.";
+    write_review(finding_text);
     let mut st = state::load(&repo.common_dir, &run).unwrap();
     st.status = state::RunStatus::Finished;
     st.waiting_for = state::WaitingFor::Owner;
     state::save_atomic(&dir, &st).unwrap();
     let message = format!("🎉 The run is finished.\n\n🔗 Pull request: {url}");
-    let findings = json!({
-        "followUps": [{
-            "id": "R1", "step": "review", "severity": "low", "reviewer": "review",
-            "path": "src/lib.rs", "line": 3, "text": "Name the case."
-        }]
-    });
+    let openchamber = adlc::worktree::Host::detect() == adlc::worktree::Host::OpenChamber;
+    let check_openchamber = |label: &str, instruction: &str| {
+        if openchamber {
+            assert!(
+                instruction.contains("In OpenChamber, link the pull request to this chat"),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains("action \"session.link\""),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains(&format!("\"url\":\"{url}\"")),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains("\"title\":\"Pull request #7\""),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains("action \"wait.start\""),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains("\"source\":\"adlc/pr-feedback\""),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains(&format!("\"run\":\"{run}\"")),
+                "{label}: {instruction}"
+            );
+            assert!(
+                instruction.contains("and end your turn"),
+                "{label}: {instruction}"
+            );
+        } else {
+            assert!(
+                !instruction.contains("In OpenChamber, link the pull request"),
+                "{label}: {instruction}"
+            );
+        }
+    };
     let cases = [
-        ("next in chat A is full", "chat-a", "next", "full"),
-        ("a second next in A is quiet", "chat-a", "next", "quiet"),
-        ("next in chat B is full", "chat-b", "next", "full"),
-        ("done in chat C is full", "chat-c", "done", "full"),
+        ("next in chat A is full", "chat-a", "next", "full", None),
+        (
+            "a second next in A is quiet",
+            "chat-a",
+            "next",
+            "quiet",
+            None,
+        ),
+        ("next in chat B is full", "chat-b", "next", "full", None),
+        ("done in chat C is full", "chat-c", "done", "full", None),
         (
             "next in chat C after done is quiet",
             "chat-c",
             "next",
             "quiet",
+            None,
         ),
         (
             "status in A still has review findings",
             "chat-a",
             "status",
             "status",
+            None,
+        ),
+        (
+            "next in chat A after changed findings is full",
+            "chat-a",
+            "next",
+            "full",
+            Some("Name the other case."),
+        ),
+        (
+            "a second next in A after changed findings is quiet",
+            "chat-a",
+            "next",
+            "quiet",
+            None,
         ),
     ];
-    for (label, session, op, kind) in cases {
+    for (label, session, op, kind, changed) in cases {
+        if let Some(text) = changed {
+            finding_text = text;
+            write_review(finding_text);
+        }
+        let findings = findings_for(finding_text);
         let reply = engine.handle(&json!({"session": session, "op": op}));
         assert_eq!(reply["ok"], true, "{label}: {reply}");
         match kind {
@@ -2430,7 +2505,9 @@ fn finished_message_reaches_each_session_once() {
                     "{label}: {reply}"
                 );
                 assert!(instruction.contains("R1"), "{label}: {reply}");
+                assert!(instruction.contains(finding_text), "{label}: {reply}");
                 assert_eq!(reply["reviewFindings"], findings, "{label}: {reply}");
+                check_openchamber(label, instruction);
             }
             "quiet" => {
                 assert_eq!(reply["quiet"], true, "{label}: {reply}");
@@ -2441,6 +2518,7 @@ fn finished_message_reaches_each_session_once() {
                 );
                 assert!(!instruction.contains("short card"), "{label}: {reply}");
                 assert!(!instruction.contains("R1"), "{label}: {reply}");
+                assert!(!instruction.contains(finding_text), "{label}: {reply}");
                 assert!(
                     instruction.contains("The owner already has the finished message and findings"),
                     "{label}: {reply}"
@@ -2449,6 +2527,7 @@ fn finished_message_reaches_each_session_once() {
                     instruction.contains("Report only what a wake brought"),
                     "{label}: {reply}"
                 );
+                check_openchamber(label, instruction);
             }
             "status" => {
                 assert_eq!(reply["reviewFindings"], findings, "{label}: {reply}");
