@@ -1,5 +1,14 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Guard the new question",
+      "by": "owner",
+      "id": "D1",
+      "noChange": true,
+      "question": "In the reported run, ADLC received only the word \"Pull\"; the link never reached it. Which question should this change limit?",
+      "specSection": null
+    }
+  ],
   "id": "T-01MB0QNSQK551XY8MQVCVTHP1X",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/3094",
@@ -7,7 +16,7 @@
       "parent": null
     }
   },
-  "pullRequestTitle": "fix(core): never ask what to change when a link names the work 🔗",
+  "pullRequestTitle": "fix(core): skip the goal question when a link names work 🔗",
   "request": {
     "source": {
       "kind": "issue",
