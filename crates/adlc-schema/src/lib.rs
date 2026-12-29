@@ -3259,11 +3259,24 @@ pub const SPECS: &[Spec] = &[
             req("lastRound", Ty::OneOf(&["certified", "checked", "signed"])),
             opt("confirmedPaths", Ty::StrList),
             opt("roundScoped", Ty::Bool),
+            opt("planRevisions", Ty::Count),
+            opt("roundApprovals", Ty::Count),
+            opt("builds", Ty::Count),
+            opt(
+                "planCase",
+                Ty::OneOf(&["deleted-at-build", "unchanged-old-approval"]),
+            ),
             req("expect", Ty::Obj),
         ],
         check: |v| {
             if v["rounds"].as_u64() == Some(0) {
                 return Err("rounds needs one or more feedback rounds".into());
+            }
+            if v.get("builds").and_then(Value::as_u64) == Some(0) {
+                return Err("builds needs one or more builds".into());
+            }
+            if v.get("planRevisions").is_some() && v["rounds"].as_u64() != Some(1) {
+                return Err("planRevisions applies to a single feedback round".into());
             }
             gate_verdict(&v["expect"])
         },

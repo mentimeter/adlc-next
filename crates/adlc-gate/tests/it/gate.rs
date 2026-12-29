@@ -380,7 +380,7 @@ fn head_gitlink_keeps_run_data_after_build_and_fails_verify() {
     );
 }
 
-const STEPS: &[&str] = &[
+pub(crate) const STEPS: &[&str] = &[
     "test-first",
     "build",
     "static-checks",
@@ -389,7 +389,7 @@ const STEPS: &[&str] = &[
     "certificate",
 ];
 #[derive(Default)]
-struct FakeComments {
+pub(crate) struct FakeComments {
     entries: RefCell<Vec<Comment>>,
     calls: RefCell<Vec<String>>,
     edited: RefCell<Vec<u64>>,
@@ -403,7 +403,9 @@ struct FakeComments {
     /// The CI checks the host reports. `None`: the host cannot report them.
     ci_checks: Option<Vec<CiCheck>>,
     /// The release tag lookup the host reports. `None`: the host cannot look it up.
-    release_lookup: Option<Result<Option<String>, String>>,
+    pub(crate) release_lookup: Option<Result<Option<String>, String>>,
+    /// The login that the host reports as the verified committer of each statement.
+    pub(crate) verified_committer: Option<String>,
 }
 /// The creation time of the fixture's pull request, before every fixture statement.
 const OPENED: &str = "2026-11-01T00:00:00Z";
@@ -459,6 +461,12 @@ impl Comments for FakeComments {
                 next: "Run the gate with a host that can read the adlc-next releases, then rerun the job.".into(),
             }),
         }
+    }
+    fn verified_committer(&self, _: &str) -> Result<String, Error> {
+        self.verified_committer.clone().ok_or_else(|| Error {
+            message: "The host did not report the verified committer of a statement commit.".into(),
+            next: "Run the gate with a host that reports GitHub commit verification, then rerun the job.".into(),
+        })
     }
     fn created(&self, _: u64) -> Result<String, Error> {
         match HOST_TIMES.with_borrow(|times| times.created.clone()) {
@@ -531,6 +539,14 @@ impl Comments for FakeComments {
     }
 }
 impl FakeComments {
+    pub(crate) fn body(&self) -> String {
+        self.entries
+            .borrow()
+            .first()
+            .map(|comment| comment.body.clone())
+            .unwrap_or_default()
+    }
+
     fn check_failure(&self) -> Result<(), Error> {
         match &self.failure {
             Some(message) => Err(Error {
@@ -549,17 +565,17 @@ fn text_hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-struct Fixture {
-    repo: Repo,
-    base: String,
-    head: String,
-    first: String,
-    comments: FakeComments,
+pub(crate) struct Fixture {
+    pub(crate) repo: Repo,
+    pub(crate) base: String,
+    pub(crate) head: String,
+    pub(crate) first: String,
+    pub(crate) comments: FakeComments,
 }
 impl Fixture {
     /// A fixture with `config` at the base. A test binary builds the repository once for each
     /// config and copies it for each test, with no git start.
-    fn new(config: &str) -> Self {
+    pub(crate) fn new(config: &str) -> Self {
         let template = Self::template(config);
         let [base, first, head] = template
             .note
@@ -622,7 +638,7 @@ impl Fixture {
             comments: FakeComments::default(),
         }
     }
-    fn standard() -> Self {
+    pub(crate) fn standard() -> Self {
         Self::new(STANDARD)
     }
     /// A fixture in a copy of this fixture's repository. A test that checks many cases
@@ -694,7 +710,7 @@ impl Fixture {
         );
         self.head = git(&self.repo.0, &["rev-parse", "HEAD"]);
     }
-    fn chain(&self, omit: Option<&str>, wrong: Option<&str>, signed: bool) {
+    pub(crate) fn chain(&self, omit: Option<&str>, wrong: Option<&str>, signed: bool) {
         let steps: Vec<_> = STEPS.iter().copied().filter(|s| Some(*s) != omit).collect();
         self.chain_steps(&steps, signed, |_, st| {
             if st.predicate.step == "review" && wrong == Some("subject") {
@@ -716,7 +732,12 @@ impl Fixture {
             }
         });
     }
-    fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
+    pub(crate) fn chain_steps(
+        &self,
+        steps: &[&str],
+        signed: bool,
+        edit: impl Fn(usize, &mut Statement),
+    ) {
         reuse_object_reads(|| self.chain_steps_scoped(steps, signed, false, edit));
     }
     fn chain_steps_scoped(
@@ -847,11 +868,29 @@ impl Fixture {
             None => verify(input, &git, host, &self.comments),
         }
     }
-    fn report(&self, mode: Mode) -> Report {
+    pub(crate) fn report(&self, mode: Mode) -> Report {
         self.run(
             mode,
             &Host("author@example.org"),
             &Secret::new(String::new()),
+        )
+    }
+    pub(crate) fn report_builders(&self, mode: Mode, builders: Option<&str>) -> Report {
+        let input = Input {
+            base: &self.base,
+            head: &self.head,
+            pr: 7,
+            mode: Some(mode),
+            redactor: &Secret::new(String::new()),
+        };
+        let git = SafeGit(self.repo.0.clone());
+        verify_with_eval_builders(
+            input,
+            &git,
+            &Host("author@example.org"),
+            &self.comments,
+            false,
+            builders,
         )
     }
 }
@@ -1509,13 +1548,23 @@ fn producer_disclosure_warns_or_fails_from_base_policy() {
             .map(|comment| comment.body.clone())
             .unwrap_or_default();
         if row.name.starts_with("tag at another commit") {
-            assert!(
-                comment.contains(
-                    "Producer disclosure: this is not the published `v1.2.3` release build"
-                ),
-                "{}: {comment}",
-                row.name
-            );
+            if row.verdict == Verdict::Fail {
+                assert!(
+                    comment.contains(
+                        "| An unofficial adlc-next build wrote statements | Ask your agent to update adlc-next to a published release, then certify in a new run. |"
+                    ),
+                    "{}: {comment}",
+                    row.name
+                );
+            } else {
+                assert!(
+                    comment.contains(
+                        "Producer disclosure: this is not the published `v1.2.3` release build"
+                    ),
+                    "{}: {comment}",
+                    row.name
+                );
+            }
             assert!(
                 !comment.contains(PRODUCER_SHA) && !comment.contains(PRODUCER_OTHER_SHA),
                 "{}: {comment}",
@@ -7085,180 +7134,79 @@ fn broad_tests_report(
 }
 
 #[test]
-fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
+fn broad_tests_in_ci_never_read_ci_results() {
     use CiState::{Failed, Passed, Pending};
+    const CI: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]}}"#;
+    let ci = json!({"schema":BROAD_TESTS_SCHEMA,"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]});
+    let states: &[Option<&[(&str, CiState)]>] = &[
+        None,
+        Some(&[("tests (ubuntu-latest)", Failed)]),
+        Some(&[
+            ("tests (ubuntu-latest)", Passed),
+            ("tests (windows-latest)", Pending),
+        ]),
+        Some(&[("tests (ubuntu-latest)", Passed)]),
+        Some(&[
+            ("tests (ubuntu-latest)", Failed),
+            ("tests (windows-latest)", Failed),
+        ]),
+    ];
+    for reported in states {
+        for record in [Some(ci.clone()), None] {
+            for mode in [Mode::Warn, Mode::Enforce] {
+                let (report, _, _) = broad_tests_report(CI, record.clone(), *reported, mode);
+                assert_eq!(
+                    report.verdict,
+                    Verdict::Pass,
+                    "{reported:?} {mode:?}: {}",
+                    report.text
+                );
+                assert!(
+                    report.text.contains("Full test suite left to CI"),
+                    "{reported:?}: {}",
+                    report.text
+                );
+                assert!(
+                    !report.text.contains("leaves the broad tests to CI"),
+                    "{reported:?}: {}",
+                    report.text
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn broad_tests_evidence_checks_stay() {
     const CI: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]}}"#;
     const LOCAL: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
     const BAD: &str =
         r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci"}}"#;
     let ci = json!({"schema":BROAD_TESTS_SCHEMA,"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]});
-    let both = [
-        ("tests (ubuntu-latest)", Passed),
-        ("tests (windows-latest)", Passed),
-    ];
-    // (case, base config, evidence, host report, report finding or `None` for a pass, report line, comment finding)
+    // (case, base config, evidence, report finding, comment finding)
     type Case<'a> = (
         &'a str,
         &'a str,
         Option<serde_json::Value>,
-        Option<&'a [(&'a str, CiState)]>,
         Option<&'a str>,
-        &'a str,
         Option<&'a str>,
     );
     let cases: &[Case] = &[
+        ("local base without evidence", LOCAL, None, None, None),
         (
-            "both passed",
-            CI,
-            Some(ci.clone()),
-            Some(&both),
-            None,
-            "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
-            None,
-        ),
-        (
-            "no evidence keeps today's result",
-            CI,
-            None,
-            Some(&[("tests (windows-latest)", Passed)]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` did not run on the certified commit",
-            ),
-            "; run it on that commit, then rerun the gate.",
-            Some(
-                "- The CI check `tests (ubuntu-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
-            ),
-        ),
-        (
-            "no evidence with both checks passed passes",
-            CI,
-            None,
-            Some(&both),
-            None,
-            "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
-            None,
-        ),
-        (
-            "no evidence with one failed check fails",
-            CI,
-            None,
-            Some(&[
-                ("tests (ubuntu-latest)", Failed),
-                ("tests (windows-latest)", Passed),
-            ]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
-            ),
-            "; fix the broad tests in a new run, then certify again.",
-            Some(
-                "- The CI check `tests (ubuntu-latest)` failed on the certified commit. Fix the broad tests in a new run, then certify again.",
-            ),
-        ),
-        (
-            "no evidence on a local base",
-            LOCAL,
-            None,
-            None,
-            None,
-            "",
-            None,
-        ),
-        (
-            "one did not run",
-            CI,
-            Some(ci.clone()),
-            Some(&both[..1]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
-            ),
-            "; run it on that commit, then rerun the gate.",
-            Some(
-                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
-            ),
-        ),
-        (
-            "one is pending",
-            CI,
-            Some(ci.clone()),
-            Some(&[
-                ("tests (ubuntu-latest)", Passed),
-                ("tests (windows-latest)", Pending),
-            ]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` has not finished on the certified commit",
-            ),
-            "; wait for it to finish, then rerun the gate.",
-            Some(
-                "- The CI check `tests (windows-latest)` has not finished on the certified commit. Wait for it to finish, then rerun the gate.",
-            ),
-        ),
-        (
-            "one failed",
-            CI,
-            Some(ci.clone()),
-            Some(&[
-                ("tests (ubuntu-latest)", Failed),
-                ("tests (windows-latest)", Passed),
-            ]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
-            ),
-            "; fix the broad tests in a new run, then certify again.",
-            Some(
-                "- The CI check `tests (ubuntu-latest)` failed on the certified commit. Fix the broad tests in a new run, then certify again.",
-            ),
-        ),
-        (
-            "a pass on another commit does not count",
-            CI,
-            Some(ci.clone()),
-            Some(&[
-                ("tests (ubuntu-latest)", Passed),
-                ("@tests (windows-latest)", Passed),
-            ]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
-            ),
-            "",
-            Some(
-                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
-            ),
-        ),
-        (
-            "the base names the checks, not the evidence",
-            CI,
-            Some(json!({"schema":BROAD_TESTS_SCHEMA,"broadTests":"ci","ciChecks":["other"]})),
-            Some(&[("other", Passed), ("tests (ubuntu-latest)", Passed)]),
-            Some(
-                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
-            ),
-            "",
-            Some(
-                "- The CI check `tests (windows-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.",
-            ),
-        ),
-        (
-            "the host cannot report checks",
+            "ci base with valid evidence",
             CI,
             Some(ci.clone()),
             None,
-            Some(
-                "- The certificate leaves the broad tests to CI, but the gate cannot read the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` on the certified commit",
-            ),
-            ": The host did not report CI checks. Rerun the job.",
-            Some(
-                "- The gate cannot read the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` on the certified commit: The host did not report CI checks. Rerun the job.",
-            ),
+            None,
         ),
         (
             "the base runs the broad tests locally",
             LOCAL,
             Some(ci.clone()),
-            Some(&both),
             Some(
                 "- The certificate leaves the broad tests to CI, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.",
             ),
-            "",
             Some(
                 "- The certificate expects CI to run the broad tests, but the trusted base runs them locally (test.broadTests is not \"ci\"). Run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.",
             ),
@@ -7267,11 +7215,9 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
             "unknown evidence schema",
             CI,
             Some(json!({"schema":"adlc.broad-tests/0","broadTests":"ci","ciChecks":[]})),
-            Some(&both),
             Some(
                 "- The certificate leaves the broad tests to CI, but its broad-tests evidence has an unknown schema or mode; publish the run's original evidence ref, then retry verify.",
             ),
-            "",
             Some(
                 "- The certificate expects CI to run the broad tests, but its broad-tests evidence has an unknown schema or mode. Publish the run's original evidence ref, then retry verify.",
             ),
@@ -7280,19 +7226,17 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
             "invalid base config",
             BAD,
             Some(ci.clone()),
-            Some(&both),
             Some(
                 "- The certificate leaves the broad tests to CI, but the base config cannot name its CI checks: .adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing.",
             ),
-            "",
             Some(
                 "- The base config cannot name its CI checks: .adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing.",
             ),
         ),
     ];
-    for (case, config, record, reported, finding, line, comment_finding) in cases {
+    for (case, config, record, finding, comment_finding) in cases {
         for mode in [Mode::Warn, Mode::Enforce] {
-            let (r, comment, head) = broad_tests_report(config, record.clone(), *reported, mode);
+            let (r, comment, head) = broad_tests_report(config, record.clone(), None, mode);
             let expected = match (finding, mode) {
                 (None, _) => Verdict::Pass,
                 (Some(_), Mode::Warn) => Verdict::Warn,
@@ -7308,20 +7252,23 @@ fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
                     r.text
                 );
                 assert!(!r.text.contains("Broad tests: "), "{case}: {}", r.text);
-            } else if line.is_empty() {
-                assert!(!r.text.contains("broad tests"), "{case}: {}", r.text);
-                assert!(!r.text.contains("Broad tests"), "{case}: {}", r.text);
             }
-            assert!(r.text.contains(line), "{case}: {}", r.text);
-            if let Some(comment_finding) = comment_finding {
+            if comment_finding.is_some() {
+                // The comment shows the cause in its root cause table, not the raw report line.
                 assert!(
-                    comment.contains(comment_finding),
-                    "{case}: missing {comment_finding:?}: {comment}"
+                    comment.contains("| Root cause | What to do |"),
+                    "{case}: {comment}"
                 );
                 assert!(
                     !comment.contains(&head),
                     "{case}: comment names the commit: {comment}"
                 );
+                if mode == Mode::Enforce {
+                    assert!(
+                        comment.contains("| The certificate leaves the broad tests to CI |"),
+                        "{case}: {comment}"
+                    );
+                }
             }
         }
     }
@@ -8799,6 +8746,8 @@ struct Extra {
     policy: Option<serde_json::Value>,
     /// Evidence entries of the certificate: a name and its JSON record.
     closing: Vec<(&'static str, serde_json::Value)>,
+    /// Extra `gate` settings in the base config.
+    gate: Option<serde_json::Value>,
 }
 
 /// Like [`delegated_report`], with one plan approval statement for each of `approvals`,
@@ -8814,12 +8763,39 @@ fn delegated_chain_report(
     now: &str,
     extra: &Extra,
 ) -> Report {
+    let f = delegated_fixture(
+        owner_key,
+        owner_public,
+        run_key,
+        signing,
+        approvals,
+        later,
+        extra,
+    );
+    with_host_times(None, Some(now), || {
+        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delegated_fixture(
+    owner_key: &std::path::Path,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    signing: serde_json::Value,
+    approvals: &[Approval<'_>],
+    later: &str,
+    extra: &Extra,
+) -> Fixture {
     let mut settings = json!({"mode":"git","emailDomain":"example.org"});
     for (name, value) in signing.as_object().unwrap() {
         settings[name] = value.clone();
     }
     let mut config =
         json!({"signing":settings,"humanGates":{"level":"strict","grantKeys":[owner_public]}});
+    if let Some(gate) = &extra.gate {
+        config["gate"] = gate.clone();
+    }
     if extra.policy.is_some() {
         config["policy"] = json!(ORG_POLICY);
     }
@@ -8901,9 +8877,41 @@ fn delegated_chain_report(
             }
         })
     });
-    with_host_times(None, Some(now), || {
-        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
-    })
+    f
+}
+
+/// Runs a delegated cloud chain with `builders` as `ADLC_BUILDERS`, where the host reports
+/// `login` as the verified committer of every statement. `None` without ssh-keygen.
+pub(crate) fn delegated_builder_report(login: &str, builders: &str) -> Option<(Report, String)> {
+    let (_owner_folder, owner_key, owner_public) = grant_key()?;
+    let (_run_folder, run_key, run_public) = grant_key()?;
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let now = "2026-12-12T00:00:00Z";
+    let mut f = delegated_fixture(
+        &owner_key,
+        &owner_public,
+        &run_key,
+        json!({}),
+        &[one_approval(Some((run_public, "2026-12-18T00:00:00Z")))],
+        "2026-12-10T01:00:00Z",
+        &Extra {
+            gate: Some(json!({"requireOfficialBuild": true})),
+            ..Extra::default()
+        },
+    );
+    f.comments.verified_committer = Some(login.to_owned());
+    let input = Input {
+        base: &f.base,
+        head: &f.head,
+        pr: 7,
+        mode: Some(Mode::Enforce),
+        redactor: &Secret::new(String::new()),
+    };
+    let git = SafeGit(f.repo.0.clone());
+    let report = with_host_times(None, Some(now), || {
+        verify_with_eval_builders(input, &git, &CloudHost, &f.comments, false, Some(builders))
+    });
+    Some((report, f.comments.body()))
 }
 
 #[test]
@@ -9616,6 +9624,153 @@ fn gate_vector(
     failures
 }
 
+/// A single feedback round whose plan changes in the round, with one plan approval before
+/// each approved build. `round_approvals` approvals are placed before the first builds.
+fn plan_revision_report(
+    revisions: u64,
+    round_approvals: u64,
+    builds: u64,
+    trim: usize,
+    plan_case: Option<&str>,
+) -> Report {
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"}}).to_string();
+    let mut f = Fixture::new(&config);
+    let base_spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec_for = |revision: u64| {
+        if revision == 0 {
+            base_spec.to_owned()
+        } else {
+            base_spec.replace("Change behavior.", &format!("Change behavior {revision}."))
+        }
+    };
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), &spec_for(0));
+    let certified = f.head.clone();
+    let mut plan_commits = vec![certified.clone()];
+    let mut plan_hashes = Vec::new();
+    let mut checks_hashes = Vec::new();
+    for revision in 0..=revisions {
+        let text = spec_for(revision);
+        plan_hashes.push(head_covered(&f.repo.0, &text).hash());
+        checks_hashes.push(adlc_ticket::approval::checks_hash(
+            &adlc_ticket::spec::parse(&text).unwrap(),
+        ));
+        if revision > 0 {
+            let commit = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &text);
+            plan_commits.push(commit);
+        }
+    }
+    let mut head = plan_commits.last().unwrap().clone();
+    let mut build_target = None;
+    match plan_case {
+        Some("deleted-at-build") => {
+            git(
+                &f.repo.0,
+                // adlc-lint-ignore run-data-reference -- This fixture deletes the spec of a synthetic run folder and reads no run data.
+                &["rm", "--quiet", &format!(".adlc/changes/{ID}/spec.md")],
+            );
+            git(
+                &f.repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic plan deletion",
+                ],
+            );
+            build_target = Some(git(&f.repo.0, &["rev-parse", "HEAD"]));
+            head = f
+                .repo
+                // adlc-lint-ignore run-data-reference -- This fixture restores the spec of a synthetic run folder and reads no run data.
+                .commit(&format!(".adlc/changes/{ID}/spec.md"), &spec_for(0));
+        }
+        Some("unchanged-old-approval") => build_target = Some(certified.clone()),
+        _ => {}
+    }
+    f.head = head.clone();
+    let mut record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":1,
+        "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":head},
+        "base":certified,"untrusted":true,
+        "items":[{"id":"review-comment-61","untrusted":true}]});
+    if head != certified {
+        record["head"] = json!(head);
+        record["adopted"] = json!([{"sha":head,"subject":"Synthetic plan revision"}]);
+    }
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = FEEDBACK_ROUND_EVIDENCE.into();
+    let builds = builds.max(1);
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    steps.push(FEEDBACK_ROUND_STEP);
+    for build in 1..=builds {
+        if build <= round_approvals {
+            steps.push("plan-approval");
+        }
+        steps.push("build");
+    }
+    steps.extend_from_slice(&["static-checks", "mutation", "review", "certificate"]);
+    assert!(trim < steps.len(), "a trim keeps the feedback round");
+    steps.truncate(steps.len() - trim);
+    let round_at = steps
+        .iter()
+        .position(|step| *step == FEEDBACK_ROUND_STEP)
+        .unwrap();
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, "person", |index, st| {
+            if st.predicate.step == "plan-approval" {
+                let ordinal = steps[..=index]
+                    .iter()
+                    .filter(|step| **step == "plan-approval")
+                    .count();
+                let revision = if ordinal == 1 {
+                    0
+                } else {
+                    (ordinal - 1).min(revisions as usize)
+                };
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = if plan_case == Some("unchanged-old-approval") {
+                    vec![entry("approved-plan", plan_hashes[0].clone())]
+                } else {
+                    let mut evidence = plan_and_checks(
+                        plan_hashes[revision].clone(),
+                        checks_hashes[revision].clone(),
+                    );
+                    evidence.push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+                    evidence
+                };
+            }
+            if st.predicate.step == "build" && index > round_at {
+                let ordinal = steps[..=index]
+                    .iter()
+                    .skip(round_at + 1)
+                    .filter(|step| **step == "build")
+                    .count();
+                let revision = if round_approvals == 0 {
+                    0
+                } else {
+                    ordinal.min(revisions.max(1) as usize)
+                };
+                let target = build_target.as_ref().unwrap_or(&plan_commits[revision]);
+                if target != &f.head {
+                    st.subject[0].digest = subject(&f.repo.0, target, Some(&f.base)).unwrap();
+                }
+            }
+            if st.predicate.step == FEEDBACK_ROUND_STEP {
+                st.predicate.evidence = vec![evidence.clone()];
+            }
+        })
+    });
+    f.run(Mode::Enforce, &RepoHost, &Secret::new(String::new()))
+}
+
 /// Section 10: the gate judges only the last certificate. The vectors pin a feedback
 /// round with its certificate, with its steps but no certificate, and with only its
 /// signed statement.
@@ -9632,6 +9787,28 @@ fn feedback_round_vectors_pass() {
                 "signed" => STEPS.len() - 1,
                 other => panic!("{}: lastRound {other}", case.at()),
             };
+            let plan_case = case
+                .value
+                .get("planCase")
+                .and_then(serde_json::Value::as_str);
+            if let Some(revisions) = case
+                .value
+                .get("planRevisions")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| plan_case.map(|_| 0))
+            {
+                let approvals = case
+                    .value
+                    .get("roundApprovals")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let builds = case
+                    .value
+                    .get("builds")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(1);
+                return plan_revision_report(revisions, approvals, builds, trim, plan_case);
+            }
             let rounds = case.get("rounds").as_u64().unwrap();
             let items = ["review-comment-61"];
             let extra = RoundExtra {

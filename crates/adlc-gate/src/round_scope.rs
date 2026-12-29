@@ -330,43 +330,77 @@ pub(crate) fn check(
             )
         };
         lines.push(line);
-        // A plan or Appendix change inside a round needs a signed plan approval before the
-        // round's first build.
-        let before = plan_at(top, base_commit, folder);
-        let after = plan_at(top, head, folder);
-        if before.is_some() && before != after {
-            let approved = match &after {
-                Some(after) => {
-                    let first_build = statements[index + 1..certificate]
-                        .iter()
-                        .position(|st| st.predicate.step == "build")
-                        .map_or(certificate, |offset| index + 1 + offset);
-                    statements[index + 1..first_build]
-                        .iter()
-                        .enumerate()
-                        .any(|(offset, st)| {
-                            let k = index + 1 + offset;
-                            st.predicate.step == "plan-approval"
-                                && st.predicate.result == StepResult::Pass
-                                && report.commits.get(k).is_some_and(|entry| {
-                                    entry.outcome == adlc_evidence::Outcome::Certified
-                                })
-                                && adlc_evidence::actor(top, &entries[k].0)
-                                    .is_ok_and(|actor| actor == "person")
-                                && adlc_evidence::approval_evidence(&st.predicate.evidence)
-                                    .is_some_and(|approval| {
-                                        approval.plan == after.0
-                                            && approval.checks == Some(after.1.as_str())
-                                    })
-                        })
+        // Each build in a round must run on a plan that the owner approved. A plan other
+        // than the round baseline needs an earlier person-signed approval in the round; the
+        // baseline plan keeps its approval earlier in the chain. A plan that is missing or
+        // unreadable after a readable baseline fails the round, as does a head plan whose
+        // approval is missing.
+        let baseline = plan_at(top, base_commit, folder);
+        let head_plan = plan_at(top, head, folder);
+        let approved = |plan: &(String, String), from: usize, to: usize| {
+            (from..to).any(|k| {
+                let st = &statements[k];
+                st.predicate.step == "plan-approval"
+                    && st.predicate.result == StepResult::Pass
+                    && report
+                        .commits
+                        .get(k)
+                        .is_some_and(|entry| entry.outcome == adlc_evidence::Outcome::Certified)
+                    && adlc_evidence::actor(top, &entries[k].0).is_ok_and(|actor| actor == "person")
+                    && adlc_evidence::approval_evidence(&st.predicate.evidence).is_some_and(
+                        |approval| {
+                            approval.plan == plan.0 && approval.checks == Some(plan.1.as_str())
+                        },
+                    )
+            })
+        };
+        let mut plans_ok = true;
+        let mut head_checked = false;
+        if baseline.is_some() {
+            for (k, statement) in statements
+                .iter()
+                .enumerate()
+                .take(certificate)
+                .skip(index + 1)
+            {
+                if statement.predicate.step != "build" {
+                    continue;
                 }
-                None => false,
-            };
-            if !approved {
-                findings.push(format!(
-                    "Feedback round {number} changed the covered plan without a signed plan revision before its build; ask the owner to approve the revised plan, or restore the plan files."
-                ));
+                let commit = change_commit(statement).unwrap_or(head);
+                let Some(plan) = plan_at(top, commit, folder) else {
+                    plans_ok = false;
+                    continue;
+                };
+                if head_plan.as_ref() == Some(&plan) {
+                    head_checked = true;
+                }
+                if baseline.as_ref() != Some(&plan) && !approved(&plan, index + 1, k) {
+                    plans_ok = false;
+                }
             }
+            match &head_plan {
+                None => plans_ok = false,
+                Some(plan) if !head_checked && baseline.as_ref() != Some(plan) => {
+                    let deadline = ((index + 1)..certificate)
+                        .find(|&k| {
+                            statements[k].predicate.step == "build"
+                                && change_commit(&statements[k])
+                                    .and_then(|commit| plan_at(top, commit, folder))
+                                    .as_ref()
+                                    == Some(plan)
+                        })
+                        .unwrap_or(certificate);
+                    if !approved(plan, index + 1, deadline) {
+                        plans_ok = false;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        if !plans_ok {
+            findings.push(format!(
+                "Feedback round {number} changed the covered plan without a signed plan revision before its build; ask the owner to approve the revised plan, or restore the plan files."
+            ));
         }
     }
     // A `round-scoped` mark outside a feedback round is not a capability ADLC may claim.

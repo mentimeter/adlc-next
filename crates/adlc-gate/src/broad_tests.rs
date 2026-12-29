@@ -1,7 +1,7 @@
 //! Broad tests in CI: a certificate whose broad tests CI runs passes only when each CI
 //! check that the trusted base names passed on the certified commit (contract §10,
 //! "Broad tests in CI at the gate").
-use crate::{checks, comment::Comments, git, report};
+use crate::{checks, git};
 use adlc_evidence::{BROAD_TESTS_EVIDENCE, BROAD_TESTS_SCHEMA, Error, GitHub, Secret, Statement};
 use std::path::Path;
 
@@ -45,17 +45,16 @@ impl Findings<'_> {
     }
 }
 
-/// Adds a finding for each CI check of the trusted base that did not pass on the certified
-/// commit. The trusted base decides the requirement: when it names CI checks, the gate checks
-/// them whether or not the certificate has `broad-tests` evidence. Returns the report line
-/// when every check passed. A certificate without `broad-tests` evidence adds nothing when the
-/// base runs the broad tests locally. `preserved_ci` carries a check that the
-/// preserved-behaviour route already made, so the gate does not report one check twice.
+/// Records the broad-tests evidence findings of the certificate. The gate does not read the
+/// CI results of broad tests: the test workflow owns them. When the trusted base names CI
+/// checks and the evidence holds, the gate passes and returns the note "Full test suite left
+/// to CI". A certificate without `broad-tests` evidence adds nothing when the base runs the
+/// broad tests locally. `preserved_ci` carries the check that the preserved-behaviour route
+/// already made, so the gate does not report one check twice.
 pub(crate) fn check(
     view: &git::View,
     run: &str,
     reader: &dyn git::GitRead,
-    host: &dyn Comments,
     redactor: &Secret,
     findings: &mut Findings<'_>,
     preserved_ci: Option<bool>,
@@ -130,94 +129,11 @@ pub(crate) fn check(
         );
         return None;
     }
-    // The chain checks report a certificate without one change subject.
-    let [change] = certificate.subject.as_slice() else {
+    let _ = names;
+    if preserved_ci == Some(false) {
         return None;
-    };
-    let commit = change.digest.git_commit.as_str();
-    let shown = report::name(commit);
-    let listed = names
-        .iter()
-        .map(|name| report::name(&redactor.scrub(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if let Some(passed) = preserved_ci {
-        if !passed {
-            return None;
-        }
-        return Some(format!(
-            "Broad tests: the CI checks {listed} passed on the certified commit {shown}."
-        ));
     }
-    let reported = match full_sha(commit) {
-        true => host.ci_checks(commit),
-        false => return None,
-    };
-    let reported = match reported {
-        Ok(reported) => reported,
-        Err(e) => {
-            findings.push(
-                format!(
-                    "{LEAVES}, but the gate cannot read the CI checks {listed} on the certified commit {shown}: {}. {}",
-                    redactor.scrub(e.message.trim_end_matches('.')),
-                    redactor.scrub(&e.next)
-                ),
-                format!(
-                    "The gate cannot read the CI checks {listed} on the certified commit: {}. {}",
-                    redactor.scrub(e.message.trim_end_matches('.')),
-                    redactor.scrub(&e.next)
-                ),
-            );
-            return None;
-        }
-    };
-    let before = findings.report.len();
-    for name in &names {
-        let states: Vec<&CiState> = reported
-            .iter()
-            .filter(|check| check.name == *name && check.commit == commit)
-            .map(|check| &check.state)
-            .collect();
-        let check = report::name(&redactor.scrub(name));
-        if states.is_empty() {
-            findings.push(
-                format!(
-                    "{LEAVES}, but the CI check {check} did not run on the certified commit {shown}; run it on that commit, then rerun the gate."
-                ),
-                format!(
-                    "The CI check {check} did not run on the certified commit. Run it on that commit, then rerun the gate."
-                ),
-            );
-        } else if states.contains(&&CiState::Failed) {
-            findings.push(
-                format!(
-                    "{LEAVES}, but the CI check {check} failed on the certified commit {shown}; fix the broad tests in a new run, then certify again."
-                ),
-                format!(
-                    "The CI check {check} failed on the certified commit. Fix the broad tests in a new run, then certify again."
-                ),
-            );
-        } else if states.contains(&&CiState::Pending) {
-            findings.push(
-                format!(
-                    "{LEAVES}, but the CI check {check} has not finished on the certified commit {shown}; wait for it to finish, then rerun the gate."
-                ),
-                format!(
-                    "The CI check {check} has not finished on the certified commit. Wait for it to finish, then rerun the gate."
-                ),
-            );
-        }
-    }
-    (findings.report.len() == before).then(|| {
-        format!("Broad tests: the CI checks {listed} passed on the certified commit {shown}.")
-    })
-}
-
-fn full_sha(commit: &str) -> bool {
-    matches!(commit.len(), 40 | 64)
-        && commit
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    Some("Full test suite left to CI".into())
 }
 
 /// The CI check names of the trusted base, never of the head.

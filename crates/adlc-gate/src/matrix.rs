@@ -429,6 +429,130 @@ fn capability(value: &str, facts: &Facts<'_>) -> Capability {
     }
 }
 
+/// One root cause in the comment's root cause table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Cause {
+    pub root: String,
+    pub action: String,
+    /// Steps that the cause names; their rows never show a pass.
+    pub steps: Vec<String>,
+    /// Whether the cause fails the gate rather than warns.
+    pub fail: bool,
+}
+
+fn steps_in(text: &str) -> Vec<String> {
+    ORDER
+        .iter()
+        .filter(|step| text.contains(&format!("`{step}`")))
+        .map(|step| (*step).to_string())
+        .collect()
+}
+
+fn classify(line: &str) -> (String, String) {
+    let lower = line.to_ascii_lowercase();
+    let known = if lower.contains("producer disclosure") {
+        Some((
+            "An unofficial adlc-next build wrote statements",
+            "Ask your agent to update adlc-next to a published release, then certify in a new run.",
+        ))
+    } else if lower.contains("broad tests") || lower.contains("ci check") {
+        Some((
+            "The certificate leaves the broad tests to CI",
+            "Ask your agent to run the broad tests in a new run, or fix the base CI check setting.",
+        ))
+    } else if lower.contains("feedback round") && lower.contains("plan") {
+        Some((
+            "A feedback round changed the plan without the owner's approval",
+            "Ask your agent to get the owner's approval for the revised plan, or restore the plan files.",
+        ))
+    } else if lower.contains("round-scoped") {
+        Some((
+            "A feedback round skipped a second opinion that it needed",
+            "Ask your agent to reopen the run so the second opinion runs.",
+        ))
+    } else if lower.contains("parent branch")
+        || lower.contains("parent pull request")
+        || lower.contains("parent's commits")
+    {
+        Some((
+            "The pull request still carries its parent branch",
+            "Ask your agent to merge the parent pull request, then restack this branch.",
+        ))
+    } else if lower.contains("links.stack")
+        || lower.contains("ticket.json")
+        || lower.contains("changed ticket")
+        || lower.contains("run folder")
+    {
+        Some((
+            "The pull request does not hold one valid ADLC run",
+            "Ask your agent to keep one run on this branch and rebase it onto the base.",
+        ))
+    } else if lower.contains("tests changed") || lower.contains("test changed") {
+        Some((
+            "A test changed outside the approved test-first step",
+            "Ask your agent to review the test change with the change, or restore the test.",
+        ))
+    } else if lower.contains("human gate")
+        || lower.contains("grant")
+        || lower.contains("approval")
+        || lower.contains("policy")
+        || lower.contains("person must approve")
+        || lower.contains("owner")
+    {
+        Some((
+            "A human gate or approval rule did not pass",
+            "Ask your agent to get the owner's approval in a new run.",
+        ))
+    } else if lower.contains("certificate")
+        || lower.contains("statement")
+        || lower.contains("patch id")
+        || lower.contains("subject")
+        || lower.contains("missing")
+        || lower.contains("required")
+    {
+        Some((
+            "The ADLC run is missing a required step or does not match the change",
+            "Ask your agent to finish the run on this change and certify again.",
+        ))
+    } else {
+        None
+    };
+    match known {
+        Some((root, action)) => (root.to_string(), action.to_string()),
+        None => (
+            line.to_string(),
+            "Ask your agent to fix this finding and run the gate again.".to_string(),
+        ),
+    }
+}
+
+/// First violation or finding of each known root cause, in order.
+pub(crate) fn causes(blocking: &[String], fail: bool) -> Vec<Cause> {
+    let mut out: Vec<Cause> = Vec::new();
+    for line in blocking {
+        let (root, action) = classify(line);
+        let steps = steps_in(line);
+        if let Some(cause) = out
+            .iter_mut()
+            .find(|cause| cause.root == root && cause.action == action)
+        {
+            for step in steps {
+                if !cause.steps.contains(&step) {
+                    cause.steps.push(step);
+                }
+            }
+        } else {
+            out.push(Cause {
+                root,
+                action,
+                steps,
+                fail,
+            });
+        }
+    }
+    out
+}
+
 /// Everything that the comment shows besides the matrix.
 pub(crate) struct Parts<'a> {
     pub verdict: &'a crate::Verdict,
@@ -442,6 +566,8 @@ pub(crate) struct Parts<'a> {
     pub human_gates: Option<String>,
     /// The extra bullets that apply to the run: stacked, unsigned, retroactive and so on.
     pub notes: Vec<String>,
+    /// Disclosure lines, folded in the comment.
+    pub disclosures: Vec<String>,
     /// The one line that explains a pass without a run: a bot account or an exempt path.
     pub no_run: Option<String>,
 }
@@ -510,35 +636,61 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
         bullets.push(format!("**Human gates:** {gates}"));
     }
     bullets.extend(parts.notes.iter().cloned());
-    if level.is_some() || !parts.blocking.is_empty() || !bullets.is_empty() {
+    if level.is_some() || !bullets.is_empty() {
         out.push('\n');
         if let Some(level) = level {
             let _ = writeln!(out, "- {level}");
         }
-        for finding in parts.blocking {
-            let _ = writeln!(out, "- {}", finding.replace('\n', " "));
-        }
         for bullet in bullets {
-            let _ = writeln!(out, "- {bullet}");
+            let _ = writeln!(out, "- {}", bullet.replace('\n', " "));
+        }
+    }
+    let fail = matches!(parts.verdict, Verdict::Fail | Verdict::Refused);
+    let causes = causes(parts.blocking, fail);
+    out.push_str("\n| Root cause | What to do |\n| --- | --- |\n");
+    if causes.is_empty() {
+        out.push_str("| No problems found | Nothing |\n");
+    } else {
+        for cause in &causes {
+            let _ = writeln!(out, "| {} | {} |", cell(&cause.root), cell(&cause.action));
         }
     }
     if !parts.matrix.rows.is_empty() {
         out.push_str("\n| Check | Result | Details |\n| --- | :---: | --- |\n");
         for row in &parts.matrix.rows {
-            let detail =
-                if row.step == "certificate" && matches!(row.mark, Mark::Pass | Mark::Caveat) {
-                    certificate(&row.detail, parts.commit_url.as_deref())
+            let named: Vec<&Cause> = causes
+                .iter()
+                .filter(|cause| cause.steps.iter().any(|step| step == &row.step))
+                .collect();
+            let mark = if !named.is_empty() && matches!(row.mark, Mark::Pass | Mark::Caveat) {
+                if named.iter().any(|cause| cause.fail) {
+                    Mark::Fail
                 } else {
-                    row.detail.clone()
-                };
+                    Mark::Caveat
+                }
+            } else {
+                row.mark
+            };
+            let detail = if row.step == "certificate" && matches!(mark, Mark::Pass | Mark::Caveat) {
+                certificate(&row.detail, parts.commit_url.as_deref())
+            } else {
+                row.detail.clone()
+            };
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
                 cell(&row.step),
-                row.mark.symbol(),
+                mark.symbol(),
                 cell(&detail)
             );
         }
+    }
+    if !parts.disclosures.is_empty() {
+        out.push_str("\n<details><summary>Disclosures</summary>\n\n");
+        for line in &parts.disclosures {
+            let _ = writeln!(out, "- {}", line.replace('\n', " "));
+        }
+        out.push_str("\n</details>\n");
     }
     out
 }
@@ -845,6 +997,7 @@ mod tests {
             commit_url: None,
             human_gates: Some("4 decided by a person, 0 by policy".into()),
             notes: vec![],
+            disclosures: vec![],
             no_run: None,
         }
     }
@@ -867,10 +1020,11 @@ mod tests {
             level: Some("deep".into()),
             spec: Some("spec.md".into()),
         };
-        let findings = vec!["Missing passing build statement.".to_string()];
+        let findings = vec!["Missing passing `build` statement.".to_string()];
         let none: Vec<String> = vec![];
         let empty = Matrix::default();
         let table = "| Check | Result | Details |";
+        let causes = "| Root cause | What to do |";
         // (verdict, blocking, matrix, no_run, must contain, must not contain)
         let cases: Vec<LayoutCase> = vec![
             (
@@ -882,15 +1036,13 @@ mod tests {
                     "<!-- adlc-next:verify -->\n### 🧭 ADLC gate\n\n✅ **Passed**\n",
                     "- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)",
                     "- **Human gates:** 4 decided by a person, 0 by policy",
+                    causes,
+                    "| No problems found | Nothing |",
                     table,
                     "| `build` | ❌ | Failed \\| `x` next |",
                     "| `review` | ✅ | 1 round |",
                 ],
-                vec![
-                    "<details>",
-                    "adlc-next verify:",
-                    "Statement removal protection",
-                ],
+                vec!["adlc-next verify:", "Statement removal protection"],
             ),
             (
                 Verdict::Fail,
@@ -898,7 +1050,9 @@ mod tests {
                 &matrix,
                 None,
                 vec![
-                    "❌ **Failed**\n\n- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)\n- Missing passing build statement.\n",
+                    "❌ **Failed**\n\n- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)",
+                    causes,
+                    "| The ADLC run is missing a required step or does not match the change |",
                     table,
                 ],
                 vec![],
@@ -908,7 +1062,7 @@ mod tests {
                 &findings,
                 &matrix,
                 None,
-                vec!["⚠️ **Passed with warnings**"],
+                vec!["⚠️ **Passed with warnings**", causes],
                 vec![],
             ),
             (
@@ -916,7 +1070,7 @@ mod tests {
                 &findings,
                 &empty,
                 None,
-                vec!["❌ **Refused**\n\n- Missing"],
+                vec!["❌ **Refused**", causes],
                 vec![table, "Human gates"],
             ),
             (
@@ -924,7 +1078,11 @@ mod tests {
                 &none,
                 &empty,
                 Some("Every changed path matches `gate.exemptPaths`."),
-                vec!["✅ **Passed**\n\nEvery changed path matches `gate.exemptPaths`.\n"],
+                vec![
+                    "✅ **Passed**\n\nEvery changed path matches `gate.exemptPaths`.\n",
+                    causes,
+                    "| No problems found | Nothing |",
+                ],
                 vec![table, "Level"],
             ),
         ];
@@ -954,12 +1112,13 @@ mod tests {
         };
         let mut linked = parts(&Verdict::Warn, &findings, &light);
         linked.commit_url = Some("https://example.org/example/synthetic/commit/0ae00ea1234".into());
+        linked.disclosures = vec!["Producer disclosure: local build.".into()];
         let body = comment(&linked);
         let level = "- **Level:** light ●●○○\n";
-        let finding = "- Missing passing build statement.\n";
+        let root = "| Root cause | What to do |";
         assert!(body.contains(level), "{body}");
         assert!(
-            body.find(level).unwrap() < body.find(finding).unwrap(),
+            body.find(level).unwrap() < body.find(root).unwrap(),
             "{body}"
         );
         assert!(
@@ -968,5 +1127,51 @@ mod tests {
             ),
             "{body}"
         );
+        assert!(
+            body.find(table).unwrap()
+                < body
+                    .find("<details><summary>Disclosures</summary>")
+                    .unwrap(),
+            "{body}"
+        );
+        assert!(
+            body.contains("- Producer disclosure: local build.\n\n</details>"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn unnamed_finding_gets_its_own_row_and_named_step_never_passes() {
+        let findings = vec![
+            "Missing passing `review` statement.".into(),
+            "Missing passing `review` statement.".into(),
+            "Synthetic obscure finding.".into(),
+            "Feedback round 1 changed the covered plan without a signed plan revision before its build; ask the owner to approve the revised plan, or restore the plan files.".into(),
+        ];
+        let found = causes(&findings, true);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].steps, ["review"]);
+        assert_eq!(found[1].root, "Synthetic obscure finding.");
+        assert_eq!(
+            found[2].root,
+            "A feedback round changed the plan without the owner's approval"
+        );
+        assert!(
+            found[2].steps.is_empty(),
+            "prose words name no step: {:?}",
+            found[2].steps
+        );
+        assert!(found[0].fail && found[1].fail && found[2].fail);
+
+        let missing = causes(
+            &["Missing passing `test-first` statement.".to_string()],
+            true,
+        );
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            missing[0].root,
+            "The ADLC run is missing a required step or does not match the change"
+        );
+        assert_eq!(missing[0].steps, ["test-first"]);
     }
 }

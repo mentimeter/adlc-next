@@ -1,0 +1,15 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "comment::verified_committer requires GitHub commit.verification.verified == true with reason \"valid\" and a committer.login, and producer.rs counts a build as a listed builder's only when every statement has a Certified, non-delegated signature and that verified login is in ADLC_BUILDERS; missing, unsigned, delegated or unverified statements fail closed and keep the visible warning. Covered by tests/it/producer.rs local_builds_of_listed_builders_go_to_disclosures."
+    },
+    {
+      "item": 2,
+      "status": "covered",
+      "by": "round_scope.rs checks every build: a baseline-plan build needs the owner's earlier plan approval, a changed-plan build needs an earlier person-signed round approval of that plan, and the head plan needs an approval too. Covered by tests/it/gate.rs feedback_round_vectors_pass and the two-plan-approval and unapproved-plan rows in conformance/vectors/gate/feedback-round.jsonl."
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/tests/it/producer.rs",
+      "line": 67,
+      "text": "In `crates/adlc-gate/tests/it/producer.rs:67`, `local_builds_of_listed_builders_go_to_disclosures` tests unsigned statements (`signed = false`) and unverified commits (`committer = None`), but never tests a statement signed with a delegated run key (`delegation.is_some()`). Add a case with a delegated statement signature so the `delegation.is_none()` guard in `crates/adlc-gate/src/producer.rs:240` is verified to keep the build out of folded disclosures and fail under `gate.requireOfficialBuild`.",
+      "problem": "The builder disclosure test does not check statements signed with a delegated run key.",
+      "impact": "A regression that allows delegated agent keys to count as maintainer builds would pass the tests.",
+      "fix": "Add a test case where a listed builder's local build uses a delegated statement signature and must fail.",
+      "risk": "missing-test",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/tests/it/gate.rs",
+      "line": 9533,
+      "text": "In `crates/adlc-gate/tests/it/gate.rs:9533`, `plan_revision_report` maps each build's plan revision with `ordinal.min(revisions.max(1) as usize)`. For `feedback-round.head-plan-without-approval` (`planRevisions: 1, roundApprovals: 0, builds: 1` in `conformance/vectors/gate/feedback-round.jsonl:10`), build 1 runs on `plan_commits[1]` (`f.head`), which sets `head_checked = true` in the build loop (`crates/adlc-gate/src/round_scope.rs:369`) and never exercises the `!head_checked` head-plan check at `crates/adlc-gate/src/round_scope.rs:383-402`. Also, when `baseline.is_some()` and `plan_at` is `None` on a build or head commit (`crates/adlc-gate/src/round_scope.rs:365,383`), the new loop skips the check instead of failing.",
+      "problem": "The head-plan test runs its build on the head commit, so the separate head-plan check is never exercised.",
+      "impact": "A defect in the head-plan approval check after the last build or when the plan file is removed goes undetected.",
+      "fix": "Keep the build on an earlier approved plan when testing an unapproved head plan, and fail when a plan disappears.",
+      "risk": "ineffective-test",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/tests/it/gate.rs",
+      "line": 7143,
+      "text": "In `crates/adlc-gate/tests/it/gate.rs:7143-7150`, `broad_tests_evidence_checks_stay` discards `comment_finding` with `let _ = comment_finding;` and asserts only `comment.contains(\"| Root cause | What to do |\")`, which is present in every gate comment including passing ones. Assert that the comment contains the expected root-cause row (`| The certificate leaves the broad tests to CI |`) when a finding is expected in enforce mode.",
+      "problem": "The broad-tests evidence test only checks that the comment has a table header instead of the expected cause row.",
+      "impact": "A comment that omits the broad-tests failure cause and shows no problems would still pass this test.",
+      "fix": "Check that the comment includes the expected root-cause row when broad-tests evidence is invalid.",
+      "risk": "weak-test",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/src/producer.rs",
+      "line": 46,
+      "text": "In `crates/adlc-gate/src/producer.rs:42-47` (`valid_builder_login`) and `crates/adlc-gate/src/comment.rs:279-284` (`verified_committer`), the login matcher `!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')` accepts edge values such as a lone `\"-\"`, a bare `\"--\"`, or logins with leading or trailing hyphens, and `verified_committer` rejects `[bot]` suffixes that `valid_builder_login` allows. Reject logins that start or end with `'-'` and add unit test cases for `\"-\"` and `\"--\"`.",
+      "problem": "The builder login check accepts a lone hyphen or double hyphen as a valid account name.",
+      "impact": "Malformed builder list entries such as a lone hyphen are accepted instead of triggering the configuration warning.",
+      "fix": "Reject account names that start or end with a hyphen and test hyphen-only inputs.",
+      "risk": "input-validation",
+      "tag": null
+    }
+  ]
+}

@@ -272,6 +272,11 @@ pub(crate) struct Checked {
     pub matrix: crate::matrix::Matrix,
     /// Producer disclosure notices that warn without changing the verdict.
     pub producer_warnings: Vec<String>,
+    /// Producer disclosure notices for a build by a listed builder, shown only in the folded
+    /// disclosures of the comment.
+    pub producer_disclosures: Vec<String>,
+    /// The signature outcome and delegation of each statement, in chain order.
+    pub statement_signatures: Vec<(adlc_evidence::Outcome, Option<String>)>,
     /// A statement from a newer writer passed with a warning under `gate.newerWriter: warn`.
     pub newer_writer_warn: bool,
 }
@@ -343,11 +348,22 @@ fn diff_signals_for(
     is_test: &dyn Fn(&str) -> bool,
     legacy: bool,
 ) -> SignalSet {
+    diff_signals_at(view, diff, policy, is_test, legacy, &view.base)
+}
+
+fn diff_signals_at(
+    view: &git::View,
+    diff: &adlc_signals::Diff,
+    policy: &BasePolicy,
+    is_test: &dyn Fn(&str) -> bool,
+    legacy: bool,
+    base: &str,
+) -> SignalSet {
     let top = view.path.as_path();
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
     signals.merge(rules.raised);
-    let manifests = git::merge_base(top, &view.base, &view.head)
+    let manifests = git::merge_base(top, base, &view.head)
         .ok()
         .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
     if legacy {
@@ -986,12 +1002,16 @@ pub(crate) fn check(
     redactor: &Secret,
     reader: &dyn git::GitRead,
     clock: &crate::times::Clock<'_>,
+    judged_base: Option<&str>,
+    subject_base: Option<&str>,
 ) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
     let report_name = |value: &str| crate::report::name(&redactor.scrub(value));
     let top = view.path.as_path();
-    let base = view.base.as_str();
+    let trusted_base = view.base.as_str();
+    let base = judged_base.unwrap_or(trusted_base);
+    let subject_base = subject_base.unwrap_or(base);
     let head = view.head.as_str();
     let statements: Vec<Statement> = entries
         .iter()
@@ -1059,8 +1079,8 @@ pub(crate) fn check(
         .and_then(|bytes| parse_run_size(&bytes));
     let packs = adlc_pack_model::manifest::builtin().map_err(|e| error(e.message, e.next))?;
     let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
-    let mut signals = diff_signals_for(view, diff, policy, &is_test, !size_present);
-    let merge = git::merge_base(top, &view.base, &view.head).ok();
+    let mut signals = diff_signals_at(view, diff, policy, &is_test, !size_present, base);
+    let merge = git::merge_base(top, base, &view.head).ok();
     let planned = if size_present {
         let base = merge.as_deref().ok_or_else(|| {
             error(
@@ -1817,7 +1837,11 @@ pub(crate) fn check(
             "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into()
         });
     }
-    let change_context = adlc_evidence::Change { base, run: id };
+    let head_context = adlc_evidence::Change { base, run: id };
+    let change_context = adlc_evidence::Change {
+        base: subject_base,
+        run: id,
+    };
     // The tree in which the latest passing mutation re-froze the tests it grew.
     let mutation_tree = latest
         .get("mutation")
@@ -1828,7 +1852,7 @@ pub(crate) fn check(
         });
     // Patch ids need `git patch-id --verbatim`. Run it once through the gate's
     // own git runner first, so that an old git names the upgrade as the next step.
-    git::verbatim_patch_id(top, head, change_context)?;
+    git::verbatim_patch_id(top, head, head_context)?;
     let mut waived = waivers(
         top,
         change_context,
@@ -2031,7 +2055,7 @@ pub(crate) fn check(
         }
         _ => None,
     };
-    let mut expected = adlc_evidence::subject(top, head, Some(change_context))?;
+    let mut expected = adlc_evidence::subject(top, head, Some(head_context))?;
     // A conflict resolution after the certificate (§9.1, "Conflict resolutions").
     let mut carried = resolution_rounds(reader, top, id, &statements, head, &mut findings);
     let mut carried_rebase = None;
@@ -2192,7 +2216,7 @@ pub(crate) fn check(
                         };
                         let source = evidence_blob(reader, top, id, statement, "no-test-proof")
                             .and_then(|bytes| no_test_proof_source(&bytes));
-                        let merge = git::merge_base(top, change_context.base, head)?;
+                        let merge = git::merge_base(top, base, head)?;
                         let diff = adlc_signals::diff_between(top, &merge, head).map_err(|_| {
                             error(
                                 "Cannot read the run's diff to find its changed tests; fetch the pull request history.",
@@ -2228,6 +2252,7 @@ pub(crate) fn check(
                     let (_, changed) = test_first_tests(
                         top,
                         change_context,
+                        base,
                         &subject,
                         head,
                         "test-first",
@@ -2372,7 +2397,15 @@ pub(crate) fn check(
         .collect();
     let known_base =
         crate::known_base::check(reader, top, id, &statements, redactor, &mut findings);
-    crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
+    crate::review_eval::check(
+        reader,
+        top,
+        id,
+        trusted_base,
+        head,
+        &statements,
+        &mut findings,
+    );
     let practices =
         crate::practices::check(reader, view, id, folder, diff, &statements, &mut findings);
     let reviews = crate::capabilities::check(
@@ -2435,7 +2468,7 @@ pub(crate) fn check(
                 &statements,
                 &report.signatures.commits,
             )?
-            && config_only_exemption(top, base, head, &anchor, &work.head, folder)?
+            && config_only_exemption(top, trusted_base, head, &anchor, &work.head, folder)?
         {
             if config_proof_evidence(reader, top, id, ticket, proof_statement) {
                 config_only = true;
@@ -2605,7 +2638,7 @@ pub(crate) fn check(
                 }
             }
             let required_ci =
-                preserved_required_ci(top, base, &latest, clock, redactor, &mut findings);
+                preserved_required_ci(top, trusted_base, &latest, clock, redactor, &mut findings);
             if !required_ci {
                 ok = false;
             }
@@ -2615,6 +2648,7 @@ pub(crate) fn check(
         let (skipped, changed) = test_first_tests(
             top,
             change_context,
+            base,
             &frozen_subject,
             head,
             "base-proof",
@@ -2779,6 +2813,13 @@ pub(crate) fn check(
         carried,
         matrix,
         producer_warnings,
+        producer_disclosures: Vec::new(),
+        statement_signatures: report
+            .signatures
+            .commits
+            .iter()
+            .map(|entry| (entry.outcome.clone(), entry.delegation.clone()))
+            .collect(),
         newer_writer_warn,
     })
 }
@@ -4949,6 +4990,7 @@ type Growth<'a> = (Option<&'a str>, &'a dyn Fn(&str) -> bool);
 fn test_first_tests(
     top: &Path,
     change: adlc_evidence::Change<'_>,
+    exclude_base: &str,
     first: &str,
     head: &str,
     step: &str,
@@ -5007,9 +5049,9 @@ fn test_first_tests(
             "No changed test at {step}; write the failing test and restart the run."
         ));
     }
-    let mut changed = git::changed_frozen_paths(top, change.base, first, head, &paths)?;
+    let mut changed = git::changed_frozen_paths(top, exclude_base, first, head, &paths)?;
     for path in &modules {
-        if changed_test_modules(top, change.base, first, head, path)? {
+        if changed_test_modules(top, exclude_base, first, head, path)? {
             changed.insert(path.clone());
         }
     }
@@ -5022,7 +5064,7 @@ fn test_first_tests(
                 .files
                 .iter()
                 .any(|f| f.path == path && matches!(f.status, Status::Added | Status::Modified))
-            && grown_at_mutation(top, change.base, first, head, &path, tree)
+            && grown_at_mutation(top, exclude_base, first, head, &path, tree)
         {
             continue;
         }
@@ -5669,6 +5711,8 @@ mod tests {
                 &crate::times::tests::Opened(None),
                 7,
             ),
+            None,
+            None,
         ) {
             Err(error) => error,
             Ok(_) => panic!("invalid statement was accepted"),

@@ -1,0 +1,149 @@
+{
+  "decisions": [
+    {
+      "answer": "No, it is normal; people work long and main is always ahead. Do not refuse or force a restack.",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "Is a branch behind main a problem the gate should flag or ADLC should refuse at start?",
+      "specSection": null
+    },
+    {
+      "answer": "No. The gate cares only about the validity of ADLC work and whether it was done through ADLC; if test CI fails, that is the test workflow's problem.",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Should the gate read results of other CI workflows (e.g. rust (ubuntu-latest)) when the run leaves broad tests to CI?",
+      "specSection": null
+    },
+    {
+      "answer": "No, a product person cannot do that. Each action is \"Nothing\" or a sentence the owner gives their agent.",
+      "by": "context",
+      "id": "D3",
+      "noChange": true,
+      "question": "May the gate comment ask the owner to rerun jobs or run commands?",
+      "specSection": null
+    },
+    {
+      "answer": "Keep the human-readable table of Root cause | What to do; one row per cause; fold disclosure lines.",
+      "by": "context",
+      "id": "D4",
+      "noChange": true,
+      "question": "Comment format?",
+      "specSection": null
+    },
+    {
+      "answer": "Allow them for maintainers; flag everyone else.",
+      "by": "context",
+      "id": "D5",
+      "noChange": true,
+      "question": "Local ADLC builds?",
+      "specSection": null
+    },
+    {
+      "answer": "One single issue (#3112).",
+      "by": "context",
+      "id": "D6",
+      "noChange": true,
+      "question": "One issue or several?",
+      "specSection": null
+    },
+    {
+      "answer": "Main holds their changes.",
+      "by": "context",
+      "id": "D7",
+      "noChange": true,
+      "question": "When should the gate skip a merged parent run's commits that stay on the branch?",
+      "specSection": null
+    },
+    {
+      "answer": "Keep CI proof there.",
+      "by": "context",
+      "id": "D8",
+      "noChange": true,
+      "question": "Should the gate still read CI results for a retroactive run that keeps behaviour without a failing test?",
+      "specSection": null
+    },
+    {
+      "answer": "\"there will be a github variable that the ci can read, eg ADLC_BUILDERS=['rebelliard']\" (the gate checks the signer against it).",
+      "by": "context",
+      "id": "D9",
+      "noChange": true,
+      "question": "Whose permission decides that a local build is a maintainer's build?",
+      "specSection": null
+    },
+    {
+      "answer": "\"still allow if ADLC_BUILDERS is set\".",
+      "by": "context",
+      "id": "D10",
+      "noChange": true,
+      "question": "When a repository requires official release builds, should a listed builder's local build still fail?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB19S2RZ1SK4MHEAAFJ40XJC",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3112",
+    "stack": {
+      "parent": "T-01MB1705E2WE0YK37E9DC9BC25"
+    }
+  },
+  "pullRequestTitle": "fix(gate): group failures by cause, judge only run's own work 🧭",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3112"
+    },
+    "text": "#3112"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-gate/src/matrix.rs",
+    "crates/adlc-gate/src/lib.rs",
+    "crates/adlc-gate/src/comment.rs",
+    "crates/adlc-gate/src/broad_tests.rs",
+    "crates/adlc-gate/src/round_scope.rs",
+    "crates/adlc-gate/src/producer.rs",
+    "crates/adlc-gate/src/stack.rs",
+    "crates/adlc-gate/src/checks.rs",
+    "crates/adlc-gate/src/cli.rs",
+    "crates/adlc-gate/tests/it/",
+    "crates/adlc-gate/tests/support/mod.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "crates/adlc/src/verify-ci-workflow.yml",
+    ".github/workflows/gate.yml",
+    "docs/configuration.md",
+    "docs/contract.md",
+    "conformance/vectors/gate/stacked-base.jsonl",
+    "conformance/vectors/gate/feedback-round.jsonl"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes gate behavior: which commits and CI results it judges, which plan approvals it accepts, and how it treats local builds."
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/gate.yml is a trust-root path"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Show gate failures by root cause and judge only the run's own ADLC work"
+}

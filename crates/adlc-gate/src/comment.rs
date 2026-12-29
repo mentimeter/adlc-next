@@ -60,6 +60,15 @@ pub trait Comments {
             "Run the gate with a host that can read the adlc-next releases, then rerun the job.",
         ))
     }
+    /// The GitHub login of the verified committer of the statement commit `commit`. The host
+    /// returns an error when the commit is not verified or it cannot report the login, so a
+    /// host without this lookup keeps the visible producer warning.
+    fn verified_committer(&self, _commit: &str) -> Result<String, Error> {
+        Err(error(
+            "The host did not report the verified committer of a statement commit.",
+            "Run the gate with a host that reports GitHub commit verification, then rerun the job.",
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -119,6 +128,16 @@ fn plain_link_part(text: &str) -> bool {
         && text
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+}
+
+/// Whether `login` has the shape of a GitHub login, with an optional `[bot]` suffix.
+pub(crate) fn valid_login(login: &str) -> bool {
+    let name = login.strip_suffix("[bot]").unwrap_or(login);
+    !name.is_empty()
+        && name.len() <= 39
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 pub struct GitHubComments(pub GitHub);
@@ -248,6 +267,36 @@ impl Comments for GitHubComments {
     fn release_tag_commit(&self, version: &str) -> Result<Option<String>, Error> {
         crate::producer::release_tag_commit(&self.0, version)
     }
+    fn verified_committer(&self, commit: &str) -> Result<String, Error> {
+        if !adlc_evidence::object_id(commit) {
+            return Err(error(
+                "The statement commit id is not a full commit id.",
+                "Restore the certificate ref, then retry verify.",
+            ));
+        }
+        let value = self
+            .0
+            .api_call(
+                "GET",
+                &format!("/repos/{}/commits/{commit}", self.0.repository()),
+                None,
+            )
+            .map_err(comment_error)?;
+        let verified = value["commit"]["verification"]["verified"]
+            .as_bool()
+            .unwrap_or(false)
+            && value["commit"]["verification"]["reason"].as_str() == Some("valid");
+        let login = value["committer"]["login"]
+            .as_str()
+            .filter(|login| valid_login(login));
+        match (verified, login) {
+            (true, Some(login)) => Ok(login.to_owned()),
+            _ => Err(error(
+                "The statement commit is not verified by a GitHub committer.",
+                "Sign each statement with a listed builder's GitHub key, then rerun the job.",
+            )),
+        }
+    }
     fn created(&self, pr: u64) -> Result<String, Error> {
         let pull = self
             .0
@@ -373,6 +422,55 @@ mod tests {
                 comments(api, "example/synthetic").commit_url(commit),
                 expected,
                 "{api} {commit}"
+            );
+        }
+    }
+
+    #[test]
+    fn verified_committer_requires_a_valid_verified_signature_and_login() {
+        let sha = "a".repeat(40);
+        let verified = json!({
+            "sha": sha,
+            "committer": {"login": "builder-login"},
+            "commit": {"verification": {"verified": true, "reason": "valid"}},
+        });
+        let login = serve(&verified.to_string(), "200 OK", |client| {
+            client.verified_committer(&sha).unwrap()
+        });
+        assert_eq!(login, "builder-login");
+        let bot = json!({
+            "sha": sha,
+            "committer": {"login": "builder-login[bot]"},
+            "commit": {"verification": {"verified": true, "reason": "valid"}},
+        });
+        let login = serve(&bot.to_string(), "200 OK", |client| {
+            client.verified_committer(&sha).unwrap()
+        });
+        assert_eq!(login, "builder-login[bot]");
+        for (verified, reason, login) in [
+            (false, "unsigned", "builder-login"),
+            (true, "unknown_key", "builder-login"),
+            (true, "valid", ""),
+            (true, "valid", "-"),
+            (true, "valid", "--"),
+            (true, "valid", "-builder"),
+            (true, "valid", "builder-"),
+        ] {
+            let body = json!({
+                "sha": sha,
+                "committer": {"login": login},
+                "commit": {"verification": {"verified": verified, "reason": reason}},
+            });
+            let error = serve(&body.to_string(), "200 OK", |client| {
+                client.verified_committer(&sha).unwrap_err()
+            });
+            assert_eq!(
+                error.message, "The statement commit is not verified by a GitHub committer.",
+                "{verified} {reason} {login:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Sign each statement with a listed builder's GitHub key, then rerun the job."
             );
         }
     }
