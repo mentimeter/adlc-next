@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 mod linux_sender;
 
-const DEADLINE: Duration = Duration::from_millis(250);
 const POLL_SLICE: Duration = Duration::from_millis(10);
 const MESSAGE: usize = 64;
 const MAX_CLIENTS: usize = 8;
@@ -180,7 +179,7 @@ pub(super) fn serve(listener: UnixListener, activity: &Activity) {
                         stream,
                         [0u8; MESSAGE],
                         0,
-                        adlc_base::clock::now() + DEADLINE,
+                        adlc_base::clock::now() + super::probe_limit(),
                     ));
                     if full {
                         break;
@@ -461,7 +460,7 @@ pub(super) fn challenge(
     if !valid_id(id) || !root.is_absolute() || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = adlc_base::clock::now() + DEADLINE;
+    let deadline = adlc_base::clock::now() + super::probe_limit();
     let path = path_at(root, id);
     let identity = socket_identity(&path)?;
     let mut stream = connect(&path, deadline)?;
