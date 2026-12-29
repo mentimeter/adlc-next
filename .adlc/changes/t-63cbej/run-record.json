@@ -1,0 +1,428 @@
+{
+  "decisions": [
+    {
+      "answer": "ADLC commits the restored files itself inside done (\"im down with this\"). The earlier idea, a narrow permission that lets the agent run that one commit, is dropped.",
+      "answeredAt": 1798569525192,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Who commits the revert of a failed review fix?",
+      "source": "context"
+    },
+    {
+      "answer": "No. \"if we fixed 11 issues but 1 is funky, the other 10 should not suffer!!!\"",
+      "answeredAt": 1798569525192,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Should one bad fix cost the other fixes?",
+      "source": "context"
+    },
+    {
+      "answer": "Fixer names it. The fixer backs out its change for the finding and lists it as not fixed; ADLC reruns the tests on what is left. The alternative, one commit per finding with ADLC searching by commit, is rejected.",
+      "answeredAt": 1798569525192,
+      "id": "D3",
+      "kind": "planning",
+      "question": "How does ADLC find the bad fix?",
+      "source": "context"
+    },
+    {
+      "answer": "include the change that such a failure adds no try (first chosen as \"File as a third issue\", then folded into this pull request).",
+      "answeredAt": 1798569525192,
+      "id": "D4",
+      "kind": "planning",
+      "question": "Should a rerun that fails only in new tests use a try?",
+      "source": "context"
+    },
+    {
+      "answer": "\"i want to do these 3 as 3 commits in one pr.\" One issue, one pull request, three commits in this order: (1) ADLC commits the revert itself, (2) the fixer can give up one fix with the reason fails-checks, (3) a rerun that fails only in new tests adds no try. Each commit passes its tests alone. Pull request title: fix(review): keep good fixes when a review fix fails its checks.",
+      "answeredAt": 1798569525192,
+      "id": "D5",
+      "kind": "planning",
+      "question": "How is the work packaged?",
+      "source": "context"
+    },
+    {
+      "answer": "\"execute plan from a branch with fresh main!\" The branch starts from origin/main.",
+      "answeredAt": 1798569525192,
+      "id": "D6",
+      "kind": "planning",
+      "question": "Where does the work start?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798569946627,
+      "id": "approval-be2fe75cd728",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check that the recovery command safely preserves each file name and treats it as a literal path.",
+      "group": "disputed",
+      "id": "R2",
+      "impact": "The owner cannot complete the recovery by running the supplied command, so the run stays blocked.",
+      "line": 395,
+      "path": "crates/adlc-review/src/revert.rs",
+      "problem": "The recovery command does not preserve file names that contain spaces or special characters.",
+      "reason": "Both callers reach commit_action only after prepare_restore accepts a PendingRestore. restore_for checks every path against the plain-path allowlist before using it, and commit_paths is a subset of those same paths. Names with spaces, shell metacharacters or Git pathspec magic take the blocked-restore path, not the failed-commit path. The contract explicitly allows that restore refusal. The unsafe-path test passed, and the revert-path test confirmed that the automatic commit left unrelated staged changes out. Quoting the commit line and enabling literal pathspecs would work for accepted names, but cannot fix the example at this site because it is rejected earlier.",
+      "reviewer": "correctness",
+      "risk": "broken-recovery-command",
+      "severity": "medium",
+      "step": "review",
+      "text": "When the automatic revert commit fails and a restored path contains whitespace or shell metacharacters, `commit_action` joins paths without shell quoting. For example, `src/my file.rs` becomes two arguments, so the exact command in the owner handover fails rather than producing the recovery commit. Git pathspec metacharacters can also select the wrong paths. Check shell quoting and literal pathspec handling for every path in the recovery command."
+    },
+    {
+      "fix": "Record the failed test names on every failed rerun, even when another rule already makes the refusal free.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A later failure of the same test can wrongly add no try; the cap of three limits the extra cost.",
+      "line": 1630,
+      "path": "crates/adlc/src/engine.rs",
+      "problem": "When another free rule already applies, the failed test names of that rerun are not remembered.",
+      "reviewer": "spec-diff",
+      "risk": "missed-bookkeeping",
+      "severity": "low",
+      "step": "review",
+      "text": "The plan's Commit 3 says 'Add every failure's names' to the step's seen set. The new check `Self::free_rerun_refusal(...)` is the last operand of an `||` chain of free cases, so when an earlier free case (for example `free_hint_refusal`) already makes the refusal free, `free_rerun_refusal` never runs and that rerun's failed test names are not added to `rerun_failures[step].seen`. A later rerun that fails in the same test can then look new and add no try, against Done when 8 ('a repeated test ... count as usual'). Compute the rerun bookkeeping before the `||` chain, or always call it and combine its result afterwards; check that no earlier free case depends on the order."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "files": 8,
+        "from": "light",
+        "modules": 2,
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 19,
+      "lightLines": 150,
+      "lines": 1030,
+      "modules": 3
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "D1: no spec link; `Done when` (confirms: false)",
+    "D2: no spec link; `Done when` (confirms: false)",
+    "D3: no spec link; `Done when` (confirms: false)",
+    "D4: no spec link; `Done when` (confirms: false)",
+    "D5: no spec link; `Done when` (confirms: false)",
+    "D6: no spec link; `Done when` (confirms: false)"
+  ],
+  "pullRequest": {
+    "number": 3134,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3134"
+  },
+  "run": "T-01MB1HHYQSMH9D62049863CBEJ",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "contract.md and a_fix_that_fails_its_checks_is_reverted: a restore failure gives the full restore line with the commit, and done retries the restore before the commit",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "by": "a_rerun_failure_without_a_complete_test_list_counts and engine.rs: an incomplete or unreadable failure list marks the step unknown, so later reruns count as usual",
+          "item": 2,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "If restoring the fix fails, running the provided commit command alone cannot restore the missing changes. What must the owner do, or what must ADLC retry, before the recovery commit can succeed?"
+        },
+        {
+          "kind": "ambiguity",
+          "text": "If an earlier rerun had an incomplete or unreadable failure list, ADLC cannot know whether a later failed test is new. Should that earlier rerun prevent later failures from receiving a free try?"
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the recovery command safely preserves each file name and treats it as a literal path.",
+          "impact": "The owner cannot complete the recovery by running the supplied command, so the run stays blocked.",
+          "line": 395,
+          "path": "crates/adlc-review/src/revert.rs",
+          "problem": "The recovery command does not preserve file names that contain spaces or special characters.",
+          "risk": "broken-recovery-command",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When the automatic revert commit fails and a restored path contains whitespace or shell metacharacters, `commit_action` joins paths without shell quoting. For example, `src/my file.rs` becomes two arguments, so the exact command in the owner handover fails rather than producing the recovery commit. Git pathspec metacharacters can also select the wrong paths. Check shell quoting and literal pathspec handling for every path in the recovery command."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-correctness-1",
+          "reason": "Both callers reach commit_action only after prepare_restore accepts the paths through restore_for's plain-path allowlist. commit_paths is a subset of those accepted paths, so the names in the finding take the blocked-restore branch instead.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Treat an error while finishing a revert as a block that stops done and tells the owner what to do.",
+          "impact": "A fix that failed its checks could stay in the tree while the run moves on without telling anyone.",
+          "line": 177,
+          "path": "crates/adlc/src/review_revert.rs",
+          "problem": "If finishing a pending revert hits an error, the error is ignored and done carries on as if nothing was pending.",
+          "risk": "check-bypass",
+          "severity": "medium",
+          "tag": null,
+          "text": "complete_pending_on_done turns every Err from adlc_review::revert::complete_pending into `continue`. Errors (git rev-parse failure, snapshot lookup, state save, unknown check id in finish_revert) are dropped, the loop returns None, and done carries on as if no revert were pending. The base returned the commit line or Blocked to the owner; here a failed restore or finish can leave the failing fix in the tree with pending_revert still set and no refusal. Surface the error as a Blocked outcome (or return an error) instead of continuing."
+        },
+        {
+          "fix": "Show the blocked message to the owner in this case too, or check that a later step reruns the failed check.",
+          "impact": "The owner may think the revert is finished while the bad fix is still in the tree.",
+          "line": 960,
+          "path": "crates/adlc/src/engine/done.rs",
+          "problem": "If the owner makes a wrong recovery commit, the warning about it is dropped and done keeps going.",
+          "risk": "check-bypass",
+          "severity": "medium",
+          "tag": null,
+          "text": "The Blocked outcome of complete_pending_on_done is acted on only when `st.waiting_for != WaitingFor::Owner`. While the owner handover is open (allow_work false), complete_pending returns Blocked when HEAD moved to a commit that owner_recovery_commit rejects (wrong message, extra paths, wrong content). That Blocked is discarded here and done continues, so an owner commit that does not restore the snapshot content is not flagged by this guard. The base made the owner reply `retry` and re-verified; whether later gates in done fully catch the unrestored fix cannot be seen in this packet. Return the Blocked refusal in the owner-waiting case too, or show that a later gate re-runs the failed check on the new HEAD."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Record the failed test names on every failed rerun, even when another rule already makes the refusal free.",
+          "impact": "A later failure of the same test can wrongly add no try; the cap of three limits the extra cost.",
+          "line": 1630,
+          "path": "crates/adlc/src/engine.rs",
+          "problem": "When another free rule already applies, the failed test names of that rerun are not remembered.",
+          "risk": "missed-bookkeeping",
+          "severity": "low",
+          "tag": null,
+          "text": "The plan's Commit 3 says 'Add every failure's names' to the step's seen set. The new check `Self::free_rerun_refusal(...)` is the last operand of an `||` chain of free cases, so when an earlier free case (for example `free_hint_refusal`) already makes the refusal free, `free_rerun_refusal` never runs and that rerun's failed test names are not added to `rerun_failures[step].seen`. A later rerun that fails in the same test can then look new and add no try, against Done when 8 ('a repeated test ... count as usual'). Compute the rerun bookkeeping before the `||` chain, or always call it and combine its result afterwards; check that no earlier free case depends on the order."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-paths --lib unsafe_sources_and_paths_have_no_command",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-review --test it a_revert_commits_only_the_paths_of_the_fix",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-review/src/revert.rs",
+              "crates/adlc-review/src/step.rs",
+              "crates/adlc-paths/src/restore.rs",
+              "crates/adlc-review/tests/it/round.rs",
+              "docs/contract.md",
+              ".adlc/changes/t-63cbej/spec.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "Both callers reach commit_action only after prepare_restore accepts a PendingRestore. restore_for checks every path against the plain-path allowlist before using it, and commit_paths is a subset of those same paths. Names with spaces, shell metacharacters or Git pathspec magic take the blocked-restore path, not the failed-commit path. The contract explicitly allows that restore refusal. The unsafe-path test passed, and the revert-path test confirmed that the automatic commit left unrelated staged changes out. Quoting the commit line and enabling literal pathspecs would work for accepted names, but cannot fix the example at this site because it is rejected earlier.",
+          "tagVerdict": {
+            "reason": "The cited commit line is unreachable for the names in the claim; rejecting those names at the restore stage is documented behavior.",
+            "verdict": "not-confirmed"
+          },
+          "verdict": "dismissed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git show 1049ea032a1d8a267267a7c089aa4896a31fa3a6:crates/adlc-review/src/revert.rs",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test review a_revert_commit_that_fails_asks_the_owner",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/review_revert.rs",
+              "crates/adlc-review/src/revert.rs",
+              "crates/adlc-review/src/step.rs",
+              "crates/adlc-review/src/state.rs",
+              "crates/adlc/src/engine/done.rs",
+              "crates/adlc-next/tests/review/review.rs",
+              ".adlc/changes/t-63cbej/spec.md"
+            ]
+          },
+          "id": "R1-security-1",
+          "reason": "complete_pending can return an error before the restore, for example from head_commit or the snapshot lookup, or during finalization, for example from save_kind. The adapter treats each error like an absent pending record and can return None. done then proceeds to its normal gates when the agent holds the run, without reporting that recovery failed. This establishes the lost error, not that a later check passes on the failed fix. The owner-recovery integration test passed for a valid recovery commit; it does not inject a pending-revert error. Returning an actionable error from this preflight can stop done before the later gates without adding recovery state; routing it through Blocked alone would still need to handle the owner-waiting case.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-next --test review a_revert_commit_that_fails_asks_the_owner",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc --lib done_refuses_only_unpushed_run_commits_that_break_the_pattern",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/engine/done.rs",
+              "crates/adlc/src/engine.rs",
+              "crates/adlc/src/review_revert.rs",
+              "crates/adlc-review/src/revert.rs",
+              "crates/adlc/src/commit_subjects.rs",
+              "crates/adlc-next/tests/review/review.rs",
+              "docs/contract.md",
+              ".adlc/changes/t-63cbej/spec.md"
+            ]
+          },
+          "id": "R1-security-2",
+          "reason": "When HEAD changes to a rejected recovery commit, complete_pending returns Blocked before testing allow_work. done discards this specific refusal while waiting for the owner. Normally the next guard returns a generic waiting-for-owner refusal, not a pass; its exception for an outliving build handover can continue to the step gates. The valid owner-recovery test passed, and the subject-pattern test refused wrong-content and extra-path commits with the revert subject, but neither test covers the lost diagnostic. Returning the specific refusal at this guard works. The recovery instructions must account for the recorded parent: a new commit on top of the rejected HEAD would still fail validation. No successful check bypass was established.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-review/src/revert.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "The change has 1015 changed lines (limit 500)",
+        "signal": "wide-change"
+      },
+      {
+        "reason": "crates/adlc-review/tests/it/round.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.224d74104a3959f02040628ea5fc510b855c056a",
+        "commitTime": 1798559904,
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "build": "0.1.0-alpha.7+commit.2e7370f7f9689cd95c6e24c6dbddb3222a77fc7d",
+        "commitTime": 1798574681,
+        "step": "review",
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "build": "0.1.0-alpha.7+commit.05d2e8ef35af43a4f4a68659b3ca1576ddcf3b70",
+        "commitTime": 1798576255,
+        "step": "static-checks",
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "dismissed": 1,
+            "disputed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 2,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "followUps": 1,
+            "id": "spec-diff",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 36,
+      "unplanned": 12,
+      "unplannedPaths": [
+        "crates/adlc-next/tests/review/review_listed_commands.rs",
+        "crates/adlc-schema/src/lib.rs",
+        "crates/adlc/src/base_move.rs",
+        "crates/adlc/src/engine/base_note.rs",
+        "crates/adlc/src/engine/done.rs",
+        "crates/adlc/src/engine/plan_route.rs",
+        "crates/adlc/src/engine/start.rs",
+        "crates/adlc/src/pull_request_step/release.rs",
+        "crates/adlc/src/reopen.rs",
+        "crates/adlc/src/resume.rs",
+        "crates/adlc/src/signals.rs",
+        "crates/adlc/src/steps.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":14416,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":1,"otherChecks":1}},"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":2},"startedAt":1798569531729,"step":"plan","testMs":0,"usage":[{"costUsd":1.4103995999999999,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1921058,"cacheWrite":86724,"input":68,"output":17430,"reasoning":5995}}],"wallMs":241093},
+      {"adlcMs":1297,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.8,"otherActive":2,"otherChecks":1}},"ownerWaitMs":177904,"phase":1,"startedAt":1798569772822,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.45617720000000006,"role":"main","tokens":{"cacheRead":614476,"cacheWrite":19930,"input":10,"output":3800,"reasoning":979}}],"wallMs":177904},
+      {"adlcMs":3485,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":1}},"phase":1,"startedAt":1798569950726,"step":"premortem","testMs":0,"usage":[{"costUsd":0.2875388,"model":"vercel/anthropic/claude-fable-5.2","role":"main","speed":{"messages":4,"ms":16685,"tokens":876},"tokens":{"cacheRead":1141504,"cacheWrite":2123,"input":16,"output":676,"reasoning":271}},{"costUsd":0.02653585,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":9557,"tokens":522},"tokens":{"cacheRead":30462,"cacheWrite":17843,"input":9,"output":540}}],"wallMs":30913},
+      {"adlcMs":8930,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":0}},"phase":3,"startedAt":1798569981639,"step":"test-first","testMs":0,"usage":[{"costUsd":0.1092728,"model":"vercel/anthropic/claude-fable-5.2","role":"main","speed":{"messages":1,"ms":15155,"tokens":75},"tokens":{"cacheRead":191234,"cacheWrite":6801,"input":2,"output":75}}],"wallMs":15199},
+      {"adlcMs":2181821,"buildMs":182096,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":1}},"phase":4,"refusals":{"test-failed":1,"test-narrow-fallback":1,"unclassified":1},"rounds":[{"startedAt":1798569996838,"wallMs":4500481},{"startedAt":1798576269092,"wallMs":499755}],"step":"build","testMs":1301808,"usage":[{"costUsd":{"complete":false,"value":0.93683028},"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":77203448,"cacheWrite":3341,"input":866512,"output":177217},"tokensComplete":false}],"wallMs":5000236},
+      {"adlcMs":691728,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":1}},"phase":4,"refusals":{"lint-failed":1},"rounds":[{"startedAt":1798574497319,"wallMs":699462},{"startedAt":1798576768847,"wallMs":80389}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.17760431000000002,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":16,"ms":161359,"tokens":3801},"tokens":{"cacheRead":8563712,"input":523751,"output":3848}}],"wallMs":779851},
+      {"adlcMs":36541,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798575196781,"wallMs":65706},{"startedAt":1798576849236,"wallMs":159171}],"step":"mutation","testMs":0,"usage":[{"costUsd":2.3040939099999997,"role":"main","tokens":{"cacheRead":1158818,"cacheWrite":202931,"input":526799,"output":614}},{"costUsd":0.002135765,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3023,"tokens":282},"tokens":{"cacheRead":13054,"cacheWrite":14909,"input":6,"output":282}}],"wallMs":224877},
+      {"adlcMs":339688,"buildMs":68533,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":0}},"phase":5,"refusals":{"reviewer-not-answered":1},"startedAt":1798575262487,"step":"review","testMs":232783,"usage":[{"costUsd":0.08806918,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":52,"ms":254137,"tokens":39981},"tokens":{"cacheRead":4551936,"input":101314,"output":39981}},{"costUsd":2.2699051,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":8371223,"cacheWrite":99802,"input":181,"output":10682,"reasoning":1672}},{"costUsd":0.11389759999999999,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":14,"ms":58083,"tokens":3226},"tokens":{"cacheRead":486027,"cacheWrite":58653,"input":45,"output":3247}},{"costUsd":0.024444,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":3701,"tokens":218},"tokens":{"cacheRead":45860,"cacheWrite":6976,"input":9,"output":240}},{"costUsd":0.0025673299999999996,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":8613,"tokens":1437},"tokens":{"cacheRead":47616,"input":3477,"output":1460}},{"costUsd":0.28610140000000006,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":10,"ms":64090,"tokens":6589},"tokens":{"cacheRead":443834,"cacheWrite":70172,"input":24,"output":2573,"reasoning":4051}},{"costUsd":0.625286,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":9,"ms":73064,"tokens":7234},"tokens":{"cacheRead":332655,"cacheWrite":82799,"input":20,"output":2050,"reasoning":5184}},{"costUsd":0.5207568,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":6,"ms":94052,"tokens":4220},"tokens":{"cacheRead":248164,"input":96526,"output":4251}}],"wallMs":1006605}
+    ]
+  }
+}
