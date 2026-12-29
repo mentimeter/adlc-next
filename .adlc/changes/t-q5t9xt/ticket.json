@@ -1,0 +1,113 @@
+{
+  "decisions": [
+    {
+      "answer": "use \"Level\" everywhere instead of \"Run\".",
+      "by": "context",
+      "id": "D1",
+      "noChange": true,
+      "question": "Which word shows the run level in the pull request comment, CI gate and artifact?",
+      "specSection": null
+    },
+    {
+      "answer": "only at the top (the header meta line); remove the second copy in the stats strip above \"What is unusual\".",
+      "by": "context",
+      "id": "D2",
+      "noChange": true,
+      "question": "Where does the artifact show the level?",
+      "specSection": null
+    },
+    {
+      "answer": "\"Visual evidence unavailable.\" (drop the second sentence).",
+      "by": "context",
+      "id": "D3",
+      "noChange": true,
+      "question": "What text shows when visual evidence is missing?",
+      "specSection": null
+    },
+    {
+      "answer": "directly after Follow-ups.",
+      "by": "context",
+      "id": "D4",
+      "noChange": true,
+      "question": "Where does the artifact's Review section go?",
+      "specSection": null
+    },
+    {
+      "answer": "none given; the agent showed the current order and the owner only named the Review section.",
+      "by": "context",
+      "id": "D5",
+      "noChange": true,
+      "question": "Any other section reorder in the artifact?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB105SYPQMBXMRNA6GQ5T9XT",
+  "links": {
+    "issue": null,
+    "stack": {
+      "base": "91f4a9df1f0621257bf979cc01bebc2690e3d158",
+      "branch": "openchamber/fold-run-data-diff",
+      "parent": "T-01MB0W4NSP9D3NCFQRDZ1H2FBP"
+    }
+  },
+  "pullRequestTitle": "fix(artifacts): align level wording and section order 🏷️",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "- pr comment says `run: deep`\nprepare to make these changes:\n- ci gate says `level: deep`\n- artifact says `run: deep`\n--> let's homogenize —all should say level instead of run \n- the artifact publishes the level twice —at top and in \"whats unusual\" --> keep it only at the top\n- \"Visual evidence unavailable. No readable visual-check record was found.\" ---> \"\"Visual evidence unavailable.\"\n\nalso:\nshow me the order of sections in artifact so that i can give you me new preferred order"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/pull_request_step/run_report.rs",
+    "crates/adlc/src/pull_request_step/guide.rs",
+    "crates/adlc/src/pull_request_step/tour.rs",
+    "crates/adlc/src/run_stats.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "crates/adlc-next/tests/dashboard/run_stats_vectors.rs",
+    "conformance/vectors/run-state/run-stats-block.jsonl",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "conformance/vectors/run-state/run-stats-block.jsonl changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "diff",
+      "id": "removal",
+      "reason": "crates/adlc/src/run_stats.rs no longer defines `review_html`."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "minimal",
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "removal-check",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Say level everywhere and reorder the run report sections"
+}
