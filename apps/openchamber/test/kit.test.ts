@@ -112,6 +112,7 @@ describe('kit card unread', () => {
     expect(pulseKeyframes).not.toBe('');
     expect(reducedMotion).not.toBe('');
     for (const surface of ['page', 'panel']) {
+      // adlc-lint-ignore test-reads-source-file -- The test checks that the built page and panel bundles embed the shared kit styles.
       const bundle = readFileSync(join(import.meta.dir, '..', 'ui', surface, 'main.js'), 'utf8');
       expect(bundle).toContain(dotRule);
       expect(bundle).toContain(pulseKeyframes);
