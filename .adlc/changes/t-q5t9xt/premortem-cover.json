@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "No surface posts a separate level comment. The ADLC block, which shows the level as `**Run**`, is in the pull request description, and spec Done when 1 changes it there."
+    }
+  ]
+}

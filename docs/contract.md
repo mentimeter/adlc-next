@@ -10311,7 +10311,9 @@ An artifact name reads as a title: 1 to 64 letters, digits, `-` and single space
 letter or a digit. ADLC's pages are `ADLC run report`, `Visual diff` and `Visual code tour`.
 
 ADLC publishes `ADLC run report` on every run but an eval run. Each page starts with its **summary**, which the
-ADLC block of the description links (see "`pull-request`: the ADLC block"):
+ADLC block of the description links (see "`pull-request`: the ADLC block"). With detail, the change statistics strip
+and What is unusual come before Follow-ups, and Visual evidence comes after Review. Without detail, the page holds
+none of them. The summary parts, in order:
 
 | Summary part | Source |
 |---|---|
@@ -10425,7 +10427,7 @@ ADLC renders the report from run data only, and no model writes any of it. The d
 
 | Part | Source |
 |---|---|
-| What is unusual: each exception, the spec link and the planned quality repairs, when the spec lists any | The parts below, and `spec.md` at the commit |
+| What is unusual: each exception, the spec link and the planned quality repairs, when the spec lists any. It comes before Follow-ups, directly below the change statistics strip | The parts below, and `spec.md` at the commit |
 | Files changed (N), folded: a table with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
@@ -10433,7 +10435,7 @@ ADLC renders the report from run data only, and no model writes any of it. The d
 | Explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 | Validation overview: statements by result | The statements of the certificate chain. It counts statements, not single tests or checks |
-| Visual evidence: each shot and its changed pixels | The `visual-check` statement's record. The images stay in `Visual diff` |
+| Visual evidence: each shot and its changed pixels. It comes right after Review | The `visual-check` statement's record. The images stay in `Visual diff` |
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
 
 The page title is the title of the change, with no run handle. The page header, with or without the detail, is one

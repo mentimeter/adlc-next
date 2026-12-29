@@ -759,8 +759,14 @@ impl Report {
         out.push_str("</tbody></table></div></section>");
     }
 
-    /// The sections that every page holds: the follow-ups, the questions and the stats.
+    /// The sections that every page holds: the follow-ups, the review, the questions and the
+    /// stats. With detail, the change statistics and What is unusual come before Follow-ups,
+    /// and Visual evidence comes after Review.
     fn render_summary(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        if self.detail {
+            self.render_change_statistics(out, e);
+            self.render_what_is_unusual(out, e);
+        }
         if let Some(first) = self.follow_ups.first() {
             let severities: Vec<Severity> = self
                 .follow_ups
@@ -787,6 +793,9 @@ impl Report {
             out.push_str("</section>");
         }
         out.push_str(&self.review);
+        if self.detail {
+            self.render_visual_evidence(out, e);
+        }
         if !self.flagged_failures.is_empty() {
             let _ = write!(
                 out,
@@ -929,6 +938,15 @@ impl Report {
         Some(text)
     }
 
+    /// A statistics value, or `Unavailable` when the diff could not be read.
+    fn stat_text(&self, value: String) -> String {
+        if self.diff_available || !self.files.is_empty() {
+            value
+        } else {
+            "Unavailable".into()
+        }
+    }
+
     /// The note after the size that names the repository floor that set it, or nothing.
     fn rule_note(&self, e: &dyn Fn(&str) -> String) -> String {
         self.level_rule.as_deref().map_or_else(String::new, |glob| {
@@ -936,33 +954,28 @@ impl Report {
         })
     }
 
-    /// The detail sections, after the summary.
-    fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
-        // The size of the change first, so scope growth shows at a glance.
+    /// The change statistics strip: the size of the change, so scope growth shows at a glance.
+    fn render_change_statistics(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         let unplanned = self.files.iter().filter(|f| !f.planned).count();
         let (added, deleted) = self.files.iter().fold((0, 0), |(a, d), f| {
             let (fa, fd) = f.lines.unwrap_or((0, 0));
             (a + fa, d + fd)
         });
-        let diff_available = self.diff_available || !self.files.is_empty();
-        let stat = |value: String| {
-            if diff_available {
-                value
-            } else {
-                "Unavailable".into()
-            }
-        };
         out.push_str("<section class=\"stats\" aria-label=\"Change statistics\">");
         for (label, value, tone) in [
-            ("Files changed", stat(number(self.files.len() as u64)), ""),
+            (
+                "Files changed",
+                self.stat_text(number(self.files.len() as u64)),
+                "",
+            ),
             (
                 "Text lines added",
-                stat(format!("+{}", number(added))),
+                self.stat_text(format!("+{}", number(added))),
                 "add",
             ),
             (
                 "Text lines deleted",
-                stat(format!("−{}", number(deleted))),
+                self.stat_text(format!("−{}", number(deleted))),
                 "del",
             ),
             (
@@ -970,7 +983,7 @@ impl Report {
                 if self.scope_missing {
                     "Unavailable".into()
                 } else {
-                    stat(number(unplanned as u64))
+                    self.stat_text(number(unplanned as u64))
                 },
                 if unplanned > 0 && !self.scope_missing {
                     "warn"
@@ -987,7 +1000,10 @@ impl Report {
             );
         }
         out.push_str("</section>");
+    }
 
+    /// The "What is unusual" section: the exceptions, the spec link and the quality repairs.
+    fn render_what_is_unusual(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         out.push_str("<section class=\"exceptions-panel\"><h2>What is unusual</h2>");
         let exceptions = self.exceptions();
         if exceptions.is_empty() {
@@ -1017,7 +1033,10 @@ impl Report {
             );
         }
         out.push_str("</section>");
+    }
 
+    /// The "Visual evidence" section: the shots and their outcomes, or the short unavailable line.
+    fn render_visual_evidence(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
         out.push_str("<section><div class=\"section-heading\"><div><p class=\"eyebrow\">Recorded evidence</p><h2>Visual evidence</h2></div></div>");
         if let Some(visual) = &self.visual {
             if visual.shots.is_empty() {
@@ -1058,7 +1077,11 @@ impl Report {
             out.push_str("<p class=\"muted\">Visual evidence unavailable.</p>");
         }
         out.push_str("</section>");
+    }
 
+    /// The detail sections that stay after the summary.
+    fn render_detail(&self, out: &mut String, e: &dyn Fn(&str) -> String) {
+        let diff_available = self.diff_available || !self.files.is_empty();
         out.push_str(
             "<section><p class=\"eyebrow\">Certificate chain</p><h2>Validation overview</h2>",
         );
@@ -1127,7 +1150,7 @@ impl Report {
         let _ = write!(
             out,
             "<section><details><summary>Files changed ({})</summary><div class=\"details-body\">",
-            stat(number(self.files.len() as u64))
+            self.stat_text(number(self.files.len() as u64))
         );
         if self.scope_missing {
             out.push_str("<p class=\"muted\">Planned scope unavailable.</p>");
@@ -1684,11 +1707,24 @@ mod tests {
             html.contains("<h2>Follow-ups (defects: 1 high · suggestions: 1 low)</h2>"),
             "{html}"
         );
-        // The Review section comes right after Follow-ups, and the level shows only in the header.
+        // The detail sections move: the change statistics and What is unusual come before
+        // Follow-ups, then Review, then Visual evidence, then the other sections in their order.
+        let statistics = html.find("aria-label=\"Change statistics\"").unwrap();
+        let unusual = html.find("<h2>What is unusual</h2>").unwrap();
         let follow_ups = html.find("<h2>Follow-ups").unwrap();
         let review = html.find("<h2>🔍 Review</h2>").unwrap();
+        let visual = html.find("<h2>Visual evidence</h2>").unwrap();
         let flagged = html.find("<h2>⚠️ Flagged failures").unwrap();
-        assert!(follow_ups < review && review < flagged, "{html}");
+        assert!(
+            statistics < unusual
+                && unusual < follow_ups
+                && follow_ups < review
+                && review < visual
+                && visual < flagged,
+            "{html}"
+        );
+        assert_eq!(html.matches("<h2>🔍 Review</h2>").count(), 1, "{html}");
+        // The level shows only in the header, and the change statistics have no level.
         assert!(
             html.contains("<p class=\"meta\">Level: deep ●●●●"),
             "{html}"
@@ -1786,8 +1822,15 @@ mod tests {
         ] {
             assert_eq!(number(value), expected);
         }
-        // Below the level's detail, the page holds the summary only.
-        assert!(!Report::default().render().contains("What is unusual"));
+        // Below the level's detail, the page holds the summary only: no change statistics,
+        // no What is unusual and no Visual evidence.
+        let summary_only = Report::default().render();
+        assert!(
+            !summary_only.contains("Change statistics"),
+            "{summary_only}"
+        );
+        assert!(!summary_only.contains("What is unusual"), "{summary_only}");
+        assert!(!summary_only.contains("Visual evidence"), "{summary_only}");
         let empty = Report {
             detail: true,
             ..Report::default()
