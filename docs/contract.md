@@ -35887,9 +35887,10 @@ process tree of its own, and ends the whole tree.
 
 #### Test-build limits
 
-A release build reads each time limit from its constant. A test build can shorten the Git start check, the doctor
-probes and the zsh check with `ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds`
-entries: `git-start`, `github-token`, `github-read`, `version` and `zsh`. A missing or other entry keeps the limit.
+A release build reads each time limit from its constant. A test build can change the Git start check, the doctor
+probes, the zsh check, the `__complete` budget and the session title budget with `ADLC_NEXT_TEST_LIMITS`. The value
+is a comma-separated list of `name=milliseconds` entries: `git-start`, `github-token`, `github-read`, `version`,
+`zsh`, `complete` and `session-title`. A missing or other entry keeps the limit.
 A release build has no code that reads the variable.
 
 CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
