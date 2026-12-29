@@ -1,0 +1,70 @@
+{
+  "decisions": [],
+  "id": "T-01MAZJZYN0BQTYKPFH7Y43HQ4T",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3060",
+    "stack": {
+      "base": "be22080f4c8edc2ad80cb76d9cf6baffac7a3887",
+      "branch": "openchamber/image-1-png-bug",
+      "parent": "T-01MAZBRSWVB7KMXFHD19KK4R9C"
+    }
+  },
+  "pullRequestTitle": "feat(gate): report statements from a newer adlc-next 🔭",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3060"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3060"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-evidence/src/chain.rs",
+    "crates/adlc-evidence/src/release.rs",
+    "crates/adlc-gate/src/lib.rs",
+    "crates/adlc-gate/src/checks.rs",
+    "crates/adlc-gate/src/policy.rs",
+    "crates/adlc-gate/src/producer.rs",
+    "crates/adlc-gate/src/matrix.rs",
+    "crates/adlc-schema/src/lib.rs",
+    "crates/adlc/src/dashboard/repo_settings.rs",
+    "crates/adlc/src/verify-ci-workflow.yml",
+    "conformance/vectors/evidence/statements.jsonl",
+    "crates/adlc-gate/tests/it/main.rs",
+    "crates/adlc-gate/tests/it/newer_writer.rs",
+    "crates/adlc-gate/tests/it/gate.rs",
+    "docs/contract.md",
+    "docs/configuration.md",
+    "docs/getting-started.md",
+    "CONTRIBUTING.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes gate behavior by classifying unknown data from newer writers, controlling warn/fail policy, and preventing uncertified statements from passing."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Report run records from a newer adlc-next instead of rejecting them"
+}
