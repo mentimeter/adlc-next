@@ -89,6 +89,37 @@ pub fn changes<'a>(
     changes.into_values().collect()
 }
 
+/// Why a retroactive plan's preserved-behaviour no-new-test route is ignored: the plan or the
+/// recorded change updates existing tests, so tests are still required.
+pub fn preserved_route_ignored(
+    plan_changes_tests: bool,
+    branch_changes_tests: bool,
+) -> Option<&'static str> {
+    (plan_changes_tests || branch_changes_tests)
+        .then_some("the change updates existing tests, so tests are still required")
+}
+
+/// The ignored-route reason for a retroactive change, or `None` when the claim holds. Only the
+/// recorded change `B..H` counts; a later `H..HEAD` edit stays on the preserved-behaviour route
+/// and its refusal. A config-only change keeps its own no-test route.
+pub fn preserved_route_ignored_in_change(
+    top: &Path,
+    base: &str,
+    recorded: &str,
+    folder: &str,
+    plan_changes_tests: bool,
+    packs: &[Pack],
+    data: &TestData,
+) -> Option<&'static str> {
+    if adlc_signals::config_only_between(top, base, recorded, folder).unwrap_or(false) {
+        return None;
+    }
+    let branch_changes_tests = !plan_changes_tests
+        && preserved_changes(top, base, recorded, recorded, packs, data)
+            .is_ok_and(|paths| !paths.is_empty());
+    preserved_route_ignored(plan_changes_tests, branch_changes_tests)
+}
+
 /// The tests that the preserved-behaviour route refuses to lose or weaken. A test file that
 /// exists at the run base `B` is checked in `B..H`; a test file that exists at the recorded
 /// head `H` is checked in `H..HEAD` with the same prefix rule. The result is sorted by path.
