@@ -20,3 +20,4 @@
 {"id":"start-context.new-run-goal-starts-the-run","section":"7.2","issue":3076,"request":"New run","goalAnswer":"Update docs","expect":{"asksGoal":true,"questions":[]}}
 {"id":"start-context.new-run-stop-starts-nothing","section":"7.2","issue":3076,"request":"start a new run","goalAnswer":"Stop, I'm not ready","expect":{"asksGoal":true,"noRun":true}}
 {"id":"start-context.agent-reads-no-change","section":"7.2","issue":3076,"request":"Let's work on something today","requestKind":"no-change","goalAnswer":"Update docs","expect":{"asksGoal":true,"questions":[]},"note":"The phrase list does not know these words. The agent reads that they name no change, so ADLC asks before the run starts."}
+{"id":"start-context.link-request-asks-nothing","section":"7.2","issue":3094,"request":"Pull https://example.org/tasks/42","requestKind":"no-change","expect":{"questions":[],"dispatch":"planner"}}
