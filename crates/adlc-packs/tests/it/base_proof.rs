@@ -495,6 +495,70 @@ fn metadata_only_proof_freezes_without_tests_or_command() {
     support::refusal(steps::build(&ctx), "spec.md");
     assert!(!s.state.join("output/base-proof").exists());
 }
+/// base-proof may write a file with an inline test module, but only inside its modules,
+/// counted from the recorded head (contract §11.1, "Inline test modules").
+#[test]
+fn base_proof_changes_only_the_test_modules_of_a_source_file() {
+    const MODULE: &str = "pub fn answer() -> u32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::answer(), 1);\n    }\n}\n";
+    // (case, the file after the commits, the file after base-proof, refused)
+    let rows = [
+        (
+            "a new test in the module",
+            MODULE.to_owned(),
+            MODULE.replace(
+                "fn one()",
+                "fn two() { assert!(true); }\n    #[test]\n    fn one()",
+            ),
+            false,
+        ),
+        (
+            "a code change outside the module",
+            MODULE.to_owned(),
+            MODULE.replace("u32 { 1 }", "u32 { 2 }"),
+            true,
+        ),
+        (
+            "code that the commits changed before the recorded head",
+            MODULE.replace("u32 { 1 }", "u32 { 2 }"),
+            MODULE.replace("u32 { 1 }", "u32 { 2 }").replace(
+                "fn one()",
+                "fn two() { assert!(true); }\n    #[test]\n    fn one()",
+            ),
+            false,
+        ),
+    ];
+    for (case, at_head, after, refused) in rows {
+        let s = Scenario::new("git --version", false);
+        write(&s.top, "src/lib.rs", &at_head);
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, "src/lib.rs", &after);
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.retroactive = Some(steps::Retroactive {
+            head,
+            intent_source: "commits".into(),
+            extra_work: false,
+            repair_tests: Vec::new(),
+            repair_edits: Vec::new(),
+            preserved_behaviour: false,
+        });
+        let error = base_proof::check(&ctx, &s.base).err();
+        let code_refusal = error.as_ref().filter(|error| {
+            error.message
+                == "base-proof changed code outside the #[cfg(test)] modules of `src/lib.rs`."
+        });
+        assert_eq!(code_refusal.is_some(), refused, "{case}: {error:?}");
+        if let Some(error) = code_refusal {
+            assert_eq!(
+                error.next,
+                "Restore the code outside the test modules (see git diff) and change only tests, then call done.",
+                "{case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn verified_config_only_proof_passes_without_claiming_a_test() {
     let s = Scenario::new("git --version", true);
