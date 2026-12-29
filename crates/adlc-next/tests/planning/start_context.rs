@@ -685,7 +685,10 @@ fn pre_run_prompts() {
             REPLY,
         )
         .unwrap();
-    assert_eq!(again["questionPrompt"], started["questionPrompt"], "{again}");
+    assert_eq!(
+        again["questionPrompt"], started["questionPrompt"],
+        "{again}"
+    );
     assert_eq!(again["questions"], started["questions"], "{again}");
     assert_eq!(again["text"], started["text"], "{again}");
     assert_eq!(again["waitingFor"], "owner", "{again}");
