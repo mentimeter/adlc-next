@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["conformance/vectors/run-state/run-stats-block.jsonl","crates/adlc/src/pull_request_step/run_report.rs","crates/adlc/src/run_stats.rs","docs/contract.md"],"schema":"adlc.fix-paths/1"}
