@@ -18232,6 +18232,15 @@ holds the chat that agreed the plan, so ADLC never asks the owner what to build:
 - Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
 
+A **new-run request** only asks to start or restart a run, such as `New run` or `start a new run`. It has at most six
+words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it names a new run: it
+holds `new`, `fresh`, `restart`, `again` or `over` with `run`, `start` or `restart`. It names no change.
+
+- With no context, `start` refuses `missing-context`. It does this before a worktree hand-off and before any check of
+  the commits on the branch. The agent asks the owner what to change.
+- With a context, the request acts as a go-ahead request on what the context says.
+- Eval runs do not refuse.
+
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
 #### Agreed decisions

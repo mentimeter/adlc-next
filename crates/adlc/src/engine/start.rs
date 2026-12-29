@@ -858,6 +858,18 @@ impl Engine {
         {
             return Err(refusal);
         }
+        // A request that only asks to start a new run, such as `New run`, names no work. With
+        // no context, the agent asks the owner what to change. This comes before any worktree
+        // move or retroactive check of the commits on the branch.
+        if self.eval.is_none()
+            && context.is_none()
+            && approved_work.is_none()
+            && request
+                .as_deref()
+                .is_some_and(crate::start_context::new_run)
+        {
+            return Err(crate::start_context::missing());
+        }
         let clean_next = (
             crate::retroactive::entry::DIRTY_NEXT,
             crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
@@ -1039,9 +1051,9 @@ impl Engine {
         }
         // A go-ahead request names no work. On a branch with unchecked commits it acts as a start
         // with no request: the start context, not its words, says what the work is for.
-        let go_ahead = request
-            .as_deref()
-            .is_some_and(crate::start_context::go_ahead);
+        let go_ahead = request.as_deref().is_some_and(|text| {
+            crate::start_context::go_ahead(text) || crate::start_context::new_run(text)
+        });
         if let Some(text) = request.as_deref().filter(|_| !merged_here) {
             match work {
                 Ok(work) => {
