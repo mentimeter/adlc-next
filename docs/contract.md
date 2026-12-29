@@ -19308,43 +19308,60 @@ without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 3
 
 #### Packet field: `questionPrompt`
 
-`questionPrompt` is present only when all of these hold:
+`questionPrompt` is present only when the adapter reported `questions` at `start`, the run is outside eval mode, and
+personal settings load with away answers off. Its form depends on which questions are open:
 
-- the step is `questions`, and unmarked planner questions are open; or the step is `measure` or `static-checks`, and
-  only `measure-` questions are open (see "The measurement form" below);
-- the adapter reported `questions` at `start`;
-- the run is outside eval mode;
-- personal settings load, with away answers off.
+- **Planner form.** The step is `questions`, and unmarked planner questions are open. An open handover or approval
+  question leaves the planner form out.
+- **Measurement form.** The step is `measure` or `static-checks`, and only `measure-` questions are open (see "The
+  measurement form" below).
+- **Owner-question form.** Any of these questions are open, at any step: a handover `handover-<step>`, including a
+  blocker, a new ignore-file question and a test-report question, except the review handovers `handover-review` and
+  `handover-second-opinion`; a `link-` or `mcp-` question for a source the planner cannot read; a `host-` question
+  about links to unknown hosts; the `named-issue` question; a `not-run-<step>` question; or the retroactive intent
+  question `D1`. It never covers an `approval-` question, a marked agent-asked question, or a question marked
+  `inChat`.
+- **Pre-run form.** Before a run exists, a `start-goal-`, `worktree-choice-` or `retroactive-choice-` question in
+  its `start` reply or its `next` peek reply, when the start request reported `questions`. Answer routing is
+  unchanged: the owner's pick answers the same question id.
 
-An open handover or approval question leaves it out.
-
-Its shape is
-`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`.
+The shape is
+`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`. The owner-question
+and pre-run forms also carry `questionIds`: the question id of each entry, in order. A question whose id is longer
+than a prompt header, such as a pre-run id with its nonce, keeps its full id in `questionIds`.
 
 - It has one entry per open unmarked question without `inChat`, in packet order. Without such a question, the packet
   leaves the field out.
 - `multiple` is the question's `multiple`, `false` when absent.
-- The header is the question id, never `Plan approval`.
+- For the planner form, the header is the question id, never `Plan approval`. For the owner-question and pre-run
+  forms, the header is the short fixed label `Owner question`, never `Plan approval` or `Owner confirmation`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
-- A free-text question offers no option. A recommended answer stays in the question as advice and is never an
-  option. The harness adds a typed answer.
+- A planner free-text question offers no option. A recommended answer stays in the question as advice and is never
+  an option. For an owner-question or pre-run free-text question, the form shows its options, including its one
+  option when it has one, such as `Stop, I'm not ready`. The owner types the answer, and the agent submits it as
+  `reply`, as the owner's own words.
+- A question with more than 4 options or a label over 5 words stays in chat and is left out of the form.
 
 The instruction tells the agent to:
 
 - call the tool exactly;
-- submit each form answer for the question in its header, read as [Reading an answer](#reading-an-answer) says;
-- fall back to chat when the owner dismisses the form or replies there.
+- submit each form answer for the question at the same place in `questionIds`, or in its header for the planner
+  form, read as [Reading an answer](#reading-an-answer) says; for a free-text answer, submit the owner's typed
+  words in `reply`;
+- fall back to chat when the owner dismisses the form or replies there, and submit the owner's chat reply in
+  `reply`.
 
 Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
-  questions wait for the confirmation page.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. A chat
+  answer still works for every owner question, including the pre-run questions and when away answers are on.
+  Marked questions wait for the confirmation page.
 - A recorded leader's `status` reply carries `questionPrompt` for the child run's open planner questions at
   `questions` when the leader's adapter reports `questions` and the run's holder does not use `nativeQuestion`
   (§12, "Leader answers"). The completed form records the owner's picks through `approve --chat` and its forwarded

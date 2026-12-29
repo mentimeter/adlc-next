@@ -77,6 +77,7 @@ fn check_packet(reply: &Value, expect: &Value, at: &str) {
 fn start_context_vectors() {
     long_chat_retries();
     long_chat_fallback_cases();
+    pre_run_prompts();
     let cases = adlc_conformance::vectors::load(FILE).unwrap();
     assert!(!cases.is_empty());
     for case in &cases {
@@ -437,6 +438,342 @@ fn long_chat_fallback_cases() {
             .unwrap_or_else(|| panic!("{label}: no long-chat event in {log}"));
         assert_eq!(event["fallback"], fallback, "{label}: {event}");
     }
+}
+
+/// The three pre-run questions offer the owner-question form with `questionIds` when the
+/// start request reported `questions` and away answers are off, and still take chat answers
+/// without it.
+fn pre_run_prompts() {
+    // The question of what a new run should change.
+    let goal_repo = repo("pre-run-goal");
+    let off = goal_repo.join(".git/pre-run-off.json");
+    std::fs::write(&off, "{}\n").unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &goal_repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", off.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let started = serve
+        .ask(
+            &json!({"id":"start","op":"start","session":"pre-run-goal","request":"New run",
+                "capabilities":{"questions":true}})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["questions"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(id.starts_with("start-goal-"), "{started}");
+    let goal_prompt = json!({
+        "tool": "question",
+        "args": {"questions": [{
+            "question": started["questions"][0]["text"],
+            "header": "Owner question",
+            "options": [{"label": "Stop, I'm not ready", "description": "Option 1"}],
+            "multiple": false,
+        }]},
+        "questionIds": [id],
+    });
+    assert_eq!(started["questionPrompt"], goal_prompt, "{started}");
+    assert!(
+        started["text"]
+            .as_str()
+            .unwrap()
+            .contains("questionPrompt.args exactly"),
+        "{started}"
+    );
+    // `next` shows the same question and the same prompt again.
+    let again = serve
+        .ask(
+            &json!({"id":"next","op":"next","session":"pre-run-goal"}).to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(again["questionPrompt"], goal_prompt, "{again}");
+    // The owner's pick answers that same question and starts nothing.
+    let stopped = serve
+        .ask(
+            &json!({"id":"stop","op":"answer","session":"pre-run-goal","question":id,
+                "text":"Stop, I'm not ready","reply":"Stop, I'm not ready"})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(stopped["run"].is_null(), "{stopped}");
+
+    // With away answers on, no prompt shows and the goal answer still starts the run.
+    let away_repo = repo("pre-run-goal-away");
+    let away = away_repo.join(".git/pre-run-away.json");
+    std::fs::write(&away, r#"{"owner":{"away":"5m"}}"#).unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &away_repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", away.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let started = serve
+        .ask(
+            &json!({"id":"start","op":"start","session":"pre-run-goal-away","request":"New run",
+                "capabilities":{"questions":true}})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started.get("questionPrompt").is_none(), "{started}");
+    assert!(
+        started["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ask the owner this one question word for word"),
+        "{started}"
+    );
+    let id = started["questions"][0]["id"].as_str().unwrap();
+    let answered = serve
+        .ask(
+            &json!({"id":"goal","op":"answer","session":"pre-run-goal-away","question":id,
+                "text":"Update docs","reply":"Update docs"})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert!(answered["run"].is_string(), "{answered}");
+
+    // The question of where a request runs.
+    let work_repo = repo("pre-run-worktree");
+    let discovered = adlc::git::discover(&work_repo.path).unwrap();
+    let reply = adlc::worktree::choice::ask_with_prompt(
+        &discovered,
+        "pre-run-worktree",
+        adlc::worktree::Choice::HereOrNew,
+        "Add a note",
+        true,
+    )
+    .unwrap();
+    let id = reply["questions"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(id.starts_with("worktree-choice-"), "{reply}");
+    let work_prompt = json!({
+        "tool": "question",
+        "args": {"questions": [{
+            "question": "Run this request here, or as new work in its own worktree?",
+            "header": "Owner question",
+            "options": [
+                {"label": "Here", "description": "Option 1"},
+                {"label": "New work", "description": "Option 2"},
+            ],
+            "multiple": false,
+        }]},
+        "questionIds": [id],
+    });
+    assert_eq!(reply["questionPrompt"], work_prompt, "{reply}");
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("questionPrompt.args exactly"),
+        "{reply}"
+    );
+    let answer = |id: &str| {
+        json!({"op":"answer","question":id,"text":"Here"})
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let (choice, request) =
+        adlc::worktree::choice::take(&discovered, "pre-run-worktree", &answer(&id)).unwrap();
+    assert_eq!(choice, adlc::worktree::choice::Answer::Here);
+    assert_eq!(request, "Add a note");
+    // Without the `questions` capability the reply has no prompt, and chat still answers.
+    let reply = adlc::worktree::choice::ask_with_prompt(
+        &discovered,
+        "pre-run-worktree",
+        adlc::worktree::Choice::HereOrNew,
+        "Add a note",
+        false,
+    )
+    .unwrap();
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    assert!(
+        !reply["text"].as_str().unwrap().contains("questionPrompt"),
+        "{reply}"
+    );
+    let id = reply["questions"][0]["id"].as_str().unwrap();
+    let (choice, _) =
+        adlc::worktree::choice::take(&discovered, "pre-run-worktree", &answer(id)).unwrap();
+    assert_eq!(choice, adlc::worktree::choice::Answer::Here);
+
+    // A `start` reply carries the prompt when its request reported `questions`, including a
+    // pull request question that the start itself asks.
+    let start_repo = repo("pre-run-worktree-start");
+    let off = start_repo.join(".git/pre-run-off.json");
+    std::fs::write(&off, "{}\n").unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &start_repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", off.to_str().unwrap()),
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", ""),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ],
+    )
+    .unwrap();
+    let started = serve
+        .ask(
+            &json!({"id":"start","op":"start","session":"pre-run-worktree-start",
+                "request":"https://github.com/example/widgets/pull/7",
+                "capabilities":{"questions":true}})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["questions"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(id.starts_with("worktree-choice-"), "{started}");
+    assert_eq!(
+        started["questionPrompt"],
+        json!({
+            "tool": "question",
+            "args": {"questions": [{
+                "question": started["questions"][0]["text"],
+                "header": "Owner question",
+                "options": [
+                    {"label": "Retry PR", "description": "Option 1"},
+                    {"label": "New work", "description": "Option 2"},
+                ],
+                "multiple": false,
+            }]},
+            "questionIds": [id],
+        }),
+        "{started}"
+    );
+    assert!(
+        started["text"]
+            .as_str()
+            .unwrap()
+            .contains("questionPrompt.args exactly"),
+        "{started}"
+    );
+
+    // The question about commits that no run has checked yet.
+    let retro = support::scratch_repo("pre-run-retro");
+    std::fs::create_dir_all(retro.join(".adlc")).unwrap();
+    std::fs::write(
+        retro.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::git(&retro, &["add", "."]);
+    support::git(&retro, &["commit", "-m", "Base"]);
+    let base = support::git(&retro, &["rev-parse", "HEAD"]);
+    support::git(&retro, &["update-ref", "refs/remotes/origin/main", &base]);
+    support::git(
+        &retro,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    support::git(&retro, &["checkout", "-b", "topic"]);
+    std::fs::write(retro.join("invoices.txt"), "Synthetic invoice export\n").unwrap();
+    support::git(&retro, &["add", "invoices.txt"]);
+    support::git(&retro, &["commit", "-m", "Add invoice export"]);
+    let personal = retro.join(".git/personal");
+    std::fs::create_dir_all(&personal).unwrap();
+    let settings = personal.join("settings.json");
+    std::fs::write(&settings, "{}\n").unwrap();
+    let git_config = personal.join("gitconfig");
+    std::fs::write(&git_config, "").unwrap();
+    let mut serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &retro,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("HOME", personal.to_str().unwrap()),
+            ("USERPROFILE", personal.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", personal.to_str().unwrap()),
+            ("GIT_CONFIG_GLOBAL", git_config.to_str().unwrap()),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", ""),
+        ],
+    )
+    .unwrap();
+    let started = serve
+        .ask(
+            &json!({"id":"start","op":"start","session":"pre-run-retro","request":"Add a payment retry",
+                "capabilities":{"questions":true}})
+                .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started["run"].is_null(), "{started}");
+    let id = started["questions"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(id.starts_with("retroactive-choice-"), "{started}");
+    let retro_prompt = json!({
+        "tool": "question",
+        "args": {"questions": [{
+            "question": started["questions"][0]["text"],
+            "header": "Owner question",
+            "options": [
+                {"label": "These commits", "description": "Option 1"},
+                {"label": "New work", "description": "Option 2"},
+            ],
+            "multiple": false,
+        }]},
+        "questionIds": [id],
+    });
+    assert_eq!(started["questionPrompt"], retro_prompt, "{started}");
+    assert!(
+        started["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("questionPrompt.args exactly"),
+        "{started}"
+    );
+    let again = serve
+        .ask(
+            &json!({"id":"next","op":"next","session":"pre-run-retro"}).to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(again["questionPrompt"], retro_prompt, "{again}");
+    let chosen = serve
+        .ask(
+            &json!({"id":"answer","op":"answer","session":"pre-run-retro","question":id,
+                "text":"These commits","reply":"These commits"})
+            .to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert!(chosen["run"].is_string(), "{chosen}");
 }
 
 /// Writes valid plan files, with a `### Links` line for each listed source, and calls `done`

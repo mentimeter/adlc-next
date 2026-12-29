@@ -4654,22 +4654,180 @@ const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules;
 /// settled the plan approval.
 const GITHUB_APPROVED: &str = "The author of this retroactive run's pull request on GitHub approved the plan automatically; no person approved it in the run. Do not ask a person and do not dispatch the planner. Call done.";
 
+/// The header of the owner-question form (contract §7.2, "Packet field: `questionPrompt`").
+/// It is short enough for the question tool, and `questionIds` names each entry's question.
+pub(crate) const OWNER_QUESTION_HEADER: &str = "Owner question";
+
+/// Whether the adapter reported a harness question surface. A surface keeps the turn open, so
+/// the away wake could not fire; with away answers on, or with unreadable settings, questions
+/// stay in chat.
+fn form_surface(st: &RunState, capability: &str) -> bool {
+    !st.eval
+        && !st.questions.is_empty()
+        && st.capabilities.get(capability) == Some(&true)
+        && crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+}
+
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never
-/// do. A surface keeps the turn open, so the away wake could not fire; with away
-/// answers on, or with unreadable settings, the questions stay in chat.
+/// do.
 fn question_surface(st: &RunState, capability: &str) -> bool {
-    if st.eval || st.questions.is_empty() || st.capabilities.get(capability) != Some(&true) {
+    form_surface(st, capability)
+        && !st
+            .questions
+            .iter()
+            .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
+}
+
+/// Whether `q` is an owner question that the owner-question prompt covers (contract §7.2,
+/// "Packet field: `questionPrompt`"). Approval questions, marked agent-asked questions and
+/// questions marked `inChat` never do. Review-like handovers keep their confirmation page.
+fn owner_question_kind(st: &RunState, q: &Question) -> bool {
+    if q.in_chat || crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
         return false;
     }
-    if st
+    if let Some(step) = q.id.strip_prefix(HANDOVER_PREFIX) {
+        return !step.is_empty() && !crate::second_opinion_step::review_like(step);
+    }
+    q.owner_required
+        || crate::links::is_question(&q.id)
+        || crate::links::is_mcp_question(&q.id)
+        || crate::links::hosts::is_question(&q.id)
+        || q.id == crate::named_issue::QUESTION
+        || q.id.starts_with("not-run-")
+        || (st.retroactive.is_some() && q.id == "D1")
+}
+
+/// Whether the question form can show `q` unchanged: at most 4 options and at most 5 words in
+/// each label. A free-text question has at most its one option. Others stay in chat.
+fn owner_form_fits(q: &Question) -> bool {
+    if q.in_chat {
+        return false;
+    }
+    let ask = owner_ask::question(q);
+    let options = ask["options"].as_array().expect("ask options");
+    options.len() <= adlc_ticket::plan::MAX_OPTIONS
+        && options.iter().all(|option| {
+            option["label"].as_str().is_some_and(|label| {
+                !label.trim().is_empty()
+                    && label.split_whitespace().count() <= adlc_ticket::plan::MAX_LABEL_WORDS
+            })
+        })
+}
+
+/// One entry of the owner-question prompt. The header is a short fixed label, and the matching
+/// id at the same place in `questionIds` names the question of the entry.
+fn owner_form_entry(q: &Question) -> Value {
+    let ask = owner_ask::question(q);
+    json!({
+        "question": ask["text"],
+        "header": OWNER_QUESTION_HEADER,
+        "options": question_options(q),
+        "multiple": ask["multiple"],
+    })
+}
+
+/// The question prompt for `questions`: the planner form at `questions` keeps its rule, while
+/// the owner-question form covers the owner questions at any step. When any owner entry is
+/// present, `questionIds` names every entry's question in order.
+fn questions_step_prompt(st: &RunState) -> Option<Value> {
+    if !form_surface(st, "questions") {
+        return None;
+    }
+    let planner_surface = !st
         .questions
         .iter()
-        .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
-    {
-        return false;
+        .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX));
+    let mut ids: Vec<&str> = Vec::new();
+    let mut entries: Vec<Value> = Vec::new();
+    let mut owner_entry = false;
+    for q in &st.questions {
+        if crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
+            continue;
+        }
+        if owner_question_kind(st, q) {
+            if !Engine::is_subagent_holder(st) && owner_form_fits(q) {
+                ids.push(q.id.as_str());
+                entries.push(owner_form_entry(q));
+                owner_entry = true;
+            }
+        } else if planner_surface && !q.in_chat {
+            ids.push(q.id.as_str());
+            entries.push(form_entry(q));
+        }
     }
-    crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+    if entries.is_empty() {
+        return None;
+    }
+    let mut prompt = json!({"tool": "question", "args": {"questions": entries}});
+    if owner_entry {
+        prompt["questionIds"] = json!(ids);
+    }
+    Some(prompt)
+}
+
+/// The harness form for owner questions outside `questions` (contract §7.2, "Packet field:
+/// `questionPrompt`"). It covers the handovers, blockers, link, MCP, host, named-issue,
+/// `not-run-` and retroactive intent questions, and never an approval, a marked question or a
+/// question marked `inChat`.
+fn owner_question_prompt(st: &RunState) -> Option<Value> {
+    if !form_surface(st, "questions") || Engine::is_subagent_holder(st) {
+        return None;
+    }
+    owner_prompt_value(
+        st.questions
+            .iter()
+            .filter(|q| owner_question_kind(st, q) && owner_form_fits(q))
+            .collect::<Vec<_>>()
+            .as_slice(),
+    )
+}
+
+/// The `questionPrompt` value for `questions`, with `questionIds` naming each entry's question
+/// in order. `None` when no question fits the form.
+pub(crate) fn owner_prompt_value(questions: &[&Question]) -> Option<Value> {
+    if questions.is_empty() {
+        return None;
+    }
+    let entries: Vec<Value> = questions.iter().map(|q| owner_form_entry(q)).collect();
+    let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+    Some(json!({
+        "tool": "question",
+        "args": {"questions": entries},
+        "questionIds": ids,
+    }))
+}
+
+/// Whether a `start` request reported the `questions` capability.
+pub(crate) fn start_reports_questions(start: &Map<String, Value>) -> bool {
+    start
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("questions"))
+        == Some(&Value::Bool(true))
+}
+
+/// The `questionPrompt` for one pre-run owner question, when the start request reported
+/// `questions` and away answers are off.
+pub(crate) fn pre_run_question_prompt(questions: bool, q: &Question) -> Option<Value> {
+    (questions
+        && !q.in_chat
+        && owner_form_fits(q)
+        && crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off"))
+    .then(|| owner_prompt_value(&[q]))
+    .flatten()
+}
+
+/// The sentences that tell the agent how to use the owner-question form, fall back to chat,
+/// and submit the owner's reply.
+pub(crate) const OWNER_FORM: &str = "To use the packet's form, call the question tool with questionPrompt.args exactly. Each form answer belongs to the question id at the same place in questionPrompt.questionIds: submit the chosen option with answer, that id and the option text. For a free-text question, submit the owner's typed answer in reply, as their own words.";
+pub(crate) const OWNER_FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the question in chat with its options numbered from 1 and each option's effect, and end your turn.";
+pub(crate) const OWNER_REPLY: &str = "When the owner replies in chat, submit their own words in reply with answer and the question id from questionPrompt.questionIds; set text to the option they pick, byte for byte, or to their meaning in short words when no option fits.";
+
+/// The instruction for one or more owner questions with `questionPrompt`.
+pub(crate) fn owner_prompt_instruction() -> String {
+    format!(
+        "Ask the owner through questionPrompt first. {OWNER_FORM} {OWNER_FALLBACK} {OWNER_REPLY}"
+    )
 }
 
 /// The option labels of one planner question and their descriptions, in packet

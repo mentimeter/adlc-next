@@ -197,7 +197,6 @@ fn planner_questions_wait_for_the_owner_without_a_dispatch() {
     ] {
         follow_the_packet(scenario);
     }
-    ask_vectors();
     marked_question_vectors();
 }
 
@@ -268,6 +267,7 @@ fn marked_question_vectors() {
     assert_eq!(seen, 6);
 }
 
+#[test]
 fn ask_vectors() {
     let (initial, _, engine, repo) = plan_with_a_question("owner-wait-ask-vectors", false);
     let run = initial["run"].as_str().unwrap();
@@ -333,6 +333,188 @@ fn ask_vectors() {
     );
     assert_eq!(invalid["refusal"]["code"], "bad-request", "{invalid}");
     assert!(invalid.get("ask").is_none(), "{invalid}");
+    prompt_vectors(&engine, &repo, run);
+}
+
+/// Each run owner-question kind carries the owner-question form with a short fixed header
+/// and `questionIds`. Approval questions, marked questions and `inChat` questions never do.
+fn prompt_vectors(engine: &Engine, repo: &Scratch, run: &str) {
+    let file = "planning/owner-ask.jsonl";
+    let git = adlc::git::discover(&repo.path).unwrap();
+    let mut seen = 0;
+    for case in vectors::load(file).unwrap() {
+        if !case.str("id").starts_with("owner-ask.prompt-") {
+            continue;
+        }
+        schema::check_vector(file, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        seen += 1;
+        let mut state = adlc::state::load(&git.common_dir, run).unwrap();
+        state.questions = vec![serde_json::from_value(case.get("question").clone()).unwrap()];
+        state.capabilities.insert("questions".into(), true);
+        state.open = 0;
+        state.waiting_for = adlc::state::WaitingFor::Owner;
+        state.retroactive = (case.value.get("retroactive") == Some(&json!(true)))
+            .then(|| json!({"owner":{},"intent":{"source":"none"}}));
+        let packet = engine.packet(&state, &git).unwrap();
+        let expect = case.get("expect");
+        assert_eq!(
+            packet["questionPrompt"],
+            expect["questionPrompt"],
+            "{}: {packet}",
+            case.at()
+        );
+        let instruction = packet["instruction"].as_str().unwrap();
+        for part in expect["instructionIncludes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let part = part.as_str().unwrap();
+            assert!(
+                instruction.contains(part),
+                "{}: {part}: {instruction}",
+                case.at()
+            );
+        }
+        for part in expect["instructionExcludes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let part = part.as_str().unwrap();
+            assert!(
+                !instruction.contains(part),
+                "{}: {part}: {instruction}",
+                case.at()
+            );
+        }
+    }
+    assert_eq!(seen, 13);
+    // Approval questions, marked questions, review-like handovers and questions over the form
+    // limits stay out.
+    let base = adlc::state::load(&git.common_dir, run).unwrap();
+    for (name, question) in [
+        (
+            "approval",
+            json!({"id":"approval-0123456789ab","text":"Approve the plan?","options":["approve","change"]}),
+        ),
+        (
+            "marked",
+            json!({"id":"handover-build","text":"The build needs a decision.","options":["retry","stop"],"askedByAgent":true}),
+        ),
+        (
+            "in-chat",
+            json!({"id":"handover-build","text":"The build needs a decision.","options":["retry","stop"],"inChat":true}),
+        ),
+        (
+            "over-limit",
+            json!({"id":"handover-build","text":"The build needs a decision.","options":["one","two","three","four","five"]}),
+        ),
+        (
+            "long-label",
+            json!({"id":"handover-build","text":"The build needs a decision.","options":["one two three four five six","stop"]}),
+        ),
+        (
+            "review-handover",
+            json!({"id":"handover-review","text":"Review needs a decision.","options":["accept","stop"]}),
+        ),
+        (
+            "second-opinion-handover",
+            json!({"id":"handover-second-opinion","text":"Second opinion needs a decision.","options":["accept","stop"]}),
+        ),
+    ] {
+        let mut state = base.clone();
+        state.questions = vec![serde_json::from_value(question).unwrap()];
+        state.capabilities.insert("questions".into(), true);
+        state.open = 0;
+        state.waiting_for = adlc::state::WaitingFor::Owner;
+        state.retroactive = None;
+        let packet = engine.packet(&state, &git).unwrap();
+        assert!(packet.get("questionPrompt").is_none(), "{name}: {packet}");
+    }
+    // At `questions`, planner entries keep their own header while an owner question uses the
+    // fixed header and `questionIds` names every entry.
+    let mut state = base.clone();
+    state.capabilities.insert("questions".into(), true);
+    state.open = 1;
+    state.waiting_for = adlc::state::WaitingFor::Owner;
+    state.retroactive = None;
+    state.questions = vec![
+        serde_json::from_value(json!({"id":"D1","text":"Which format?","options":["CSV","TSV"]}))
+            .unwrap(),
+        serde_json::from_value(json!({
+            "id":"mcp-0123abcd-012345",
+            "text":"The planner cannot read a synthetic link.",
+            "options":["retry","stop"]
+        }))
+        .unwrap(),
+    ];
+    let packet = engine.packet(&state, &git).unwrap();
+    let prompt = &packet["questionPrompt"];
+    assert_eq!(
+        prompt["questionIds"],
+        json!(["D1", "mcp-0123abcd-012345"]),
+        "{packet}"
+    );
+    assert_eq!(prompt["args"]["questions"][0]["header"], "D1", "{packet}");
+    assert_eq!(
+        prompt["args"]["questions"][1]["header"], "Owner question",
+        "{packet}"
+    );
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("questionPrompt.questionIds"),
+        "{packet}"
+    );
+    // A handover at `questions` still uses the owner-question form.
+    state.questions = vec![
+        serde_json::from_value(json!({
+            "id":"handover-questions",
+            "text":"The questions step needs a decision.",
+            "options":["retry","stop"]
+        }))
+        .unwrap(),
+    ];
+    let packet = engine.packet(&state, &git).unwrap();
+    assert_eq!(
+        packet["questionPrompt"]["args"]["questions"][0]["header"], "Owner question",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questionPrompt"]["questionIds"],
+        json!(["handover-questions"]),
+        "{packet}"
+    );
+    // A subagent holder still hands a blocker back with no owner form.
+    let mut held = base.clone();
+    held.capabilities.insert("questions".into(), true);
+    held.open = 0;
+    held.waiting_for = adlc::state::WaitingFor::Owner;
+    held.session = "builder".into();
+    held.builder = Some("builder".into());
+    held.root_session = Some("root".into());
+    held.questions = vec![
+        serde_json::from_value(json!({
+            "id":"handover-mutation",
+            "text":"The agent is blocked.",
+            "options":["retry","stop"],
+            "ownerRequired":true
+        }))
+        .unwrap(),
+    ];
+    let packet = engine.packet(&held, &git).unwrap();
+    assert!(packet.get("questionPrompt").is_none(), "{packet}");
+    assert_eq!(packet["quiet"], true, "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{packet}"
+    );
 }
 
 /// ADLC's questions that the vector scenario adds to the planner's `D1`. `pr-description`

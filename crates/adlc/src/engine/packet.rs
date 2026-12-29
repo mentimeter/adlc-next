@@ -4,7 +4,7 @@ use super::{
     DISPATCH_DESCRIPTION, EVAL_ANSWERED, EVAL_APPROVED, Engine, GITHUB_APPROVED, HANDOVER_PREFIX,
     NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED, QUESTION_SURFACE,
     adapter, approval_prompt, approval_text, measure_instruction, measure_page, measure_prompt,
-    now_millis, question_page, question_prompt, team_rules_line,
+    now_millis, question_page, team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -523,10 +523,18 @@ impl Engine {
             .questions
             .retain(|q| !crate::agent_question::marked(st, q));
         let step_text = step.as_str().unwrap_or_default();
-        let question_prompt = if step == "questions" {
-            question_prompt(&relay_state)
+        let (question_prompt, owner_prompt) = if step == "questions" {
+            let prompt = super::questions_step_prompt(&relay_state);
+            let owner = prompt
+                .as_ref()
+                .is_some_and(|p| p.get("questionIds").is_some());
+            (prompt, owner)
+        } else if let Some(prompt) = measure_prompt(&relay_state, step_text) {
+            (Some(prompt), false)
         } else {
-            measure_prompt(&relay_state, step_text)
+            let prompt = super::owner_question_prompt(&relay_state);
+            let owner = prompt.is_some();
+            (prompt, owner)
         };
         let question_page = if step == "questions" {
             question_page(&relay_state, repo)
@@ -546,15 +554,20 @@ impl Engine {
             const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
             const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
             const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
+            let form = if owner_prompt {
+                super::OWNER_FORM
+            } else {
+                FORM
+            };
             instruction = match (question_page.is_some(), question_prompt.is_some()) {
                 (true, true) => format!(
-                    "Ask the owner through questionPrompt first. Only if that tool is not available, use questionPage; only if neither is, use any available ask tool or form. {FORM} {PAGE} {FALLBACK} {CHAT} {REPLY}"
+                    "Ask the owner through questionPrompt first. Only if that tool is not available, use questionPage; only if neither is, use any available ask tool or form. {form} {PAGE} {FALLBACK} {CHAT} {REPLY}"
                 ),
                 (true, false) => format!(
                     "Ask the owner through questionPage. Only if that tool is not available, use any available ask tool or form. {PAGE} {FALLBACK} {CHAT} {REPLY}"
                 ),
                 (false, true) => format!(
-                    "Ask the owner through questionPrompt. Only if that tool is not available, use any available ask tool or form. {FORM} {FALLBACK} {CHAT} {REPLY}"
+                    "Ask the owner through questionPrompt. Only if that tool is not available, use any available ask tool or form. {form} {FALLBACK} {CHAT} {REPLY}"
                 ),
                 (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
@@ -711,7 +724,11 @@ impl Engine {
             .iter()
             .any(|q| q.id == crate::named_issue::QUESTION);
         if issue_question {
-            instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
+            instruction = if owner_prompt {
+                "Do not fetch the issue yourself and do not dispatch a planner. Do not change files.".into()
+            } else {
+                "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into()
+            };
         }
         // Links to unknown hosts in outside text wait for the owner (contract 7.2, "Links in
         // outside text"). Nobody opens them or starts work first.
@@ -732,10 +749,14 @@ impl Engine {
             );
         }
         if let Some(question) = host_question {
-            instruction = format!(
-                "Show the owner question {} as written, with its options numbered from 1. Submit their reply word for word with answer {}. Do not open the links it names, do not read the issue's links and do not dispatch a planner or change files.",
-                question.id, question.id
-            );
+            instruction = if owner_prompt {
+                "Do not open the links it names, do not read the issue's links and do not dispatch a planner or change files.".into()
+            } else {
+                format!(
+                    "Show the owner question {} as written, with its options numbered from 1. Submit their reply word for word with answer {}. Do not open the links it names, do not read the issue's links and do not dispatch a planner or change files.",
+                    question.id, question.id
+                )
+            };
         }
         // While the owner answers a handover of the open step, nothing is dispatched again.
         let handover_open = step.as_str().is_some_and(|step| {
@@ -1730,31 +1751,47 @@ impl Engine {
         let blocker = st.questions.iter().find(|question| question.owner_required);
         let blocker_subagent =
             Self::is_subagent_holder(st) || Self::is_run_subagent(st, repo, &st.session);
+        let mut owner_instruction_written = false;
         if let Some(question) = blocker {
             packet["dispatch"] = Value::Null;
             packet["waitingFor"] = json!("owner");
             packet["quiet"] = json!(false);
             if let Some(object) = packet.as_object_mut() {
-                for field in [
-                    "dispatches",
-                    "nativeQuestion",
-                    "questionPrompt",
-                    "questionPage",
-                ] {
+                for field in ["dispatches", "nativeQuestion", "questionPage"] {
                     object.remove(field);
                 }
             }
             if blocker_subagent {
+                if let Some(object) = packet.as_object_mut() {
+                    object.remove("questionPrompt");
+                }
                 packet["quiet"] = json!(true);
                 packet["questions"] = json!([]);
                 if let Some(object) = packet.as_object_mut() {
                     object.remove("answerElsewhere");
                 }
                 packet["instruction"] = json!(crate::build_steps::HAND_BACK);
+            } else if packet.get("questionPrompt").is_some() {
+                packet["instruction"] = json!(super::owner_prompt_instruction());
+                owner_instruction_written = true;
             } else {
                 packet["instruction"] =
                     json!(super::handover::agent_next(&question.id, &question.text));
             }
+        }
+        // The owner-question form at a step other than `questions` carries its own sentences.
+        if step != "questions"
+            && owner_prompt
+            && !st.eval
+            && !owner_instruction_written
+            && packet.get("questionPrompt").is_some()
+            && !packet["instruction"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(crate::build_steps::HAND_BACK))
+        {
+            let text = super::owner_prompt_instruction();
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{} {text}", instruction.trim_end()));
         }
         // The main agent explains a new phase to the owner in one fixed line (contract §7.2,
         // "Packet field: `phaseIntro`"). The tool description's progress rule says to tell it,
