@@ -1,0 +1,593 @@
+{
+  "decisions": [
+    {
+      "answer": "Agent resolves conflicts",
+      "answeredAt": 1798566221830,
+      "askedAt": 1798566158248,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Keep draft, tell owner",
+        "Pause and ask owner",
+        "Agent resolves conflicts"
+      ],
+      "question": "Git cannot merge the default branch into the run branch on its own. What should the run do then?",
+      "reply": "on a conflict, try to autosolve and only flag it if its hard for you",
+      "source": "owner"
+    },
+    {
+      "answer": "ADLC merges and pushes",
+      "answeredAt": 1798566222086,
+      "askedAt": 1798566158248,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "ADLC merges and pushes",
+        "Agent uses GitHub button"
+      ],
+      "question": "Who writes the update of the run branch?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798566747327,
+      "id": "approval-b87b9e86322e",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Pass the default branch name to the guard and allow only that one remote branch.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "An agent could pull unrelated remote work into the run branch. A later check should refuse it, so the risk is small.",
+      "line": 419,
+      "path": "crates/adlc-paths/src/shell/git.rs",
+      "problem": "The guard allows a merge of any origin branch, not only the default branch that the rule names.",
+      "reviewer": "security",
+      "risk": "weak-guard",
+      "severity": "low",
+      "step": "review",
+      "text": "merge_resolution accepts `git merge origin/<anything>` whose name uses only letters, digits and `._-/`. It does not compare the name with the default branch. The deny text and the vector `base-sync-merge-other-ref-denied` say only the default branch is allowed, but `git merge origin/other-feature` passes the guard and merges unrelated remote code into the run branch. `resolution::find` later refuses a head whose second parent is not the default tip, so the damage is limited, but the guard is weaker than its text and than the spec (check 7: only the merge of the default branch). The guard has no default branch name to compare with, so the name would have to be passed in."
+    },
+    {
+      "fix": "Quote or escape the file names in the message and escape glob characters in the write list.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "A crafted file name could steer the agent or widen what it may write. The writer must already be able to push to the default branch.",
+      "line": 1295,
+      "path": "crates/adlc/src/pull_request_step.rs",
+      "problem": "File names from the default branch go into agent instructions and write rules without quoting or escaping.",
+      "reviewer": "security",
+      "risk": "unescaped-untrusted-text",
+      "severity": "low",
+      "step": "review",
+      "text": "base_sync_conflict_refusal writes the conflicting file names and the origin default branch name into the instruction text for the agent, unquoted and unescaped. Git paths can hold spaces, backticks and newlines, and a contributor to the default branch controls them. A crafted path can add text that reads like an instruction to the agent. The agent should treat these names as data. Also, base-sync-conflict.json stores the same paths, and `may_write_for` returns them unescaped as write globs. A path with `*`, `?` or `[` (for example a Next.js `[id].tsx` route) then matches other files, or fails to match its own file if the glob is read as a pattern. I did not check how may_write entries are matched."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "files": 6,
+        "from": "light",
+        "modules": 2,
+        "origin": "plan scope",
+        "to": "full"
+      },
+      {
+        "at": "review",
+        "from": "full",
+        "origin": "R1-security-1",
+        "signal": "sensitive-code",
+        "tag": "sensitive",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 18,
+      "lightLines": 150,
+      "lines": 1194,
+      "modules": 4
+    },
+    "final": "deep",
+    "gates": {
+      "person": 3,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3129,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3129"
+  },
+  "run": "T-01MB1E3V1PNQ7N69A71B3TN07T",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "item": 1,
+          "reason": "The approved plan keeps a failed fetch or push non-blocking: it logs result failed and falls back to today's behavior, so a network problem never blocks the step.",
+          "status": "dismissed"
+        },
+        {
+          "item": 2,
+          "reason": "A plain push on top of an earlier update merge is refused by origin, and the conflict instruction's hard-conflict path tells the agent to run git merge --abort and report the blocker to the owner instead of marking the pull request ready.",
+          "status": "dismissed"
+        },
+        {
+          "by": "base_sync_conflict_asks_the_agent_to_resolve and the base-sync tool-before vectors: the plain commit accepts -a/--all to stage resolved files, and base-sync-conflict.json is cleared when ADLC accepts the resolution.",
+          "item": 3,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "failure-cause",
+          "text": "A failed fetch or push falls back to marking ready without a successful update. This can leave a behind or conflicting pull request ready, contrary to the request. Should a sync failure block readiness instead?"
+        },
+        {
+          "kind": "failure-cause",
+          "text": "After an earlier update merge, the remote run branch is ahead of the local certified commit. If the next update conflicts, merging the default branch locally from the certified commit cannot produce a fast-forward push on top of the earlier remote update. The conflict workflow needs a specified way to start from the accepted remote head."
+        },
+        {
+          "kind": "ambiguity",
+          "text": "The conflict instructions require a plain push, but the command rules permit only merge, abort and commit while the conflict file exists. The spec does not say when that file is cleared or how resolved files are staged, so the agent may be unable to complete the resolution or run its checks."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The pull request stays a draft and the run finishes. The finished message names the conflicting files, and the owner resolves them.",
+            "label": "Keep draft, tell owner"
+          },
+          {
+            "effect": "The step waits with an owner question until the owner resolves the conflict, then checks again.",
+            "label": "Pause and ask owner"
+          },
+          {
+            "effect": "The agent edits the conflicted files. ADLC then checks the result in a resolution round before marking ready.",
+            "label": "Agent resolves conflicts"
+          }
+        ],
+        "reason": "It reuses the existing draft hold, and the existing resolution round checks the owner's fix later.",
+        "recommended": "Keep draft, tell owner",
+        "text": "Git cannot merge the default branch into the run branch on its own. What should the run do then?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "ADLC writes the same clean merge that it writes when a run closes, and pushes it. It logs the time it took.",
+            "label": "ADLC merges and pushes"
+          },
+          {
+            "effect": "The agent runs GitHub's update-branch command. ADLC only checks the result, so it cannot time the update itself.",
+            "label": "Agent uses GitHub button"
+          }
+        ],
+        "reason": "ADLC already writes this merge at close, and only ADLC can log the update with its own duration.",
+        "recommended": "ADLC merges and pushes",
+        "text": "Who writes the update of the run branch?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how the resolution can build on the earlier update before it is pushed.",
+          "impact": "A routine conflict leaves the pull request stuck and requires owner intervention.",
+          "line": 1293,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "A conflict after an earlier update cannot be resolved with the supplied steps.",
+          "risk": "resolution-blocked",
+          "severity": "high",
+          "tag": "contract",
+          "text": "After a clean update, the remote run branch contains the update merge but the local branch remains at the certified commit. If a later default-branch update conflicts, this instruction starts the resolution from the local certified commit instead of the remote update head. The resulting merge does not contain the remote head, so the required plain push is rejected as non-fast-forward. The conflicting files can also differ between those two starting points. This blocks agent resolution of a conflict following an earlier update."
+        },
+        {
+          "fix": "Check how the local reference is updated when the default branch history changes.",
+          "impact": "The agent can merge the wrong version and cannot complete the requested conflict resolution.",
+          "line": 1553,
+          "path": "crates/adlc-evidence/src/evidence.rs",
+          "problem": "A rewritten default branch leaves the local reference pointing at its old commit.",
+          "risk": "stale-default-ref",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When the remote default branch is force-pushed or otherwise moves non-fast-forward, track_default silently retains the old origin tracking ref even though the sync checks the newly fetched default tip. If that new tip conflicts, the refusal asks the agent to merge origin/<default>, which still names the old tip. The agent therefore merges the wrong commit, and retrying cannot resolve the conflict against the actual default branch."
+        },
+        {
+          "fix": "Check the requested branch against the recorded default branch before allowing the merge.",
+          "impact": "An agent can merge unrelated changes into the run while resolving a conflict.",
+          "line": 419,
+          "path": "crates/adlc-paths/src/shell/git.rs",
+          "problem": "The conflict guard allows a merge from any remote branch, not just the default branch.",
+          "risk": "wrong-branch-merge",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "merge_resolution only checks for the origin/ prefix and valid branch-name characters, so a command such as `git merge origin/other` is allowed during an open base-sync conflict even when the default branch is main. A clean merge can modify files outside the conflict list and create a commit, contrary to the command and write restrictions for this step."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Clear the conflict record whenever a later update finds the branch current or updates it cleanly, and test that case.",
+          "impact": "The step keeps its narrow write and command limits for a conflict that no longer exists.",
+          "line": 1270,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "After a conflict is aborted and a later update merges cleanly, the record of the old conflict is never removed.",
+          "risk": "stale-conflict-record",
+          "severity": "medium",
+          "tag": null,
+          "text": "The base-sync conflict record (base-sync-conflict.json) is removed only in log_resolution, which runs only when resolution::find accepts the local or pull request head. A later sync that returns Current or Updated, or a stacked skip, leaves the record in place. Path: the sync reports a conflict, the agent runs `git merge --abort` and reports the blocker, then the default branch moves so the next sync merges cleanly (Updated) or the branch becomes current. The record stays, so may_write_for at pull-request still returns only the old conflict files, and decide_line still applies the conflict-only git rules with the recorded baseSyncDefault, also in a later resolution round or reopened pull-request step. Remove the record whenever the sync result is current, updated or skipped, and add a table row for a conflict followed by a clean update."
+        },
+        {
+          "fix": "When the local commit already contains the update and the default branch, ask for the push instead of a reset.",
+          "impact": "The agent can throw away a finished conflict fix and must redo it.",
+          "line": 1336,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "When a branch already has an earlier update and the agent's fix is not pushed yet, ADLC tells it to reset away the fix.",
+          "risk": "lost-resolution",
+          "severity": "medium",
+          "tag": null,
+          "text": "prepare_conflict_checkout returns an error when the local HEAD is neither the certified commit nor the target update merge. When origin's run branch holds an earlier update merge and the agent has committed its resolution merge locally but not pushed it yet (or the push failed), the next done reaches the Conflict result again (origin is still at the update merge), the local HEAD is the resolution commit, and the refusal says `Check out <branch> at <certified> with a clean working tree`. Following it discards the agent's resolution. In the case without an earlier update merge, target == certified returns early and the refusal instead names the push. The refusal for a local HEAD that already merges the default tip over the target should ask for the push, not a reset."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Allow the message file option only for the merge message file that git writes, or drop it and keep only the other message options.",
+          "impact": "A private file, such as a credential, could end up in a public commit on the remote.",
+          "line": 447,
+          "path": "crates/adlc-paths/src/shell/git.rs",
+          "problem": "A conflict-time commit may read any file as its message, and the push then publishes that file's text.",
+          "risk": "arbitrary-file-read",
+          "severity": "medium",
+          "tag": "sensitive",
+          "text": "commit_resolution accepts `-F <path>` with any nonempty literal value, and `decide_line` returns Decision::Allow for it without further path checks. While a base-sync conflict is open the agent can run `git commit -a -F /any/readable/file` (or `-F -` reading stdin). Git then copies that file into the commit message, and the plain push the refusal text asks for publishes it to origin. This is an arbitrary file read that ends in a public commit message, and it avoids any read guard that applies to other tools. The vector only needs `-F .git/MERGE_MSG`. I did not check the read rules that apply elsewhere."
+        },
+        {
+          "fix": "Pass the default branch name to the guard and allow only that one remote branch. Check that a merge of another origin branch is then refused.",
+          "impact": "An agent could pull unrelated remote work into the run branch. A later check should refuse it, so the risk is small.",
+          "line": 419,
+          "path": "crates/adlc-paths/src/shell/git.rs",
+          "problem": "The guard allows a merge of any origin branch, not only the default branch that the rule names.",
+          "risk": "weak-guard",
+          "severity": "low",
+          "tag": null,
+          "text": "merge_resolution accepts `git merge origin/<anything>` whose name uses only letters, digits and `._-/`. It does not compare the name with the default branch. The deny text and the vector `base-sync-merge-other-ref-denied` say only the default branch is allowed, but `git merge origin/other-feature` passes the guard and merges unrelated remote code into the run branch. `resolution::find` later refuses a head whose second parent is not the default tip, so the damage is limited, but the guard is weaker than its text and than the spec (check 7: only the merge of the default branch). The guard has no default branch name to compare with, so the name would have to be passed in."
+        },
+        {
+          "fix": "Quote or escape the file names in the message and escape glob characters in the write list. Check that a name like [id].tsx matches only itself.",
+          "impact": "A crafted file name could steer the agent or widen what it may write. The writer must already be able to push to the default branch.",
+          "line": 1295,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "File names from the default branch go into agent instructions and write rules without quoting or escaping.",
+          "risk": "unescaped-untrusted-text",
+          "severity": "low",
+          "tag": null,
+          "text": "base_sync_conflict_refusal writes the conflicting file names and the origin default branch name into the instruction text for the agent, unquoted and unescaped. Git paths can hold spaces, backticks and newlines, and a contributor to the default branch controls them. A crafted path can add text that reads like an instruction to the agent. The agent should treat these names as data. Also, base-sync-conflict.json stores the same paths, and `may_write_for` returns them unescaped as write globs. A path with `*`, `?` or `[` (for example a Next.js `[id].tsx` route) then matches other files, or fails to match its own file if the glob is read as a pattern. I did not check how may_write entries are matched."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Have the agent start the resolution from the branch on GitHub, and add a test for a conflict after an earlier update.",
+          "impact": "The run gets stuck at the last step with no working way forward for the agent.",
+          "line": 1294,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "After an earlier automatic update, a later conflict cannot be pushed, because the agent merges into an older commit.",
+          "risk": "unreachable-resolution",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 2 and 3 together are not met. When origin's run branch already holds an earlier update merge, sync_run_branch computes the conflict with that merge as first parent, but the refusal tells the agent to run `git merge origin/<default>` in the local checkout, which the Behavior choices keep at the certified commit. The agent's resolution merge then has the certified commit as first parent and does not contain origin's earlier update merge, so the plain `git push origin HEAD` the refusal names is not a fast-forward and origin refuses it; a forced push is not allowed. By then the merge is committed, so the hard-conflict path (`git merge --abort`) no longer applies either. The tests only cover conflicts on a branch with no earlier update merge."
+        },
+        {
+          "fix": "Allow the merge only for the default branch name, and add a vector that refuses another remote branch.",
+          "impact": "The agent can pull unrelated work into the run branch; later checks may catch it, but the rule is broken.",
+          "line": 419,
+          "path": "crates/adlc-paths/src/shell/git.rs",
+          "problem": "While a conflict is open, the agent may merge any branch from GitHub, not only the default branch.",
+          "risk": "guard-too-wide",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 7 and the Changes allow only `git merge origin/<default>` while a conflict is open. merge_resolution accepts any `origin/<name>` that has safe characters, such as `git merge origin/feature-x`, because it never compares the name with the default branch. The only deny vector for another ref uses `git merge main`, so this gap has no test."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add a test case in the branch sync test where the default branch advances a second time after an initial update.",
+          "impact": "A bug in chaining a second update onto an already-updated remote branch could go unnoticed.",
+          "line": 2678,
+          "path": "crates/adlc-next/tests/build/pull_request_step.rs",
+          "problem": "No test verifies that the branch sync can add a second update on top of an earlier update merge.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "Done-when item 2 requires that a run branch that already holds an earlier update merge on GitHub gets the next update on top of it and that the run still accepts the branch, using the non-certified `branch_tip` path in `crates/adlc-evidence/src/evidence.rs:1461-1474`. `publication_probe.rs` only tests `update_merge` acceptance of a manually crafted nested merge, while `base_sync_before_ready` only tests a single update from the certified commit and never calls `sync_run_branch` / `check_with` when origin's run branch is already at an earlier update merge."
+        }
+      ]
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the pull request is returned to draft before the resolution is pushed.",
+          "impact": "Reviewers can see a ready pull request whose remote branch still has conflicts.",
+          "line": 1682,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "A ready pull request with an unpushed conflict resolution is not sent back to draft.",
+          "risk": "ready-conflict",
+          "severity": "medium",
+          "text": "When a mechanical resolution is committed locally but not pushed and the pull request is already ready, this new refusal asks only for a push. The earlier edited-resolution guard does not apply to mechanical resolutions, and this return bypasses the conflict refusal that asks to return a ready pull request to draft. The pull request therefore remains ready while its remote branch still conflicts with the default branch. Check that this case also directs the agent to return the pull request to draft before proceeding."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test build base_sync_conflict_asks_the_agent_to_resolve",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-3tn07t/spec.md",
+              ".adlc/changes/t-3tn07t/review-verdicts.json",
+              "crates/adlc/src/pull_request_step.rs",
+              "crates/adlc-next/tests/build/pull_request_step.rs",
+              "crates/adlc-paths/src/shell/mod.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R2-correctness-1",
+          "reason": "The focused conflict test passed. It checks the undo instruction for a ready PR without a local resolution, and the push instruction for an unpushed local resolution on a draft PR, but not the combination. In check_with, the edited-resolution guard does not catch a mechanical resolution. When sync reports that the remote branch still conflicts and local_resolution_needs_push is true, check_with returns a push-only refusal before reaching base_sync_conflict_refusal. That leaves a ready PR ready until the agent pushes. The proposed order fits the existing workflow: branch on pr.draft at that early return and, for a ready PR, direct the agent to run gh pr ready <n> --undo before pushing the existing commit. Routing through the ordinary conflict refusal unchanged would also instruct the agent to merge again unnecessarily. This is a local fix within the approved draft-on-conflict behavior.",
+          "verdict": "confirmed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test build base_sync",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-paths tool_before_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-3tn07t/spec.md",
+              "crates/adlc/src/pull_request_step.rs",
+              "crates/adlc-evidence/src/evidence.rs",
+              "crates/adlc-evidence/src/resolution.rs",
+              "crates/adlc/src/steps.rs",
+              "crates/adlc/src/lookup.rs",
+              "crates/adlc-paths/src/decide.rs",
+              "crates/adlc-paths/src/shell/git.rs",
+              "crates/adlc-next/tests/build/pull_request_step.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-second-opinion-1",
+          "reason": "The approved spec limits the narrow guard to an open conflict. The only removal is in log_resolution, and resolution::find does not classify a clean merge as a resolution. After an abort, a default-branch revert can make the next sync clean without any local resolution. Current and Updated leave the file behind, as does the stacked skip. Step::may_write_for and the tool context still read the file on subsequent pull-request checks, so the old restrictions remain. Clearing it in those branches works: clear it before continuing for Current/skipped and before the early return for Updated. The focused integration tests and tool-before vectors passed. The integration tests cover abort with the same conflicting tip and removal after an accepted resolution, not abort followed by a clean update.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test build base_sync",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-paths tool_before_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-3tn07t/spec.md",
+              "crates/adlc/src/pull_request_step.rs",
+              "crates/adlc/src/run_merge.rs",
+              "crates/adlc/src/engine/done.rs",
+              "crates/adlc-evidence/src/evidence.rs",
+              "crates/adlc-evidence/src/resolution.rs",
+              "crates/adlc-evidence/src/update_merge.rs",
+              "crates/adlc-paths/src/decide.rs",
+              "crates/adlc-paths/src/shell/git.rs",
+              "crates/adlc-next/tests/build/pull_request_step.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-second-opinion-2",
+          "reason": "At pull-request, both the run-merge guard and the local head check can accept a valid resolution before checking origin. The PR head can still be the earlier clean update. sync_run_branch uses that remote head as its first parent and sees the same conflict; prepare_conflict_checkout then refuses the local resolution because it equals neither target nor certified. Its caller asks to check out the certified commit, which would move the run branch off its finished resolution. With target equal to certified, the helper instead returns early and the normal refusal names the push. A distinct push-only refusal can work before checkout preparation: use the already classified local resolution, verify its first parent is the remote target and that it contains the fetched default tip, then ask for a fast-forward push and retry without marking the PR ready. The guard allows a plain non-forced push. The focused tests passed, but the chained test's resolution helper pushes before invoking the check again, so it misses the unpushed case.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "The change has 915 changed lines (limit 500)",
+        "signal": "wide-change"
+      },
+      {
+        "reason": "review: R1-security-1 (sensitive) commit_resolution accepts '-F <path>' with any nonempty literal value, and 'decide_line' returns Decision::Allow for it witho…",
+        "signal": "sensitive-code"
+      },
+      {
+        "reason": "crates/adlc-next/tests/passes_gate/run_passes_gate.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.224d74104a3959f02040628ea5fc510b855c056a",
+        "commitTime": 1798559904,
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "build": "0.1.0-alpha.7+commit.2e7370f7f9689cd95c6e24c6dbddb3222a77fc7d",
+        "commitTime": 1798574681,
+        "step": "review",
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 4,
+            "id": "correctness",
+            "raised": 4
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 1,
+            "followUps": 2,
+            "id": "security",
+            "raised": 3
+          },
+          {
+            "confirmed": 2,
+            "id": "spec-diff",
+            "raised": 2
+          },
+          {
+            "confirmed": 1,
+            "id": "tests",
+            "raised": 1
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 2,
+            "id": "second-opinion",
+            "raised": 2
+          }
+        ],
+        "rounds": 2,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "9ace561135e9",
+        "kind": "test",
+        "run": "T-01MB1E3V1PNQ7N69A71B3TN07T",
+        "steps": [
+          "review"
+        ],
+        "tree": "96a1dd2533fd"
+      },
+      {
+        "count": 2,
+        "key": "23a8412f5942",
+        "kind": "test",
+        "run": "T-01MB1E3V1PNQ7N69A71B3TN07T",
+        "steps": [
+          "second-opinion"
+        ],
+        "tree": "61136a9b1cca"
+      }
+    ],
+    "scope": {
+      "changed": 43,
+      "unplanned": 8,
+      "unplannedPaths": [
+        "crates/adlc-paths/src/conformance.rs",
+        "crates/adlc-paths/src/shell/mod.rs",
+        "crates/adlc-paths/tests/it/lifecycle.rs",
+        "crates/adlc-schema/src/lib.rs",
+        "crates/adlc/src/engine/packet.rs",
+        "crates/adlc/src/lookup.rs",
+        "crates/adlc/src/resolution_round.rs",
+        "crates/adlc/src/signals.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":18904,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.8,"otherActive":1,"otherChecks":1}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798565923081,"step":"plan","testMs":0,"usage":[{"costUsd":1.4179248100000004,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":3084611,"cacheWrite":107269,"input":11667,"output":19193,"reasoning":7560}}],"wallMs":235272},
+      {"adlcMs":66217,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":1}},"ownerWaitMs":68393,"phase":1,"refusals":{"existing-tests-hint":2,"plan-rules":4},"startedAt":1798566158353,"step":"questions","testMs":0,"usage":[{"costUsd":0.97862041,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":3959516,"cacheWrite":60569,"input":29461,"output":35140,"reasoning":4770}},{"costUsd":1.8833882,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":48,"ms":288405,"tokens":29241},"tokens":{"cacheRead":3569891,"cacheWrite":116838,"input":100,"output":20836,"reasoning":8405}},{"costUsd":1.8951756000000002,"model":"vercel/anthropic/claude-opus-5.5","role":"unknown","tokens":{"cacheRead":2461058,"cacheWrite":151764,"input":106,"output":22501,"reasoning":9685}}],"wallMs":423205},
+      {"adlcMs":695,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.3,"otherActive":2,"otherChecks":1}},"ownerWaitMs":167772,"phase":1,"startedAt":1798566581558,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.18310659,"role":"main","tokens":{"cacheRead":711248,"cacheWrite":8730,"input":5569,"output":4373,"reasoning":487}}],"wallMs":167772},
+      {"adlcMs":3278,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":0}},"phase":1,"startedAt":1798566749330,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00544048,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":5,"ms":6639,"tokens":686},"tokens":{"cacheRead":842496,"input":1800,"output":778}},{"costUsd":0.02614795,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7039,"tokens":406},"tokens":{"cacheRead":30654,"cacheWrite":17985,"input":9,"output":425}}],"wallMs":20839},
+      {"adlcMs":9007,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":2,"otherChecks":0}},"phase":3,"startedAt":1798566770169,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00168417,"model":"vercel/vmc/daily-balance","role":"main","tokens":{"cacheRead":105984,"input":4445,"output":43}}],"wallMs":13307},
+      {"adlcMs":1983434,"buildMs":39765,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798566783476,"wallMs":2380143},{"startedAt":1798572383735,"wallMs":561216},{"startedAt":1798574468544,"wallMs":514627},{"startedAt":1798575630559,"wallMs":400305}],"step":"build","testMs":1049387,"usage":[{"costUsd":0.4930055999999999,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":55326720,"input":339776,"output":131428}},{"costUsd":0.00021695,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","tokens":{"cacheRead":29440,"input":183,"output":24}}],"wallMs":3856291},
+      {"adlcMs":1094339,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":2,"otherChecks":1}},"phase":4,"refusals":{"lint-failed":2,"test-narrow-fallback":1},"rounds":[{"startedAt":1798569163619,"wallMs":807706},{"startedAt":1798572944951,"wallMs":136637},{"startedAt":1798574983171,"wallMs":79641},{"startedAt":1798576030864,"wallMs":100680}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.03103376,"role":"main","tokens":{"cacheRead":5412352,"input":7952,"output":1984}}],"wallMs":1124664},
+      {"adlcMs":107202,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798569971325,"wallMs":31363},{"startedAt":1798573081588,"wallMs":67359},{"startedAt":1798575062812,"wallMs":14852},{"startedAt":1798576131544,"wallMs":20730}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.043433009999999994,"role":"main","tokens":{"cacheRead":2519552,"input":118445,"output":1224}},{"costUsd":0.004270474999999999,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":4,"ms":8023,"tokens":649},"tokens":{"cacheRead":25940,"cacheWrite":29483,"input":12,"output":649}}],"wallMs":134304},
+      {"adlcMs":1763983,"buildMs":476297,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":3,"otherChecks":0}},"phase":5,"refusals":{"test-failed":2,"test-narrow-fallback":2},"rounds":[{"startedAt":1798570002688,"wallMs":2381047},{"startedAt":1798575077664,"wallMs":552895}],"step":"review","testMs":1209272,"usage":[{"costUsd":0.20100352,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":97,"ms":555513,"tokens":72792},"tokens":{"cacheRead":13999104,"input":232864,"output":72792}},{"costUsd":0.055018980000000016,"role":"main","tokens":{"cacheRead":7812096,"input":30814,"output":8255}},{"costUsd":0.15969785,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":21,"ms":106514,"tokens":5486},"tokens":{"cacheRead":550252,"cacheWrite":83573,"input":69,"output":5530}},{"costUsd":0.022226890000000003,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":82014,"tokens":16953},"tokens":{"cacheRead":118528,"input":18549,"output":16997}},{"costUsd":0.33385729999999997,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":9,"ms":109612,"tokens":12117},"tokens":{"cacheRead":370308,"cacheWrite":70113,"input":22,"output":3277,"reasoning":8873}},{"costUsd":0.536863,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":9,"ms":59206,"tokens":6266},"tokens":{"cacheRead":354565,"cacheWrite":68110,"input":20,"output":2525,"reasoning":3741}},{"costUsd":0.6284716,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":16,"ms":105230,"tokens":2327},"tokens":{"cacheRead":426318,"input":123932,"output":2374}},{"costUsd":0.3987485000000001,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":21,"ms":158731,"tokens":6384},"tokens":{"cacheRead":1072290,"cacheWrite":90175,"input":81,"output":6592}}],"wallMs":2933942},
+      {"adlcMs":876320,"buildMs":96022,"conditions":{"start":{"loadPerCpu":2.9,"otherActive":2,"otherChecks":2}},"phase":5,"refusals":{"reviewer-not-answered":1,"test-failed":1,"unclassified":1,"uncommitted-changes":1},"rounds":[{"startedAt":1798573148947,"wallMs":1319597},{"startedAt":1798576152274,"wallMs":164762}],"step":"second-opinion","testMs":722663,"usage":[{"costUsd":{"complete":false,"value":0.29545008},"role":"main","tokens":{"cacheRead":6865958,"cacheWrite":51799,"input":75810,"output":33042},"tokensComplete":false},{"costUsd":0.01680386,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":54278,"tokens":10871},"tokens":{"cacheRead":67072,"input":22278,"output":10899}},{"costUsd":0.7691416,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":14,"ms":89547,"tokens":9078},"tokens":{"cacheRead":404603,"cacheWrite":101125,"input":34,"output":3664,"reasoning":5459}}],"wallMs":1484359}
+    ]
+  }
+}
