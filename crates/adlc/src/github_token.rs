@@ -168,7 +168,7 @@ case "$FIXTURE_MODE" in
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
   slow) : > "$FIXTURE_START"; while [ ! -e "$FIXTURE_RELEASE" ]; do /bin/sleep 0.02; done ;;
-  descendant) : > "$FIXTURE_START"; /bin/sleep 30 & exit 0 ;;
+  descendant) ( while kill -0 $$ 2>/dev/null; do /bin/sleep 0.01; done; : > "$FIXTURE_START"; exec /bin/sleep 30 ) & exit 0 ;;
   large) printf '%s' "$FIXTURE_VALUE" ;;
   invalid) printf '\377' ;;
   *) exit 14 ;;
