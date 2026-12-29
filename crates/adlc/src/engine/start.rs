@@ -858,6 +858,14 @@ impl Engine {
         {
             return Err(refusal);
         }
+        // A request that only asks to start a new run, such as `New run`, names no work. With
+        // no context, ADLC asks the owner what the run should change before any run, folder
+        // or worktree exists. Their answer starts the run. A later start replaces the question.
+        crate::start_goal::clear(repo, session);
+        let names_no_change = crate::start_goal::names_no_change(obj, request.as_deref())?;
+        if self.eval.is_none() && context.is_none() && approved_work.is_none() && names_no_change {
+            return crate::start_goal::ask(repo, session, obj);
+        }
         let clean_next = (
             crate::retroactive::entry::DIRTY_NEXT,
             crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
@@ -917,7 +925,13 @@ impl Engine {
                 worktree::PrRoute::SameBranch(head) => pr_head = Some(head),
                 worktree::PrRoute::Refusal(refusal) => return Err(refusal),
                 worktree::PrRoute::Decision(worktree::Decision::Ask(choice)) => {
-                    return worktree::choice::ask(repo, session, choice, text);
+                    return worktree::choice::ask_with_prompt(
+                        repo,
+                        session,
+                        choice,
+                        text,
+                        capabilities.get("questions") == Some(&true),
+                    );
                 }
                 worktree::PrRoute::Decision(decision) => {
                     return Ok(Self::decision_reply(decision, text));
@@ -1056,9 +1070,10 @@ impl Engine {
         }
         // A go-ahead request names no work. On a branch with unchecked commits it acts as a start
         // with no request: the start context, not its words, says what the work is for.
-        let go_ahead = request
-            .as_deref()
-            .is_some_and(crate::start_context::go_ahead);
+        let go_ahead = names_no_change
+            || request
+                .as_deref()
+                .is_some_and(crate::start_context::go_ahead);
         if let Some(text) = request.as_deref().filter(|_| !merged_here) {
             match work {
                 Ok(work) => {
@@ -1362,6 +1377,7 @@ impl Engine {
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 shown_questions: Vec::new(),
+                shown_finished: Vec::new(),
                 answers: Vec::new(),
                 refused_replies: Vec::new(),
                 proxy_sources: Default::default(),

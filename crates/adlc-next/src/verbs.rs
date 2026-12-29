@@ -145,11 +145,12 @@ pub const VERBS: &[Verb] = &[
             valued("--model", Values::Free),
             valued("--set", Values::Free),
             valued("--context-file", Values::Free),
+            valued("--request-kind", Values::Fixed(&["no-change"])),
             valued("--handoff", Values::Free),
             valued("--parent", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set KEY=VALUE]… [--context-file PATH] [--handoff ID] [--parent BRANCH] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set KEY=VALUE]… [--context-file PATH] [--request-kind no-change] [--handoff ID] [--parent BRANCH] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
                           plan diagram level for this run only; --model sets
@@ -160,7 +161,10 @@ pub const VERBS: &[Verb] = &[
                           --context-file
                           names a file with the agent's context of the chat:
                           the agreed plan, decisions with the owner's answers,
-                          constraints, links and open questions; --handoff
+                          constraints, links and open questions;
+                          --request-kind no-change says the request names no
+                          change, so ADLC asks what the run should change;
+                          --handoff
                           starts from the request and context that a long chat
                           saved for a fresh session; --parent starts the run
                           on an unmerged parent branch and certifies only the

@@ -372,14 +372,36 @@ pub(crate) fn relay(
         return Err(Refusal::new(
             "bad-request",
             "A relayed reopen needs the owner's own words in `reply`.",
-            "Pass the reopen question id as question, the item ids as items and the owner's words verbatim as reply.",
+            "Pass the reopen question id as question, the owner's words verbatim as reply and, when the owner names feedback items, their ids as items. Omit items when the owner asks for a change that is not an item.",
         ));
     };
-    let (_, ids) = parse(&json!({"run": st.run, "items": items.cloned().unwrap_or(Value::Null)}))?;
+    // The owner's request can be the round itself, with no picked items (contract §6).
+    let ids = match items {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) if list.is_empty() => Vec::new(),
+        _ => parse(&json!({"run": st.run, "items": items.cloned()}))?.1,
+    };
     reopen::check_finished(st)?;
     let worktree = target(repo, st)?;
     let table = crate::cli_support::engine_for(worktree.top.clone())?.table;
     let words = crate::approve::relay_words(reply);
+    let request = crate::approve::relay_request(reply);
+    if ids.is_empty() && request.chars().count() > reopen::REQUEST_LIMIT {
+        return Err(Refusal::new(
+            "bad-request",
+            format!(
+                "The owner's words are longer than the {} characters that a feedback round request holds.",
+                reopen::REQUEST_LIMIT
+            ),
+            "Ask the owner to name the feedback items to address, or to split the request into smaller changes.",
+        )
+        .for_owner());
+    }
+    let request = if ids.is_empty() {
+        request
+    } else {
+        String::new()
+    };
     let mut result = reopen::reopen_from(
         &worktree,
         st,
@@ -390,6 +412,7 @@ pub(crate) fn relay(
             question,
             session,
             words: &words,
+            request: &request,
         },
     )?;
     result["action"] = json!(KIND);

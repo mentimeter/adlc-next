@@ -1,0 +1,217 @@
+{
+  "decisions": [
+    {
+      "answer": "No, people read it.",
+      "answeredAt": 1798547070027,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Should spec.md be marked generated?",
+      "source": "context"
+    },
+    {
+      "answer": "No, it ships separately.",
+      "answeredAt": 1798547070027,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Is this tied to the larger run-data change (#3103)?",
+      "source": "context"
+    },
+    {
+      "answer": "All three items",
+      "answeredAt": 1798547328029,
+      "askedAt": 1798547227808,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "All three items",
+        "ticket.json only"
+      ],
+      "question": "The issue plan has three items: mark run-record.json and ticket.json, leave spec.md unmarked, and change this repository only. Which must this run ship?",
+      "reply": "Everything in the ticket.",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798547472785,
+      "id": "approval-a35c0605ade4",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check whether another guard flags edits to older run folders; if not, limit the mark or show those diffs to reviewers.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A changed old run file could pass review unseen, though signals already ignored these files before this change.",
+      "line": 15,
+      "path": ".gitattributes",
+      "problem": "Edits to any older run's ticket or run record are now folded in GitHub and stubbed in the review diff.",
+      "reviewer": "security",
+      "risk": "reduced-review-visibility",
+      "severity": "low",
+      "step": "review",
+      "text": "The pattern `.adlc/changes/*/ticket.json` and `.adlc/changes/*/run-record.json` match every run folder, not only the current run. Once the base holds the marks, mark_generated sets `generated` on any changed file with these names, and between_impl stubs generated paths in the review packet. A change that edits an older run's ticket.json or run-record.json (for example scope, signals, steps, tests.skipReason) is hidden from the reviewer diff and folded in GitHub Files changed. The signal rules already skip these names as run data, so no new signal bypass was found. The spec says only the current ticket reaches the reviewer as a run document; edits to other runs' files are not shown. Not verified in packet code: whether another guard flags edits to a past run's run data."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 1,
+      "lightLines": 150,
+      "lines": 7,
+      "modules": 1
+    },
+    "final": "deep",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3104,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3104"
+  },
+  "run": "T-01MB0W4NSP9D3NCFQRDZ1H2FBP",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "One small edit to this repository's attribute file marks both files and leaves spec.md open.",
+            "label": "All three items"
+          },
+          {
+            "effect": "Only ticket.json folds; run-record.json stays open until the run data leaves the branch.",
+            "label": "ticket.json only"
+          }
+        ],
+        "reason": "The three items are one edit of two lines, and splitting them saves no work.",
+        "recommended": "All three items",
+        "scopeOnly": true,
+        "text": "The issue plan has three items: mark run-record.json and ticket.json, leave spec.md unmarked, and change this repository only. Which must this run ship?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check whether another guard flags edits to older run folders; if not, limit the mark or show those diffs to reviewers.",
+          "impact": "A changed old run file could pass review unseen, though signals already ignored these files before this change.",
+          "line": 15,
+          "path": ".gitattributes",
+          "problem": "Edits to any older run's ticket or run record are now folded in GitHub and stubbed in the review diff.",
+          "risk": "reduced-review-visibility",
+          "severity": "low",
+          "tag": "sensitive",
+          "text": "The pattern `.adlc/changes/*/ticket.json` and `.adlc/changes/*/run-record.json` match every run folder, not only the current run. Once the base holds the marks, mark_generated sets `generated` on any changed file with these names, and between_impl stubs generated paths in the review packet. A change that edits an older run's ticket.json or run-record.json (for example scope, signals, steps, tests.skipReason) is hidden from the reviewer diff and folded in GitHub Files changed. The signal rules already skip these names as run data, so no new signal bypass was found. The spec says only the current ticket reaches the reviewer as a run document; edits to other runs' files are not shown. Not verified in packet code: whether another guard flags edits to a past run's run data."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": ".gitattributes adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "crates/adlc-signals/tests/it/git_diff.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.f79c0025fcefdc26d589f1fca63081ece36b80bb",
+        "commitTime": 1798540923,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "second-opinion"
+          }
+        ],
+        "rounds": 1,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 10,
+      "unplanned": 1,
+      "unplannedPaths": [
+        "crates/adlc-signals/tests/it/git_diff.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":4310,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798547076393,"step":"plan","testMs":0,"usage":[{"costUsd":0.822748,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":966815,"cacheWrite":65277,"input":50,"output":11149,"reasoning":3991}}],"wallMs":151466},
+      {"adlcMs":5357,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"ownerWaitMs":101445,"phase":1,"refusals":{"existing-tests-hint":1},"startedAt":1798547227859,"step":"questions","testMs":0,"usage":[{"costUsd":0.49045639999999996,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":688682,"cacheWrite":27404,"input":30,"output":8758,"reasoning":2021}}],"wallMs":187232},
+      {"adlcMs":736,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"ownerWaitMs":59520,"phase":1,"startedAt":1798547415091,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.1284988,"role":"main","tokens":{"cacheRead":224044,"cacheWrite":10798,"input":10,"output":1379,"reasoning":104}}],"wallMs":59520},
+      {"adlcMs":3125,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"phase":1,"startedAt":1798547474611,"step":"premortem","testMs":0,"usage":[{"costUsd":0.09470200000000001,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":3,"ms":7273,"tokens":703},"tokens":{"cacheRead":338515,"cacheWrite":2195,"input":16,"output":798}},{"costUsd":0.021615600000000002,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":3839,"tokens":154},"tokens":{"cacheRead":28382,"cacheWrite":15446,"input":9,"output":176}}],"wallMs":16511},
+      {"adlcMs":8214,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"phase":3,"startedAt":1798547491122,"step":"test-first","testMs":0,"usage":[{"costUsd":0.046429,"model":"vercel/vmc/daily-intelligence","role":"main","tokens":{"cacheRead":57430,"cacheWrite":6791,"input":2,"output":49}}],"wallMs":12106},
+      {"adlcMs":118660,"buildMs":80735,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"state-io":2},"startedAt":1798547503228,"step":"build","testMs":7748,"usage":[{"costUsd":0.59476344,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":1686406,"cacheWrite":80076,"input":126962,"output":13526,"reasoning":308}}],"wallMs":1996559},
+      {"adlcMs":100481,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"lint-failed":1},"startedAt":1798549499787,"step":"static-checks","testMs":0,"usage":[{"costUsd":0.01398879,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":12,"ms":106408,"tokens":4757},"tokens":{"cacheRead":1041408,"input":15919,"output":4802}}],"wallMs":134926},
+      {"adlcMs":10499,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":0}},"phase":4,"startedAt":1798549634713,"step":"mutation","testMs":0,"usage":[{"costUsd":0.0006093199999999999,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":12119,"tokens":50},"tokens":{"cacheRead":88064,"input":476,"output":50}}],"wallMs":12139},
+      {"adlcMs":10023,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.1,"otherActive":1,"otherChecks":0}},"phase":5,"startedAt":1798549646852,"step":"review","testMs":0,"usage":[{"costUsd":0.21585828,"role":"main","tokens":{"cacheRead":809958,"cacheWrite":6424,"input":368,"output":1949,"reasoning":51}},{"costUsd":0.03183275,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":4105,"tokens":164},"tokens":{"cacheRead":36225,"cacheWrite":23254,"input":9,"output":189}},{"costUsd":0.11792269999999999,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":15421,"tokens":1561},"tokens":{"cacheRead":58542,"cacheWrite":38577,"input":8,"output":793,"reasoning":768}},{"costUsd":0.180028,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":9089,"tokens":144},"tokens":{"cacheRead":24120,"input":42951,"output":170}}],"wallMs":52012},
+      {"adlcMs":4821,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":0}},"phase":5,"startedAt":1798549698864,"step":"second-opinion","testMs":0,"usage":[{"costUsd":0.09038719999999999,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":1,"ms":3874,"tokens":463},"tokens":{"cacheRead":336536,"cacheWrite":2372,"input":10,"output":559}},{"costUsd":0.2128852,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":2,"ms":8137,"tokens":580},"tokens":{"cacheRead":58616,"cacheWrite":37770,"input":8,"output":261,"reasoning":353}}],"wallMs":420008}
+    ]
+  }
+}

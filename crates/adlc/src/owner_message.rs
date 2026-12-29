@@ -100,6 +100,7 @@ pub(crate) struct OwnerNote {
     lines: Vec<String>,
     action: Option<OwnerAction>,
     details: Option<String>,
+    blocker_line: bool,
 }
 
 impl OwnerNote {
@@ -109,11 +110,20 @@ impl OwnerNote {
             lines: Vec::new(),
             action: None,
             details: None,
+            blocker_line: false,
         }
     }
 
     pub(crate) fn line(mut self, line: impl Into<String>) -> Self {
         self.lines.push(line.into());
+        self
+    }
+
+    /// Allows the blocker line of the blocker handover to hold up to
+    /// [`crate::blocker_report::SENTENCE_WORDS_MAX`] words after its lead. Only the actual blocker
+    /// handover sets this, and only for a line that starts with the lead.
+    pub(crate) fn allow_blocker_line(mut self) -> Self {
+        self.blocker_line = true;
         self
     }
 
@@ -224,7 +234,15 @@ impl OwnerNote {
             if line.contains('\n') || line.contains('\r') {
                 problems.push("line-multiline".to_owned());
             }
-            if words(trimmed) > LINE_WORDS_MAX {
+            let blocker_tail = self
+                .blocker_line
+                .then(|| trimmed.strip_prefix(crate::blocker_report::LINE_LEAD))
+                .flatten();
+            let too_long = match blocker_tail {
+                Some(tail) => words(tail) > crate::blocker_report::SENTENCE_WORDS_MAX,
+                None => words(trimmed) > LINE_WORDS_MAX,
+            };
+            if too_long {
                 problems.push(format!("line-too-many-words: {}", words(trimmed)));
             }
             if line.contains('`') {
@@ -371,11 +389,16 @@ pub(crate) fn validate_rendered(text: &str) -> Vec<String> {
             ActionKind::Plain => action.sentence.replace('`', ""),
         };
     }
+    let blocker_line = headline == crate::blocker_report::HEADLINE
+        && note_lines
+            .first()
+            .is_some_and(|line| line.starts_with(crate::blocker_report::LINE_LEAD));
     OwnerNote {
         headline,
         lines: note_lines,
         action,
         details: None,
+        blocker_line,
     }
     .validate()
 }
@@ -629,6 +652,33 @@ mod tests {
                 .iter()
                 .any(|problem| problem.contains("action-more-than-one-command"))
         );
+        let words50 = "word ".repeat(50).trim_end().to_owned();
+        let blocker = OwnerNote::new(crate::blocker_report::HEADLINE)
+            .line(format!("{}{words50}.", crate::blocker_report::LINE_LEAD))
+            .line(safe_line())
+            .reply("retry")
+            .allow_blocker_line();
+        assert!(blocker.is_valid(), "{:?}", blocker.validate());
+        assert_eq!(validate_rendered(&blocker.render()), Vec::<String>::new());
+        let ordinary = OwnerNote::new("ADLC needs your decision.")
+            .line(format!("{}{words50}.", crate::blocker_report::LINE_LEAD))
+            .reply("retry");
+        assert!(
+            ordinary
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("line-too-many-words"))
+        );
+        let other_line = OwnerNote::new(crate::blocker_report::HEADLINE)
+            .line("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen")
+            .reply("retry")
+            .allow_blocker_line();
+        assert!(
+            other_line
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("line-too-many-words"))
+        );
     }
 
     #[test]
@@ -682,6 +732,7 @@ mod tests {
                     .get("details")
                     .and_then(|details| details.as_str())
                     .map(str::to_owned),
+                blocker_line: false,
             };
             let problems = note.validate();
             let valid = row["expect"]["valid"].as_bool().unwrap();

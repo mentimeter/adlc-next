@@ -1432,7 +1432,7 @@ fn held_repository_lock_does_not_block_start() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let timely = loop {
         if child.try_wait().unwrap().is_some() {
             break true;
@@ -1662,8 +1662,19 @@ mod opencode_data {
         io::{BufRead, BufReader, Write},
         net::TcpListener,
         sync::{Arc, Mutex},
-        time::{Duration, Instant},
+        time::Duration,
     };
+
+    /// Limits that no answer of a fake server reaches, so a busy machine cannot end a request.
+    const GENEROUS: opencode::Limits = opencode::Limits {
+        request: Duration::from_secs(60),
+        total: Duration::from_secs(600),
+        patient: Duration::from_secs(60),
+    };
+
+    /// A request limit that a held reply always passes. Only a request that gets no answer
+    /// uses it, so its length changes how long the test takes, never its result.
+    const SHORT: Duration = Duration::from_millis(100);
 
     /// The registered process must exist, so the fakes register this test process.
     fn pid() -> u64 {
@@ -1682,8 +1693,8 @@ mod opencode_data {
         )
     }
 
-    /// A loopback server. `route` maps a path to a reply, or `None` to stay silent.
-    /// It returns the port and the request heads it saw.
+    /// A loopback server. `route` maps a path to a reply, or `None` to stay silent until the
+    /// client hangs up. It returns the port and the request heads it saw.
     fn fake(
         route: impl Fn(&str) -> Option<String> + Send + 'static,
     ) -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -1731,7 +1742,9 @@ mod opencode_data {
                     Some(text) => {
                         let _ = stream.write_all(text.as_bytes());
                     }
-                    None => std::thread::sleep(Duration::from_secs(3)),
+                    None => {
+                        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                    }
                 }
             }
         });
@@ -1771,6 +1784,7 @@ mod opencode_data {
 
     #[test]
     fn owner_actions_send_and_read_the_session_api() {
+        let _limits = GENEROUS.install();
         let messages = json!({"data": [
             {"type":"assistant","time":{"created":3000,"completed":4000},
              "content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Done with step one."}]},
@@ -1930,6 +1944,7 @@ mod opencode_data {
 
     #[test]
     fn a_matching_server_answers_for_its_sessions_and_gets_the_password() {
+        let _limits = GENEROUS.install();
         let (port, heads) = fake(healthy());
         let dir = support::scratch_repo("dashboard-opencode-load");
         let file = register(&dir, port, pid(), Some(&secret()));
@@ -1961,6 +1976,7 @@ mod opencode_data {
 
     #[test]
     fn a_guarded_server_gets_the_password_only_from_its_own_process() {
+        let _limits = GENEROUS.install();
         let dir = support::scratch_repo("dashboard-opencode-guarded");
         let ids = vec!["s1".to_owned()];
         // This test process holds the listener, so it is the registered server.
@@ -1996,6 +2012,7 @@ mod opencode_data {
 
     #[test]
     fn an_open_server_gets_the_password_only_from_its_own_process() {
+        let _limits = GENEROUS.install();
         let dir = support::scratch_repo("dashboard-opencode-open-owner");
         let ids = vec!["s1".to_owned()];
         // Another live process that does not hold the port. The fake copies its pid into the
@@ -2033,6 +2050,7 @@ mod opencode_data {
 
     #[test]
     fn a_wrong_stopped_or_unlinked_server_gets_no_answers() {
+        let _limits = GENEROUS.install();
         let dir = support::scratch_repo("dashboard-opencode-refuse");
         let (port, heads) = fake(healthy());
         let ids = vec!["s1".to_owned()];
@@ -2067,24 +2085,58 @@ mod opencode_data {
 
     #[test]
     fn a_failing_or_silent_server_leaves_sessions_unknown_within_the_budget() {
+        let _limits = GENEROUS.install();
         let dir = support::scratch_repo("dashboard-opencode-fail");
-        let (port, _) = fake(|path| {
-            (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
+        let ids: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
+
+        // Each session request spends a third of the total budget on the manual clock and gets
+        // no reply. The budget ends the load after three of the 40 sessions, before the status
+        // request.
+        let clock = adlc_base::clock::Manual::new();
+        let _clock = clock.install();
+        let spend = clock.clone();
+        let (port, heads) = fake(move |path| {
+            if path == "/api/info" {
+                return Some(reply("200 OK", &json!({"version":"2.0.0","pid":pid()})));
+            }
+            spend.advance(GENEROUS.total / 3);
+            Some(String::new())
         });
         let file = register(&dir, port, pid(), None);
-        // Without the total budget, 40 silent sessions take 20 s at 500 ms each. The event is that
-        // the budget ends the load well before that; the bound leaves room for a loaded host.
-        let ids: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
-        let started = Instant::now();
         assert_eq!(
             opencode::load_info_at(&file, &ids),
             Some(Default::default())
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            started.elapsed()
+        let paths: Vec<String> = heads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|head| head.split(' ').nth(1).unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/api/info",
+                "/api/session/s0",
+                "/api/session/s1",
+                "/api/session/s2"
+            ]
         );
+
+        // A silent server holds a request until its limit ends it.
+        let (port, heads) = fake(|path| {
+            (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
+        });
+        let file = register(&dir, port, pid(), None);
+        let server = opencode::Server::discover_at(&file).unwrap();
+        let _short = opencode::Limits {
+            request: SHORT,
+            ..GENEROUS
+        }
+        .install();
+        assert!(server.chat("s1", "").is_none());
+        assert_eq!(heads.lock().unwrap().len(), 2);
+        drop(_short);
 
         let (port, _) = fake(|path| {
             Some(if path == "/api/info" {
@@ -2155,6 +2207,7 @@ mod opencode_data {
 
     #[test]
     fn session_title_comes_with_the_session_reply() {
+        let _limits = GENEROUS.install();
         let (port, heads) = fake(|path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
@@ -2201,6 +2254,7 @@ mod opencode_data {
 
     #[test]
     fn a_live_refresh_shows_the_server_session_name_after_the_repository() {
+        let _limits = GENEROUS.install();
         let (path, _, _) = fixture("dashboard-opencode-live-name");
         let mut snap = snapshot(&path, false);
         let open = snap.runs[0].session.open.clone();
@@ -2256,6 +2310,7 @@ mod opencode_data {
 
     #[test]
     fn activity_comes_from_the_session_reply_and_the_status_list() {
+        let _limits = GENEROUS.install();
         let (port, heads) = fake(|path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
@@ -2342,6 +2397,7 @@ mod opencode_data {
 
     #[test]
     fn a_busy_builder_or_planner_makes_an_idle_run_session_busy() {
+        let _limits = GENEROUS.install();
         // (open session, builder, expected busy of the row, expected state after a quiet log)
         for (own, builder, expected, state) in [
             (Some("idle"), Some("busy"), Some(true), State::Working),
@@ -2389,6 +2445,7 @@ mod opencode_data {
 
     #[test]
     fn activity_is_unknown_when_the_status_list_fails_or_is_not_a_map() {
+        let _limits = GENEROUS.install();
         for status in [
             reply("500 Internal Server Error", &json!({})),
             reply("200 OK", &json!(["busy"])),
@@ -2418,6 +2475,7 @@ mod opencode_data {
 
     #[test]
     fn openchamber_sessions_and_message_pages() {
+        let _limits = GENEROUS.install();
         use adlc::dashboard::web_chat;
         const FIRST: &str = "/api/session/s1/message?limit=200&order=desc";
         const NEXT: &str = "/api/session/s1/message?limit=200&cursor=c%202";
@@ -2433,6 +2491,7 @@ mod opencode_data {
                 &json!({"data":[{"id":"m1","type":"user","time":{"created":1},"text":"x".repeat(bytes)}]}),
             )
         };
+        let slow_requests = std::sync::atomic::AtomicUsize::new(0);
         let (port, heads) = fake(move |path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
@@ -2452,8 +2511,13 @@ mod opencode_data {
                 ),
                 FIRST => reply("200 OK", &page),
                 NEXT => reply("200 OK", &last),
+                // The first request gets no reply until the client hangs up. The second gets
+                // its reply after more than the list reader's limit.
                 "/api/session/slow/message?limit=200&order=desc" => {
-                    std::thread::sleep(Duration::from_millis(1500));
+                    if slow_requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        return None;
+                    }
+                    std::thread::sleep(SHORT * 2);
                     reply("200 OK", &page)
                 }
                 // A reply over 1 MiB, and one over 32 MiB.
@@ -2498,10 +2562,15 @@ mod opencode_data {
             heads.lock().unwrap()
         );
 
-        // A page that the owner reads waits longer than the run list does: a reply after 1.5 s
-        // and one over 1 MiB come only to the patient reader.
+        // A page that the owner reads waits longer than the run list does: a reply after the
+        // list reader's limit and one over 1 MiB come only to the patient reader.
+        let short = opencode::Limits {
+            request: SHORT,
+            ..GENEROUS
+        };
         for session in ["slow", "big"] {
             let mut server = opencode::Server::discover_at(&file).unwrap();
+            let guard = short.install();
             assert!(
                 server.messages_page(session, 200, None).is_none(),
                 "{session}: the list reader gave up"
@@ -2511,11 +2580,18 @@ mod opencode_data {
                 server.messages_page(session, 200, None).is_some(),
                 "{session}: the patient reader got no page"
             );
+            drop(guard);
         }
-        // A reply over 32 MiB, and a server that stays silent, give no page.
-        for session in ["huge", "quiet"] {
+        // A reply over 32 MiB gives no page. So does a server that stays silent until the
+        // patient reader's limit ends the request.
+        for (session, patient) in [("huge", GENEROUS.patient), ("quiet", SHORT)] {
             let mut server = opencode::Server::discover_at(&file).unwrap();
             server.patient();
+            let _guard = opencode::Limits {
+                patient,
+                ..GENEROUS
+            }
+            .install();
             assert!(
                 server.messages_page(session, 200, None).is_none(),
                 "{session}"

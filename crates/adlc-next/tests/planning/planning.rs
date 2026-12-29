@@ -1358,6 +1358,85 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
         let reply = model.one(Call::send("next"));
         assert!(reply.get("questionPrompt").is_none(), "{label}: {reply}");
     }
+    let owner_questions = [
+        (
+            "handover",
+            json!({"id":"handover-build","text":"The build needs a decision.","options":["retry","stop"]}),
+        ),
+        (
+            "blocker",
+            json!({"id":"handover-mutation","text":"The agent is blocked.","options":["retry","stop"],"ownerRequired":true}),
+        ),
+        (
+            "ignore-file",
+            json!({"id":"handover-build","text":"Ignore files appeared.","options":["accept","stop"]}),
+        ),
+        (
+            "test-report",
+            json!({"id":"handover-build","text":"A test outside the change fails.","options":["fix","retry","stop"]}),
+        ),
+        (
+            "link",
+            json!({"id":"link-0123abcd-012345","text":"The planner could not read a link.","options":["retry","continue"]}),
+        ),
+        (
+            "mcp",
+            json!({"id":"mcp-0123abcd-012345","text":"No MCP server for the link's host.","options":["retry","stop"]}),
+        ),
+        (
+            "host",
+            json!({"id":"host-0123abcd","text":"The issue links to an unknown host.","options":["read","skip","stop"]}),
+        ),
+        (
+            "named-issue",
+            json!({"id":"named-issue","text":"ADLC could not read the issue.","options":["retry","stop"]}),
+        ),
+        (
+            "not-run",
+            json!({"id":"not-run-review","text":"Review did not run.","options":["continue","stop"]}),
+        ),
+    ];
+    for (label, capabilities, away) in [
+        ("owner-no-form", json!({}), None),
+        ("owner-form-off", json!({"questions":false}), None),
+        ("owner-form-away", json!({"questions":true}), Some("5m")),
+    ] {
+        for (kind, question) in &owner_questions {
+            let mut model = Model::asking_first(&format!("questions-{label}-{kind}"));
+            if let Some(away) = away {
+                model.replay(vec![Call::write(
+                    ".git/personal/settings.json",
+                    asking_first(json!({"owner":{"away":away}})),
+                )]);
+            }
+            let started = model.one(Call::send_with(
+                "start",
+                json!({"request":"Export rows", "capabilities":capabilities}),
+            ));
+            let run = started["run"].as_str().unwrap();
+            let path = model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json"));
+            let mut state = run_state(&model, run);
+            state["questions"] = json!([question]);
+            state["waiting_for"] = json!("owner");
+            std::fs::write(&path, state.to_string()).unwrap();
+            let reply = model.one(Call::send("next"));
+            assert!(
+                reply.get("questionPrompt").is_none(),
+                "{label}/{kind}: {reply}"
+            );
+            let instruction = reply["instruction"].as_str().unwrap();
+            assert!(
+                !instruction.contains("questionPrompt.args"),
+                "{label}/{kind}: {reply}"
+            );
+            assert_eq!(
+                reply["questions"][0]["id"], question["id"],
+                "{label}/{kind}: {reply}"
+            );
+        }
+    }
 }
 
 fn page_model(label: &str, capabilities: Value, questions: Value) -> (Model, String) {

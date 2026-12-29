@@ -140,7 +140,11 @@ impl Model {
 
     fn start_process(&mut self) {
         let settings = self.repo.join(".git/personal/settings.json");
-        let mut env = vec![("ADLC_NEXT_STEP_TABLE", self.table)];
+        // A title budget that no reply reaches: a busy machine cannot turn a title into a late one.
+        let mut env = vec![
+            ("ADLC_NEXT_STEP_TABLE", self.table),
+            ("ADLC_NEXT_TEST_LIMITS", "session-title=600000"),
+        ];
         if self.personal_settings {
             env.push(("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()));
         }

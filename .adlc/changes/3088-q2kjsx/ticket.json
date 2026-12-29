@@ -1,0 +1,55 @@
+{
+  "decisions": [],
+  "id": "T-01MB0QM04ZAEF1BTAX12Q2KJSX",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3088",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): show owner questions in the OpenCode prompt 💬",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3088"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3088"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/engine.rs",
+    "crates/adlc/src/engine/packet.rs",
+    "crates/adlc/src/engine/start.rs",
+    "crates/adlc/src/start_goal.rs",
+    "crates/adlc/src/worktree/choice.rs",
+    "crates/adlc/src/retroactive/pending.rs",
+    "docs/contract.md",
+    "conformance/vectors/planning/owner-ask.jsonl",
+    "conformance/vectors/planning/start-context.jsonl",
+    "crates/adlc-next/tests/planning/owner_wait_vectors.rs",
+    "crates/adlc-next/tests/planning/start_context.rs",
+    "crates/adlc-next/tests/planning/planning.rs",
+    "crates/adlc-conformance/tests/it/planning.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes runtime behavior by showing owner questions in OpenCode prompts and routing their answers back to the same questions."
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Show owner questions in the OpenCode question prompt"
+}

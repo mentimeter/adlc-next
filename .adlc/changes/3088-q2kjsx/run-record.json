@@ -1,0 +1,232 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798542703831,
+      "id": "approval-a3442ee0e7a3",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "build",
+        "files": 7,
+        "from": "light",
+        "lightLines": 150,
+        "lines": 398,
+        "modules": 2,
+        "origin": "light line and module limits",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 8,
+      "lightLines": 150,
+      "lines": 517,
+      "modules": 2
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "planWarnings": [
+    "`docs/contract.md`: No check (inferred)"
+  ],
+  "pullRequest": {
+    "number": 3100,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3100"
+  },
+  "run": "T-01MB0QM04ZAEF1BTAX12Q2KJSX",
+  "runFiles": {
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the saved form setting is used when the question is shown again.",
+          "impact": "The owner must use chat to answer a question that should still have a form.",
+          "line": 200,
+          "path": "crates/adlc/src/worktree/choice.rs",
+          "problem": "The worktree question loses its form when the owner asks to see it again.",
+          "risk": "missing-prompt",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The new questions flag is stored in Pending, but the change only constructs questionPrompt in ask_with_prompt and does not update the worktree-choice peek path. After a start returns this question, a next peek therefore cannot reproduce the form, contrary to the pre-run contract. The new tests exercise peek for the other two pre-run questions but not this one."
+        },
+        {
+          "fix": "Check that questions left out of the form are also presented in chat.",
+          "impact": "The owner may never see a question that the run is waiting on.",
+          "line": 4780,
+          "path": "crates/adlc/src/engine.rs",
+          "problem": "A question that does not fit the form can be omitted when another question does fit.",
+          "risk": "hidden-question",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When several owner questions are open, owner_question_prompt filters out entries with too many options or long labels but still emits a form for the remaining entries. OWNER_FALLBACK then instructs the agent to ask in chat only if the form is dismissed or the owner replies in chat, so the omitted questions are not presented on the normal form path. The same partial filtering occurs in questions_step_prompt."
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning start_context::start_context_vectors -- --exact",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning start_context::pre_run_prompts -- --exact",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3088-q2kjsx/spec.md",
+              "docs/contract.md",
+              "crates/adlc/src/worktree/choice.rs",
+              "crates/adlc/src/engine/start.rs",
+              "crates/adlc/src/engine/dispatch.rs",
+              "crates/adlc/src/engine.rs",
+              "crates/adlc-next/tests/planning/start_context.rs"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The spec appendix and contract §7.2 require the worktree-choice form on a next peek. The start route in engine/start.rs passes the capability to ask_with_prompt, which saves it in Pending and builds the initial reply. Dispatch handles worktree-choice answer and guards against a second start, but has no worktree-choice next branch; unlike the goal and retroactive choices, a sole worktree choice falls through to run lookup (no-run when no run exists), not even a chat copy of the question. The start-context vector test passed; its pre-run helper peeks the goal and retroactive choices but tests only the initial worktree reply and answer. Filtering the helper by name alone ran zero tests. The proposed use of the saved setting can work: add a read-only worktree peek before run lookup and render from the saved choice, id and capability with the existing away gate. Calling ask_with_prompt again would replace the pending id and would not work.",
+          "tagVerdict": {
+            "reason": "The public questionPrompt contract explicitly covers worktree-choice in next peek replies.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning owner_wait_vectors::ask_vectors -- --exact",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test planning planning::questions_stay_in_chat_without_a_form_or_with_away_on -- --exact",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3088-q2kjsx/spec.md",
+              "docs/contract.md",
+              "crates/adlc/src/engine.rs",
+              "crates/adlc/src/engine/packet.rs",
+              "crates/adlc/src/next_step.rs",
+              "crates/adlc-next/tests/planning/owner_wait_vectors.rs",
+              "crates/adlc-next/tests/planning/planning.rs"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "Both prompt builders can keep a fitting entry and drop an otherwise eligible owner question that exceeds the form limits. Packet construction instructs the agent to use the partial form and gates chat on dismissal or a chat reply. At questions, chat_notes adds a chat instruction only for an explicit inChat marker, not a failed size check; nextStep can report a count but does not present the omitted question. The owner-ask vectors and chat fallback test passed, but the former checks oversized questions alone and mixed fitting entries, and the latter uses single questions with the form disabled. A later packet may surface the omission once the fitting questions are answered, but that is not guaranteed: a form answer such as a handover stop can clear the remaining questions. The proposed chat presentation can work if packet assembly gives disjoint form/chat directions before submitting a form answer that may change the open questions, and uses the omitted question's packet id for its chat answer rather than questionPrompt.questionIds.",
+          "tagVerdict": {
+            "reason": "The public questionPrompt contract and approved behavior choice require questions over the form limits to stay in chat.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "The change has 517 changed lines (limit 500)",
+        "signal": "wide-change"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.f79c0025fcefdc26d589f1fca63081ece36b80bb",
+        "commitTime": 1798540923,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 2,
+            "id": "correctness",
+            "raised": 2
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 23,
+      "unplanned": 2,
+      "unplannedPaths": [
+        "crates/adlc-schema/src/lib.rs",
+        "crates/adlc/src/engine/dispatch.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":16340,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.6,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":1},"startedAt":1798542330708,"step":"plan","testMs":0,"usage":[{"costUsd":1.4609786000000002,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":34,"ms":320330,"tokens":23684},"tokens":{"cacheRead":2273828,"cacheWrite":106301,"input":72,"output":16175,"reasoning":7546}}],"wallMs":319804},
+      {"adlcMs":1848,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":0}},"ownerWaitMs":55819,"phase":1,"startedAt":1798542650512,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.16455039,"role":"main","tokens":{"cacheRead":246173,"cacheWrite":10196,"input":18253,"output":2992,"reasoning":190}}],"wallMs":55819},
+      {"adlcMs":600589,"buildMs":43123,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798542706331,"wallMs":1456052},{"startedAt":1798545209417,"wallMs":134807},{"startedAt":1798545392573,"wallMs":181719}],"step":"build","testMs":292222,"usage":[{"costUsd":0.4159934800000002,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":39056896,"input":353612,"output":132306}}],"wallMs":1772578},
+      {"adlcMs":102490,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"static-check-failed":1},"rounds":[{"startedAt":1798544162383,"wallMs":54800},{"startedAt":1798545344224,"wallMs":48349},{"startedAt":1798545574292,"wallMs":13312}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00703555,"role":"main","tokens":{"cacheRead":930560,"input":6955,"output":644}}],"wallMs":116461},
+      {"adlcMs":42142,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798544217183,"wallMs":36351},{"startedAt":1798545587604,"wallMs":22208}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.008438510000000001,"role":"main","tokens":{"cacheRead":1226752,"input":5011,"output":1052}},{"costUsd":0.0020668649999999998,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4112,"tokens":324},"tokens":{"cacheRead":12939,"cacheWrite":14199,"input":6,"output":324}}],"wallMs":58559},
+      {"adlcMs":326297,"buildMs":35101,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":5,"refusals":{"test-failed":1,"test-narrow-fallback":1},"rounds":[{"startedAt":1798544253534,"wallMs":955883},{"startedAt":1798545609812,"wallMs":148070}],"step":"review","testMs":240397,"usage":[{"costUsd":0.10398333999999997,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":51,"ms":245588,"tokens":47429},"tokens":{"cacheRead":5421568,"input":117786,"output":47429}},{"costUsd":{"complete":false,"value":0.03179987000000001},"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":35,"ms":104628,"tokens":7483},"tokens":{"cacheRead":3009024,"input":35231,"output":7947},"tokensComplete":false},{"costUsd":0.08869064999999998,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":12,"ms":58451,"tokens":3172},"tokens":{"cacheRead":337908,"cacheWrite":44625,"input":39,"output":3195}},{"costUsd":0.01212227,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":45985,"tokens":9851},"tokens":{"cacheRead":59904,"input":7795,"output":9874}},{"costUsd":0.13836549999999997,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":7,"ms":19967,"tokens":2124},"tokens":{"cacheRead":164735,"cacheWrite":40248,"input":16,"output":1150,"reasoning":974}},{"costUsd":0.5947588,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":13,"ms":213541,"tokens":9024},"tokens":{"cacheRead":347294,"input":86030,"output":9059}},{"costUsd":0.27168380000000003,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":14,"ms":62580,"tokens":3048},"tokens":{"cacheRead":820733,"cacheWrite":63061,"input":54,"output":3185}}],"wallMs":1103953}
+    ]
+  }
+}

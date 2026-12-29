@@ -37,6 +37,27 @@ fn stand_in_ids(dir: &std::path::Path) -> Vec<(&'static str, String)> {
     }
 }
 
+/// How far a test moves its manual clock: past every deadline that it sets.
+#[cfg(unix)]
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Moves `clock` forward by [`LIMIT`] once `started` holds, so a deadline fires only after the
+/// command under test has started. After 20 s it moves the clock anyway, so the test fails on its
+/// own check and does not hang.
+#[cfg(unix)]
+fn advance_after(
+    clock: adlc_base::clock::Manual,
+    started: impl Fn() -> bool + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let begun = Instant::now();
+        while !started() && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        clock.advance(LIMIT);
+    })
+}
+
 /// Whether process `pid` has ended within a few seconds. With `reaped`, it must also be reaped:
 /// the runner reaps the git that it started. An orphan may stay a zombie, because in a container
 /// nothing may reap it.
@@ -106,12 +127,19 @@ fn a_git_that_the_core_stops_waiting_for_leaves_no_process() {
             Stop::Deadline => {
                 let mut command = stand_in(subcommand, &dir);
                 let started = Instant::now();
-                // Time for the stand-in to write its files on a loaded host.
-                let deadline = started + Duration::from_millis(500);
+                // The deadline passes only after the stand-in has written both files.
+                let clock = adlc_base::clock::Manual::new();
+                let _clock = clock.install();
+                let deadline = adlc_base::clock::now() + LIMIT / 2;
+                let files = dir.path.clone();
+                let mover = advance_after(clock, move || {
+                    files.join("git").exists() && files.join("helper").exists()
+                });
                 let error = crate::with_git_deadline(Some(deadline), || {
                     crate::git_output(&mut command, &[])
                 })
                 .unwrap_err();
+                mover.join().unwrap();
                 assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{name}");
                 // The stand-in waits for a release that this row never writes.
                 assert!(
@@ -181,27 +209,41 @@ fn git_writer_timeout_after_unsuccessful_child_is_an_error() {
     let mut command = Command::new("sh");
     // The background process retains stdin but closes the output pipes. It writes
     // `ready`, waits for `release`, then exits and closes stdin, leaving nothing behind.
+    // The shell writes its own process id to `sh` and exits with 7.
     command
         .args([
             "-c",
-            "exec 3<&0; ( : > \"$1/ready\"; while [ ! -e \"$1/release\" ]; do /bin/sleep 0.02; done; exec 0<&- 3<&-; : > \"$1/done\" ) >/dev/null 2>&1 & exit 7",
+            "exec 3<&0; echo $$ > \"$1/sh.tmp\"; mv \"$1/sh.tmp\" \"$1/sh\"; ( : > \"$1/ready\"; while [ ! -e \"$1/release\" ]; do /bin/sleep 0.02; done; exec 0<&- 3<&-; : > \"$1/done\" ) >/dev/null 2>&1 & exit 7",
             "sh",
         ])
         .arg(&dir);
     let input = vec![b'x'; 4 * 1024 * 1024];
+    // The deadline passes only once the background process runs and the runner has reaped the
+    // shell. The runner reaps it after both output pipes close, so it then waits on the writer.
+    let clock = adlc_base::clock::Manual::new();
+    let _clock = clock.install();
+    let (shell, background) = (dir.join("sh"), ready.clone());
+    let mover = advance_after(clock, move || {
+        let Ok(pid) = std::fs::read_to_string(&shell) else {
+            return false;
+        };
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        background.exists() && state.stdout.trim_ascii().is_empty()
+    });
     let (result, cut_off) =
-        crate::with_git_deadline(Some(Instant::now() + Duration::from_millis(250)), || {
+        crate::with_git_deadline(Some(adlc_base::clock::now() + LIMIT / 2), || {
             let result = crate::git_output(&mut command, &input);
             (result, crate::git_deadline_expired())
         });
+    mover.join().unwrap();
     assert!(cut_off, "a timed-out stdin writer must mark the scope");
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-    let limit = Instant::now() + Duration::from_millis(900);
-    while !ready.exists() && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(5));
-    }
     assert!(ready.exists(), "the background process did not start");
     std::fs::write(&release, "go").unwrap();
+    let limit = Instant::now() + Duration::from_secs(20);
     while !done.exists() && Instant::now() < limit {
         std::thread::sleep(Duration::from_millis(5));
     }

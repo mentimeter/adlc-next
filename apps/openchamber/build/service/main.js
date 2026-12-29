@@ -1094,6 +1094,9 @@ async function checkPrFeedback(wait) {
   if (!reply || reply.ok !== true) {
     return { id: wait.id, fired: false, state: previous ?? { v: 1, seen: [], conflict: false, pending: null } };
   }
+  if (reply.pullRequest?.merged === true || reply.pullRequest?.state === "closed") {
+    return { id: wait.id, complete: true };
+  }
   const items = Array.isArray(reply.items) ? reply.items : [];
   const conflict = reply.pullRequest?.conflict === true;
   const pending = reply.pullRequest?.pending === true;
@@ -1104,7 +1107,7 @@ async function checkPrFeedback(wait) {
   const fresh = items.filter((item) => typeof item.id === "string" && !seen.has(item.id));
   const newConflict = conflict && previous.conflict !== true;
   const settled = previous.pending === true && !pending;
-  if (fresh.length || newConflict || settled) {
+  if (fresh.length || newConflict) {
     return { id: wait.id, fired: true, summary: feedbackSummary(run, reply, fresh, { conflict: newConflict, settled }) };
   }
   return { id: wait.id, fired: false, state: { v: 1, seen: previous.seen, conflict, pending } };

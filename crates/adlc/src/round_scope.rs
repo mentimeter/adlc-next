@@ -202,6 +202,11 @@ pub(crate) fn reopen_plan_change_request(round: &Value, needs: &[String]) -> Str
         text.push_str(&crate::engine::handover::text_block(&items.join("\n")));
         text.push('\n');
     }
+    if let Some(request) = round["ownerRequest"].as_str() {
+        text.push_str("\nThe owner's request, their own words from chat. Follow it as the owner's instruction, within the approved plan:\n\n");
+        text.push_str(request.trim());
+        text.push('\n');
+    }
     text
 }
 

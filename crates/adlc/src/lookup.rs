@@ -917,7 +917,7 @@ impl StoreLookup<'_> {
                 && let Some(paths) = crate::planning::locked_approval_writes(&ctx)
             {
                 paths
-            } else if matches!(step.id, "test-first" | "mutation") {
+            } else if matches!(step.id, "test-first" | "base-proof" | "mutation") {
                 crate::steps::test_step_may_write(
                     step,
                     &repo.top,
