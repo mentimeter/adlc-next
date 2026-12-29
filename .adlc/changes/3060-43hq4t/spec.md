@@ -7,26 +7,26 @@ An older `adlc-next verify` rejects run records that a newer adlc-next wrote, wi
 ## Done when
 
 1. A run record with a field, step or result that the check does not know, from a newer adlc-next version, gets the outcome `newer-writer`. The same record from the same or an older version fails as today.
-2. The result follows `gate.newerWriter`. With `fail`, the default, it fails where the repository enforces the check. With `warn`, it passes with a warning, never a plain pass. Both name the writer version, the check version and the fix.
+2. The result follows `gate.newerWriter`. With `warn`, the default, it passes with a warning, never a plain pass. With `fail`, it fails where the repository enforces the check. Both name the writer version, the check version and the fix.
 3. A `newer-writer` record never counts as checked: its step reads "Not checked" in the status comment, never passed.
 4. The signature and the exact-byte link of a `newer-writer` record to the record before it still run on its raw bytes. A bad signature or a broken link fails as today.
 5. A `gate.newerWriter` value other than `warn` or `fail`, in the repository settings or the policy lock, stops the check with a message that names the fix.
 
 ## Behavior choices
 
-- The default is `fail`, so an enforced repository keeps failing, now with a clear message. `warn` is an opt-in.
+- Default to warn: an enforced repository passes with a warning until it sets `fail`.
 - With `fail`, a repository that only reports keeps reporting, as today.
 - The organisation policy lock wins over the repository setting.
-- Only the version number decides "newer". A build of a later commit with the same version number fails as today.
-- The check ignores evidence names that it does not know, as today.
+- Version number only: a higher version number is "newer". A build of a later commit with the same version number fails as today.
+- Unknown data means fields, steps and results. The check ignores evidence names that it does not know, as today.
 
 ## Out of scope
 
 - An older check does not learn to read new data.
-- A setting that treats builds of `main` as official.
+- A setting that treats builds of `main` as official: leave it out of this change. A later issue can add it.
 - The merge check workflow of this repository keeps its setup.
-- Proof of the writer version: the version is what the writer claims. With `warn`, anyone who can sign a run record can pass with a warning by claiming a newer version.
 - Each case is a vector or table row, and the docs and verify template are updated: this is how the work is done. No check tests it, and the appendix covers it.
+- Proof of the writer version: it is what the writer claims. With the default `warn`, anyone who can sign a run record can pass with a warning by claiming a newer version. A repository that needs more sets `fail`.
 
 ## Changed tests
 
@@ -72,7 +72,7 @@ An older `adlc-next verify` rejects run records that a newer adlc-next wrote, wi
 - `crates/adlc-evidence/src/release.rs`: gains the semantic version compare from `producer.rs`, so the chain check and the gate share it. Check 1.
 - `crates/adlc-evidence/src/chain.rs`: `check_statements` reads `predicate.step`, `predicate.result` and `predicate.tool.version` from the JSON value. When strict decode, re-encoding or the result check fails, and the version parses and is newer than `CARGO_PKG_VERSION`, the statement is `newer-writer`. Type, ticket, subject and the `previous` SHA-256 link still run on the raw bytes. The chain continues; any other error wins; at the end it returns `newer-writer: Statement N: ...`. `check_entries` still runs `sign::verify` for each commit before it returns that error. Check 1, Check 4.
 - `crates/adlc-gate/src/checks.rs`: an unknown step from a newer version is `newer-writer` too; same or older keeps "Unknown statement step". Check 2.
-- `crates/adlc-gate/src/policy.rs`: `BasePolicy::newer_writer` (`Warn` or `Fail`, default `Fail`) from the base config, the policy and `lock["gate.newerWriter"]`; an invalid value refuses. Check 2, Check 5.
+- `crates/adlc-gate/src/policy.rs`: `BasePolicy::newer_writer` (`Warn` or `Fail`, default `Warn`) from the base config, the policy and `lock["gate.newerWriter"]`; an invalid value refuses. Check 2, Check 5.
 - `crates/adlc-gate/src/lib.rs`: on `newer-writer`, skips the run checks. `Fail` adds one finding; `Warn` adds a warning and sets `Verdict::Warn`. The line names writer version, gate version and the fix: update the gate pin, or publish a release that reads the data. Check 2.
 - `crates/adlc-gate/src/matrix.rs`: one row per `newer-writer` step with detail "Not checked", `Mark::Fail` under `fail` and `Mark::Caveat` under `warn`; never `Mark::Pass`. Check 3.
 - `crates/adlc-gate/src/producer.rs`: uses the shared compare. Check 5.
@@ -88,7 +88,7 @@ An older `adlc-next verify` rejects run records that a newer adlc-next wrote, wi
 ### Test plan
 
 - Test: `conformance/vectors/evidence/statements.jsonl` gains `newer-writer` lines for an unknown predicate field, an unknown `tool` field and an unknown result; the same data with version `0` expects `not-canonical` or `bad-result`; a newer writer with a broken `previous` expects `broken-chain`.
-- Test: `crates/adlc-gate/tests/it/newer_writer.rs` holds `newer_writer_follows_the_setting_contract`, rows over unset, `warn`, `fail`, a policy lock and enforce or warn mode, newer or same version, and an unknown step; and `newer_writer_is_never_certified_contract`, rows for the "Not checked" row under `warn` and `fail`. One module with two table tests; they write raw statement bytes, which the fixture's struct closure cannot.
+- Test: `crates/adlc-gate/tests/it/newer_writer.rs` holds `newer_writer_follows_the_setting_contract`, rows over unset (reads as `warn`), `warn`, `fail`, a policy lock and enforce or warn mode, newer or same version, and an unknown step; and `newer_writer_is_never_certified_contract`, rows for the "Not checked" row under `warn` and `fail`. One module with two table tests; they write raw statement bytes, which the fixture's struct closure cannot.
 - Test: `crates/adlc-evidence/tests/it/chain.rs` gains `newer_writer_keeps_signature_and_link_checks`, rows for a good signature, a changed byte after signing and a broken `previous` on a newer-writer statement.
 - Test: `crates/adlc-gate/tests/it/gate.rs` producer table gains invalid base and lock rows.
 - Unchanged: `crates/adlc-next/tests/cli/cli.rs`: the binary runs the new vectors with no code change.

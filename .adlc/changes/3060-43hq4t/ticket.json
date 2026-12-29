@@ -1,5 +1,34 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Default to warn",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue asks for `warn` as the default of `gate.newerWriter`. A warning still lets the pull request merge. The writer version is only what the writer claims, so anyone who can sign a run record could claim a newer version and merge work that nothing checked. Which default should the merge check use?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Version number only",
+      "by": "owner",
+      "id": "D2",
+      "question": "A build of `main` has the same version number as the last release, so a version compare does not see it as newer. Its new data would still fail as a plain error. How should the check treat a same-version build of another commit?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Leave it out",
+      "by": "owner",
+      "id": "D3",
+      "question": "The issue leaves one optional part to planning: a setting such as `gate.officialBuild` with `release` or `main`, so that builds of `main` count as official. Should this change add it?",
+      "specSection": "Out of scope"
+    },
+    {
+      "answer": "Fields, steps and results",
+      "by": "owner",
+      "id": "D4",
+      "question": "The issue names a new evidence kind as unknown data. Today the check ignores evidence names that it does not know, so there is nothing to classify. A missing step shows up as missing instead. What should count as unknown data?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01MAZJZYN0BQTYKPFH7Y43HQ4T",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/3060",
