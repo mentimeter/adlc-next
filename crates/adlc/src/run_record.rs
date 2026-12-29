@@ -1186,6 +1186,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         update.push(tip);
     }
     run_git(top, &update, &[], None)?;
+    let _ = adlc_evidence::push_ref(top, &reference);
     st.run_files = run_files;
     let previous = st.run_record.replace(Written {
         commit: commit.clone(),
@@ -1440,9 +1441,6 @@ fn write_after_stop(repo: &crate::git::Repo, dir: &Path, st: &mut RunState) {
     refresh_follow_ups(st, &dir, false);
     match write(&repo.top, st) {
         Ok(commit) => {
-            if let Some(made) = &commit {
-                let _ = adlc_evidence::push_ref(&repo.top, &made.reference);
-            }
             event["outcome"] = json!(if commit.is_some() {
                 "written"
             } else {

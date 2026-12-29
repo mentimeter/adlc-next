@@ -637,11 +637,6 @@ impl Engine {
             // The hold ends the run here, so no pull request follows.
             report.next = "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished.".into();
         }
-        if report.commit.is_some()
-            && let Some(made) = &record_commit
-        {
-            let _ = adlc_evidence::push_ref(&repo.top, &made.reference);
-        }
         // With no certificate, the record commit goes back, so that a retry
         // checks the same HEAD as this call.
         if report.commit.is_none()
