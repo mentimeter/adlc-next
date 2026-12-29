@@ -9,8 +9,8 @@
 //!    marked as a design change: `revise`.
 //! 3. The report names a picked item and the judge answers `owner-needed`: `revise`.
 //! 4. The judge answers `agent-fix`, or the report names no picked item: `retry`.
-//! 5. A failed Appendix check: `retry`.
-//! 6. The report names a picked item and there is no usable verdict: `ask`.
+//! 5. The report names a picked item and there is no usable verdict: `ask`.
+//! 6. A failed Appendix check: `retry`.
 //!
 //! A bound maps the round's spent automatic tries and revisions and the run's limits to
 //! `ask` or the fallback `revise`, never to an end.
@@ -133,21 +133,21 @@ pub(crate) fn route(facts: &Facts<'_>) -> Decision {
     {
         return Decision::new(Route::Restore, "restore-edited-plan");
     }
+    if !facts.needs.is_empty() && picked_matches(facts.needs, facts.picked) {
+        return after_revision_bound(facts, Route::Revise, "picked-item-names-need");
+    }
+    if facts.report_item.is_some() {
+        if facts.verdict == Some("owner-needed") {
+            return after_revision_bound(facts, Route::Revise, "judge-owner-needed");
+        }
+        if facts.verdict == Some("agent-fix") {
+            return retry_or_revise(facts, "judge-agent-fix");
+        }
+        // A report names a picked item, and no judge is available or the judge gave no
+        // usable verdict: ask the owner today's question.
+        return Decision::new(Route::Ask, "no-usable-verdict");
+    }
     if has_plan_change_need(facts.needs) {
-        if picked_matches(facts.needs, facts.picked) {
-            return after_revision_bound(facts, Route::Revise, "picked-item-names-need");
-        }
-        if facts.report_item.is_some() {
-            if facts.verdict == Some("owner-needed") {
-                return after_revision_bound(facts, Route::Revise, "judge-owner-needed");
-            }
-            if facts.verdict == Some("agent-fix") {
-                return retry_or_revise(facts, "judge-agent-fix");
-            }
-            // A report names a picked item, and no judge is available or the judge gave no
-            // usable verdict: ask the owner today's question.
-            return Decision::new(Route::Ask, "no-usable-verdict");
-        }
         // The report names no picked item of the round.
         return retry_or_revise(facts, "report-names-no-item");
     }
@@ -176,11 +176,11 @@ fn retry_or_revise(facts: &Facts<'_>, row: &str) -> Decision {
     if facts.revisions >= 1 {
         return Decision::new(Route::Ask, "bounds-revision-spent");
     }
-    if facts.retries >= 1 {
-        return Decision::new(Route::Revise, "auto-round-fallback");
-    }
     if facts.repeated {
         return Decision::new(Route::Revise, "repeat-fallback");
+    }
+    if facts.retries >= 1 {
+        return Decision::new(Route::Revise, "auto-round-fallback");
     }
     Decision::new(Route::Retry, row)
 }

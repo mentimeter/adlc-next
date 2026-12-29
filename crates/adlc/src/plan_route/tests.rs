@@ -75,7 +75,7 @@ fn the_plan_route_asks_without_a_usable_verdict() {
             1,
             false,
         ),
-        // A repeated `done` does not turn an unusable verdict into a revision: row 6 wins.
+        // A repeated `done` does not turn an unusable verdict into a revision: row 5 wins.
         ("repeated without verdict", None, 0, true),
     ] {
         let facts = Facts {

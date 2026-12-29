@@ -643,6 +643,7 @@ pub(crate) fn round_plan_revision_at_build(dir: &Path) -> bool {
     round_plan_revision(dir).is_some_and(|revision| {
         revision["at"] == "build"
             && revision["by"] == "core"
+            && revision["route"] != "owner-revise"
             && revision["cause"] != crate::round_scope::PLAN_CAUSE
     })
 }
@@ -662,7 +663,7 @@ pub(crate) fn mark_plan_revision_at_build(
         && round["build"].as_u64() == Some(open as u64)
     {
         round["build"] = json!(open as u64 + 1);
-        if round.get("planRevision").is_none() || by == "core" {
+        if round.get("planRevision").is_none() || by == "core" || row.is_some() {
             let mut revision = json!({
                 "cause": cause,
                 "needs": needs,
@@ -1809,6 +1810,68 @@ pub(crate) fn local_default(top: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_owner_revise_does_not_offer_keep_the_plan() {
+        for (by, route, expected) in [
+            ("core", "judge-owner-needed", true),
+            ("owner", "owner-revise", false),
+            ("core", "owner-revise", false),
+        ] {
+            let dir = crate::testutil::temp_dir("keep-plan-source");
+            std::fs::write(
+                dir.join(ROUND_FILE),
+                json!({
+                    "schema": ROUND_SCHEMA,
+                    "round": 1,
+                    "build": 3,
+                    "planRevision": {
+                        "cause": "broken-commitment",
+                        "needs": [],
+                        "at": "build",
+                        "by": by,
+                        "route": route,
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(round_plan_revision_at_build(&dir), expected, "{by} {route}");
+        }
+    }
+
+    #[test]
+    fn an_owner_revise_replaces_an_earlier_round_plan_revision() {
+        let dir = crate::testutil::temp_dir("owner-revise-marker");
+        std::fs::write(
+            dir.join(ROUND_FILE),
+            json!({
+                "schema": ROUND_SCHEMA,
+                "round": 1,
+                "build": 3,
+                "planRevision": {
+                    "cause": "adopted-commits",
+                    "needs": ["Earlier need."],
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        mark_plan_revision_at_build(
+            &dir,
+            3,
+            "broken-commitment",
+            &["New need.".into()],
+            Some("owner-revise"),
+            "owner",
+        )
+        .unwrap();
+        let round = latest_round(&dir).unwrap();
+        assert_eq!(round["build"], 4);
+        assert_eq!(round["planRevision"]["by"], "owner");
+        assert_eq!(round["planRevision"]["route"], "owner-revise");
+        assert_eq!(round["planRevision"]["needs"][0], "New need.");
+    }
 
     #[test]
     fn start_steers_to_the_round_only_while_the_pull_request_may_be_open() {

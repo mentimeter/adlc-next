@@ -1363,7 +1363,7 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, false), message, next)
+        self.flail_with_source(st, repo, (step, code, false), message, next, false)
     }
 
     /// A refusal returned by the step's own check, after the outer guards passed.
@@ -1376,7 +1376,22 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, true), message, next)
+        self.flail_with_source(st, repo, (step, code, true), message, next, false)
+    }
+
+    /// [`Engine::flail_from_check`] with whether the checkout equals the last counted refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn flail_from_check_repeated(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: String,
+        next: String,
+        repeated: bool,
+    ) -> Refusal {
+        self.flail_with_source(st, repo, (step, code, true), message, next, repeated)
     }
 
     fn flail_with_source(
@@ -1386,6 +1401,7 @@ impl Engine {
         source: (&str, &'static str, bool),
         message: String,
         next: String,
+        repeated: bool,
     ) -> Refusal {
         let (step, code, from_check) = source;
         if next == crate::tool_ignore::NEXT
@@ -1445,7 +1461,14 @@ impl Engine {
                 crate::round_scope::PLAN_CAUSE | crate::round_scope::PLAN_EDITED_CAUSE
             )
         }) {
-            match self.route_build_plan_need(st, repo, step, code, &message, &next, plan_cause) {
+            let routed = if repeated {
+                self.route_build_plan_need_with_repeated(
+                    st, repo, step, code, &message, &next, plan_cause, true,
+                )
+            } else {
+                self.route_build_plan_need(st, repo, step, code, &message, &next, plan_cause)
+            };
+            match routed {
                 Ok(Some(refusal)) => return refusal,
                 Err(refusal) => return refusal,
                 Ok(None) => {}
@@ -4317,7 +4340,7 @@ impl Engine {
                     needs.push(crate::round_scope::PlanNeed::AppendixFailed);
                 }
             }
-            self.start_round_revision(st, repo, &needs, Some(text), "owner-revise")?;
+            self.start_round_revision_by(st, repo, &needs, Some(text), "owner-revise", "owner")?;
             return Ok(());
         }
         crate::signals::reopen_plan_before_build(repo, st, &self.table)?;
@@ -9018,6 +9041,47 @@ mod tests {
         );
     }
 
+    /// The automatic retry round keeps its tries before the automatic fallback starts a
+    /// revision.
+    #[test]
+    fn the_automatic_round_keeps_its_tries_before_a_revision() {
+        let repo = temp_repo("auto-round-tries");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 1, "revisions": 0}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let reply = engine
+            .route_build_plan_need(
+                &mut st,
+                &git::discover(&repo).unwrap(),
+                "build",
+                "not-ready",
+                "This feedback round needs a plan change.",
+                "next",
+                crate::round_scope::PLAN_CAUSE,
+            )
+            .unwrap();
+        assert!(reply.is_some());
+        assert_eq!(st.flail.get("build"), Some(&1));
+        assert_eq!(crate::reopen::round_plan_counts(&dir), (1, 0));
+        assert!(
+            crate::reopen::latest_round(&dir)
+                .unwrap()
+                .get("planRevision")
+                .is_none()
+        );
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "auto-round-fallback", "{event}");
+    }
+
     /// Plan files that the builder edited ask with `retry` and `stop` only.
     #[test]
     fn edited_plan_files_ask_with_retry_and_stop() {
@@ -9157,6 +9221,29 @@ mod tests {
         );
         assert!(!request.contains("The owner answered"), "{request}");
         assert!(!request.contains("owner chose"), "{request}");
+    }
+
+    /// The change request for the owner's `revise plan` quotes the owner's answer and the
+    /// picked items, not ADLC as the route.
+    #[test]
+    fn an_owner_plan_change_request_quotes_the_owner_and_picked_items() {
+        let round = json!({
+            "round": 2,
+            "items": [{"id":"review-comment-61","text":"Use the new total."}],
+        });
+        let request = crate::round_scope::owner_plan_change_request(
+            &round,
+            &["A need.".into()],
+            "revise plan",
+        );
+        assert!(
+            request.contains("The owner answered `handover-build`"),
+            "{request}"
+        );
+        assert!(request.contains("revise plan"), "{request}");
+        assert!(request.contains("review-comment-61"), "{request}");
+        assert!(request.contains("Use the new total"), "{request}");
+        assert!(!request.contains("ADLC routed"), "{request}");
     }
 
     /// `Keep the plan` restores the plan files, signs nothing and opens `build` again. The

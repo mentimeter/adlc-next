@@ -1042,6 +1042,7 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     if let Some(refused) = tests_at_build_guard(ctx) {
         return refused;
     }
+    let mut appendix_need = None;
     if ctx.on_done
         && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
     {
@@ -1060,7 +1061,10 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
         }
         let needs =
             crate::round_scope::plan_needs(ctx.top, ctx.state_dir, ctx.run, state.open, ctx.eval);
-        if !needs.is_empty() {
+        let other_need = needs
+            .iter()
+            .any(|need| !matches!(need, crate::round_scope::PlanNeed::AppendixFailed));
+        if other_need {
             adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
             let lines = needs
                 .iter()
@@ -1071,6 +1075,16 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
                 message: format!("This feedback round needs a plan change:\n{lines}"),
                 next: "Fix the need inside the approved plan, or call done with a blocker report in `reason` that names the picked item of the round that causes it.".into(),
             };
+        }
+        if !needs.is_empty() {
+            // The check can clear an Appendix need by passing, so let the build run first.
+            appendix_need = Some(
+                needs
+                    .iter()
+                    .map(|need| format!("- {}", need.line()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
     }
     if ctx.on_done
@@ -1090,6 +1104,16 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             None => steps::build_full(pack),
         },
     );
+    // A failed Appendix check stays a plan need after the build runs; a passing build clears it.
+    if let Some(lines) = appendix_need
+        && outcome != Outcome::Pass
+    {
+        adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+        return Outcome::NotReady {
+            message: format!("This feedback round needs a plan change:\n{lines}"),
+            next: "Fix the need inside the approved plan, or call done with a blocker report in `reason` that names the picked item of the round that causes it.".into(),
+        };
+    }
     // A passing round build clears an Appendix failure need of the round.
     if outcome == Outcome::Pass
         && ctx.on_done

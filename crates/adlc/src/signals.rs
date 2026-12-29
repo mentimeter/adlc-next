@@ -3620,7 +3620,22 @@ pub(crate) fn reopen_plan_before_build_round(
     needs: &[String],
     row: &str,
 ) -> Result<(), Refusal> {
-    reopen_plan_before_build_with(repo, st, table, cause, needs, Some(row), "core")
+    reopen_plan_before_build_round_by(repo, st, table, cause, needs, row, "core")
+}
+
+/// [`reopen_plan_before_build_round`] with `by` as the source: `core` for the automatic
+/// route or `owner` for the owner's answer on the handover.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen_plan_before_build_round_by(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: &str,
+    by: &str,
+) -> Result<(), Refusal> {
+    reopen_plan_before_build_with(repo, st, table, cause, needs, Some(row), by)
 }
 
 /// The shared body of the two plan revisions before a round's build. `by` is `core` for the
@@ -3655,9 +3670,9 @@ pub(crate) fn reopen_plan_before_build_with(
     crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;
-    // A revision gives the round's build new tries.
+    // A revision gives the round's build new tries. The counted rounds stay: the plan route's
+    // automatic round and revision count against the run's limits.
     st.flail.remove("build");
-    st.rounds.retain(|key, _| !key.starts_with("build:"));
     Ok(())
 }
 
@@ -3700,7 +3715,6 @@ pub(crate) fn reopen_build_after_keep_plan(
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;
     st.flail.remove("build");
-    st.rounds.retain(|key, _| !key.starts_with("build:"));
     st.counted_refusal = None;
     Ok(())
 }

@@ -10907,8 +10907,8 @@ surfaces as the first plan approval, in this order: the chat prompt, a chat repl
     change: `revise`;
   - row 3: the report names a picked item and the judge answers `owner-needed`: `revise`;
   - row 4: the judge answers `agent-fix`, or the report names no picked item: `retry`;
-  - row 5: a failed Appendix check: `retry`;
-  - row 6: the report names a picked item and there is no usable verdict: `ask`.
+  - row 5: the report names a picked item and there is no usable verdict: `ask`;
+  - row 6: a failed Appendix check: `retry`.
   Row 2 applies at the first `done` that finds the need, with no report. For rows 3 to 6 the refusal tells the
   builder its two ways: remove the cause inside the approved plan, or report the need and name the picked item that
   causes it. `retry` keeps the builder's tries, gives one automatic round of tries when they end, and falls back to
@@ -10919,7 +10919,9 @@ surfaces as the first plan approval, in this order: the chat prompt, a chat repl
   after the automatic revision, a reached `rounds.perRun` or `rounds.maxCostUsd` limit, and a plan need where no
   rule decides ask the owner; no case on this path ends the run. The run log records each `plan-route` event with
   `by: "core"`, the route, the row and the needs. The round file keeps `planRevision` with the cause
-  (`round-signals` or `broken-commitment`), the needs, that it started at `build` and `by: "core"`. A plan whose size
+  (`round-signals` or `broken-commitment`), the needs, that it started at `build` and `by: "core"`. When the owner
+  answers `revise plan` on the build handover, the round file records `by: "owner"` and the change request quotes the
+  owner's answer; that approval does not offer `Keep the plan`. A plan whose size
   is `full` alone never asks for a revision. The route rows and bounds are in
   [`plan-route.jsonl`](../conformance/vectors/run-state/plan-route.jsonl).
 - **The approval of a round revision.** Only a person signs a revised plan in a feedback round. The human gate

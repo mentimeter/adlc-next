@@ -100,8 +100,8 @@ impl Engine {
         plan_route::bound(&input)
     }
 
-    /// Records the change request of an automatic or routed plan revision, queues
-    /// `plan-approval` before the round's build, and counts the revision.
+    /// Records the change request of an automatic plan revision, queues `plan-approval`
+    /// before the round's build, and counts the revision.
     pub(super) fn start_round_revision(
         &self,
         st: &mut RunState,
@@ -110,10 +110,44 @@ impl Engine {
         report: Option<&str>,
         row: &str,
     ) -> Result<(), Refusal> {
+        self.start_round_revision_by(st, repo, needs, report, row, SOURCE)
+    }
+
+    /// [`Engine::start_round_revision`] with `by` as the source: `core` for the automatic
+    /// route or `owner` for the owner's answer on the handover.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_round_revision_by(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        needs: &[PlanNeed],
+        report: Option<&str>,
+        row: &str,
+        by: &str,
+    ) -> Result<(), Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let cause = crate::round_scope::plan_revision_cause(needs);
         let lines: Vec<String> = needs.iter().map(PlanNeed::line).collect();
-        crate::signals::reopen_plan_before_build_round(repo, st, &self.table, cause, &lines, row)?;
+        if by == SOURCE {
+            crate::signals::reopen_plan_before_build_round(
+                repo,
+                st,
+                &self.table,
+                cause,
+                &lines,
+                row,
+            )?;
+        } else {
+            crate::signals::reopen_plan_before_build_round_by(
+                repo,
+                st,
+                &self.table,
+                cause,
+                &lines,
+                row,
+                by,
+            )?;
+        }
         let test_first: Vec<String> = needs
             .iter()
             .filter_map(|need| match need {
@@ -138,7 +172,15 @@ impl Engine {
         let round = crate::reopen::latest_round(&dir).unwrap_or(Value::Null);
         let stored_report = round["planRoute"]["report"].as_str().map(str::to_owned);
         let report = report.or(stored_report.as_deref());
-        let request = crate::round_scope::plan_change_request(&round, &lines, report);
+        let request = if by == SOURCE {
+            crate::round_scope::plan_change_request(&round, &lines, report)
+        } else {
+            crate::round_scope::owner_plan_change_request(
+                &round,
+                &lines,
+                report.unwrap_or_default(),
+            )
+        };
         crate::away::record_plan_change(&dir, &covered, st, request).map_err(|error| {
             Refusal::new(
                 "state-io",
@@ -146,6 +188,10 @@ impl Engine {
                 "Make the run folder writable, then call next.",
             )
         })?;
+        if by == SOURCE {
+            let key = crate::stop_point::cause_key("build", Some(cause));
+            crate::stop_point::take_round(st, &key);
+        }
         let (retries, _) = crate::reopen::round_plan_counts(&dir);
         crate::reopen::set_round_plan_counts(&dir, retries, 1)?;
         Ok(())
@@ -267,6 +313,21 @@ impl Engine {
         next: &str,
         cause: &str,
     ) -> Result<Option<Refusal>, Refusal> {
+        self.route_build_plan_need_with_repeated(st, repo, step, code, message, next, cause, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn route_build_plan_need_with_repeated(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: &str,
+        next: &str,
+        cause: &str,
+        repeated: bool,
+    ) -> Result<Option<Refusal>, Refusal> {
         if step != "build" || st.eval || self.eval.is_some() {
             return Ok(None);
         }
@@ -282,19 +343,8 @@ impl Engine {
             verdict: None,
             retries,
             revisions,
-            repeated: false,
+            repeated,
         });
-        // Row 2 applies at the first done that finds the need.
-        if decision.route == Route::Revise {
-            self.log_plan_route(&dir, Route::Revise, &decision.row, &needs, None, None)?;
-            self.start_round_revision(st, repo, &needs, None, &decision.row)?;
-            return Ok(Some(Refusal::new(
-                code,
-                message.to_owned(),
-                "ADLC queued a plan approval for the round's plan revision. Call next to show the plan approval and dispatch the planner.",
-            )));
-        }
-        // The builder keeps its tries.
         let facts = handover::facts_now(&repo.top, &dir, "build", code, None, now_millis());
         let failure = state::CountedRefusal {
             step: "build".into(),
@@ -304,13 +354,46 @@ impl Engine {
             fingerprint: facts.tree.clone(),
             facts: Some(facts.clone()),
         };
+        // Row 2 and a repeated done apply at the first done that finds them. A reached run
+        // limit asks the owner before any automatic revision starts.
+        if decision.route == Route::Revise && decision.row != "auto-round-fallback" {
+            if let Some(bound) = self.plan_route_bound(st, repo, &dir, cause)
+                && bound.route == Route::Ask
+            {
+                self.log_plan_route(&dir, Route::Ask, &bound.row, &needs, None, None)?;
+                st.counted_refusal = Some(failure);
+                return Ok(Some(self.ask_plan_route_owner(
+                    st,
+                    repo,
+                    &dir,
+                    cause,
+                    message,
+                    Some(&facts),
+                    None,
+                )?));
+            }
+            self.log_plan_route(&dir, Route::Revise, &decision.row, &needs, None, None)?;
+            self.start_round_revision(st, repo, &needs, None, &decision.row)?;
+            return Ok(Some(Refusal::new(
+                code,
+                message.to_owned(),
+                "ADLC queued a plan approval for the round's plan revision. Call next to show the plan approval and dispatch the planner.",
+            )));
+        }
+        // The builder keeps its tries. The automatic round fallback waits until the new tries
+        // end, so the round gets its tries first.
         let count = st.flail.entry("build".to_string()).or_insert(0);
         *count += 1;
         let tries = *count;
         st.nudges.remove("build");
         if tries < FLAIL_LIMIT {
             st.counted_refusal = Some(failure);
-            self.log_plan_route(&dir, decision.route, &decision.row, &needs, None, None)?;
+            let route = if decision.route == Route::Revise {
+                Route::Retry
+            } else {
+                decision.route
+            };
+            self.log_plan_route(&dir, route, &decision.row, &needs, None, None)?;
             return Ok(Some(Refusal::new(
                 code,
                 message.to_owned(),

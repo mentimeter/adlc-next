@@ -1036,6 +1036,19 @@ impl Engine {
                 "Restore signals.json and use the original step table.",
             )
         })?;
+        // Whether this `done` repeats the last counted refusal on an unchanged checkout.
+        let repeated_checkout = last_refusal
+            .as_ref()
+            .filter(|saved| saved.step == open.id)
+            .and_then(|saved| saved.facts.as_ref())
+            .is_some_and(|facts| {
+                let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&dir));
+                let ignored = handover::ignored_digest(&repo.top, &dir);
+                current.is_some()
+                    && facts.tree.as_deref() == current.as_deref()
+                    && facts.ignored.is_some()
+                    && facts.ignored == ignored
+            });
         let left_items = done_items(obj)?;
         let named = match obj.get("step") {
             None | Some(Value::Null) => None,
@@ -1274,9 +1287,26 @@ impl Engine {
                         verdict: verdict_str,
                         retries,
                         revisions,
-                        repeated: false,
+                        repeated: repeated_checkout,
                     };
                     let decision = crate::plan_route::route(&facts);
+                    // The automatic round fallback waits until the new tries end. A reached
+                    // run limit asks the owner before any other automatic revision starts.
+                    let decision = if decision.route == Route::Revise
+                        && decision.row == "auto-round-fallback"
+                    {
+                        crate::plan_route::Decision {
+                            route: Route::Retry,
+                            row: decision.row,
+                        }
+                    } else if decision.route == Route::Revise {
+                        match self.plan_route_bound(st, repo, &dir, &cause) {
+                            Some(bound) if bound.route == Route::Ask => bound,
+                            _ => decision,
+                        }
+                    } else {
+                        decision
+                    };
                     let message = saved.message.clone();
                     match decision.route {
                         Route::Revise => {
@@ -1328,7 +1358,11 @@ impl Engine {
                                     "event": "blocker-report",
                                     "step": open.id,
                                     "outcome": "owner-needed",
-                                    "reason": "ADLC asks the owner because no route rule decided.",
+                                    "reason": if decision.row.starts_with("bounds-") {
+                                        "ADLC asks the owner because a limit is reached."
+                                    } else {
+                                        "ADLC asks the owner because no route rule decided."
+                                    },
                                 }),
                             );
                             return Err(self.ask_plan_route_owner(
@@ -2482,20 +2516,29 @@ impl Engine {
                 {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    )
                 };
-                Err(refuse(
-                    self,
-                    st,
-                    repo,
-                    open.id,
-                    refusal.code,
-                    refusal.message,
-                    refusal.next,
-                ))
+                Err(refusal)
             }
             Outcome::Continue => {
                 // A failed push must not hide the review's next dispatch.
@@ -2610,12 +2653,21 @@ impl Engine {
                 {
                     return Err(Refusal::new("not-ready", message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        "not-ready",
+                        message,
+                        next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(self, st, repo, open.id, "not-ready", message, next)
                 };
-                Err(refuse(self, st, repo, open.id, "not-ready", message, next))
+                Err(refusal)
             }
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
