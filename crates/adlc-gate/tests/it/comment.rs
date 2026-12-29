@@ -43,10 +43,15 @@ fn comment_shows_one_row_per_root_cause() {
     .to_string();
     let f = Fixture::new(&config);
     // No test-first statement is omitted; mutation and review are both missing, which
-    // share one root cause. The local build adds a second root cause.
+    // share one root cause. The local build adds a second root cause. The build statement
+    // still passes, but its wrong patch id names `build` in the missing-step cause.
     let mut steps: Vec<&str> = STEPS.to_vec();
     steps.retain(|step| !matches!(*step, "mutation" | "review"));
-    f.chain_steps(&steps, true, |_, _| {});
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.subject[0].digest.patch_id = Some("0".repeat(40));
+        }
+    });
     let report = f.report(Mode::Enforce);
     assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
     let body = f.comments.body();
