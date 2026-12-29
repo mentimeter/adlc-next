@@ -226,6 +226,11 @@ fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refus
 }
 
 const DONE_REPLY_MARGIN: Duration = Duration::from_secs(60);
+/// The silence limit of a `done` progress frame. A core that stays silent for this long
+/// after its last progress frame is stopped by the adapter.
+pub(crate) const DONE_PROGRESS_LIMIT: Duration = Duration::from_secs(60);
+/// How often a running `done` check sends a progress frame to the adapter.
+pub(crate) const DONE_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 // Retain the previous 10-minute watchdog for long repository-host requests.
 const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 const GIT_START_LIMIT: Duration = Duration::from_secs(15);
@@ -245,6 +250,9 @@ pub(crate) enum ReplyBudget {
     Work(Duration),
     Staged(Duration, &'static str),
     Publication(Duration),
+    /// A keep-alive frame for a running `done` check. It renews the adapter's limit and
+    /// may repeat until the reply or a publication frame.
+    Progress(Duration),
 }
 
 fn unrelated_retroactive() -> Refusal {
@@ -343,8 +351,17 @@ fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> b
     true
 }
 
-/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]).
-fn done_reply_budget(step: &str, commands: Duration, closes_run: bool) -> Option<Duration> {
+/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]). With `progress`,
+/// every `done` gets the short keep-alive limit instead of a fixed longer budget.
+fn done_reply_budget(
+    step: &str,
+    commands: Duration,
+    closes_run: bool,
+    progress: bool,
+) -> Option<Duration> {
+    if progress {
+        return Some(DONE_PROGRESS_LIMIT);
+    }
     if step == "pull-request" {
         return Some(HOST_REPLY_LIMIT);
     }
@@ -510,8 +527,12 @@ impl Engine {
                 let phased = req["op"] == "start"
                     && req["replyBudget"] == true
                     && req["replyPhases"] == true;
-                let run =
-                    |announce: &mut dyn FnMut(ReplyBudget)| self.dispatch(req, announce, phased);
+                let progress = req["op"] == "done"
+                    && req["replyBudget"] == true
+                    && req["replyProgress"] == true;
+                let run = |announce: &mut dyn FnMut(ReplyBudget)| {
+                    self.dispatch(req, announce, phased, progress)
+                };
                 let result = if phased {
                     adlc_evidence::with_git_deadline(None, || {
                         let mut stage = ("Git preflight", git_start_limit());
@@ -540,7 +561,7 @@ impl Engine {
                                 ReplyBudget::Publication(_) => {
                                     adlc_evidence::set_git_deadline(None)
                                 }
-                                ReplyBudget::Work(_) => {}
+                                ReplyBudget::Work(_) | ReplyBudget::Progress(_) => {}
                             }
                             announce(budget);
                         });
@@ -6222,18 +6243,49 @@ mod tests {
             Duration::from_secs(3600),
         ] {
             assert_eq!(
-                done_reply_budget("static-checks", commands, false),
+                done_reply_budget("static-checks", commands, false, false),
                 Some(commands + margin)
             );
             assert_eq!(
-                done_reply_budget("build", commands, false),
+                done_reply_budget("build", commands, false, false),
                 Some(commands + margin)
             );
             // Reviewers run through the harness, so review needs no time of its own.
-            assert_eq!(done_reply_budget("review", commands, false), None);
-            assert_eq!(done_reply_budget("review", commands, true), Some(margin));
+            assert_eq!(done_reply_budget("review", commands, false, false), None);
+            assert_eq!(
+                done_reply_budget("review", commands, true, false),
+                Some(margin)
+            );
             // A premortem makes no model call, so it needs no time of its own.
-            assert_eq!(done_reply_budget("premortem", commands, false), None);
+            assert_eq!(done_reply_budget("premortem", commands, false, false), None);
+            // An adapter that receives progress frames gets one short keep-alive limit for
+            // every done, and never a fixed long budget.
+            for step in [
+                "test-first",
+                "base-proof",
+                "build",
+                "static-checks",
+                "mutation",
+                "advisory-check",
+                "review",
+                "second-opinion",
+                "measure",
+                "removal-check",
+                "minimal",
+                "premortem",
+                "pull-request",
+            ] {
+                assert_eq!(
+                    done_reply_budget(step, commands, false, true),
+                    Some(DONE_PROGRESS_LIMIT),
+                    "{step}"
+                );
+                assert_eq!(
+                    done_reply_budget(step, commands, true, true),
+                    Some(DONE_PROGRESS_LIMIT),
+                    "{step}"
+                );
+            }
         }
     }
 

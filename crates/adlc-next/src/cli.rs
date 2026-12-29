@@ -2778,7 +2778,7 @@ fn serve_stdio(eval: Option<adlc::eval::EvalMode>, grant: Option<adlc::grant::La
     match serve_watched(
         &engine,
         stdin.lock(),
-        stdout.lock(),
+        stdout,
         ParentWatch::start(),
         exe.as_ref(),
     ) {

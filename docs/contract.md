@@ -15675,11 +15675,16 @@ How ADLC keeps the record:
   mismatched or ambiguous position refuses `interrupted-check` and asks the owner to inspect the state and marker.
 - If the saved interrupted position already passed, a `done` retry with no step, the interrupted step, or the current
   step returns the current step packet without running its check. A position later than the current step also refuses.
+- A new `done` reads the certificate chain tip before it writes its marker. When ADLC cannot read the chain tip, it
+  refuses `evidence` and changes no state.
 - The marker records `chainTip`, the certificate chain tip at the start of the attempt: the last commit, or an empty
   string for an empty chain.
-- If the interrupted step is still open and the attempt appended a passing statement for that step, or a closing
-  certificate, `done` finishes the step from that recorded statement. It does not rerun the check and appends no
-  statement for that step. A closing certificate that this `done` itself writes is the only statement it can add.
+- When the interrupted step is still open, a passing statement for that step or a closing certificate at or before the
+  recorded tip belongs to an earlier visit. ADLC ignores it and runs the check.
+- A passing statement for the open step or a closing certificate after the recorded tip for the current tree finishes
+  the step from that recorded statement. ADLC does not rerun the check and appends no statement for that step. A
+  closing certificate that this `done` itself writes is the only statement it can add.
+- A passing statement after the tip for another tree does not finish the step. ADLC runs the check.
 - Without a recorded tip, or when the tip is no longer in the chain, a passing statement for the open step or a
   closing certificate refuses `interrupted-evidence`. ADLC does not rerun the check or append another statement. The
   owner must inspect the state and chain before recovery.
@@ -21306,41 +21311,57 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
-- `done` sends its work frame as soon as it knows the open step and the step budget. This is before the clean-tree
-  check and before the check of existing tests.
+- Without `replyProgress`, `done` sends its work frame as soon as it knows the open step and the step budget. This is
+  before the clean-tree check and before the check of existing tests.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
 
 - A staged work frame may follow another work frame.
-- An unmarked work frame may appear only once. It cannot follow another work frame.
+- An unmarked work frame may appear only once. It cannot follow a work frame.
 - Old adapters omit `replyPhases`. They get at most one unmarked work frame.
 - An answer that resumes a start gets one unmarked combined window and no publication frame, even with `replyPhases`.
 - Old cores ignore the flag and send unmarked frames.
+
+The adapter also sends `"replyProgress": true` on each request. A request with `replyBudget` and `replyProgress` lets
+`done` use a progress frame instead of a fixed long work budget for its work.
+
+- A progress frame has the same `id` and `replyTimeoutMs`, with `"progress": true`. It carries no stage and no phase.
+- A progress frame sets the request's limit, as a work frame does, and it may repeat. Each progress frame starts a new
+  timer for the request.
+- A progress frame may be the first frame of `done`, or follow a work frame or another progress frame. It cannot
+  follow a publication frame.
+- `done` sends a progress frame with a 60 s limit before its clean-tree check and its step check. While `done` runs,
+  ADLC sends one more progress frame about every 15 s. A core that stays silent for 60 s then stops in the adapter.
+- Old adapters omit `replyProgress`. They get no progress frames, and they keep the fixed work budget of the step.
+- Old cores ignore `replyProgress` and send their usual work frames.
 
 Before publication to `origin`, `start` or `done` may send a publication frame. It has the same fields and
 `"phase": "publication"`, without `stage`.
 
 - No other operation may send this phase.
-- No work frame and no second publication frame may follow a publication frame.
+- No work frame, no progress frame and no second publication frame may follow a publication frame.
 
 A line is invalid when it has:
 
 - both a stage and a phase;
+- both a stage or phase and progress;
 - an unknown stage;
-- a stage or a phase without `replyTimeoutMs`.
+- a stage or a phase without `replyTimeoutMs`;
+- a progress frame for a request that did not send `replyProgress`, or for another operation than `done`;
+- a progress field that is not `true`.
 
 The adapter starts a new timer for each valid limit. Only the oldest pending request runs a timer.
 
 #### The first answer of a new core
 
 A new core can start slowly, for example on a loaded machine. So a request's limit starts only when ADLC first
-answers. A work frame or a reply for a pending request counts as an answer.
+answers. A work frame, a progress frame or a reply for a pending request counts as an answer.
 
 - Until ADLC's first answer, the oldest pending request does not run its own limit. It waits up to 60 s for that
   answer instead.
-- The first answer starts the limit of the oldest pending request. A work frame sets that limit, as for any request. A
-  reply to a newer request starts the 10 s limit of the oldest one.
+- The first answer starts the limit of the oldest pending request. A work frame or a progress frame sets that limit,
+  as for any request. A reply to a newer request starts the 10 s limit of the oldest one.
 - When the 60 s wait ends without an answer, the oldest request has missed its limit. "A missed reply limit" then
   applies. So a core that never answers stops with the timeout cause, at most 120 s after the first request.
 - A core that exits, refuses or sends an invalid line during the wait stops with that cause, as the table below shows.
