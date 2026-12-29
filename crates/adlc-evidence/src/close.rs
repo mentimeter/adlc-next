@@ -25,7 +25,8 @@ const NORMAL_RUN_EVIDENCE: &[&str] = &[
     crate::SIGNER_DELEGATIONS_EVIDENCE,
 ];
 
-/// Closes a run and reports a log event. Publication failures leave local refs intact.
+/// Closes a run and reports a log event. A failed push leaves the local refs intact. A
+/// refusal that pushes nothing takes back a certificate that this close wrote.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
 }
@@ -71,6 +72,9 @@ pub fn close_run_with_packs(
         }
         Err(e) => return failed(e),
     };
+    // The refs before the close, so that a publication that pushes nothing can take a new
+    // certificate back.
+    let before = evidence::local_refs_live(req.repo, req.ticket);
     let commit = match close(req, &head, evidence, packs, usage) {
         Ok(commit) => commit,
         Err(e) => return failed(e),
@@ -136,6 +140,13 @@ pub fn close_run_with_packs(
             let (e, next) = match e {
                 evidence::PublishError::BranchConflict(e)
                 | evidence::PublishError::AncestryCheck(e) => {
+                    // These refusals push nothing. A certificate that this call wrote goes
+                    // back, so that a retry can certify a run branch that the owner changed.
+                    if let Ok(before) = &before
+                        && let Some(withdrawn) = withdraw(req, before, &commit, &e)
+                    {
+                        return withdrawn;
+                    }
                     let next = e.next.clone();
                     (e, next)
                 }
@@ -148,6 +159,36 @@ pub fn close_run_with_packs(
             issued(false, &e.message, &next)
         }
     }
+}
+
+/// Takes back the certificate `commit` when this close wrote it: the run's refs return to
+/// `before`. Returns the `certificate-withdrawn` report, or `None` when the certificate was
+/// there before this close or the refs could not go back.
+fn withdraw(
+    req: &CloseRun<'_>,
+    before: &[(String, String)],
+    commit: &str,
+    refusal: &Error,
+) -> Option<CloseReport> {
+    let cert = git::reference("cert", req.ticket).ok()?;
+    if before
+        .iter()
+        .any(|(name, oid)| *name == cert && oid == commit)
+    {
+        return None;
+    }
+    let seen = evidence::local_refs_live(req.repo, req.ticket).ok()?;
+    evidence::restore_refs(req.repo, req.ticket, before, &seen).ok()?;
+    Some(report(
+        "certificate-withdrawn",
+        None,
+        false,
+        &format!(
+            "{} ADLC took back the certificate, so the retry certifies the run's branch as it is then.",
+            refusal.message
+        ),
+        &refusal.next,
+    ))
 }
 
 fn retry(specs: &[String]) -> String {

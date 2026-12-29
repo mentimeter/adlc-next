@@ -687,6 +687,7 @@ impl Engine {
         certificate["ts"] = json!(now_millis());
         state::append_log(dir, &certificate).map_err(|e| state_io(dir, &e))?;
         if (self.table.signal_driven() && report.event == "certificate-failed")
+            || report.event == "certificate-withdrawn"
             || (report.commit.is_some() && !report.pushed && crate::publication::has_origin(repo)?)
         {
             return Err(Refusal::new("evidence", report.message, report.next));

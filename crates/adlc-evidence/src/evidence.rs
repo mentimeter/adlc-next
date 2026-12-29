@@ -705,6 +705,36 @@ pub fn remove_created_refs(
     failure.map_or(Ok(()), Err)
 }
 
+/// Returns the run's publication refs to `before`, a [`local_refs_live`] snapshot, in one
+/// transaction. Each ref moves only while it still has its object id in `seen`. A ref that
+/// `before` does not hold is deleted.
+pub(crate) fn restore_refs(
+    repo: &Path,
+    ticket: &str,
+    before: &[(String, String)],
+    seen: &[(String, String)],
+) -> Result<(), Error> {
+    let mut input = String::new();
+    for name in refs(ticket)? {
+        let old = before.iter().find(|(r, _)| *r == name).map(|(_, o)| o);
+        let now = seen.iter().find(|(r, _)| *r == name).map(|(_, o)| o);
+        match (old, now) {
+            (old, now) if old == now => {}
+            (Some(old), Some(now)) => input.push_str(&format!("update {name} {old} {now}\n")),
+            (Some(old), None) => input.push_str(&format!("create {name} {old}\n")),
+            (None, Some(now)) => input.push_str(&format!("delete {name} {now}\n")),
+            (None, None) => {}
+        }
+    }
+    if input.is_empty() {
+        return Ok(());
+    }
+    let result = git::run(repo, &["update-ref", "--stdin"], input.as_bytes()).map(|_| ());
+    // Ref answers that the request kept are stale now.
+    crate::memo::reset_request_reads();
+    result
+}
+
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
     publish_to(repo, ticket, Namespace::Adlc).map(|_| ())

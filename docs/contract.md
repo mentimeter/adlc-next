@@ -27704,10 +27704,17 @@ branch is the run's branch.
   says that origin's branch was rewritten, for example by "Update with rebase".
 - A rebase changes the certified change. So the owner either replaces origin's branch by hand, or starts a new run on a
   new branch.
+- A refusal that pushes nothing takes back the certificate that the same `done` wrote. The run's local `cert`,
+  `reviewed` and `evidence` refs go back to their values before that `done`, and the log event is
+  `certificate-withdrawn`. So when the owner adds a commit to the run's branch before the retry, the open step checks
+  the new HEAD and the retry certifies it. A failed push keeps the certificate, because the retry pushes the same
+  refs.
 - The `pull-request` step accepts a pull request head that is an update merge over the certified commit.
 
 The pinning tests are `close_merges_the_certified_commit_with_an_update_merge_and_never_a_conflict` in
-[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs) and
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs),
+`diverged_remote_branch_refuses_and_pushes_nothing` in
+[`certificate.rs`](../crates/adlc-next/tests/review/certificate.rs) and
 `an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs).
 
