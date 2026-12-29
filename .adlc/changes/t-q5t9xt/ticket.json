@@ -39,6 +39,20 @@
       "noChange": true,
       "question": "Any other section reorder in the artifact?",
       "specSection": null
+    },
+    {
+      "answer": "Before Follow-ups",
+      "by": "agent",
+      "id": "D6",
+      "question": "Where does the run report's \"What is unusual\" section go?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "After Review",
+      "by": "agent",
+      "id": "D7",
+      "question": "Where does the run report's \"Visual evidence\" section go?",
+      "specSection": "Done when"
     }
   ],
   "id": "T-01MB105SYPQMBXMRNA6GQ5T9XT",

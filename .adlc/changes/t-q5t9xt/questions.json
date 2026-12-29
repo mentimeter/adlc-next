@@ -15,7 +15,7 @@
     "recommended": "Before Follow-ups",
     "reason": "The owner chose this order.",
     "askedByAgent": true,
-    "earlierAnswer": "in the run report artifact, the \"What is unusual\" section must come before Follow-ups. The order is: What is unusual, then Follow-ups, then Review (Review still comes directly after Follow-ups)."
+    "earlierAnswer": "Before Follow-ups"
   },
   {
     "id": "D7",
@@ -33,6 +33,6 @@
     "recommended": "After Review",
     "reason": "The owner put it after Follow-ups, and Review stays directly after Follow-ups.",
     "askedByAgent": true,
-    "earlierAnswer": "in the run report artifact, the \"Visual evidence\" section must go after Follow-ups."
+    "earlierAnswer": "After Review"
   }
 ]

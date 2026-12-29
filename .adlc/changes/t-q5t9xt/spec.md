@@ -9,7 +9,7 @@ The run level shows as "Run" in the pull request comment and the run report, but
 1. The ADLC block of the pull request description shows the run level as `🏁 **Level**: <meter>`, such as `🏁 **Level**: deep ●●●●`. No line says `**Run**:`.
 2. The run report header and the code tour header show `Level: <meter>`, and the run report shows the level only in its header. The change statistics strip has no level.
 3. When the run has no readable visual record, the run report shows only "Visual evidence unavailable.".
-4. A run report with its detail shows these sections in this order: What is unusual, Follow-ups, Review, Visual evidence, then the other sections in their current order.
+4. A run report with its detail shows What is unusual before Follow-ups, then Review, then Visual evidence after Review. The other sections follow in their current order.
 5. The Run time section no longer holds the Review section. ADLC builds the Review section apart, so the run report can place it after Follow-ups.
 
 ## Behavior choices
