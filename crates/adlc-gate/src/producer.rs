@@ -209,7 +209,7 @@ pub(crate) fn check(
     };
     if invalid_builders {
         out.warnings.push(Notice::same(
-            "Producer disclosure: ADLC_BUILDERS is not a list of GitHub logins; set it to a JSON array or comma list of logins, such as ['bot-builder']. Every local build stays a visible warning."
+            "ADLC_BUILDERS is not a list of GitHub logins; set it to a JSON array or comma list of logins, such as ['bot-builder']. Every local build stays a visible warning."
                 .into(),
         ));
     }

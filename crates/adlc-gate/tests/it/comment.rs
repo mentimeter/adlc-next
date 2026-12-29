@@ -89,4 +89,35 @@ fn comment_shows_one_row_per_root_cause() {
         body.find("| Check | Result | Details |")
             < body.find("<details><summary>Disclosures</summary>")
     );
+
+    // A bad ADLC_BUILDERS value is a visible warning about the repository setting, not
+    // an unofficial-build cause, even for an official release build.
+    let mut invalid = Fixture::new(
+        &json!({"signing": {"mode": "git", "emailDomain": "example.org"}}).to_string(),
+    );
+    let sha = "a".repeat(40);
+    invalid.comments.release_lookup = Some(Ok(Some(sha.clone())));
+    invalid.chain_steps(STEPS, true, |_, st| {
+        st.predicate.tool.version = "1.2.3".into();
+        st.predicate.tool.build = Some(format!("1.2.3+commit.{sha}"));
+    });
+    let report = invalid.report_builders(Mode::Enforce, Some("not a login!"));
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    let body = invalid.comments.body();
+    assert_eq!(
+        cause_rows(&body),
+        ["| No problems found | Nothing |"],
+        "{body}"
+    );
+    let visible = body
+        .split_once("<details><summary>Disclosures</summary>")
+        .map_or(body.as_str(), |(visible, _)| visible);
+    assert!(
+        visible.contains("ADLC_BUILDERS is not a list of GitHub logins"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("An unofficial adlc-next build wrote statements"),
+        "{body}"
+    );
 }

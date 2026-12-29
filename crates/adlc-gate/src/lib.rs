@@ -201,6 +201,7 @@ fn verify_scoped(
         stacked = selected;
         let parent = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)?;
         let judged_base = parent.judged_base.clone();
+        let subject_base = parent.subject_base.clone();
         let diff = match &judged_base {
             Some(base) => {
                 let mut own = adlc_signals::diff_between_renames(&view.path, base, &view.head)
@@ -254,6 +255,7 @@ fn verify_scoped(
             git,
             &clock,
             judged_base.as_deref(),
+            subject_base.as_deref(),
         )?;
         let mut producer_statements = Vec::new();
         let mut producer_commits = Vec::new();

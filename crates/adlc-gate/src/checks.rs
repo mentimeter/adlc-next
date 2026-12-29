@@ -996,6 +996,7 @@ pub(crate) fn check(
     reader: &dyn git::GitRead,
     clock: &crate::times::Clock<'_>,
     judged_base: Option<&str>,
+    subject_base: Option<&str>,
 ) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
@@ -1003,6 +1004,7 @@ pub(crate) fn check(
     let top = view.path.as_path();
     let trusted_base = view.base.as_str();
     let base = judged_base.unwrap_or(trusted_base);
+    let subject_base = subject_base.unwrap_or(base);
     let head = view.head.as_str();
     let statements: Vec<Statement> = entries
         .iter()
@@ -1828,7 +1830,11 @@ pub(crate) fn check(
             "The last feedback round has no certificate; finish the round's steps so the run publishes its certificate.".into()
         });
     }
-    let change_context = adlc_evidence::Change { base, run: id };
+    let head_context = adlc_evidence::Change { base, run: id };
+    let change_context = adlc_evidence::Change {
+        base: subject_base,
+        run: id,
+    };
     // The tree in which the latest passing mutation re-froze the tests it grew.
     let mutation_tree = latest
         .get("mutation")
@@ -1839,7 +1845,7 @@ pub(crate) fn check(
         });
     // Patch ids need `git patch-id --verbatim`. Run it once through the gate's
     // own git runner first, so that an old git names the upgrade as the next step.
-    git::verbatim_patch_id(top, head, change_context)?;
+    git::verbatim_patch_id(top, head, head_context)?;
     let mut waived = waivers(
         top,
         change_context,
@@ -2042,7 +2048,7 @@ pub(crate) fn check(
         }
         _ => None,
     };
-    let mut expected = adlc_evidence::subject(top, head, Some(change_context))?;
+    let mut expected = adlc_evidence::subject(top, head, Some(head_context))?;
     // A conflict resolution after the certificate (§9.1, "Conflict resolutions").
     let mut carried = resolution_rounds(reader, top, id, &statements, head, &mut findings);
     let mut carried_rebase = None;
@@ -2203,7 +2209,7 @@ pub(crate) fn check(
                         };
                         let source = evidence_blob(reader, top, id, statement, "no-test-proof")
                             .and_then(|bytes| no_test_proof_source(&bytes));
-                        let merge = git::merge_base(top, change_context.base, head)?;
+                        let merge = git::merge_base(top, base, head)?;
                         let diff = adlc_signals::diff_between(top, &merge, head).map_err(|_| {
                             error(
                                 "Cannot read the run's diff to find its changed tests; fetch the pull request history.",
@@ -2239,6 +2245,7 @@ pub(crate) fn check(
                     let (_, changed) = test_first_tests(
                         top,
                         change_context,
+                        base,
                         &subject,
                         head,
                         "test-first",
@@ -2634,6 +2641,7 @@ pub(crate) fn check(
         let (skipped, changed) = test_first_tests(
             top,
             change_context,
+            base,
             &frozen_subject,
             head,
             "base-proof",
@@ -4975,6 +4983,7 @@ type Growth<'a> = (Option<&'a str>, &'a dyn Fn(&str) -> bool);
 fn test_first_tests(
     top: &Path,
     change: adlc_evidence::Change<'_>,
+    exclude_base: &str,
     first: &str,
     head: &str,
     step: &str,
@@ -5033,9 +5042,9 @@ fn test_first_tests(
             "No changed test at {step}; write the failing test and restart the run."
         ));
     }
-    let mut changed = git::changed_frozen_paths(top, change.base, first, head, &paths)?;
+    let mut changed = git::changed_frozen_paths(top, exclude_base, first, head, &paths)?;
     for path in &modules {
-        if changed_test_modules(top, change.base, first, head, path)? {
+        if changed_test_modules(top, exclude_base, first, head, path)? {
             changed.insert(path.clone());
         }
     }
@@ -5048,7 +5057,7 @@ fn test_first_tests(
                 .files
                 .iter()
                 .any(|f| f.path == path && matches!(f.status, Status::Added | Status::Modified))
-            && grown_at_mutation(top, change.base, first, head, &path, tree)
+            && grown_at_mutation(top, exclude_base, first, head, &path, tree)
         {
             continue;
         }
@@ -5695,6 +5704,7 @@ mod tests {
                 &crate::times::tests::Opened(None),
                 7,
             ),
+            None,
             None,
         ) {
             Err(error) => error,

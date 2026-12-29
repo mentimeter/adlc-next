@@ -182,9 +182,14 @@ pub fn restack_outcome(facts: &ParentFacts) -> RestackOutcome {
 pub(crate) struct ParentJudgment {
     /// The finding, or `None` when the gate judges the run as any other run.
     pub finding: Option<String>,
-    /// The parent tip to judge `..head`, when the branch still carries the parent's commits,
-    /// the tip is not on the base, and the base holds their changes.
+    /// The base of the head diff and its signals: the parent tip to judge `..head`, when the
+    /// branch still carries the parent's commits, the tip is not on the base, and the base
+    /// holds their changes. When the branch has also merged a main commit that already holds
+    /// the parent's changes, that commit is the base so main's own changes stay out.
     pub judged_base: Option<String>,
+    /// The parent tip the run's own commits start from, for the statement subjects the run
+    /// certified against it.
+    pub subject_base: Option<String>,
 }
 
 /// Whether the tree of `base` already holds the parent's change: a merge of `tip` into
@@ -224,6 +229,7 @@ pub(crate) fn parent_finding(
         return Ok(ParentJudgment {
             finding: None,
             judged_base: None,
+            subject_base: None,
         });
     };
     let branch = stack["branch"].as_str().unwrap_or("the parent branch");
@@ -233,6 +239,7 @@ pub(crate) fn parent_finding(
         return Ok(ParentJudgment {
             finding: None,
             judged_base: None,
+            subject_base: None,
         });
     };
     let ticket_on_base = match parent {
@@ -265,22 +272,35 @@ pub(crate) fn parent_finding(
         conflict: false,
     };
     match gate_outcome(&facts) {
-        GateOutcome::Pass => Ok(ParentJudgment {
-            finding: None,
-            judged_base: (tip_on_head && !tip_on_base && changes).then_some(tip),
-        }),
+        GateOutcome::Pass => {
+            let carried = tip_on_head && !tip_on_base && changes;
+            let judged_base = if carried {
+                let merge = crate::git::merge_base(top, base, head)?;
+                let holds_parent = merge != tip && changes_on_base(top, &merge, &tip)?;
+                Some(if holds_parent { merge } else { tip.clone() })
+            } else {
+                None
+            };
+            Ok(ParentJudgment {
+                finding: None,
+                judged_base,
+                subject_base: carried.then_some(tip),
+            })
+        }
         GateOutcome::ParentOpen => Ok(ParentJudgment {
             finding: Some(format!(
                 "The run started on the parent run {} of branch `{branch}`, and that run's ticket is not on the base; merge the parent pull request first, then run adlc-next restack on this branch.",
                 crate::report::name(parent.unwrap_or_default())
             )),
             judged_base: None,
+            subject_base: None,
         }),
         GateOutcome::Restack => Ok(ParentJudgment {
             finding: Some(format!(
                 "The pull request still carries the commits of its parent branch `{branch}`; merge the parent pull request first, then run adlc-next restack on this branch."
             )),
             judged_base: None,
+            subject_base: None,
         }),
     }
 }

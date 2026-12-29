@@ -402,7 +402,7 @@ pub(crate) struct FakeComments {
     /// The CI checks the host reports. `None`: the host cannot report them.
     ci_checks: Option<Vec<CiCheck>>,
     /// The release tag lookup the host reports. `None`: the host cannot look it up.
-    release_lookup: Option<Result<Option<String>, String>>,
+    pub(crate) release_lookup: Option<Result<Option<String>, String>>,
     /// The login that the host reports as the verified committer of each statement.
     pub(crate) verified_committer: Option<String>,
 }

@@ -325,7 +325,8 @@ fn wrong_parent_link_fails_closed() {
 
 /// A child of a parent run that main squash-merged, while the child branch still carries
 /// the parent's commits. With `main_change`, a later commit on main edits or reverts the
-/// parent's change. The child's statements certify parent_tip..head.
+/// parent's change. With `Some("merged")`, main adds an unrelated commit and the child
+/// merges main after its certificate. The child's statements certify parent_tip..head.
 fn squash_merged_child(main_change: Option<&str>) -> Stack {
     let repo = Repo::new();
     write(&repo, ".adlc/config.json", CONFIG);
@@ -385,11 +386,28 @@ fn squash_merged_child(main_change: Option<&str>) -> Stack {
                 ],
             );
         }
+        Some("merged") => {
+            write(&repo, "main.rs", "fn main_change() -> u8 { 7 }\n");
+            git(&repo.0, &["add", "--", "main.rs"]);
+            git(
+                &repo.0,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Main change"],
+            );
+        }
         _ => {}
     }
     let base = git(&repo.0, &["rev-parse", "HEAD"]);
     git(&repo.0, &["checkout", "--quiet", "main"]);
     chain(&repo, &parent_tip, &first, &head);
+    let head = if main_change == Some("merged") {
+        git(
+            &repo.0,
+            &["merge", "--quiet", "--no-ff", "--no-edit", "squash"],
+        );
+        git(&repo.0, &["rev-parse", "HEAD"])
+    } else {
+        head
+    };
     Stack {
         repo,
         base,
@@ -463,6 +481,14 @@ fn merged_parent_after_later_base_merge_judges_child_only() {
         head,
         parent_tip,
     };
+    let r = report(&s, Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(!r.text.contains("restack"), "{}", r.text);
+}
+
+#[test]
+fn squash_merged_parent_with_later_main_merge_judges_child_only() {
+    let s = squash_merged_child(Some("merged"));
     let r = report(&s, Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(!r.text.contains("restack"), "{}", r.text);
