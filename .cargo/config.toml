@@ -1,3 +1,8 @@
+# Do not write the incremental cache. It takes about half of each worktree's target folder and grows with
+# edits. To turn it on for your own builds, set CARGO_INCREMENTAL=1 in your shell.
+[build]
+incremental = false
+
 # Keep Linux debug info in .dwo files instead of copying it into every test binary.
 # Cargo profiles cannot scope split-debuginfo by OS; macOS and Windows keep their defaults.
 # RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS replaces this flag (no merge), losing the disk saving.
