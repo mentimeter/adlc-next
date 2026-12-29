@@ -1520,13 +1520,15 @@ impl Engine {
         // those checks and still before any step check can run.
         if op == "done" && interrupted.is_none() {
             let step = self.open_step(&st, &repo).map(|step| step.id);
+            let tip = crate::done_running::chain_tip(&repo.top, &st.run);
             done_running = Some(
-                crate::done_running::Marker::begin_call(
+                crate::done_running::Marker::begin_call_with_tip(
                     &dir,
                     &session,
                     step,
                     crate::done_running::call_id(obj.get("checkCallId")),
                     step.map(|_| st.open),
+                    tip.as_deref(),
                 )
                 .map_err(|error| logged(state_io(&dir, &error)))?,
             );

@@ -3071,7 +3071,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes the ticket and the spec; ADLC commits them | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder committed and clean after core updates | Any signal |
-| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
+| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question with options has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder committed and clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when ADLC names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; ADLC keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
@@ -3568,6 +3568,11 @@ apply (§6, "`plan-approval`: GitHub approval of a retroactive run"). The commit
 paths in the ticket's `scope` and this run's own folder. No test file that exists at `B` or `H` is deleted, renamed or
 changed beyond an append in `B..H` or `H..HEAD`; ADLC and gate recompute this from git with the prefix rule of
 `existing-test-change` (§5).
+
+When the plan updates existing tests, either in `## Changed tests` or in `B..H`, the claim contradicts the change. ADLC
+ignores the `- No new test:` and `- Keeps:` lines: it keeps the plan text, runs the normal proof route and shows the
+owner in the chat: ``Ignored in the plan: `No new test` — the change updates existing tests, so tests are still
+required.`` The gate treats the route as not requested for that run.
 
 ADLC runs Run A with the configured test command on the base alone. Run B and Run C do not run. When Run A passes
 and the checks above hold, `base-proof` records kind `preserved-behaviour`, with `runA` 0 and `runB` and `runC` null,
@@ -9569,12 +9574,13 @@ owner:
 🔗 Pull request: <url>
 ```
 
-The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction follow the
-message, such as review findings. The instruction names no pull request artifact. It has no line for mutation that ran
-with `off` (§6, "Mutation: preview").
+The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction come before the
+message, such as review findings. The instruction ends with the message. The instruction names no pull request
+artifact. It has no line for mutation that ran with `off` (§6, "Mutation: preview").
 
 When a non-eval finished run with a recorded pull request leaves a draft hold, the instruction adds one owner line. It
-names the draft hold, its reason and the owner's next action. A run without a draft hold keeps the message above.
+names the draft hold, its reason and the owner's next action. The line comes before the message. A run without a draft
+hold keeps the message above.
 
 #### The run end: local servers
 
@@ -13363,6 +13369,18 @@ clean-tree check, so uncommitted changes or locally excluded linked worktrees in
 When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
 stays here. When preparing a worktree fails and the clean-tree check then refuses, the refusal names the failure.
 
+On any other branch, and in any checkout, a request to `start` on a dirty working tree also hands off new work from
+origin's default branch, with the same modes and the same failure rule. The session checkout does not change. These
+requests keep the clean-tree check instead:
+
+- a direction for this branch;
+- a go-ahead request (§7.2, "The start context");
+- a request that a "Continuing this branch" hand-off carried;
+- a stacked run, which has a parent branch.
+
+A run cannot start on the dirty tree, so `start` does not ask the owner whether an unclear request is for this
+branch. `dirty_topic_branch_cases` in [`worktree.rs`](../crates/adlc-next/tests/lifecycle/worktree.rs) pins this.
+
 **A branch with an open run.** Separate work is a request from a session outside the open run of its branch.
 `command` and `start` always hand separate work off as new work from origin's default branch, with no question to the
 owner. `ask` acts as `new` here. Only `off`, which the owner sets on purpose, keeps ADLC from making a worktree.
@@ -13454,7 +13472,8 @@ The check is `the_command_reply_hands_the_request_to_the_worktree` in
 [`worktree.rs`](../crates/adlc-next/tests/lifecycle/worktree.rs).
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
-Its clean-tree check still applies. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
+On a dirty working tree, new work hands off as on any other branch, and a request that keeps the clean-tree check
+refuses. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
 as new work. Without a request, the agent asks the owner for the next request where it is.
 
 **Hand-off of new work.** ADLC takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
@@ -15599,10 +15618,14 @@ How ADLC keeps the record:
   mismatched or ambiguous position refuses `interrupted-check` and asks the owner to inspect the state and marker.
 - If the saved interrupted position already passed, a `done` retry with no step, the interrupted step, or the current
   step returns the current step packet without running its check. A position later than the current step also refuses.
-- If the interrupted step is still open and its checked certificate chain already contains a passing statement for
-  that step, or ends in a closing certificate, `done` refuses `interrupted-evidence`. The marker does not prove whether
-  the statement came from this attempt, so ADLC does not rerun the check or append another statement. The owner
-  must inspect the state and chain before recovery.
+- The marker records `chainTip`, the certificate chain tip at the start of the attempt: the last commit, or an empty
+  string for an empty chain.
+- If the interrupted step is still open and the attempt appended a passing statement for that step, or a closing
+  certificate, `done` finishes the step from that recorded statement. It does not rerun the check and appends no
+  statement for that step. A closing certificate that this `done` itself writes is the only statement it can add.
+- Without a recorded tip, or when the tip is no longer in the chain, a passing statement for the open step or a
+  closing certificate refuses `interrupted-evidence`. ADLC does not rerun the check or append another statement. The
+  owner must inspect the state and chain before recovery.
 - An interrupted `advisory-check` at the open position also refuses `interrupted-evidence`. Its verdict or `not-run`
   record can be durable without a pass statement, and the marker does not bind either record to the attempt. The owner
   must inspect the state, advisory record and chain before recovery.
@@ -17906,7 +17929,8 @@ For signal-driven step tables (`builtin` and `signals-fixture`), `start` require
 rules.
 
 - `start` first checks for detached HEAD and an open run.
-- Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
+- Then it refuses `uncommitted-changes`, before it creates a run folder or records the base. With a request and
+  `worktree.mode` `reuse` or `new`, new work hands off to a worktree first (§7.1, "New work in a worktree").
 - With or without a request, the next action follows the rules below.
 - For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
   owner to choose how to handle the changes, and tells the agent not to move, delete or revert the files.
@@ -19248,10 +19272,12 @@ name different options, ADLC refuses it and names the options.
   "Concerns about the request"). `questionPrompt`, `questionPage` and `nativeQuestion` leave it out, and the
   instruction says to ask it in chat.
 - Planner entries in `questions.json` write each option as `{label, effect}`.
-- Planner entries in `questions.json` require `recommended`, one non-empty string. It is the planner's own advice.
+- Planner entries in `questions.json` require `recommended`, one non-empty string, when they have options. It is the
+  planner's own advice.
+- A question with `options: []` asks for free text. Its `recommended` is optional: the planner gives one only when it
+  is a possible owner answer, never an instruction to the owner. It still needs one non-empty string when present.
 - Planner entries also require `reason`, one non-empty line.
 - With options, the recommendation must match exactly one label, byte for byte. Labels cannot repeat.
-- With `options: []`, the recommendation is a suggested free-text answer.
 - ADLC refuses invalid recommendations to the planner. The refusal names the question and the fix.
 - Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
@@ -19292,7 +19318,8 @@ Its shape is
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
-- A free-text question offers its recommendation as the one option. The harness adds a typed answer.
+- A free-text question offers no option. A recommended answer stays in the question as advice and is never an
+  option. The harness adds a typed answer.
 
 The instruction tells the agent to:
 
@@ -19835,6 +19862,11 @@ A **refusal** always names the next action and its audience:
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
   or open a draft.
+- The question's chat line names the blocker: "The agent found a blocker: <clause>." The clause is the start of the
+  report's first sentence, before a colon when at least three words come before it, and at most ten words. When the
+  clause cannot fit the owner note (§7.2, "Rules for `done`: the handover text"), the line says that the agent
+  reported a blocker. The whole report stays in the details. `the_blocker_note_names_the_blocker` in
+  [`done.rs`](../crates/adlc/src/engine/done.rs) pins this.
 - The blocker handover question also shows the old-core notice of §7.1, "A core older than the newest build of its
   source", when ADLC is behind its own source. It adds the changed-module line when a newer commit changes the
   module of the open step or of the saved refusal's code. No other handover shows this notice.
@@ -22807,7 +22839,8 @@ prints ADLC's output unchanged. ADLC holds the mapping:
   Other adapters, OpenCode included, keep the rules of "Turn ended and nudges".
 - A `done` call holds the run lock while it works. After its pre-checks, it writes `done-running.json` in the run
   folder and removes it before it releases the lock. An interrupted retry keeps the previous marker until the retry is
-  ready to check or finds that the step already passed. The marker names the session and the open step. See
+  ready to check or finds that the step already passed. The marker names the session, the open step, the step
+  position and the certificate chain tip at the start of the attempt. See
   [done_running.rs](../crates/adlc/src/done_running.rs).
 - A busy run lock alone does not prove that the marker's `done` still runs. On Linux, a call can use a unique
   local socket in a short private directory. ADLC tries the runtime directory, the temporary directory and

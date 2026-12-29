@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; example(state+input); numeric boundaries; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scope-only→scopeOnly:true; single-answer: skip."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; example(state+input); numeric boundaries; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: free text, recommended optional and only a possible answer. effect: user impact+keys; no(Recommended)-in-labels; scope-only→scopeOnly:true; single-answer: skip."
     };
 }
 pub(crate) use standard_questions;
@@ -214,7 +214,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, example(state+input), exact numeric boundaries, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scope-only→scopeOnly:true; options:[]: suggest free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, example(state+input), exact numeric boundaries, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scope-only→scopeOnly:true; options:[]: free text, recommended optional and only a possible answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -435,7 +435,7 @@ pub(crate) fn brief_with_issue_context(
     let template = template
         .replacen(
             concat!("Check requirements against code/tests/docs. ", standard_questions!()),
-            "Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.",
+            "Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: free text, recommended optional and only a possible answer.",
             1,
         )
         .replacen(
@@ -732,6 +732,9 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         };
     }
     let editable = ticket_is_editable(ctx, step);
+    if editable {
+        crate::ignored_prose::record(ctx);
+    }
     if editable
         && let Err(error) = crate::retroactive::ticket::prepare(ctx)
             .and_then(|()| crate::start_context::link_in_ticket(ctx))

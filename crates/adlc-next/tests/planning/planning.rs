@@ -836,7 +836,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",
-        "options:[]: suggest free-text answer",
+        "options:[]: free text, recommended optional and only a possible answer",
         "noChange:true, specSection:null",
         "Done-when line N: one Check N runnable at repo-root",
         "Core runs test command; checks add filters.",
@@ -2181,6 +2181,21 @@ fn done_refuses_a_question_without_a_recommendation_with_the_reason() {
             .as_str()
             .unwrap()
             .contains("set recommended to one non-empty string")
+    );
+    // A free-text question needs no recommendation: the owner types the answer.
+    write(
+        &mut model,
+        &run,
+        "questions.json",
+        r#"[{"id":"D1","text":"What should this run change?","options":[],"reason":"The request names no goal."}]"#,
+    );
+    let reply = model.one(Call::send("done"));
+    assert_ne!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["questions"]
+            .as_array()
+            .is_some_and(|questions| questions.iter().any(|q| q["id"] == "D1")),
+        "{reply}"
     );
 }
 

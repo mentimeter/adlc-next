@@ -308,9 +308,11 @@ fn next_without_run_on_a_dirty_tree_names_the_files() {
 
         for (op, args, code) in [
             ("start", json!({}), "uncommitted-changes"),
+            // New work on a dirty tree hands off to a worktree; a request about this branch
+            // still meets the clean-tree check.
             (
                 "start",
-                json!({"request":"Edit the invoice export"}),
+                json!({"request":"continue this branch"}),
                 "uncommitted-changes",
             ),
             ("next", json!({}), "no-run"),

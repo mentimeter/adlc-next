@@ -583,6 +583,27 @@ fn approved_preserved_behaviour_retroactive_records_run_a_proof() {
             .iter()
             .all(|s| s.predicate.step != "base-proof")
     );
+    // A branch that updates an existing test contradicts the plan's `- No new test:` line.
+    // ADLC ignores the line, flags it, and continues on the normal proof route.
+    let updating = Run::open_refactor_updating_test(true);
+    let ignored = std::fs::read_to_string(
+        updating
+            .repo
+            .0
+            .join(".git/adlc-next/runs")
+            .join(&updating.id)
+            .join("ignored-prose.json"),
+    )
+    .unwrap();
+    assert!(
+        ignored.contains("No new test")
+            && ignored.contains("the change updates existing tests, so tests are still required"),
+        "{ignored}"
+    );
+    let reply = updating.call(&["done"]);
+    assert_eq!(reply["step"], "build", "{reply}");
+    let proof = updating.evidence("base-proof", "base-proof");
+    assert_ne!(proof["kind"], "preserved-behaviour", "{proof}");
 }
 
 fn remove_raw_evidence(run: &Run) {

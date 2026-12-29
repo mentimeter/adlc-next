@@ -2432,8 +2432,35 @@ pub(crate) fn check(
         let proof_kind = evidence_blob(reader, top, id, proof_statement, "base-proof")
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|record| record["kind"].as_str().map(str::to_owned));
-        let requested = head_route
-            || proof_route
+        let changed_test_paths = if (head_route || proof_route)
+            && let Some(work) = &summary
+        {
+            match adlc_packs::existing_test_change::preserved_changes(
+                top,
+                &work.base,
+                &work.head,
+                head,
+                packs,
+                &policy.test_data,
+            ) {
+                Ok(paths) => Some(paths),
+                Err(_) => {
+                    findings.push(
+                        "Cannot read the tests of the preserved-behaviour route; fetch the base, recorded head and pull request history, then retry verify."
+                            .into(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // A plan that changes existing tests cannot keep every behaviour. ADLC ignores its
+        // `- No new test:` line and checks the run on the normal route.
+        let route_ignored = changed_test_paths
+            .as_ref()
+            .is_some_and(|paths| !paths.is_empty());
+        let requested = ((head_route || proof_route) && !route_ignored)
             || proof_kind.as_deref() == Some(adlc_packs::base_proof::PRESERVED_BEHAVIOUR_KIND);
         if requested && !config_only {
             let mut ok = true;
@@ -2492,29 +2519,7 @@ pub(crate) fn check(
                     "The preserved-behaviour route refuses changes outside the approved plan scope: {paths}."
                 ));
             }
-            let changed_test_paths = if let Some(work) = &summary {
-                match adlc_packs::existing_test_change::preserved_changes(
-                    top,
-                    &work.base,
-                    &work.head,
-                    head,
-                    packs,
-                    &policy.test_data,
-                ) {
-                    Ok(paths) => Some(paths),
-                    Err(_) => {
-                        ok = false;
-                        findings.push(
-                            "Cannot read the tests of the preserved-behaviour route; fetch the base, recorded head and pull request history, then retry verify."
-                                .into(),
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if let Some(changed) = changed_test_paths
+            if let Some(changed) = &changed_test_paths
                 && !changed.is_empty()
             {
                 ok = false;

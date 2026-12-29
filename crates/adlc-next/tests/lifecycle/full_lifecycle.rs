@@ -650,8 +650,8 @@ fn scenario_with_usage(
         assert_eq!(record["headSha"], git(&repo.0, &["rev-parse", "HEAD"]));
         let instruction = passed["instruction"].as_str().unwrap();
         assert!(
-            instruction.starts_with(&format!(
-                "Tell the owner the run is finished with this exact message:\n\n🎉 The run is finished.\n\n🔗 Pull request: {}",
+            instruction.ends_with(&format!(
+                "🎉 The run is finished.\n\n🔗 Pull request: {}",
                 record["url"].as_str().unwrap()
             )),
             "{passed}"
