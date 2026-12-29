@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Message last",
+      "by": "owner",
+      "id": "D1",
+      "question": "The contract says other lines, such as review findings, follow the finished message. Should the message move to the end instead?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01MB0ECA2A5NF6FAKKJF8TEXNM",
   "links": {
     "issue": null,

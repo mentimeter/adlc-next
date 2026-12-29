@@ -11,6 +11,7 @@ When a run finishes with a pull request, the owner sees the "🎉 The run is fin
 
 ## Behavior choices
 
+- Message last: all other lines, such as review findings and the draft hold line, come first. The finished message and its pull request link end the reply. The contract section "The run end: the finished message" changes to match.
 - A finished run with no other lines keeps the exact message it has today.
 - Runs without a pull request link, eval runs and held pull requests keep their current replies. They have no finished message with a link.
 - No new test: the existing finished-reply tests change to check the new order.
