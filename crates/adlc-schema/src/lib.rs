@@ -4884,6 +4884,7 @@ pub const SPECS: &[Spec] = &[
                     "bad-feedback-round",
                     "bad-resolution",
                     "bad-base-move",
+                    "newer-writer",
                 ]),
             ),
         ],

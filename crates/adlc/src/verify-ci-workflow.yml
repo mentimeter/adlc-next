@@ -25,6 +25,8 @@
 # - `adlc-next verify` reads the gate mode from `gate.mode` in the base commit's
 #   `.adlc/config.json`, or from an organisation policy that the base names. `--mode warn` applies
 #   only when neither sets a mode. Set `"gate": {"mode": "enforce"}` there to fail a pull request.
+# - When the gate reports a newer writer, update `ADLC_NEXT_VERSION` to a release that reads the
+#   newer data, or publish a release that reads it.
 #
 # The job uses this repository's GITHUB_TOKEN only; no secret is stored. Make it a required status
 # check in a branch ruleset to block a merge when the check fails.

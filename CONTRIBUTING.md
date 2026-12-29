@@ -47,6 +47,8 @@ again.
   and leave it failing.
 - **A contract change comes with its vector or behaviour test,** in the same pull request.
 - **Readers ship before writers.** A release that reads a new field ships before any change writes that field.
+  When a gate meets data from a newer adlc-next, it reports `newer-writer` and never counts the step as checked.
+  `gate.newerWriter: warn` (the default) warns; `fail` fails. Set `fail` to enforce this rule.
 - **Tests check behaviour, not words.** See [writing tests](#writing-tests).
 - **While `main` is red, stop merging unrelated changes.** See [a red main](#a-red-main).
 - **Write as if the repository were public,** including commit messages, issues and pull requests:

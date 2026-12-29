@@ -178,7 +178,7 @@ pub(crate) fn no_test_proof_kind(
         .map(|(kind, _)| kind)
 }
 
-fn statement_kind(step: &str) -> bool {
+pub(crate) fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)
         || matches!(
@@ -272,6 +272,8 @@ pub(crate) struct Checked {
     pub matrix: crate::matrix::Matrix,
     /// Producer disclosure notices that warn without changing the verdict.
     pub producer_warnings: Vec<String>,
+    /// A statement from a newer writer passed with a warning under `gate.newerWriter: warn`.
+    pub newer_writer_warn: bool,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -997,10 +999,23 @@ pub(crate) fn check(
         .collect::<Result<_, _>>()?;
     let eval = statements.first().is_some_and(|st| st.predicate.eval);
     let mut findings = vec![];
-    if statements
+    let unknown_steps: Vec<&Statement> = statements
         .iter()
-        .any(|st| !statement_kind(&st.predicate.step))
-    {
+        .filter(|st| !statement_kind(&st.predicate.step))
+        .collect();
+    if !unknown_steps.is_empty() {
+        let is_newer = |st: &&Statement| {
+            adlc_evidence::release::compare_versions(
+                &st.predicate.tool.version,
+                env!("CARGO_PKG_VERSION"),
+            ) == Some(std::cmp::Ordering::Greater)
+        };
+        if unknown_steps.iter().all(is_newer) {
+            return Err(error(
+                "newer-writer: statement step is unknown to this gate.",
+                "Update the gate pin to a release that reads the new data, or publish a release that reads it, then retry verify.",
+            ));
+        }
         return Err(error(
             "Unknown statement step; use only contract 9.2 statement kinds and regenerate the certificate.",
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
@@ -2615,6 +2630,7 @@ pub(crate) fn check(
         carried,
         matrix,
         producer_warnings: Vec::new(),
+        newer_writer_warn: false,
     })
 }
 

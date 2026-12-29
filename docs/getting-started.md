@@ -428,6 +428,9 @@ To update the pinned release, change `ADLC_NEXT_VERSION` in the workflow, or rem
 `adlc-next init --verify-ci` again. You can also set `ADLC_NEXT_SHA256` to the archive's SHA-256, so that
 the job checks the archive against that value as well.
 
+When the gate reports `newer-writer`, the installed release is older than the `adlc-next` that wrote the run's
+statements. Update `ADLC_NEXT_VERSION` to a release that reads the data, or publish a release that reads it.
+
 To run the gate yourself, use the binary built from your base branch, in a clone with the full history:
 
 ```sh

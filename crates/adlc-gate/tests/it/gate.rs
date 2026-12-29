@@ -1443,6 +1443,30 @@ fn producer_disclosure_warns_or_fails_from_base_policy() {
             has: &["Fix lock[\"gate.minToolVersion\"]"],
             lacks: &[],
         },
+        Row {
+            name: "invalid newerWriter refuses",
+            gate: json!({"newerWriter": "maybe"}),
+            policy: None,
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Set gate.newerWriter to warn or fail"],
+            lacks: &[],
+        },
+        Row {
+            name: "invalid lock newerWriter refuses",
+            gate: gate(None, None),
+            policy: Some(r#"{"lock":{"gate.newerWriter":"maybe"}}"#),
+            version: "1.2.3",
+            build: None,
+            lookup: Lookup::None,
+            mode: Mode::Enforce,
+            verdict: Verdict::Refused,
+            has: &["Fix lock[\"gate.newerWriter\"]"],
+            lacks: &[],
+        },
     ];
     for row in rows {
         let mut f = producer_fixture(row.gate, row.policy);

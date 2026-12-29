@@ -25,6 +25,24 @@ pub struct BaseMutationMode {
     pub source: Option<MutationModeSource>,
 }
 
+/// What the gate does when a statement comes from a newer adlc-next with data it does
+/// not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewerWriter {
+    Warn,
+    Fail,
+}
+
+impl NewerWriter {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "warn" => Some(Self::Warn),
+            "fail" => Some(Self::Fail),
+            _ => None,
+        }
+    }
+}
+
 /// Whether the trusted base forces test-first on, and where: the base config or the
 /// organisation policy sets `testFirst.mode` to `on` (contract §10, "Test-first off").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +65,8 @@ pub struct BasePolicy {
     pub require_official_build: bool,
     /// `gate.minToolVersion`: the oldest tool version the gate accepts.
     pub min_tool_version: Option<String>,
+    /// `gate.newerWriter`: warn or fail on a statement from a newer adlc-next.
+    pub newer_writer: NewerWriter,
     pub mode: Mode,
     pub signing: Settings,
     /// Whether the trusted base allows delegated run signers: neither the base config nor
@@ -103,6 +123,21 @@ fn min_tool_version(value: &Value) -> Result<Option<String>, Error> {
                         HISTORY_NEXT,
                     )
                 })
+        })
+        .transpose()
+}
+
+fn gate_newer_writer(value: &Value) -> Result<Option<NewerWriter>, Error> {
+    value
+        .get("gate")
+        .and_then(|gate| gate.get("newerWriter"))
+        .map(|value| {
+            value.as_str().and_then(NewerWriter::parse).ok_or_else(|| {
+                error(
+                    "Set gate.newerWriter to warn or fail in the trusted base config or policy.",
+                    HISTORY_NEXT,
+                )
+            })
         })
         .transpose()
 }
@@ -262,6 +297,7 @@ impl BasePolicy {
         let mut exempt = exempt_paths(&config)?.unwrap_or_default();
         let mut require_official = gate_boolean(&config, "requireOfficialBuild")?.unwrap_or(false);
         let mut min_tool = min_tool_version(&config)?;
+        let mut newer_writer = gate_newer_writer(&config)?.unwrap_or(NewerWriter::Warn);
         let repository_gates = human_gates(&config, "config")?;
         let mut organisation_gates = None;
         if let Some(policy) = config.get("policy") {
@@ -356,6 +392,9 @@ impl BasePolicy {
             if let Some(version) = min_tool_version(&org)? {
                 min_tool = Some(version);
             }
+            if let Some(value) = gate_newer_writer(&org)? {
+                newer_writer = value;
+            }
             if let Some(lock) = org.get("lock") {
                 let lock = lock.as_object().ok_or_else(|| {
                     error(
@@ -390,6 +429,19 @@ impl BasePolicy {
                             })?
                             .to_owned(),
                     );
+                }
+                if let Some(value) = lock.get("gate.newerWriter") {
+                    newer_writer = value
+                        .as_str()
+                        .and_then(NewerWriter::parse)
+                        .ok_or_else(|| {
+                            error(
+                                format!(
+                                    "Fix lock[\"gate.newerWriter\"] in the trusted base policy {path}: {value}. Use \"warn\" or \"fail\"."
+                                ),
+                                "Set lock[\"gate.newerWriter\"] to \"warn\" or \"fail\" in the base policy, then retry verify.",
+                            )
+                        })?;
                 }
             }
             organisation_gates = human_gates(&org, "policy")?;
@@ -431,6 +483,7 @@ impl BasePolicy {
             exempt_paths: exempt,
             require_official_build: require_official,
             min_tool_version: min_tool,
+            newer_writer,
             mode: selected,
             // On by default; `off` in the base config or the organisation policy wins.
             delegated_signers: adlc_evidence::delegated_signers_allowed(&delegated),

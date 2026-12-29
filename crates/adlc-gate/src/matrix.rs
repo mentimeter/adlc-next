@@ -117,6 +117,18 @@ pub(crate) fn rows(facts: &Facts<'_>) -> Vec<Row> {
         .collect()
 }
 
+/// One row for each step of a statement that a newer writer wrote, never a pass.
+pub(crate) fn newer_writer_rows(steps: &[String], fail: bool) -> Vec<Row> {
+    steps
+        .iter()
+        .map(|step| Row {
+            step: step.clone(),
+            mark: if fail { Mark::Fail } else { Mark::Caveat },
+            detail: "Not checked".into(),
+        })
+        .collect()
+}
+
 fn row(step: &str, facts: &Facts<'_>) -> Row {
     let own: Vec<&Statement> = facts
         .statements
@@ -522,7 +534,7 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} |",
-                row.step,
+                cell(&row.step),
                 row.mark.symbol(),
                 cell(&detail)
             );

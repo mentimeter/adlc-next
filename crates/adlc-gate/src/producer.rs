@@ -44,67 +44,9 @@ fn parse_build(build: &str) -> Option<BuildParts<'_>> {
         .then_some(BuildParts { version, commit })
 }
 
-/// Semantic versions of the crate: `MAJOR.MINOR.PATCH`, optional `-pre.release`, and
-/// ignored build metadata after `+`.
-type SemVer<'a> = ([u64; 3], Vec<&'a str>);
-
-fn parse_version(version: &str) -> Option<SemVer<'_>> {
-    let version = version.split_once('+').map_or(version, |(core, _)| core);
-    let (core, pre) = match version.split_once('-') {
-        Some((core, pre)) => (core, pre.split('.').collect::<Vec<_>>()),
-        None => (version, Vec::new()),
-    };
-    if pre.iter().any(|part| {
-        part.is_empty()
-            || !part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    }) {
-        return None;
-    }
-    let mut numbers = core.split('.');
-    let mut out = [0u64; 3];
-    for slot in &mut out {
-        let part = numbers.next()?;
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        *slot = part.parse().ok()?;
-    }
-    numbers.next().is_none().then_some((out, pre))
-}
-
-fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
-    let (a_core, a_pre) = parse_version(a)?;
-    let (b_core, b_pre) = parse_version(b)?;
-    Some(
-        a_core
-            .cmp(&b_core)
-            .then_with(|| match (a_pre.is_empty(), b_pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => {
-                    for (x, y) in a_pre.iter().zip(&b_pre) {
-                        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
-                            (Ok(x), Ok(y)) => x.cmp(&y),
-                            (Ok(_), Err(_)) => Ordering::Less,
-                            (Err(_), Ok(_)) => Ordering::Greater,
-                            (Err(_), Err(_)) => x.cmp(y),
-                        };
-                        if order != Ordering::Equal {
-                            return order;
-                        }
-                    }
-                    a_pre.len().cmp(&b_pre.len())
-                }
-            }),
-    )
-}
-
 /// Whether `version` is a version that `gate.minToolVersion` accepts.
 pub(crate) fn valid_min_version(version: &str) -> bool {
-    parse_version(version).is_some()
+    release::valid_semver(version)
 }
 
 fn parse_release(value: &serde_json::Value) -> Option<Release> {
@@ -312,8 +254,13 @@ pub(crate) fn check(
             && !seen_versions.contains(&tool.version)
         {
             seen_versions.push(tool.version.clone());
-            let below = match (parse_version(&tool.version), parse_version(min)) {
-                (Some(_), Some(_)) => compare_versions(&tool.version, min) == Some(Ordering::Less),
+            let below = match (
+                release::valid_semver(&tool.version),
+                release::valid_semver(min),
+            ) {
+                (true, true) => {
+                    release::compare_versions(&tool.version, min) == Some(Ordering::Less)
+                }
                 _ => true,
             };
             if below {
@@ -341,7 +288,7 @@ mod tests {
             ("0.1.0", "0.1.0-alpha.9", Ordering::Greater),
             ("1.0.0", "0.2.0", Ordering::Greater),
         ] {
-            assert_eq!(compare_versions(a, b), Some(order), "{a} vs {b}");
+            assert_eq!(release::compare_versions(a, b), Some(order), "{a} vs {b}");
         }
         for bad in ["", "1.0", "1.x.0", "1.0.0-"] {
             assert!(!valid_min_version(bad), "{bad}");

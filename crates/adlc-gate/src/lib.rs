@@ -162,12 +162,11 @@ fn verify_scoped(
         } = ticket::find(&view.path, &view.base, &view.head, &diff)?;
         stacked = selected;
         git.certificate(&view.path, &id)?;
-        eval_seen = adlc_evidence::read_chain(&view.path, &id)?
-            .iter()
-            .any(|(_, bytes)| {
-                serde_json::from_slice::<serde_json::Value>(bytes)
-                    .is_ok_and(|v| v["predicate"]["eval"] == true)
-            });
+        let entries = adlc_evidence::read_chain(&view.path, &id)?;
+        eval_seen = entries.iter().any(|(_, bytes)| {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .is_ok_and(|v| v["predicate"]["eval"] == true)
+        });
         if !allow_eval && eval_seen {
             return Err(adlc_evidence::Error {
                 message: "Eval evidence is not a person's certificate.".into(),
@@ -176,12 +175,19 @@ fn verify_scoped(
                         .into(),
             });
         }
-        let chain = adlc_evidence::check_chain(&view.path, &id, &adlc_evidence::Verify::Unsigned)?;
+        let chain =
+            match adlc_evidence::check_chain(&view.path, &id, &adlc_evidence::Verify::Unsigned) {
+                Ok(chain) => chain,
+                Err(error) if error.message.starts_with("newer-writer:") => {
+                    return Ok(newer_writer_checked(&entries, &policy, input.redactor));
+                }
+                Err(error) => return Err(error),
+            };
         if chain.eval {
             eval_report = Some(chain.signatures);
         }
         let clock = times::Clock::at(now.to_string(), comments, input.pr);
-        let mut checked = checks::check(
+        let mut checked = match checks::check(
             &view,
             &id,
             &folder,
@@ -192,7 +198,13 @@ fn verify_scoped(
             input.redactor,
             git,
             &clock,
-        )?;
+        ) {
+            Ok(checked) => checked,
+            Err(error) if error.message.starts_with("newer-writer:") => {
+                return Ok(newer_writer_checked(&entries, &policy, input.redactor));
+            }
+            Err(error) => return Err(error),
+        };
         let producer = crate::producer::check(
             &adlc_evidence::read_chain(&view.path, &id)?
                 .iter()
@@ -272,6 +284,7 @@ fn verify_scoped(
         carried,
         matrix,
         producer_warnings,
+        newer_writer_warn,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -286,7 +299,9 @@ fn verify_scoped(
         // A human gate policy or floor violation fails in warn and enforce (contract §10).
         Verdict::Fail
     } else if findings.is_empty() {
-        if eval_seen {
+        if newer_writer_warn {
+            Verdict::Warn
+        } else if eval_seen {
             Verdict::Eval
         } else {
             Verdict::Pass
@@ -620,6 +635,67 @@ fn verify_scoped(
         text,
         retroactive,
     }
+}
+
+/// The result of a run whose chain holds a statement from a newer adlc-next. The run checks
+/// are skipped and the step of each newer statement reads "Not checked".
+fn newer_writer_checked(
+    entries: &[(String, Vec<u8>)],
+    policy: &policy::BasePolicy,
+    redactor: &Secret,
+) -> checks::Checked {
+    let mut steps: Vec<String> = Vec::new();
+    let mut versions: Vec<String> = Vec::new();
+    for (_, bytes) in entries {
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
+        let step = value["predicate"]["step"].as_str().unwrap_or("unknown");
+        let version = value["predicate"]["tool"]["version"].as_str().unwrap_or("");
+        let newer = adlc_evidence::newer_writer(bytes).is_some()
+            || (!checks::statement_kind(step)
+                && adlc_evidence::release::compare_versions(version, env!("CARGO_PKG_VERSION"))
+                    == Some(std::cmp::Ordering::Greater));
+        if !newer {
+            continue;
+        }
+        let step = redactor.scrub(if step.is_empty() { "unknown" } else { step });
+        if !steps.contains(&step) {
+            steps.push(step);
+        }
+        let version = version.to_string();
+        if !versions.contains(&version) {
+            versions.push(version);
+        }
+    }
+    let fail = matches!(policy.newer_writer, policy::NewerWriter::Fail);
+    let writers = if versions.is_empty() {
+        "an unknown version".to_string()
+    } else {
+        versions
+            .iter()
+            .map(|version| format!("adlc-next {}", report::name(&redactor.scrub(version))))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let gate = report::name(&redactor.scrub(env!("CARGO_PKG_VERSION")));
+    let line = format!(
+        "Newer writer: {writers} wrote statements this gate does not know; this gate is adlc-next {gate}. Update the gate pin to a release that reads the data, or publish a release that reads the data."
+    );
+    let mut checked = checks::Checked {
+        matrix: crate::matrix::Matrix {
+            rows: crate::matrix::newer_writer_rows(&steps, fail),
+            level: None,
+            spec: None,
+        },
+        ..checks::Checked::default()
+    };
+    if fail {
+        checked.findings.push(line);
+    } else {
+        checked.producer_warnings.push(line);
+        checked.newer_writer_warn = true;
+    }
+    checked
 }
 
 /// The human gate counts of a run, for the report and for the pull request comment.

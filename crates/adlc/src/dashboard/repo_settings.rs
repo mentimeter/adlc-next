@@ -396,6 +396,14 @@ const KNOWN: &[Known] = &[
         &["gate", "version", "minimum", "update"],
     ),
     known(
+        "gate.newerWriter",
+        "safety",
+        "🗞️ Newer writer",
+        "Whether a statement from a newer adlc-next warns or fails the gate.",
+        "warn",
+        &["gate", "version", "newer", "writer"],
+    ),
+    known(
         "signing",
         "safety",
         "🔏 Signing",
@@ -970,6 +978,21 @@ fn control(key: &str) -> Value {
                 ),
             ],
         ),
+        "gate.newerWriter" => options(
+            json!("warn"),
+            vec![
+                choice(
+                    json!("warn"),
+                    "Warn",
+                    "A statement from a newer adlc-next warns, and its step is not checked.",
+                ),
+                choice(
+                    json!("fail"),
+                    "Fail",
+                    "A statement from a newer adlc-next fails the gate.",
+                ),
+            ],
+        ),
         "publication.branchMirror" => options(
             json!(true),
             vec![
@@ -1321,6 +1344,7 @@ fn phase_view(key: &str) -> Value {
         | "gate.exemptPaths"
         | "gate.requireOfficialBuild"
         | "gate.minToolVersion"
+        | "gate.newerWriter"
         | "learn.gate" => Some(5),
         _ => None,
     };

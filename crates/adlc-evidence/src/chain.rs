@@ -306,7 +306,17 @@ fn check_entries(
     entries: &[(String, Vec<u8>)],
 ) -> Result<(), Error> {
     let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
-    check_statements(ticket, &statements, None).map_err(|mut error| {
+    let checked = check_statements(ticket, &statements, None);
+    // A newer writer is reported only after every signature verifies on the raw bytes.
+    if checked
+        .as_ref()
+        .is_err_and(|error| error.message.starts_with("newer-writer:"))
+    {
+        for (commit, _) in entries {
+            sign::verify(repo, commit, verify)?;
+        }
+    }
+    checked.map_err(|mut error| {
         for (i, (commit, _)) in entries.iter().enumerate() {
             error.message = error.message.replace(
                 &format!("Statement {}:", i + 1),
@@ -321,19 +331,167 @@ fn check_entries(
     Ok(())
 }
 
+/// A statement that a newer adlc-next wrote with data this check does not know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerWriter {
+    pub step: String,
+    pub version: String,
+}
+
+fn newer_writer_version(predicate: &serde_json::Value) -> Option<&str> {
+    let version = predicate["tool"]["version"].as_str()?;
+    (crate::release::compare_versions(version, env!("CARGO_PKG_VERSION"))
+        == Some(std::cmp::Ordering::Greater))
+    .then_some(version)
+}
+
+fn known_result(predicate: &serde_json::Value) -> bool {
+    matches!(
+        predicate["result"].as_str(),
+        Some("pass" | "fail" | "needs-attention" | "not-run")
+    )
+}
+
+fn result_valid(predicate: &serde_json::Value) -> bool {
+    match predicate["result"].as_str() {
+        Some("pass" | "fail" | "needs-attention") => predicate.get("reason").is_none(),
+        Some("not-run") => predicate["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty()),
+        _ => false,
+    }
+}
+
+fn unknown_keys(object: &serde_json::Map<String, serde_json::Value>, known: &[&str]) -> bool {
+    object.keys().any(|key| !known.contains(&key.as_str()))
+}
+
+/// Whether the statement JSON holds a field that the schema does not know.
+fn has_unknown_field(value: &serde_json::Value) -> bool {
+    let Some(root) = value.as_object() else {
+        return false;
+    };
+    if unknown_keys(root, &["_type", "subject", "predicateType", "predicate"]) {
+        return true;
+    }
+    if root
+        .get("subject")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|subjects| {
+            subjects.iter().any(|subject| {
+                let Some(subject) = subject.as_object() else {
+                    return false;
+                };
+                unknown_keys(subject, &["name", "digest"])
+                    || subject
+                        .get("digest")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|digest| {
+                            unknown_keys(digest, &["gitCommit", "gitTree", "patchId"])
+                        })
+            })
+        })
+    {
+        return true;
+    }
+    let Some(predicate) = root.get("predicate").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if unknown_keys(
+        predicate,
+        &[
+            "ticket",
+            "step",
+            "eval",
+            "result",
+            "reason",
+            "signals",
+            "reviewers",
+            "missingCapabilities",
+            "evidence",
+            "tool",
+            "previous",
+            "time",
+        ],
+    ) {
+        return true;
+    }
+    if predicate
+        .get("reviewers")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|reviewers| {
+            reviewers.iter().any(|reviewer| {
+                reviewer.as_object().is_some_and(|reviewer| {
+                    unknown_keys(
+                        reviewer,
+                        &[
+                            "id",
+                            "model",
+                            "confirmed",
+                            "dismissed",
+                            "needsPerson",
+                            "followUps",
+                        ],
+                    )
+                })
+            })
+        })
+    {
+        return true;
+    }
+    if predicate
+        .get("evidence")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|evidence| {
+            evidence.iter().any(|entry| {
+                entry
+                    .as_object()
+                    .is_some_and(|entry| unknown_keys(entry, &["name", "digest"]))
+            })
+        })
+    {
+        return true;
+    }
+    predicate
+        .get("tool")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|tool| unknown_keys(tool, &["version", "policy", "build"]))
+}
+
+fn holds_unknown_data(predicate: &serde_json::Value, value: &serde_json::Value) -> bool {
+    !known_result(predicate) || has_unknown_field(value)
+}
+
+/// Returns the step and writer version of `bytes` when it is a statement that a newer
+/// adlc-next wrote with an unknown result or field.
+pub fn newer_writer(bytes: &[u8]) -> Option<NewerWriter> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let predicate = &value["predicate"];
+    let version = newer_writer_version(predicate)?;
+    if !holds_unknown_data(predicate, &value) {
+        return None;
+    }
+    Some(NewerWriter {
+        step: predicate["step"].as_str().unwrap_or("unknown").to_string(),
+        version: version.to_string(),
+    })
+}
+
 /// Checks stored bytes, shape, links and an optional expected subject without git.
 pub fn check_statements(
     ticket: &str,
     statements: &[Vec<u8>],
     head: Option<&Digest>,
 ) -> Result<(), Error> {
-    let mut previous = None;
+    let mut previous: Option<String> = None;
     let mut previous_step: Option<String> = None;
     let mut eval = None;
     // The step and stored-bytes digest of each earlier not-run statement.
     let mut not_run: Vec<(String, String)> = Vec::new();
     // Whether a passing plan approval came earlier in the chain.
     let mut approved = false;
+    // The first statement that a newer writer wrote with data this check does not know.
+    let mut newer_writer: Option<(usize, String)> = None;
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -350,14 +508,11 @@ pub fn check_statements(
         if predicate["ticket"] != ticket {
             return Err(invalid("wrong-ticket", "statement ticket does not match"));
         }
-        let valid_result = match predicate["result"].as_str() {
-            Some("pass" | "fail" | "needs-attention") => predicate.get("reason").is_none(),
-            Some("not-run") => predicate["reason"]
-                .as_str()
-                .is_some_and(|reason| !reason.trim().is_empty()),
-            _ => false,
-        };
-        if !valid_result {
+        let writer_version = newer_writer_version(predicate).map(str::to_owned);
+        let is_newer = writer_version.is_some();
+        let valid_result = result_valid(predicate);
+        let unknown_result = is_newer && !known_result(predicate);
+        if !valid_result && !unknown_result {
             return Err(invalid(
                 "bad-result",
                 "only not-run requires a non-empty reason; use a known result",
@@ -392,8 +547,86 @@ pub fn check_statements(
                 "subject must name one change with hex digests",
             ));
         }
-        let st: Statement = serde_json::from_value(value)
-            .map_err(|_| invalid("not-canonical", "statement fields do not match the schema"))?;
+        let check_link = |predicate: &serde_json::Value| -> Result<(), Error> {
+            let raw_previous = predicate.get("previous");
+            let matches = match (&previous, raw_previous) {
+                (None, None) => true,
+                (None, Some(value)) => value.is_null(),
+                (Some(expected), Some(value)) => value.as_str() == Some(expected),
+                (Some(_), None) => false,
+            };
+            if !matches {
+                return Err(invalid(
+                    "broken-chain",
+                    "previous does not match the preceding statement's SHA-256",
+                ));
+            }
+            if head.is_some_and(|head| subjects[0].digest != *head) {
+                return Err(invalid(
+                    "wrong-subject",
+                    "subject does not match the expected head",
+                ));
+            }
+            Ok(())
+        };
+        let mark_newer = |newer_writer: &mut Option<(usize, String)>,
+                          previous: &mut Option<String>,
+                          previous_step: &mut Option<String>,
+                          not_run: &mut Vec<(String, String)>,
+                          approved: &mut bool,
+                          step: Option<&str>,
+                          result: Option<&str>| {
+            if newer_writer.is_none() {
+                *newer_writer = Some((i + 1, writer_version.clone().unwrap_or_default()));
+            }
+            *previous_step = step.map(str::to_owned);
+            if let Some(step) = step {
+                if result == Some("not-run") {
+                    not_run.push((step.to_string(), sha::digest(bytes)));
+                }
+                if step == "plan-approval" && result == Some("pass") {
+                    *approved = true;
+                }
+            }
+            *previous = Some(sha::digest(bytes));
+        };
+        if !valid_result {
+            // The result is unknown to this check, but the raw bytes must still link.
+            check_link(predicate)?;
+            mark_newer(
+                &mut newer_writer,
+                &mut previous,
+                &mut previous_step,
+                &mut not_run,
+                &mut approved,
+                predicate["step"].as_str(),
+                predicate["result"].as_str(),
+            );
+            continue;
+        }
+        let newer_unknown = is_newer && holds_unknown_data(predicate, &value);
+        let st: Statement = match serde_json::from_value::<Statement>(value.clone()) {
+            Ok(st) => st,
+            Err(_) => {
+                if newer_unknown {
+                    check_link(predicate)?;
+                    mark_newer(
+                        &mut newer_writer,
+                        &mut previous,
+                        &mut previous_step,
+                        &mut not_run,
+                        &mut approved,
+                        predicate["step"].as_str(),
+                        predicate["result"].as_str(),
+                    );
+                    continue;
+                }
+                return Err(invalid(
+                    "not-canonical",
+                    "statement fields do not match the schema",
+                ));
+            }
+        };
         if eval.is_some_and(|eval| eval != st.predicate.eval) {
             return Err(invalid(
                 "mixed-eval-chain",
@@ -402,6 +635,19 @@ pub fn check_statements(
         }
         eval = Some(st.predicate.eval);
         if statement::encode(&st)? != *bytes {
+            if newer_unknown {
+                check_link(predicate)?;
+                mark_newer(
+                    &mut newer_writer,
+                    &mut previous,
+                    &mut previous_step,
+                    &mut not_run,
+                    &mut approved,
+                    Some(&st.predicate.step),
+                    predicate["result"].as_str(),
+                );
+                continue;
+            }
             return Err(invalid(
                 "not-canonical",
                 "statement bytes are not canonical JSON followed by one newline",
@@ -532,6 +778,15 @@ pub fn check_statements(
         }
         previous_step = Some(st.predicate.step.clone());
         previous = Some(sha::digest(bytes));
+    }
+    if let Some((statement, version)) = newer_writer {
+        return Err(Error::new(
+            format!(
+                "newer-writer: Statement {statement}: written by adlc-next {version}; this check is adlc-next {}.",
+                env!("CARGO_PKG_VERSION")
+            ),
+            "Update the gate pin to a release that reads the new data, or publish a release that reads it, then check the chain again.",
+        ));
     }
     Ok(())
 }
