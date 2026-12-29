@@ -27,6 +27,10 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WaitingFor {
@@ -381,6 +385,22 @@ pub struct PlanProblems {
     /// Plan-rules refusals that added no try.
     #[serde(default)]
     pub free: u32,
+}
+
+/// The failed test names of a step since its tries were cleared, and how many reruns that
+/// failed only in new tests added no try.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RerunFailures {
+    /// Failed tests by target and name, from every readable rerun at the step.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
+    /// Reruns that added no try.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub free: u32,
+    /// A rerun failed with a list that ADLC could not read completely, so no later rerun
+    /// at the step can prove that its tests are new.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -761,6 +781,9 @@ pub struct RunState {
     /// Plan-rules problems seen, by step id, since the last `retry`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plan_problems: BTreeMap<String, PlanProblems>,
+    /// Failed test names of reruns at each step since its tries were cleared.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rerun_failures: BTreeMap<String, RerunFailures>,
     /// Commit that introduced the command settling the test-command question, if found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command_commit: Option<String>,
@@ -2679,6 +2702,7 @@ pub(crate) mod tests {
             build_fix_scope: None,
             planning_dirty: None,
             plan_problems: BTreeMap::new(),
+            rerun_failures: BTreeMap::new(),
             test_command_commit: None,
             test_command_recovery: false,
             waiting_for: WaitingFor::Agent,

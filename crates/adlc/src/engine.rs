@@ -118,6 +118,8 @@ const NO_AUTO_RETRY: [&str; 6] = [
 const WAIT_LIMIT: u32 = 10;
 /// How many plan-rules refusals with only new problems may add no try at one step.
 const FREE_PLAN_REFUSALS: u32 = 3;
+/// How many reruns that fail only in new tests may add no try at each step.
+const FREE_RERUNS: u32 = 3;
 /// The end of the next action of a counted refusal at `plan`.
 const PLAN_BLOCKER_NEXT: &str = "If no change to the plan files can fix this, call done with a blocker report in `reason` instead.";
 
@@ -1624,7 +1626,8 @@ impl Engine {
             && (adlc_packs::trace::noted("plan-rules")
                 && Self::free_plan_refusal(st, step, &message)
                 || adlc_packs::trace::noted(crate::affected_tests::HINT_CAUSE)
-                    && Self::free_hint_refusal(st, step, &message));
+                    && Self::free_hint_refusal(st, step, &message))
+            || Self::free_rerun_refusal(st, step, &run_dir, &repo.top);
         // The last try of a review fix that still fails its checks: ADLC reverts the fix
         // instead of a handover (contract §6, "Review: a fix that fails its checks").
         let last_try = !free
@@ -1976,6 +1979,7 @@ impl Engine {
         st.flail.remove(step);
         st.nudges.remove(step);
         st.waits.remove(step);
+        st.rerun_failures.remove(step);
         st.counted_refusal = None;
         if st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
@@ -2039,6 +2043,7 @@ impl Engine {
         st.flail.remove(step);
         st.nudges.remove(step);
         st.waits.remove(step);
+        st.rerun_failures.remove(step);
         st.counted_refusal = None;
         st.waiting_for = if st.questions.is_empty() {
             WaitingFor::Agent
@@ -2263,6 +2268,7 @@ impl Engine {
         st.waits.remove(step);
         st.setup_refusals.remove(step);
         st.plan_problems.remove(step);
+        st.rerun_failures.remove(step);
         st.counted_refusal = None;
         if step == "build" {
             st.build_fix_scope = None;
@@ -2488,6 +2494,7 @@ impl Engine {
         st.waits.remove(&step);
         st.plan_problems.remove(&step);
         st.nudges.remove(&step);
+        st.rerun_failures.remove(&step);
         if st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
         }
@@ -2513,6 +2520,7 @@ impl Engine {
             Revert::Restored { ids, paths, .. } => {
                 st.flail.remove(step);
                 st.nudges.remove(step);
+                st.rerun_failures.remove(step);
                 st.counted_refusal = None;
                 let findings = if ids.is_empty() {
                     String::new()
@@ -2894,6 +2902,105 @@ impl Engine {
         Some(Refusal::new(code, failure.message.clone(), next))
     }
 
+    /// A rerun that fails only in tests that no earlier rerun at the step failed adds no try,
+    /// when an earlier readable rerun failed at the step and at most `FREE_RERUNS` did so.
+    /// Every readable failure adds its test names. A failure whose list ADLC cannot read
+    /// completely counts as usual and prevents later free reruns at the step.
+    fn free_rerun_refusal(st: &mut RunState, step: &str, dir: &Path, top: &Path) -> bool {
+        if !adlc_packs::trace::noted("test-failed") {
+            return false;
+        }
+        let Some(names) = Self::current_rerun_failed_tests(dir, step, top) else {
+            st.rerun_failures
+                .entry(step.to_string())
+                .or_default()
+                .unknown = true;
+            return false;
+        };
+        let entry = st.rerun_failures.entry(step.to_string()).or_default();
+        if entry.unknown {
+            return false;
+        }
+        let new = names.iter().all(|name| !entry.seen.contains(name));
+        let free = !entry.seen.is_empty() && new && entry.free < FREE_RERUNS;
+        if free {
+            entry.free += 1;
+        }
+        entry.seen.extend(names);
+        free
+    }
+
+    /// The failed tests of the current rerun of `step` on the current HEAD, by test target and
+    /// name. `None` when the record is of another step or tree, is unreadable, has truncated
+    /// names, ended by timeout or signal, or does not name a complete list of failed tests.
+    fn current_rerun_failed_tests(dir: &Path, step: &str, top: &Path) -> Option<Vec<String>> {
+        let record = adlc_packs::failed_tests::last(dir)?;
+        if record["step"].as_str() != Some(step) {
+            return None;
+        }
+        let tree = adlc_evidence::subject(top, "HEAD", None).ok()?.git_tree;
+        if record["tree"].as_str() != Some(tree.as_str()) {
+            return None;
+        }
+        let commands = record["commands"].as_array()?;
+        if commands.is_empty() {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for entry in commands {
+            let command = entry["command"].as_str()?.to_owned();
+            let exit = entry["exit"].as_str()?.to_owned();
+            if !exit.starts_with("exit code ") {
+                return None;
+            }
+            let tests = entry["tests"]
+                .as_array()?
+                .iter()
+                .map(|test| test.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?;
+            let targets = match entry.get("targets") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        Some(adlc_packs::test_targets::FailedTest {
+                            target: item["target"].as_str()?.to_owned(),
+                            name: item["name"].as_str()?.to_owned(),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+                Some(_) => return None,
+                None => Vec::new(),
+            };
+            let tail = entry["tail"].as_str().unwrap_or_default().to_owned();
+            let failed = adlc_packs::failed_tests::Failed {
+                command,
+                exit,
+                tests: tests.clone(),
+                targets: targets.clone(),
+                tail,
+            };
+            if !adlc_packs::failed_tests::complete_report(&failed) {
+                return None;
+            }
+            if targets.is_empty() {
+                for name in tests {
+                    let key = format!("\0{name}");
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            } else {
+                for test in targets {
+                    let key = format!("{}\0{}", test.target, test.name);
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        (!keys.is_empty()).then_some(keys)
+    }
+
     /// A plan-rules refusal adds no try when none of its problems was seen at
     /// this step since the last `retry`. At most `FREE_PLAN_REFUSALS` per step. The
     /// existing-tests hint that rides on it is not one of its problems.
@@ -2974,6 +3081,7 @@ impl Engine {
             st.flail.remove(step);
             st.waits.remove(step);
             st.plan_problems.remove(step);
+            st.rerun_failures.remove(step);
             if failure.fingerprint.is_none() {
                 failure.fingerprint = fingerprint();
             }
@@ -3225,6 +3333,9 @@ impl Engine {
             if let Some(tries) = counted.flail.get(step) {
                 st.flail.insert(step.to_string(), *tries);
             }
+            if let Some(entry) = counted.rerun_failures.get(step) {
+                st.rerun_failures.insert(step.to_string(), entry.clone());
+            }
             return;
         }
         // A refused request may have replaced an exhausted mutation handover with a pending
@@ -3240,6 +3351,7 @@ impl Engine {
             st.flail.remove(step);
             st.nudges.remove(step);
             st.waits.remove(step);
+            st.rerun_failures.remove(step);
             st.counted_refusal = None;
             return;
         }
@@ -3273,6 +3385,7 @@ impl Engine {
             st.waits.remove(step);
             st.plan_problems.remove(step);
             st.nudges.remove(step);
+            st.rerun_failures.remove(step);
             if let Some(refusal) = counted
                 .counted_refusal
                 .filter(|refusal| refusal.step == step)
@@ -3285,6 +3398,9 @@ impl Engine {
             return;
         };
         st.flail.insert(step.to_string(), tries);
+        if let Some(entry) = counted.rerun_failures.get(step) {
+            st.rerun_failures.insert(step.to_string(), entry.clone());
+        }
         match counted.nudges.get(step) {
             Some(nudges) => st.nudges.insert(step.to_string(), *nudges),
             None => st.nudges.remove(step),
@@ -4039,6 +4155,7 @@ impl Engine {
             .map_err(|e| state_io(&dir, &e))?;
             st.retried = None;
             st.flail.remove("build");
+            st.rerun_failures.remove("build");
             st.build_failure_ms = 0;
         }
         if id == crate::test_command::QUESTION {
@@ -4113,6 +4230,7 @@ impl Engine {
                 | crate::tool_ignore::ACCEPT
                 | crate::file_reconcile::REVISE_PLAN => {
                     st.flail.remove(step);
+                    st.rerun_failures.remove(step);
                     st.nudges.remove(step);
                     if st
                         .planning_dirty
@@ -6458,6 +6576,104 @@ mod tests {
         }
     }
 
+    /// A check that writes the failed-test record of `rerun-plan.json` in the run folder,
+    /// notes `test-failed` and refuses `not-ready`.
+    fn rerun_fails(ctx: &CheckCtx) -> Outcome {
+        if !ctx.on_done {
+            return Outcome::Continue;
+        }
+        let plan: Value =
+            serde_json::from_slice(&std::fs::read(ctx.state_dir.join("rerun-plan.json")).unwrap())
+                .unwrap();
+        match plan["kind"].as_str() {
+            Some("missing") => {
+                let _ = std::fs::remove_file(ctx.state_dir.join("failed-tests.json"));
+            }
+            Some("unreadable") => {
+                std::fs::write(ctx.state_dir.join("failed-tests.json"), "not json").unwrap();
+            }
+            _ => {
+                let step = plan["step"].as_str().unwrap_or("custom");
+                let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+                    .map(|subject| subject.git_tree)
+                    .unwrap_or_default();
+                let failed: Vec<adlc_packs::failed_tests::Failed> = plan["commands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| adlc_packs::failed_tests::Failed {
+                        command: entry["command"].as_str().unwrap().into(),
+                        exit: entry["exit"].as_str().unwrap_or("exit code 1").into(),
+                        tests: entry["tests"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|test| test.as_str().unwrap().into())
+                            .collect(),
+                        targets: entry["targets"]
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .map(|item| adlc_packs::test_targets::FailedTest {
+                                        target: item["target"].as_str().unwrap().into(),
+                                        name: item["name"].as_str().unwrap().into(),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        tail: String::new(),
+                    })
+                    .collect();
+                adlc_packs::failed_tests::save(ctx.state_dir, step, Some(&tree), &failed);
+            }
+        }
+        adlc_packs::trace::cause("test-failed");
+        Outcome::NotReady {
+            message: "Synthetic test rerun failed.".into(),
+            next: "Fix the code, then call done.".into(),
+        }
+    }
+
+    fn write_rerun_plan(dir: &Path, plan: Value) {
+        std::fs::write(dir.join("rerun-plan.json"), plan.to_string()).unwrap();
+    }
+
+    fn ask_traced(engine: &Engine, op: &str, extra: Value) -> Value {
+        adlc_packs::trace::recording(|| ask(engine, op, extra)).0
+    }
+
+    fn commit_attempt(repo: &Path, label: &str) {
+        std::fs::write(repo.join("attempt.txt"), format!("{label}\n")).unwrap();
+        crate::testutil::git(repo, &["add", "attempt.txt"]).unwrap();
+        crate::testutil::git(
+            repo,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                label,
+            ],
+        )
+        .unwrap();
+    }
+
+    fn rerun_command(tests: &[(&str, &str)]) -> Value {
+        let names: Vec<&str> = tests.iter().map(|(_, name)| *name).collect();
+        json!({
+            "step": "custom",
+            "commands": [{
+                "command": "cargo test --no-fail-fast",
+                "exit": "exit code 1",
+                "tests": names,
+                "targets": tests.iter().map(|(target, name)| json!({"target": target, "name": name})).collect::<Vec<_>>(),
+            }]
+        })
+    }
+
     fn passes_any(_: &CheckCtx) -> Outcome {
         Outcome::Pass
     }
@@ -6493,6 +6709,150 @@ mod tests {
             "ADLC could not push the evidence refs.",
             "Fix the remote, then call done.",
         ))
+    }
+
+    #[test]
+    fn a_rerun_that_fails_only_in_new_tests_adds_no_try() {
+        let repo = temp_repo("rerun-new-tests-free");
+        commit_ask_setting(&repo);
+        let (engine, run) = after_plan(&repo, true, "custom", rerun_fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let failures: [(&str, &str); 6] = [
+            ("-p core --lib", "t1"),
+            ("-p core --test api", "t1"),
+            ("-p core --lib", "t1"),
+            ("-p core --lib", "t2"),
+            ("-p core --lib", "t3"),
+            ("-p core --lib", "t4"),
+        ];
+        let expected_tries = [1, 1, 2, 2, 2];
+        for (index, (target, name)) in failures.into_iter().take(5).enumerate() {
+            commit_attempt(&repo, &format!("attempt-{index}"));
+            write_rerun_plan(&dir, rerun_command(&[(target, name)]));
+            let reply = ask_traced(&engine, "done", json!({}));
+            assert_eq!(
+                reply["refusal"]["code"],
+                "not-ready",
+                "failure {}: {reply}",
+                index + 1
+            );
+            let st = state::load(&common, &run).unwrap();
+            assert_eq!(
+                st.flail.get("custom").copied().unwrap_or(0),
+                expected_tries[index],
+                "failure {} ({name} in {target}): {reply}",
+                index + 1
+            );
+        }
+        // The 4th failure that is only in new tests counts as usual and spends the last try.
+        let before = crate::stop_point::run_rounds(&state::load(&common, &run).unwrap());
+        let (target, name) = failures[5];
+        commit_attempt(&repo, "attempt-5");
+        write_rerun_plan(&dir, rerun_command(&[(target, name)]));
+        let reply = ask_traced(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let st = state::load(&common, &run).unwrap();
+        assert!(
+            crate::stop_point::run_rounds(&st) > before,
+            "the 4th new-test failure counted and started the automatic round: {reply}"
+        );
+        assert!(
+            !st.rerun_failures.contains_key("custom"),
+            "the tries cleared"
+        );
+        // A failure after the clear is the first failure again and counts as usual.
+        commit_attempt(&repo, "attempt-6");
+        write_rerun_plan(&dir, rerun_command(&[("-p core --lib", "t5")]));
+        let reply = ask_traced(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let st = state::load(&common, &run).unwrap();
+        assert_eq!(st.flail.get("custom").copied().unwrap_or(0), 1, "{reply}");
+    }
+
+    #[test]
+    fn a_rerun_failure_without_a_complete_test_list_counts() {
+        let cut_tests: Vec<String> = (0..200).map(|index| format!("t{index}")).collect();
+        let cut_json = json!({
+            "step": "custom",
+            "commands": [{
+                "command": "cargo test --no-fail-fast",
+                "exit": "exit code 1",
+                "tests": cut_tests,
+            }]
+        });
+        let rows: Vec<(&str, Value)> = vec![
+            ("no names", rerun_command(&[])),
+            (
+                "timeout",
+                json!({
+                    "step": "custom",
+                    "commands": [{
+                        "command": "cargo test --no-fail-fast",
+                        "exit": "a timeout",
+                        "tests": ["t2"],
+                    }]
+                }),
+            ),
+            ("setup error with no record", json!({"kind": "missing"})),
+            ("cut list", cut_json),
+            ("unreadable record", json!({"kind": "unreadable"})),
+            (
+                "incomplete list",
+                json!({
+                    "step": "custom",
+                    "commands": [{
+                        "command": "cargo test",
+                        "exit": "exit code 1",
+                        "tests": ["t2"],
+                    }]
+                }),
+            ),
+        ];
+        for (name, invalid) in rows {
+            let repo = temp_repo(&format!("rerun-invalid-{}", name.replace(' ', "-")));
+            commit_ask_setting(&repo);
+            let (engine, run) = after_plan(&repo, true, "custom", rerun_fails);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            commit_attempt(&repo, "attempt-0");
+            write_rerun_plan(&dir, rerun_command(&[("-p core --lib", "t1")]));
+            assert_eq!(
+                ask_traced(&engine, "done", json!({}))["refusal"]["code"],
+                "not-ready"
+            );
+            assert_eq!(
+                state::load(&common, &run)
+                    .unwrap()
+                    .flail
+                    .get("custom")
+                    .copied(),
+                Some(1),
+                "{name}"
+            );
+            commit_attempt(&repo, "attempt-1");
+            write_rerun_plan(&dir, invalid);
+            let reply = ask_traced(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
+            let st = state::load(&common, &run).unwrap();
+            assert_eq!(
+                st.flail.get("custom").copied().unwrap_or(0),
+                2,
+                "{name}: an incomplete rerun failure counts as usual: {reply}"
+            );
+            // Because ADLC cannot prove later tests are new, the next new-test failure also
+            // counts as usual.
+            let before = crate::stop_point::run_rounds(&st);
+            commit_attempt(&repo, "attempt-2");
+            write_rerun_plan(&dir, rerun_command(&[("-p core --lib", "t3")]));
+            let reply = ask_traced(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
+            let st = state::load(&common, &run).unwrap();
+            assert!(
+                crate::stop_point::run_rounds(&st) > before,
+                "{name}: a later failure after an unreadable list counts as usual: {reply}"
+            );
+        }
     }
 
     fn budget_runs_out(_: &CheckCtx) -> Outcome {

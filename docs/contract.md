@@ -20044,6 +20044,19 @@ refusal at this step named since the last `retry`. It has no limit of 3. A hint 
 before counts as usual, so a planner that ignores the hint still reaches the handover. The pinning test is
 `affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/src/affected_tests_contract.rs).
 
+A rerun that fails only in tests that no earlier rerun at this step failed can add no try. ADLC reads the failed test
+names, with test target, from the failed-test record of the current rerun on the current HEAD.
+
+- The refusal adds no try when an earlier readable rerun failed at this step since its tries were cleared, no
+  current test failed before, and at most 3 such refusals occurred for the step.
+- The first failure, a repeated test, and a 4th such refusal count as usual.
+- Every readable failure adds its test names. A refusal with no names, a timeout, a setup error, a cut list or
+  unreadable output counts as usual and prevents later free reruns at the step until its tries are cleared.
+- `retry`, a passed step and every other reset that clears the step's tries clear the saved names and the free count.
+
+The pinning tests are `a_rerun_that_fails_only_in_new_tests_adds_no_try` and
+`a_rerun_failure_without_a_complete_test_list_counts` in [`engine.rs`](../crates/adlc/src/engine.rs).
+
 #### Rules for `done`: the handover text
 
 Every message that ADLC writes for the owner uses one shape, [`OwnerNote`](../crates/adlc/src/owner_message.rs),

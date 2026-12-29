@@ -100,6 +100,7 @@ pub enum PendingOutcome {
 /// Revert the last fix of `kind`, which failed `check` after the last try, at `step`. `None`
 /// when there is no fix to revert: no pending fix, or the tree already holds no change of the
 /// fix.
+#[allow(clippy::too_many_arguments)]
 pub fn revert(
     top: &Path,
     run_dir: &Path,

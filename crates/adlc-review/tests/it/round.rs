@@ -2281,7 +2281,10 @@ fn a_full_revert_keeps_the_given_up_reason() {
         reverted_finding.reason
     );
     assert_eq!(state.reverted.len(), 1);
-    assert_eq!(state.reverted[0].ids, [reverted_finding.id.clone()]);
+    assert_eq!(
+        state.reverted[0].ids,
+        std::slice::from_ref(&reverted_finding.id)
+    );
     assert_eq!(
         state.reverted[0].paths,
         ["src/a.rs"],

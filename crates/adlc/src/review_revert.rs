@@ -198,6 +198,7 @@ pub(crate) fn complete_pending_on_done(
                 st.nudges.remove(&step);
                 st.waits.remove(&step);
                 st.plan_problems.remove(&step);
+                st.rerun_failures.remove(&step);
                 if st
                     .counted_refusal
                     .as_ref()
