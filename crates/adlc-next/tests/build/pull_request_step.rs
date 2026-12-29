@@ -3279,6 +3279,20 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
         .cloned()
         .expect("base-sync event");
     assert_eq!(event["result"], "conflict");
+    // The same unpushed resolution on a ready pull request first asks for the draft.
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&earlier, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+        if message.contains("ready for review")
+            && next.find("gh pr ready 7 --undo").is_some_and(|undo| {
+                next.find("git push origin HEAD").is_some_and(|push| undo < push)
+            })),
+        "{outcome:?}"
+    );
     git(
         &unpushed.repo.0,
         &["push", "--quiet", "origin", "HEAD:refs/heads/change"],

@@ -1677,12 +1677,26 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                         &files,
                                         ms,
                                     )?;
-                                    return Ok(not_ready(
-                                        format!(
-                                            "The conflict resolution on `{branch}` is committed locally but not yet on origin, so origin's `{branch}` branch still conflicts with origin's `{default}` branch."
-                                        ),
-                                        "Run `git push origin HEAD`, then call done.",
-                                    ));
+                                    let message = format!(
+                                        "The conflict resolution on `{branch}` is committed locally but not yet on origin, so origin's `{branch}` branch still conflicts with origin's `{default}` branch."
+                                    );
+                                    return Ok(if pr.draft {
+                                        not_ready(
+                                            message,
+                                            "Run `git push origin HEAD`, then call done.",
+                                        )
+                                    } else {
+                                        not_ready(
+                                            format!(
+                                                "{message} Pull request {} is ready for review.",
+                                                pr.number
+                                            ),
+                                            format!(
+                                                "Run `gh pr ready {} --undo` to keep the pull request a draft, then run `git push origin HEAD`, then call done.",
+                                                pr.number
+                                            ),
+                                        )
+                                    });
                                 }
                                 if let Err(why) = prepare_conflict_checkout(
                                     ctx.top, branch, certified, &sync_head,
