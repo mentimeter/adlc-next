@@ -1,0 +1,25 @@
+{
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/src/round_scope.rs",
+      "line": 368,
+      "text": "The base check failed a feedback round when the baseline plan existed and the head plan differed (`before.is_some() && before != after`), and a deleted plan made `approved` false, so the gate said 'restore the plan files'. The new loop does `let Some(plan) = plan_at(top, commit, folder) else { continue; }` for each build, and the head check runs only `if let Some(plan) = &head_plan`. When a round deletes or moves the covered plan files so that every build commit and the head have no plan, no build is checked, no head plan is checked, and `plans_ok` stays true. The round passes without any plan approval, which the base refused. The approved spec names no such removal. I could not see whether another check still catches a missing plan. Treat a baseline plan that is missing at a build commit or at the head as unapproved, unless another check is shown to cover it, and add a vector row for a deleted plan.",
+      "problem": "A feedback round that deletes the plan files now skips the plan approval check that the old code enforced.",
+      "impact": "A round could change what it builds without the owner approving a plan, since there is no plan left to approve.",
+      "fix": "Fail the round when the plan existed at its start but is missing at a build or at the end, and add a test row for it.",
+      "risk": "approval-bypass"
+    },
+    {
+      "severity": "low",
+      "path": "crates/adlc-gate/src/lib.rs",
+      "line": 261,
+      "text": "The producer check builds `producer_statements` and `producer_commits` by skipping chain entries whose bytes do not parse as a Statement. The producer check then indexes `signatures` (`checked.statement_signatures`, one entry per chain commit from `report.signatures.commits`) with the index into the filtered list. If one entry is skipped, later statements read the signature outcome and delegation of a different entry, so the 'certified and not delegated' test for a listed builder can use another statement's signature. The commit login lookup uses the filtered commit list and stays aligned. I did not see whether an unparseable entry already fails the gate before this point. Key the signatures by commit id, or skip the same entries in both lists.",
+      "problem": "A skipped chain entry could shift which signature result is matched to each statement in the listed-builder check.",
+      "impact": "The risk is small if the gate already fails on unreadable entries, but a mismatch could let a local build count as a listed builder's.",
+      "fix": "Match each statement to its signature result by commit id, or check that an unreadable entry always fails the gate first.",
+      "risk": "index-misalignment"
+    }
+  ],
+  "complete": true
+}

@@ -1,0 +1,38 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/src/matrix.rs",
+      "line": 448,
+      "text": "steps_in marks a step as named by a cause when the step name appears as any plain word in the finding text, not only as a backticked step. Common words such as `plan`, `build`, `review` or `certificate` appear in many findings (for example the feedback-round finding says 'approve the revised plan'), so the comment turns an unrelated passing step row to ❌ or ⚠️. Done when 2 says the step results match the causes; this over-match makes a step look failed when its own check passed. Consider matching only backticked step names or an explicit step list carried with each finding, and add a test where a finding mentions 'plan' in prose.",
+      "problem": "A step can show as failed only because its name appears as an ordinary word in another problem's text.",
+      "impact": "The owner sees the wrong step marked as failed, so the table no longer matches the real causes.",
+      "fix": "Link a problem to a step only when the problem names that step explicitly; check with a prose-only finding.",
+      "risk": "wrong-attribution",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/src/stack.rs",
+      "line": 270,
+      "text": "On GateOutcome::Pass the judgment sets judged_base to the parent tip whenever tip_on_head, including when tip_on_base is already true (parent merged with a merge commit). The spec limits the new range to a merged parent whose commits stay on the branch while main holds their changes, and says other runs keep today's judged range. If the child branch later takes newer main commits, judging from the old parent tip instead of the base may pull main's own changes into the judged diff, depending on whether diff_between_renames compares two trees or uses the merge base. Check that case, or set judged_base only when the tip is not on base and changes_on_base is true.",
+      "problem": "The narrower judged range also applies when the parent was merged normally, a case the plan did not ask to change.",
+      "impact": "The gate may judge changes from main as the run's own work after the branch takes newer main commits.",
+      "fix": "Use the parent tip as the start only for a squash-merged parent whose changes main holds; check with a test.",
+      "risk": "scope-creep",
+      "tag": null
+    },
+    {
+      "severity": "medium",
+      "path": "crates/adlc-gate/src/round_scope.rs",
+      "line": 374,
+      "text": "The old rule checked plan approval only when the plan changed inside the round (before != after). The new loop now requires, for every round build on the baseline plan, an earlier person-signed plan-approval whose evidence matches both the plan and checks digests. A round that does not change the plan now fails if the original approval evidence lacks a matching checks digest (for example an older approval, or a plan whose Appendix changed after approval). Done when 5 only requires that a build on an unapproved plan fails; it does not ask to re-judge rounds that keep the plan. No vector covers a round with an unchanged plan and an approval without a matching checks digest. Check that such rounds still pass, or keep the before != after guard for the baseline case.",
+      "problem": "A feedback round that keeps the plan unchanged can now fail if the original approval record does not match exactly.",
+      "impact": "Runs that passed before may start failing the gate without any change to their plan.",
+      "fix": "Check that a round with an unchanged plan still passes with older approval records; add a vector row for it.",
+      "risk": "regression",
+      "tag": null
+    }
+  ]
+}
