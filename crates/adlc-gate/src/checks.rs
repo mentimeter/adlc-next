@@ -1029,7 +1029,9 @@ pub(crate) fn check(
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
-    let has_newer_unknown_step = !unknown_newer.is_empty();
+    let newer_unknown_closing = statements
+        .last()
+        .is_some_and(|st| !statement_kind(&st.predicate.step) && is_newer(st));
     let unknown_newer: Vec<(usize, String, String)> = unknown_newer
         .into_iter()
         .map(|(index, step, version)| (index + 1, step, version))
@@ -1938,6 +1940,18 @@ pub(crate) fn check(
                 .into()
         });
     }
+    let skipped_closing: Vec<String> = if newer_unknown_closing {
+        required
+            .iter()
+            .filter(|step| {
+                matches!(step.as_str(), "certificate" | "minimal")
+                    && !latest.contains_key(step.as_str())
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     for step in &required {
         match latest.get(step.as_str()).map(|s| &s.predicate.result) {
             Some(StepResult::Pass) => {}
@@ -1959,8 +1973,7 @@ pub(crate) fn check(
                 report_name(step),
                 step,
             )),
-            _ if has_newer_unknown_step
-                && matches!(step.as_str(), "certificate" | "minimal") => {}
+            _ if skipped_closing.contains(step) => {}
             _ => findings.push(format!(
                 "Missing passing {} statement; run this step and publish its certificate.",
                 report_name(step)
@@ -2664,8 +2677,12 @@ pub(crate) fn check(
             .is_some(),
         carried: carried.is_some(),
     });
-    if has_newer_unknown_step {
-        rows.retain(|row| row.step != "certificate" && row.step != "minimal");
+    if !skipped_closing.is_empty() {
+        rows.retain(|row| !skipped_closing.contains(&row.step));
+        rows.extend(crate::matrix::newer_writer_rows(
+            &skipped_closing,
+            fail_newer,
+        ));
     }
     if !newer_writers.is_empty() {
         rows.retain(|row| !newer_steps_raw.contains(&row.step));

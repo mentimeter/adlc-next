@@ -105,13 +105,13 @@ impl Fixture {
     }
 
     fn chain(&self) -> Vec<(String, Vec<u8>)> {
+        self.chain_with(None)
+    }
+
+    /// Builds the chain, and after `extra`'s step inserts a newer `future-step` statement.
+    fn chain_with(&self, extra: Option<(&str, &str)>) -> Vec<(String, Vec<u8>)> {
         let mut resigner = support::Resigner::new(&self.repo.0);
-        for step in STEPS {
-            let head = if *step == "test-first" {
-                &self.first
-            } else {
-                &self.head
-            };
+        let mut append_step = |step: &str, version: &str, head: &str| {
             let st = Statement {
                 _type: STATEMENT_TYPE.into(),
                 subject: vec![Subject {
@@ -122,14 +122,14 @@ impl Fixture {
                 predicate: Predicate {
                     eval: false,
                     ticket: ID.into(),
-                    step: (*step).into(),
+                    step: step.into(),
                     result: StepResult::Pass,
                     signals: vec!["behavior-change".into()],
                     reviewers: vec![],
                     missing_capabilities: vec![],
                     evidence: vec![],
                     tool: Tool {
-                        version: "0.0.0".into(),
+                        version: version.into(),
                         policy: None,
                         build: None,
                     },
@@ -139,6 +139,19 @@ impl Fixture {
             };
             let commit = append(&self.repo.0, ID, st, &Signer::Unsigned).unwrap();
             resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
+        };
+        for step in STEPS {
+            let head = if *step == "test-first" {
+                &self.first
+            } else {
+                &self.head
+            };
+            append_step(step, "0.0.0", head);
+            if let Some((after, version)) = extra
+                && after == *step
+            {
+                append_step("future-step", version, head);
+            }
         }
         read_chain(&self.repo.0, ID).unwrap()
     }
@@ -521,37 +534,65 @@ fn newer_writer_is_never_certified_contract() {
         name: &'static str,
         gate: serde_json::Value,
         changes: Vec<(usize, Edit, &'static str)>,
+        extra: Option<(&'static str, &'static str)>,
         verdict: Verdict,
         rows: &'static [(&'static str, &'static str)],
+        checked: &'static [&'static str],
     }
     let rows = vec![
         Row {
             name: "warn default",
             gate: json!({}),
             changes: vec![(5, Edit::PredicateField, "999.0.0")],
+            extra: None,
             verdict: Verdict::Warn,
             rows: &[("certificate", "⚠️")],
+            checked: &[],
         },
         Row {
             name: "warn explicit",
             gate: json!({"newerWriter":"warn"}),
             changes: vec![(5, Edit::PredicateField, "999.0.0")],
+            extra: None,
             verdict: Verdict::Warn,
             rows: &[("certificate", "⚠️")],
+            checked: &[],
         },
         Row {
             name: "fail",
             gate: json!({"newerWriter":"fail"}),
             changes: vec![(5, Edit::PredicateField, "999.0.0")],
+            extra: None,
             verdict: Verdict::Fail,
             rows: &[("certificate", "❌")],
+            checked: &[],
         },
         Row {
-            name: "unknown step",
+            name: "unknown closing step leaves the certificate not checked",
             gate: json!({}),
             changes: vec![(5, Edit::Step, "999.0.0")],
+            extra: None,
+            verdict: Verdict::Warn,
+            rows: &[("future-step", "⚠️"), ("certificate", "⚠️")],
+            checked: &[],
+        },
+        Row {
+            name: "unknown closing step marks the skipped certificate failed",
+            gate: json!({"newerWriter":"fail"}),
+            changes: vec![(5, Edit::Step, "999.0.0")],
+            extra: None,
+            verdict: Verdict::Fail,
+            rows: &[("future-step", "❌"), ("certificate", "❌")],
+            checked: &[],
+        },
+        Row {
+            name: "unknown step in the middle keeps a readable certificate checked",
+            gate: json!({}),
+            changes: vec![],
+            extra: Some(("review", "999.0.0")),
             verdict: Verdict::Warn,
             rows: &[("future-step", "⚠️")],
+            checked: &["certificate"],
         },
         Row {
             name: "two newer steps each get a row",
@@ -560,13 +601,18 @@ fn newer_writer_is_never_certified_contract() {
                 (4, Edit::PredicateField, "999.0.0"),
                 (5, Edit::ToolField, "888.0.0"),
             ],
+            extra: None,
             verdict: Verdict::Warn,
             rows: &[("review", "⚠️"), ("certificate", "⚠️")],
+            checked: &[],
         },
     ];
     for row in rows {
         let f = Fixture::new(&config(&row.gate, false), None);
-        let entries = f.chain();
+        let entries = match row.extra {
+            Some(extra) => f.chain_with(Some(extra)),
+            None => f.chain(),
+        };
         rewrite(&f.repo.0, &entries, &row.changes);
         let report = f.report(Mode::Enforce);
         let comment = f.comment();
@@ -582,6 +628,14 @@ fn newer_writer_is_never_certified_contract() {
             assert!(
                 !comment.contains(&passed),
                 "{}: a newer-writer step passed: {comment}",
+                row.name
+            );
+        }
+        for step in row.checked {
+            let expected = format!("| `{step}` | ✅ | Valid on `{}` |", &f.head[..7]);
+            assert!(
+                comment.contains(&expected),
+                "{}: missing {expected:?}: {comment}",
                 row.name
             );
         }
