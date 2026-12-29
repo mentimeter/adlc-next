@@ -542,6 +542,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         brief.push_str(&format!(
             " ADLC's test rerun after the last fix failed: {failure}"
         ));
+        brief.push_str(&crate::fix::fails_checks_rule(&kind.file("-fixes.json")));
     }
     if state.phase == Phase::Verifying {
         brief.push_str(&format!(
@@ -1171,6 +1172,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         autofix: ctx.autofix,
         pending_fix: None,
         pending_revert: None,
+        given_up: vec![],
         reverted: vec![],
         restate: false,
         harness_model: None,
@@ -2717,6 +2719,7 @@ fn left_for_owner(
     ctx: &StepContext,
     state: &State,
     changed: &[String],
+    rerun_failed: bool,
 ) -> Result<Vec<crate::fix::Left>> {
     let path = fix_reply_path(ctx.folder, ctx.kind);
     if !changed.contains(&path) {
@@ -2732,7 +2735,7 @@ fn left_for_owner(
         _ => return Err(unreadable()),
     }
     let bytes = std::fs::read(&file).map_err(|_| unreadable())?;
-    crate::fix::parse_reply(&bytes, &state.confirmed)
+    crate::fix::parse_reply(&bytes, &state.confirmed, rerun_failed)
         .map_err(|error| error.replace("review-fixes.json", &name))
 }
 fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -2765,35 +2768,53 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         return Err(NO_CHANGE.into());
     }
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
-    let left = left_for_owner(ctx, state, &changed)?;
+    let rerun_failed = rerun_failure(ctx.run_dir, ctx.kind)?.is_some();
+    let left = left_for_owner(ctx, state, &changed, rerun_failed)?;
+    let given_up: Vec<crate::fix::Left> = left
+        .iter()
+        .filter(|entry| entry.fails_checks())
+        .cloned()
+        .collect();
     let mut fixed: Vec<Finding> = state
         .confirmed
         .iter()
         .filter(|finding| !left.iter().any(|l| l.id == finding.id))
         .cloned()
         .collect();
+    let code_changes = changed.iter().any(|path| path != &reply);
+    if code_changes
+        && !given_up.is_empty()
+        && state
+            .confirmed
+            .iter()
+            .all(|finding| left.iter().any(|l| l.id == finding.id))
+    {
+        return Err(
+            "The fixer reply gives up every confirmed finding while code changes remain. Fix at least one finding, or remove the code changes, then call done."
+                .into(),
+        );
+    }
     // In the final Low loop, a confirmed Low finding whose path the fix does not change is
     // one that the fixer left out. It becomes a follow-up.
-    if state.final_fix {
-        let left_low: Vec<Finding> = fixed
+    let left_low: Vec<Finding> = if state.final_fix {
+        fixed
             .iter()
             .filter(|finding| !changed.contains(&finding.path))
             .cloned()
-            .collect();
-        for finding in &left_low {
-            state.name_unfixed(ctx.kind, state::Group::FollowUp, finding, None);
-            if !state.follow_ups.iter().any(|f| f.id == finding.id) {
-                state.follow_ups.push(finding.clone());
-            }
-        }
-        fixed.retain(|finding| !left_low.iter().any(|l| l.id == finding.id));
-    }
+            .collect()
+    } else {
+        Vec::new()
+    };
+    fixed.retain(|finding| !left_low.iter().any(|l| l.id == finding.id));
     if changed.iter().all(|path| *path == reply) {
         // A reply with no fix must leave every confirmed finding for the owner.
         if !fixed.is_empty() {
             return Err(NO_CHANGE.into());
         }
+        final_left_as_follow_ups(ctx.kind, state, &left_low);
         leave_for_owner(ctx.kind, state, &left);
+        state.given_up.clear();
+        clear_rerun_failure(ctx.run_dir, ctx.kind)?;
         state.to = after.clone();
         pin_snapshot(ctx, state, &after)?;
         state.final_fix = false;
@@ -2804,6 +2825,8 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let paths = changed.clone();
         if let Err(failure) = check_tests(state.round, &paths) {
             state::write(ctx.run_dir, &rerun_file(ctx.kind), &failure)?;
+            state.given_up = given_up;
+            state::save_kind(ctx.run_dir, state, ctx.kind)?;
             return Err(failure);
         }
         clear_rerun_failure(ctx.run_dir, ctx.kind)?;
@@ -2811,7 +2834,9 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
+    final_left_as_follow_ups(ctx.kind, state, &left_low);
     leave_for_owner(ctx.kind, state, &left);
+    state.given_up.clear();
     // Best effort: a diff that git cannot give leaves the follow-ups open.
     mark_fixed_follow_ups(ctx, state, &after);
     // Until ADLC's checks prove the fix, ADLC can revert it to the reviewed tree.
@@ -3135,7 +3160,17 @@ fn changes_line(diff: &str, line: u32) -> bool {
         })
         .any(|(start, count)| (start..start.saturating_add(count)).contains(&line))
 }
-/// Each finding that the fixer left for the owner becomes not fixed, with its reason.
+/// In the final Low loop, the findings whose path the fix did not change become follow-ups.
+fn final_left_as_follow_ups(kind: Kind, state: &mut State, findings: &[Finding]) {
+    for finding in findings {
+        state.name_unfixed(kind, state::Group::FollowUp, finding, None);
+        if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+            state.follow_ups.push(finding.clone());
+        }
+    }
+}
+/// Each finding that the fixer left for the owner or gave up becomes not fixed, with its
+/// reason.
 fn leave_for_owner(kind: Kind, state: &mut State, left: &[crate::fix::Left]) {
     for entry in left {
         if let Some(finding) = state.confirmed.iter().find(|f| f.id == entry.id).cloned() {

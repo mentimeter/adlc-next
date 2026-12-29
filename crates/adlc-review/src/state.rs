@@ -108,6 +108,10 @@ pub struct State {
     /// A revert whose restore or commit has not finished yet. The next `done` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_revert: Option<PendingRevert>,
+    /// The findings that the last fix gave up with `fails-checks`, saved with its failed
+    /// test rerun. Each new try replaces the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_up: Vec<crate::fix::Left>,
     /// Each fix that failed its checks after the last try, and that ADLC reverted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<RevertedFix>,

@@ -9378,16 +9378,26 @@ the plan does not cover goes to the owner:
   in the run folder: `{"notFixed":[{"id":"<finding id>","reason":"needs-owner","detail":"<what the fix needs>"}]}`.
   The same holds for a fix that needs `.adlc/config.json`, `spec.md` or `ticket.json`.
 - The file is run data (§9.2). ADLC reads it only when the fix wrote or changed it.
-- Each entry names one confirmed finding of the round, once. `needs-owner` is the only reason, and the detail is not
-  empty. Any other reply refuses, names the entry by its position and keeps the fixer open.
-- Each finding in the reply becomes not fixed, with the reason `needs-owner: <detail>` (see "Review: findings the run
-  does not fix"). The pull request lists it in the not-fixed section.
+- Each entry names one confirmed finding of the round, once. The reason is `needs-owner`, or `fails-checks` after a
+  failed test rerun in this fix round, and the detail is not empty. Any other reason refuses, names the entry by its
+  position and keeps the fixer open. A `fails-checks` entry without a failed test rerun refuses the same way.
+- A reply that gives up every confirmed finding with `fails-checks` while code changes remain refuses and keeps the
+  fixer open.
+- Each finding in the reply becomes not fixed, with the reason `needs-owner: <detail>` or `fails-checks: <detail>`
+  (see "Review: findings the run does not fix"). The pull request lists it in the not-fixed section. A given-up
+  finding never becomes a follow-up.
+- A given-up finding is saved with the failed rerun it belongs to. ADLC marks it not fixed and reruns the tests on
+  what is left. Each new try replaces the saved list. A full revert applies the saved list first, keeps each
+  given-up finding's `fails-checks` reason and leaves it out of the reverted ids.
 - A reply that leaves every confirmed finding, with no other change, passes the step with no fix and no `fix-review`
   mark. A reply that leaves only some findings, with no other change, refuses as a fix with no change.
+- The fixer brief names the `fails-checks` option in a dispatch after a failed test rerun.
 - A revert of a fix makes only the findings of the fix not fixed. A finding that the fixer left keeps its reason.
 
 The cases are the vectors in [`fixer-replies.jsonl`](../conformance/vectors/review/fixer-replies.jsonl), run by
-`fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+`fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs). The other pinning tests are
+`a_fixer_gives_up_a_fix_that_fails_its_checks` and `a_full_revert_keeps_the_given_up_reason` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: the fix review
 

@@ -467,8 +467,26 @@ fn finish_revert(
         "The fix failed {} after the last try, so ADLC reverted it.",
         check.name()
     );
+    // The findings that the fixer gave up keep their reason and are not reverted findings.
+    let mut given_up_ids = std::collections::BTreeSet::new();
+    for entry in state.given_up.clone() {
+        if let Some(finding) = state
+            .confirmed
+            .iter()
+            .find(|finding| finding.id == entry.id)
+            .or_else(|| pending.findings.iter().find(|f| f.id == entry.id))
+            .cloned()
+        {
+            state.name_unfixed(kind, Group::NotFixed, &finding, Some(entry.reason));
+            given_up_ids.insert(finding.id);
+        }
+    }
+    state.given_up.clear();
     let mut ids = Vec::new();
     for finding in &pending.findings {
+        if given_up_ids.contains(&finding.id) {
+            continue;
+        }
         state.name_unfixed(kind, Group::NotFixed, finding, Some(reason.clone()));
         if let Some(entry) = state.unfixed.iter().find(|u| u.finding.id == finding.id) {
             ids.push(entry.id.clone());
