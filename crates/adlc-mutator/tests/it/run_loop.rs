@@ -487,9 +487,9 @@ fn a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it() {
     )
     .unwrap();
     assert_eq!(runner.seen, 1);
-    assert!(runner.timeouts[0] <= Duration::from_secs(1));
+    assert_eq!(runner.timeouts[0], Duration::from_secs(1));
     assert_eq!(mutants[0].outcome, "pending");
-    assert!(mutants[0].timeout_ms > 0 && mutants[0].timeout_ms <= 1000);
+    assert_eq!(mutants[0].timeout_ms, 1000);
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
     assert_eq!(saved["baselineMs"], 461109);

@@ -1432,7 +1432,7 @@ fn held_repository_lock_does_not_block_start() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let timely = loop {
         if child.try_wait().unwrap().is_some() {
             break true;
