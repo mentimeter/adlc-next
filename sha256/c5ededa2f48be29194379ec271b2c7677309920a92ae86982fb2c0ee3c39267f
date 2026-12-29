@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"full","tier":"mid"}],"paths":["crates/adlc-next/tests/planning/owner_wait_vectors.rs","crates/adlc-next/tests/planning/start_context.rs","crates/adlc/src/engine.rs","crates/adlc/src/engine/dispatch.rs","crates/adlc/src/engine/packet.rs","crates/adlc/src/worktree/choice.rs"],"schema":"adlc.fix-paths/1"}
