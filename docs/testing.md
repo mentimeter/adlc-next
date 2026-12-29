@@ -30,8 +30,11 @@ targets through [clippy.toml](../clippy.toml). A kept direct read carries
 
 A test that starts ADLC as a separate process cannot install a manual clock. A test build reads
 `ADLC_NEXT_TEST_LIMITS` for the Git start check (`git-start`), the doctor probes (`github-token`, `github-read`,
-`version`) and the zsh check (`zsh`). The value is a comma-separated list of `name=milliseconds` entries. A release
-build has no code that reads it.
+`version`), the zsh check (`zsh`) and the `__complete` budget (`complete`). The value is a comma-separated list of
+`name=milliseconds` entries. A release build has no code that reads it.
+
+A test that checks an answer sets a limit that no answer reaches. A test that checks a late answer sets the limit to
+`0`. No test judges whether a real answer arrives in time, because a busy machine decides that.
 
 A command that waits writes a ready file and waits for a release file. It does not sleep for a time limit.
 Keep one real test for each process mechanism, such as a killed process group, a detached child, a core kill and a

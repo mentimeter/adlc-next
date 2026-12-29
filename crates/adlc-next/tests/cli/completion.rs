@@ -6,12 +6,21 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::{Duration, Instant};
 use support::{BIN, scratch_repo};
 
+/// A `__complete` budget that no answer reaches, so a busy machine cannot make an answer late.
+const IN_TIME: &str = "complete=600000";
+/// A `__complete` budget that every answer misses.
+const LATE: &str = "complete=0";
+
 fn adlc(repo: &Path, args: &[&str]) -> Output {
+    adlc_within(repo, args, IN_TIME)
+}
+
+fn adlc_within(repo: &Path, args: &[&str], limits: &str) -> Output {
     support::command()
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_TEST_LIMITS", limits)
         .args(args)
         .current_dir(repo)
         .output()
@@ -81,13 +90,11 @@ fn complete_reads_the_branch_run_within_the_budget_and_writes_nothing() {
         !verbs.iter().any(|verb| verb.starts_with("__")),
         "{verbs:?}"
     );
-    // Each answer below comes from the run state; an answer late past the budget is empty.
-    // The first read of a cold repository can take longer than the budget on a busy runner.
-    // Warm the disk cache once and ignore this answer, so the checks below judge the real budget.
-    adlc(&repo, &["__complete", "answer", ""]);
-    let started = Instant::now();
+    // Each answer below comes from the run state. A late answer prints nothing and exits zero.
     assert_eq!(lines(&adlc(&repo, &["__complete", "answer", ""])), ["D1"]);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let late = adlc_within(&repo, &["__complete", "answer", ""], LATE);
+    assert!(late.status.success(), "{late:?}");
+    assert!(late.stdout.is_empty() && late.stderr.is_empty(), "{late:?}");
     assert_eq!(
         lines(&adlc(&repo, &["__complete", "answer", "D1", ""])),
         ["retry", "stop"]
@@ -181,8 +188,9 @@ fn on_path(program: &str) -> bool {
         .any(|dir| dir.join(program).is_file())
 }
 
-/// Runs `code` in `shell` in `repo` after loading the completion script.
-fn in_shell(repo: &Path, shell: &str, args: &[&str], code: &str) -> Vec<String> {
+/// Runs `code` in `shell` in `repo` after loading the completion script, with the
+/// `__complete` budget that `limits` sets.
+fn in_shell(repo: &Path, shell: &str, args: &[&str], code: &str, limits: &str) -> Vec<String> {
     let script = repo.join(format!("completion.{shell}"));
     std::fs::write(&script, adlc(repo, &["completion", shell]).stdout).unwrap();
     let out = adlc_conformance::core::isolated_command(shell)
@@ -190,6 +198,7 @@ fn in_shell(repo: &Path, shell: &str, args: &[&str], code: &str) -> Vec<String> 
         .arg(code.replace("SCRIPT", &script.display().to_string()))
         .current_dir(repo)
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_TEST_LIMITS", limits)
         .env("PATH", path_with_binary())
         .env("HOME", repo)
         .env("USERPROFILE", repo)
@@ -211,18 +220,18 @@ fn assert_shell_completes(shell: &str, args: &[&str], code: &dyn Fn(&str) -> Str
         return;
     }
     let (repo, _) = repo_with_runs(&format!("completion-{shell}"));
-    let verbs = in_shell(&repo, shell, args, &code(""));
+    let verbs = in_shell(&repo, shell, args, &code(""), IN_TIME);
     for verb in ["start", "answer", "status", "completion"] {
         assert!(verbs.contains(&verb.to_string()), "{shell}: {verbs:?}");
     }
-    // The first read of a cold repository can take longer than the budget on a busy runner.
-    // Warm the disk cache once and ignore this answer, so the check below judges the real budget.
-    in_shell(&repo, shell, args, &code("answer"));
-    assert_eq!(
-        in_shell(&repo, shell, args, &code("answer")),
-        ["D1"],
-        "{shell}"
-    );
+    // (budget, candidates): a late answer is no candidate, never a blank one.
+    for (limits, candidates) in [(IN_TIME, &["D1"][..]), (LATE, &[])] {
+        assert_eq!(
+            in_shell(&repo, shell, args, &code("answer"), limits),
+            candidates,
+            "{shell} {limits}"
+        );
+    }
 }
 
 #[test]
@@ -230,7 +239,7 @@ fn bash_script_completes_verbs_and_open_questions() {
     assert_shell_completes("bash", &["-c"], &|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         format!(
-            "source SCRIPT; COMP_WORDS=(adlc-next {} ''); COMP_CWORD={}; _adlc_next; printf '%s\\n' \"${{COMPREPLY[@]}}\"",
+            "source SCRIPT; COMP_WORDS=(adlc-next {} ''); COMP_CWORD={}; _adlc_next; for c in \"${{COMPREPLY[@]}}\"; do printf '%s\\n' \"$c\"; done",
             words.join(" "),
             words.len() + 1
         )
@@ -242,7 +251,7 @@ fn zsh_script_completes_verbs_and_open_questions() {
     assert_shell_completes("zsh", &["-f", "-c"], &|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
         format!(
-            "compdef() {{ :; }}; compadd() {{ print -rl -- \"${{(@P)2}}\"; }}; source SCRIPT; words=(adlc-next {} ''); CURRENT={}; _adlc-next",
+            "compdef() {{ :; }}; compadd() {{ local c; for c in \"${{(@P)2}}\"; do print -r -- \"$c\"; done; }}; source SCRIPT; words=(adlc-next {} ''); CURRENT={}; _adlc-next",
             words.join(" "),
             words.len() + 2
         )
