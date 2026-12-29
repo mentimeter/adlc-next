@@ -1,0 +1,45 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "dismissed",
+      "reason": "Both callers reach commit_action only after prepare_restore accepts a PendingRestore. restore_for checks every path against the plain-path allowlist before using it, and commit_paths is a subset of those same paths. Names with spaces, shell metacharacters or Git pathspec magic take the blocked-restore path, not the failed-commit path. The contract explicitly allows that restore refusal. The unsafe-path test passed, and the revert-path test confirmed that the automatic commit left unrelated staged changes out. Quoting the commit line and enabling literal pathspecs would work for accepted names, but cannot fix the example at this site because it is rejected earlier.",
+      "checked": {
+        "paths": ["crates/adlc-review/src/revert.rs", "crates/adlc-review/src/step.rs", "crates/adlc-paths/src/restore.rs", "crates/adlc-review/tests/it/round.rs", "docs/contract.md", ".adlc/changes/t-63cbej/spec.md"],
+        "commands": [
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "cargo test -p adlc-paths --lib unsafe_sources_and_paths_have_no_command", "exit": 0},
+          {"command": "cargo test -p adlc-review --test it a_revert_commits_only_the_paths_of_the_fix", "exit": 0}
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "not-confirmed",
+        "reason": "The cited commit line is unreachable for the names in the claim; rejecting those names at the restore stage is documented behavior."
+      }
+    },
+    {
+      "id": "R1-security-1",
+      "verdict": "confirmed",
+      "reason": "complete_pending can return an error before the restore, for example from head_commit or the snapshot lookup, or during finalization, for example from save_kind. The adapter treats each error like an absent pending record and can return None. done then proceeds to its normal gates when the agent holds the run, without reporting that recovery failed. This establishes the lost error, not that a later check passes on the failed fix. The owner-recovery integration test passed for a valid recovery commit; it does not inject a pending-revert error. Returning an actionable error from this preflight can stop done before the later gates without adding recovery state; routing it through Blocked alone would still need to handle the owner-waiting case.",
+      "checked": {
+        "paths": ["crates/adlc/src/review_revert.rs", "crates/adlc-review/src/revert.rs", "crates/adlc-review/src/step.rs", "crates/adlc-review/src/state.rs", "crates/adlc/src/engine/done.rs", "crates/adlc-next/tests/review/review.rs", ".adlc/changes/t-63cbej/spec.md"],
+        "commands": [
+          {"command": "git show 1049ea032a1d8a267267a7c089aa4896a31fa3a6:crates/adlc-review/src/revert.rs", "exit": 0},
+          {"command": "cargo test -p adlc-next --test review a_revert_commit_that_fails_asks_the_owner", "exit": 0}
+        ]
+      }
+    },
+    {
+      "id": "R1-security-2",
+      "verdict": "confirmed",
+      "reason": "When HEAD changes to a rejected recovery commit, complete_pending returns Blocked before testing allow_work. done discards this specific refusal while waiting for the owner. Normally the next guard returns a generic waiting-for-owner refusal, not a pass; its exception for an outliving build handover can continue to the step gates. The valid owner-recovery test passed, and the subject-pattern test refused wrong-content and extra-path commits with the revert subject, but neither test covers the lost diagnostic. Returning the specific refusal at this guard works. The recovery instructions must account for the recorded parent: a new commit on top of the rejected HEAD would still fail validation. No successful check bypass was established.",
+      "checked": {
+        "paths": ["crates/adlc/src/engine/done.rs", "crates/adlc/src/engine.rs", "crates/adlc/src/review_revert.rs", "crates/adlc-review/src/revert.rs", "crates/adlc/src/commit_subjects.rs", "crates/adlc-next/tests/review/review.rs", "docs/contract.md", ".adlc/changes/t-63cbej/spec.md"],
+        "commands": [
+          {"command": "cargo test -p adlc-next --test review a_revert_commit_that_fails_asks_the_owner", "exit": 0},
+          {"command": "cargo test -p adlc --lib done_refuses_only_unpushed_run_commits_that_break_the_pattern", "exit": 0}
+        ]
+      }
+    }
+  ]
+}
