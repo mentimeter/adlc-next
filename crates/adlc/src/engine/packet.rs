@@ -523,18 +523,28 @@ impl Engine {
             .questions
             .retain(|q| !crate::agent_question::marked(st, q));
         let step_text = step.as_str().unwrap_or_default();
-        let (question_prompt, owner_prompt) = if step == "questions" {
+        let (question_prompt, owner_prompt, owner_chat) = if step == "questions" {
             let prompt = super::questions_step_prompt(&relay_state);
             let owner = prompt
                 .as_ref()
                 .is_some_and(|p| p.get("questionIds").is_some());
-            (prompt, owner)
+            let chat = if prompt.is_some() {
+                super::owner_form_omitted(&relay_state)
+            } else {
+                Vec::new()
+            };
+            (prompt, owner, chat)
         } else if let Some(prompt) = measure_prompt(&relay_state, step_text) {
-            (Some(prompt), false)
+            (Some(prompt), false, Vec::new())
         } else {
             let prompt = super::owner_question_prompt(&relay_state);
             let owner = prompt.is_some();
-            (prompt, owner)
+            let chat = if prompt.is_some() {
+                super::owner_form_omitted(&relay_state)
+            } else {
+                Vec::new()
+            };
+            (prompt, owner, chat)
         };
         let question_page = if step == "questions" {
             question_page(&relay_state, repo)
@@ -553,7 +563,7 @@ impl Engine {
             const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order and each option's effect. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
             const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
-            const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
+            const FALLBACK: &str = "For a question in questionPrompt or questionPage, ask in chat only if the owner dismisses the form or replies in chat instead; then show the question in chat and end your turn.";
             let form = if owner_prompt {
                 super::OWNER_FORM
             } else {
@@ -571,6 +581,10 @@ impl Engine {
                 ),
                 (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
+            if !owner_chat.is_empty() {
+                instruction.push(' ');
+                instruction.push_str(&crate::engine::owner_chat_instruction(&owner_chat));
+            }
             instruction.push_str(&crate::engine::chat_notes(&relay_state.questions));
             instruction.push_str(&alone_note(&relay_state.questions));
         }
@@ -1772,7 +1786,7 @@ impl Engine {
                 }
                 packet["instruction"] = json!(crate::build_steps::HAND_BACK);
             } else if packet.get("questionPrompt").is_some() {
-                packet["instruction"] = json!(super::owner_prompt_instruction());
+                packet["instruction"] = json!(super::owner_prompt_instruction(&owner_chat));
                 owner_instruction_written = true;
             } else {
                 packet["instruction"] =
@@ -1789,7 +1803,7 @@ impl Engine {
                 .as_str()
                 .is_some_and(|text| text.starts_with(crate::build_steps::HAND_BACK))
         {
-            let text = super::owner_prompt_instruction();
+            let text = super::owner_prompt_instruction(&owner_chat);
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!("{} {text}", instruction.trim_end()));
         }

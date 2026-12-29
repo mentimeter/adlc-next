@@ -4679,11 +4679,11 @@ fn question_surface(st: &RunState, capability: &str) -> bool {
             .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
 }
 
-/// Whether `q` is an owner question that the owner-question prompt covers (contract §7.2,
-/// "Packet field: `questionPrompt`"). Approval questions, marked agent-asked questions and
-/// questions marked `inChat` never do. Review-like handovers keep their confirmation page.
-fn owner_question_kind(st: &RunState, q: &Question) -> bool {
-    if q.in_chat || crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
+/// Whether `q` is an owner question that the owner-question prompt can cover, before the
+/// question form's size limits. Approval questions, marked agent-asked questions and
+/// review-like handovers never are.
+fn owner_question_covered(st: &RunState, q: &Question) -> bool {
+    if crate::agent_question::marked(st, q) || q.id.starts_with("approval-") {
         return false;
     }
     if let Some(step) = q.id.strip_prefix(HANDOVER_PREFIX) {
@@ -4696,6 +4696,12 @@ fn owner_question_kind(st: &RunState, q: &Question) -> bool {
         || q.id == crate::named_issue::QUESTION
         || q.id.starts_with("not-run-")
         || (st.retroactive.is_some() && q.id == "D1")
+}
+
+/// Whether `q` is an owner question that the owner-question prompt covers (contract §7.2,
+/// "Packet field: `questionPrompt`"). Questions marked `inChat` never do.
+fn owner_question_kind(st: &RunState, q: &Question) -> bool {
+    !q.in_chat && owner_question_covered(st, q)
 }
 
 /// Whether the question form can show `q` unchanged: at most 4 options and at most 5 words in
@@ -4713,6 +4719,18 @@ fn owner_form_fits(q: &Question) -> bool {
                     && label.split_whitespace().count() <= adlc_ticket::plan::MAX_LABEL_WORDS
             })
         })
+}
+
+/// Open owner questions that the owner-question form leaves out because it cannot show them,
+/// so they stay in chat. A subagent holder never asks the owner.
+pub(crate) fn owner_form_omitted(st: &RunState) -> Vec<&Question> {
+    if Engine::is_subagent_holder(st) {
+        return Vec::new();
+    }
+    st.questions
+        .iter()
+        .filter(|q| owner_question_covered(st, q) && !owner_form_fits(q))
+        .collect()
 }
 
 /// One entry of the owner-question prompt. The header is a short fixed label, and the matching
@@ -4820,14 +4838,30 @@ pub(crate) fn pre_run_question_prompt(questions: bool, q: &Question) -> Option<V
 /// The sentences that tell the agent how to use the owner-question form, fall back to chat,
 /// and submit the owner's reply.
 pub(crate) const OWNER_FORM: &str = "To use the packet's form, call the question tool with questionPrompt.args exactly. Each form answer belongs to the question id at the same place in questionPrompt.questionIds: submit the chosen option with answer, that id and the option text. For a free-text question, submit the owner's typed answer in reply, as their own words.";
-pub(crate) const OWNER_FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the question in chat with its options numbered from 1 and each option's effect, and end your turn.";
-pub(crate) const OWNER_REPLY: &str = "When the owner replies in chat, submit their own words in reply with answer and the question id from questionPrompt.questionIds; set text to the option they pick, byte for byte, or to their meaning in short words when no option fits.";
+pub(crate) const OWNER_FALLBACK: &str = "For a question in questionPrompt, ask in chat only if the owner dismisses the form or replies in chat instead; then show the question in chat with its options numbered from 1 and each option's effect, and end your turn.";
+pub(crate) const OWNER_REPLY: &str = "When the owner replies in chat for a question in questionPrompt, submit their own words in reply with answer and the question id from questionPrompt.questionIds; set text to the option they pick, byte for byte, or to their meaning in short words when no option fits.";
+
+/// The instruction for owner questions that `questionPrompt` leaves out because the form
+/// cannot show them. They stay in chat, keep their own packet id, and wait before any form
+/// answer that can change the open questions.
+pub(crate) fn owner_chat_instruction(omitted: &[&Question]) -> String {
+    let ids: Vec<String> = omitted.iter().map(|q| format!("`{}`", q.id)).collect();
+    format!(
+        "Questions that questionPrompt leaves out stay in chat: {}. Show each in chat with its text, its recommended answer and reason when present, and its options numbered from 1 with each option's effect. Ask them and end your turn before you submit any form answer that can change the open questions. Submit each chat answer with answer and that question's own id from the packet's questions, not an id from questionPrompt.questionIds.",
+        ids.join(", ")
+    )
+}
 
 /// The instruction for one or more owner questions with `questionPrompt`.
-pub(crate) fn owner_prompt_instruction() -> String {
-    format!(
+pub(crate) fn owner_prompt_instruction(omitted: &[&Question]) -> String {
+    let mut text = format!(
         "Ask the owner through questionPrompt first. {OWNER_FORM} {OWNER_FALLBACK} {OWNER_REPLY}"
-    )
+    );
+    if !omitted.is_empty() {
+        text.push(' ');
+        text.push_str(&owner_chat_instruction(omitted));
+    }
+    text
 }
 
 /// The option labels of one planner question and their descriptions, in packet

@@ -588,6 +588,8 @@ fn pre_run_prompts() {
             .contains("questionPrompt.args exactly"),
         "{reply}"
     );
+    let again = adlc::worktree::choice::peek(&discovered, "pre-run-worktree").expect("peek");
+    assert_eq!(again, reply, "{again}");
     let answer = |id: &str| {
         json!({"op":"answer","question":id,"text":"Here"})
             .as_object()
@@ -613,6 +615,9 @@ fn pre_run_prompts() {
         "{reply}"
     );
     let id = reply["questions"][0]["id"].as_str().unwrap();
+    let again = adlc::worktree::choice::peek(&discovered, "pre-run-worktree").expect("peek");
+    assert!(again.get("questionPrompt").is_none(), "{again}");
+    assert_eq!(again["questions"][0]["id"], json!(id), "{again}");
     let (choice, _) =
         adlc::worktree::choice::take(&discovered, "pre-run-worktree", &answer(id)).unwrap();
     assert_eq!(choice, adlc::worktree::choice::Answer::Here);
@@ -673,6 +678,14 @@ fn pre_run_prompts() {
             .contains("questionPrompt.args exactly"),
         "{started}"
     );
+    // `next` shows the worktree question again with the same form.
+    let again = serve
+        .ask(
+            &json!({"id":"next","op":"next","session":"pre-run-worktree-start"}).to_string(),
+            REPLY,
+        )
+        .unwrap();
+    assert_eq!(again, started, "{again}");
 
     // The question about commits that no run has checked yet.
     let retro = support::scratch_repo("pre-run-retro");

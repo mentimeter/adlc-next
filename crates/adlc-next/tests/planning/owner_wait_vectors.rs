@@ -433,6 +433,57 @@ fn prompt_vectors(engine: &Engine, repo: &Scratch, run: &str) {
         let packet = engine.packet(&state, &git).unwrap();
         assert!(packet.get("questionPrompt").is_none(), "{name}: {packet}");
     }
+    // When only some owner questions fit the form, the others stay in chat with their own
+    // packet ids, before any form answer can change the open questions.
+    for (name, open, omitted, options) in [
+        (
+            "outside-questions",
+            0,
+            "mcp-0123abcd-012345",
+            json!(["one", "two", "three", "four", "five"]),
+        ),
+        (
+            "at-questions",
+            1,
+            "link-0123abcd-012345",
+            json!(["one two three four five six", "stop"]),
+        ),
+    ] {
+        let mut state = base.clone();
+        state.capabilities.insert("questions".into(), true);
+        state.open = open;
+        state.waiting_for = adlc::state::WaitingFor::Owner;
+        state.retroactive = None;
+        state.questions = vec![
+            serde_json::from_value(json!({
+                "id":"handover-build",
+                "text":"The build needs a decision.",
+                "options":["retry","stop"]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id":omitted,
+                "text":"Another question needs a decision.",
+                "options":options
+            }))
+            .unwrap(),
+        ];
+        let packet = engine.packet(&state, &git).unwrap();
+        assert_eq!(
+            packet["questionPrompt"]["questionIds"],
+            json!(["handover-build"]),
+            "{name}: {packet}"
+        );
+        let instruction = packet["instruction"].as_str().unwrap();
+        for part in [
+            format!("`{omitted}`"),
+            "Questions that questionPrompt leaves out stay in chat".into(),
+            "not an id from questionPrompt.questionIds".into(),
+            "before you submit any form answer that can change the open questions".into(),
+        ] {
+            assert!(instruction.contains(&part), "{name}: {part}: {instruction}");
+        }
+    }
     // At `questions`, planner entries keep their own header while an owner question uses the
     // fixed header and `questionIds` names every entry.
     let mut state = base.clone();

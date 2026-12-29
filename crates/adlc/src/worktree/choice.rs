@@ -160,6 +160,59 @@ fn options(choice: &Choice) -> [&'static str; 2] {
     }
 }
 
+/// The reply that asks the question of `pending`.
+fn reply(pending: &Pending) -> Value {
+    let id = &pending.id;
+    let branch_name = pending.branch.as_deref().unwrap_or("detached HEAD");
+    let choice = &pending.choice;
+    let question = crate::state::Question {
+        id: id.clone(),
+        text: question_text(choice, branch_name),
+        options: options(choice).into_iter().map(str::to_owned).collect(),
+        ..Default::default()
+    };
+    let explain = match choice {
+        Choice::HereOrNew => format!(
+            "{HERE}: the run starts in this checkout. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch, and the owner continues there."
+        ),
+        Choice::BranchOrNew => format!(
+            "{THIS_BRANCH}: adlc-next moves {branch_name} and its uncommitted changes to a worktree of their own. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch. In both cases the owner continues there."
+        ),
+        Choice::ClosedPr => format!(
+            "{CONTINUE_PR}: recheck the pull request and continue its head branch. {NEW_WORK}: ask for a separate request that describes the new work."
+        ),
+        Choice::UnreadablePr(_) => format!(
+            "{RETRY_PR}: try to read the pull request again. {NEW_WORK}: ask for a separate request that describes the new work."
+        ),
+    };
+    let [first, second] = options(choice);
+    let prompt = crate::engine::pre_run_question_prompt(pending.questions, &question);
+    let text = if prompt.is_some() {
+        format!(
+            "Do not call start yet. Call the question tool with questionPrompt.args exactly, with the options {first} and {second}, and do not choose for the owner. {explain} Then call adlc_next with action answer, question {id}, with the option they pick in text and the owner's own words in reply. If the owner dismisses the form or replies in chat instead, ask the question in chat and submit that same answer."
+        )
+    } else {
+        format!(
+            "Do not call start yet. Ask the owner this one question word for word, with the options {first} and {second}, and do not choose for the owner. {explain} After asking, end your turn. Then call adlc_next with action answer, question {id}, and the option text as text."
+        )
+    };
+    let mut reply = json!({
+        "ok": true,
+        "text": text,
+        "waitingFor": "owner",
+        "questions": [{
+            "id": id,
+            "text": question_text(choice, branch_name),
+            "options": options(choice),
+        }],
+        "request": pending.request,
+    });
+    if let Some(prompt) = prompt {
+        reply["questionPrompt"] = prompt;
+    }
+    reply
+}
+
 /// Saves the question for this session, replacing an older one, and returns the reply.
 pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<Value, Refusal> {
     ask_with_prompt(repo, session, choice, request, false)
@@ -183,19 +236,12 @@ pub fn ask_with_prompt(
         return Err(io_error("cannot read HEAD"));
     }
     let id = format!("{PREFIX}{}", crate::forward::create().map_err(io_error)?.0);
-    let branch_name = branch.clone().unwrap_or_else(|| "detached HEAD".into());
-    let prompt_question = crate::state::Question {
-        id: id.clone(),
-        text: question_text(&choice, &branch_name),
-        options: options(&choice).into_iter().map(str::to_owned).collect(),
-        ..Default::default()
-    };
     let pending = Pending {
-        id: id.clone(),
+        id,
         session: session.into(),
-        choice: choice.clone(),
+        choice,
         request: request.into(),
-        branch: branch.clone(),
+        branch,
         head,
         questions,
     };
@@ -204,46 +250,14 @@ pub fn ask_with_prompt(
     std::fs::create_dir_all(dir).map_err(io_error)?;
     adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
         .map_err(io_error)?;
-    let explain = match &choice {
-        Choice::HereOrNew => format!(
-            "{HERE}: the run starts in this checkout. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch, and the owner continues there."
-        ),
-        Choice::BranchOrNew => format!(
-            "{THIS_BRANCH}: adlc-next moves {branch_name} and its uncommitted changes to a worktree of their own. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch. In both cases the owner continues there."
-        ),
-        Choice::ClosedPr => format!(
-            "{CONTINUE_PR}: recheck the pull request and continue its head branch. {NEW_WORK}: ask for a separate request that describes the new work."
-        ),
-        Choice::UnreadablePr(_) => format!(
-            "{RETRY_PR}: try to read the pull request again. {NEW_WORK}: ask for a separate request that describes the new work."
-        ),
-    };
-    let [first, second] = options(&choice);
-    let prompt = crate::engine::pre_run_question_prompt(questions, &prompt_question);
-    let text = if prompt.is_some() {
-        format!(
-            "Do not call start yet. Call the question tool with questionPrompt.args exactly, with the options {first} and {second}, and do not choose for the owner. {explain} Then call adlc_next with action answer, question {id}, with the option they pick in text and the owner's own words in reply. If the owner dismisses the form or replies in chat instead, ask the question in chat and submit that same answer."
-        )
-    } else {
-        format!(
-            "Do not call start yet. Ask the owner this one question word for word, with the options {first} and {second}, and do not choose for the owner. {explain} After asking, end your turn. Then call adlc_next with action answer, question {id}, and the option text as text."
-        )
-    };
-    let mut reply = json!({
-        "ok": true,
-        "text": text,
-        "waitingFor": "owner",
-        "questions": [{
-            "id": id,
-            "text": question_text(&choice, &branch_name),
-            "options": options(&choice),
-        }],
-        "request": request,
-    });
-    if let Some(prompt) = prompt {
-        reply["questionPrompt"] = prompt;
-    }
-    Ok(reply)
+    Ok(reply(&pending))
+}
+
+/// The question again, for `next` while it waits.
+pub fn peek(repo: &Repo, session: &str) -> Option<Value> {
+    let pending: Pending =
+        serde_json::from_slice(&std::fs::read(file(&repo.common_dir, session)).ok()?).ok()?;
+    (pending.session == session).then(|| reply(&pending))
 }
 
 /// Removes this session's question, if any.
