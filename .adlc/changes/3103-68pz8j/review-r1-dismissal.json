@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-spec-diff-3","upheld":false,"reason":"The hook excludes post-approval steps. The verifier explains why that is outside the during-planning check, but the packet does not establish that losing the previously committed plan on a post-approval stop is intended."}]}
