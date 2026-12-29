@@ -959,7 +959,8 @@ struct TestSettings {
     scopes: Vec<ScopedCommand>,
     git_config: GitConfig,
     known_base_failures: KnownBaseFailuresSetting,
-    /// `test.ciOnlyPaths`: changed files that select no local test command.
+    /// `test.ciOnlyPaths`: changed files that select no local test command unless a scope
+    /// covers them.
     ci_only_paths: Vec<String>,
 }
 
@@ -1033,9 +1034,10 @@ fn expand_templates(scopes: &[ScopedCommand], files: &[&String]) -> Vec<ScopedCo
         .collect()
 }
 
-/// The changed files that `test.ciOnlyPaths` takes out of `files`. Changed test files, test
-/// data files, frozen tests and the affected tests of the plan stay. Without the setting, or
-/// when ADLC cannot read the packs or the test data, no file leaves.
+/// The changed files that `test.ciOnlyPaths` takes out of `files`. Files that a configured
+/// `test.scopes` entry covers, changed test files, test data files, frozen tests and the
+/// affected tests of the plan stay. Without the setting, or when ADLC cannot read the packs
+/// or the test data, no file leaves.
 fn take_ci_only(
     top: &Path,
     at: At<'_>,
@@ -1055,12 +1057,21 @@ fn take_ci_only(
     else {
         return Vec::new();
     };
+    // A configured scope takes precedence over a CI-only glob. A file that both match keeps
+    // the scope's local test command.
+    let scopes = expand_templates(&test.scopes, files.as_slice());
+    let scoped = |file: &str| {
+        scopes
+            .iter()
+            .any(|scope| adlc_paths::glob::any_match(&scope.paths, file))
+    };
     let mut ci_only = Vec::new();
     files.retain(|file| {
         let skip = input.changed.contains(file)
             && !input.frozen.contains(file)
             && !input.affected.contains(file)
             && adlc_paths::glob::any_match(&test.ci_only_paths, file)
+            && !scoped(file)
             && !crate::test_data::is_test_or_data(packs, &data, file);
         if skip {
             ci_only.push((*file).clone());

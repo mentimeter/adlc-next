@@ -1070,9 +1070,10 @@ fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
 
 /// The rules that read the run base (contract §11.1, "Scoped test commands", rule 3, and
 /// "Broad tests in CI"): a config change runs `test.command` only when it changes how the
-/// tests run, and a CI-only file selects no test command unless it is a test or test data.
-/// Each row: name, the working-tree `test` change, the changed files, the frozen test files,
-/// the commands, the CI-only files, and whether the selection selects nothing.
+/// tests run, and a CI-only file selects no test command unless a scope covers it or it is a
+/// test or test data. Each row: name, the working-tree `test` change, the changed files, the
+/// frozen test files, the commands, the CI-only files, and whether the selection selects
+/// nothing.
 #[test]
 fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
     use adlc_packs::config::{At, TestSelectionInput, select_review_tests, select_shared};
@@ -1085,9 +1086,13 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
         "command":"full",
         "broadTests":"ci",
         "ciChecks":["tests"],
-        "ciOnlyPaths":[".github/**", "tests/**", "data/**", "Gemfile.lock"],
+        "ciOnlyPaths":[".github/**", "tests/**", "data/**", "Gemfile.lock", "docs/**", "skills/**"],
         "dataFiles":["data/**/*.jsonl"],
-        "scopes":[{"paths":["src/**"],"command":"src"}]
+        "scopes":[
+            {"paths":["src/**"],"command":"src"},
+            {"paths":["docs/**"],"command":"docs"},
+            {"paths":["skills/{name}/**"],"command":"skill-{name}"}
+        ]
     }});
     std::fs::write(top.join(".adlc/config.json"), base.to_string()).unwrap();
     support::commit(&top);
@@ -1101,7 +1106,7 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
         &'a [&'a str],
         bool,
     );
-    let rows: [Row; 10] = [
+    let rows: [Row; 12] = [
         (
             "a new scope keeps the tests",
             Some((
@@ -1183,6 +1188,24 @@ fn run_selection_drops_config_changes_that_keep_tests_and_ci_only_files() {
             &["tests/it.rs", "data/cases.jsonl"],
             &[],
             &["full"],
+            &[],
+            false,
+        ),
+        (
+            "a scope takes precedence over a CI-only glob",
+            None,
+            &["docs/guide.md"],
+            &[],
+            &["docs"],
+            &[],
+            false,
+        ),
+        (
+            "a templated scope takes precedence over a CI-only glob",
+            None,
+            &["skills/demo/file.ts"],
+            &[],
+            &["skill-demo"],
             &[],
             false,
         ),
