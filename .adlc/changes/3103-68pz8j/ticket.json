@@ -42,6 +42,42 @@
       "id": "D6",
       "question": "Do not break the early draft pull request opened before review.",
       "specSection": "Done when"
+    },
+    {
+      "answer": "All three parts",
+      "by": "owner",
+      "id": "D7",
+      "noChange": true,
+      "question": "Which parts must this run ship? The issue has three parts and the empty-file rules.",
+      "specSection": null
+    },
+    {
+      "answer": "Delete the working copy",
+      "by": "owner",
+      "id": "D8",
+      "question": "After done takes a step file, such as a reviewer answer, does ADLC delete the copy in the working tree or keep it?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "New record ref",
+      "by": "owner",
+      "id": "D9",
+      "question": "Which ref holds the run record?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Switch at next done",
+      "by": "owner",
+      "id": "D10",
+      "question": "What does a run that started before this change do when it finishes after it?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Fetch record refs",
+      "by": "owner",
+      "id": "D11",
+      "question": "A normal clone does not fetch refs/adlc/*. How do stats --records and the dashboard see records of runs made on other machines?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MB0W4STY7KB21N6FQE68PZ8J",
