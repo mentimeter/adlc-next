@@ -1,0 +1,59 @@
+{
+  "decisions": [],
+  "id": "T-01MB0QQW21CWHBWT0FDN2HWTJV",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3091",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "test(packs): order late-output tests by a hook, not sleep 🧭",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3091"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3091"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-packs/src/command.rs",
+    "crates/adlc-packs/src/command/tests.rs",
+    "crates/adlc-packs/tests/it/command.rs"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "crates/adlc-packs/src/command.rs changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "minimal",
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Order the late-output tests by a hook, not a sleep"
+}
