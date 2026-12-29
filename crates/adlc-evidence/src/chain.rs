@@ -820,7 +820,7 @@ fn validate_newer(bytes: &[u8], unknown_result: bool) -> Result<Statement, Newer
     let statement: Statement =
         serde_json::from_value(sanitized_value).map_err(|_| NewerFormatError::Shape)?;
     let canonical = statement::encode(&statement).map_err(|_| NewerFormatError::Shape)?;
-    if canonical != sanitized_bytes {
+    if canonical.strip_suffix(b"\n") != Some(sanitized_bytes.as_slice()) {
         return Err(NewerFormatError::Bytes);
     }
     Ok(statement)
