@@ -928,16 +928,33 @@ impl Engine {
                 announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
             }
         }
+        let dirty =
+            || crate::statements::require_clean_with_baseline(repo, "start", clean_next).is_err();
+        // New work on a dirty checkout of another branch cannot start here. It starts in a
+        // fresh worktree from origin's default branch, and the checkout stays as it is. A
+        // request about this branch, a go-ahead and a stacked run keep the clean-tree check.
+        let dirty_elsewhere = |text: &str| {
+            self.table.signal_driven()
+                && parent.is_none()
+                && !crate::start_context::go_ahead(text)
+                && worktree::about(text) != Some(worktree::Work::ThisBranch)
+                && !crate::worktree::carried(repo, text)
+                && dirty()
+        };
+        let default_checkout = worktree::is_default_branch_checkout(repo, branch);
         if pr_head.is_none()
             && approved_work.is_none()
             && let Some(text) = request.as_deref()
             && self.eval.is_none()
-            && worktree::is_default_branch_checkout(repo, branch)
             // After a failed OpenChamber move, a clean checkout starts here. A dirty one
             // cannot, so ADLC creates a managed worktree in place of the move.
-            && (!move_failed
-                || crate::statements::require_clean_with_baseline(repo, "start", clean_next)
-                    .is_err())
+            && ((default_checkout && (!move_failed || dirty()))
+                || (!default_checkout && dirty_elsewhere(text)))
+            && let Some(base_branch) = if default_checkout {
+                Some(branch.to_owned())
+            } else {
+                worktree::default_branch(&repo.top)
+            }
         {
             let host = if move_failed {
                 worktree::Host::Other
@@ -961,7 +978,7 @@ impl Engine {
                     match worktree::hand_off_default_branch(
                         host,
                         repo,
-                        branch,
+                        &base_branch,
                         mode,
                         worktree::now_secs(),
                     ) {
