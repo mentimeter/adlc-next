@@ -30,13 +30,62 @@ pub(super) fn blocker_text(
         "The agent cannot finish step `{step}` without a decision or action. Its report is below.\n\n{report}{core_notice}\n\nReply with one choice:\n\n- `retry`: let the agent continue after you resolve the blocker.{plan_line}\n- `stop`: {}",
         crate::resume::stop_effect(run)
     );
-    crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
-        .line("The agent reported a blocker it cannot fix alone.")
-        .line(crate::owner_message::safe_line())
-        .reply("retry")
-        .detail(details)
+    let note = |line: String| {
+        crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
+            .line(line)
+            .line(crate::owner_message::safe_line())
+            .reply("retry")
+            .detail(details.clone())
+    };
+    // The chat line names the blocker. A report whose first clause cannot fit the note keeps
+    // the general line; the whole report stays in the details.
+    blocker_summary(report)
+        .map(|summary| note(format!("The agent found a blocker: {summary}")))
+        .filter(crate::owner_message::OwnerNote::is_valid)
+        .unwrap_or_else(|| note("The agent reported a blocker it cannot fix alone.".into()))
         .finish("done.blocker")
         .render()
+}
+
+/// The most words of the blocker clause in the chat line.
+const BLOCKER_SUMMARY_WORDS: usize = 10;
+
+/// The first clause of the agent's report, in at most [`BLOCKER_SUMMARY_WORDS`] words, for
+/// the line "The agent found a blocker: …". It ends with a full stop, or with "…" when it is
+/// cut. `None` when the report has no text.
+fn blocker_summary(report: &str) -> Option<String> {
+    let first = report
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?
+        .replace('`', "");
+    let sentence = first
+        .split_once(". ")
+        .map_or(first.as_str(), |(head, _)| head);
+    // "X: why" names the blocker in X. When X is only a label such as "Blocker", the blocker
+    // follows the colon.
+    let clause = match sentence.split_once(": ") {
+        Some((head, _)) if head.split_whitespace().count() >= 3 => head,
+        Some((_, tail)) => tail,
+        None => sentence,
+    };
+    let clause = clause.trim().trim_end_matches(['.', ':', ';', ',']).trim();
+    let words: Vec<&str> = clause.split_whitespace().collect();
+    let first_word = *words.first()?;
+    let mut text = if words.len() > BLOCKER_SUMMARY_WORDS {
+        format!("{}…", words[..BLOCKER_SUMMARY_WORDS].join(" "))
+    } else {
+        format!("{}.", words.join(" "))
+    };
+    // Lower the first letter of an ordinary word, so the clause reads on after the colon.
+    let mut chars = first_word.chars();
+    if let (Some(head), Some(next)) = (chars.next(), chars.next())
+        && head.is_uppercase()
+        && next.is_lowercase()
+    {
+        text.replace_range(..head.len_utf8(), &head.to_lowercase().to_string());
+    }
+    Some(text)
 }
 
 fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
@@ -2759,6 +2808,72 @@ impl Engine {
                 }
                 Ok(reply)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blocker_text;
+
+    /// The blocker note names the blocker in its chat line. Each row is a report and the line
+    /// that the owner reads.
+    #[test]
+    fn the_blocker_note_names_the_blocker() {
+        let rows = [
+            (
+                "a clause before a colon",
+                "```text\nThe run has no change goal to build: the owner answer to D1 repeats the prompt.\n\nWhat I tried: I read the plan.\n```",
+                "The agent found a blocker: the run has no change goal to build.",
+            ),
+            (
+                "the first sentence",
+                "```text\nThe staging key is missing. I cannot create it.\n```",
+                "The agent found a blocker: the staging key is missing.",
+            ),
+            (
+                "a label before the colon",
+                "```text\nBlocker: the database is read-only.\n```",
+                "The agent found a blocker: the database is read-only.",
+            ),
+            (
+                "a long clause is cut",
+                "```text\nThe owner must choose which of the three payment providers the new checkout page should call first.\n```",
+                "The agent found a blocker: the owner must choose which of the three payment providers…",
+            ),
+            (
+                "a name keeps its capitals",
+                "```text\nD1 has no answer yet.\n```",
+                "The agent found a blocker: D1 has no answer yet.",
+            ),
+            (
+                "code marks are dropped",
+                "```text\nThe `deploy` token expired.\n```",
+                "The agent found a blocker: the deploy token expired.",
+            ),
+            (
+                "an empty report keeps the general line",
+                "```text\n```",
+                "The agent reported a blocker it cannot fix alone.",
+            ),
+            (
+                "a line that breaks the note keeps the general line",
+                "```text\nThe call adlc::run panicked.\n```",
+                "The agent reported a blocker it cannot fix alone.",
+            ),
+        ];
+        for (name, report, line) in rows {
+            let text = blocker_text("build", report, "", "", "T-01");
+            let chat_line = text.lines().nth(1).unwrap_or_default();
+            assert_eq!(chat_line, format!("- {line}"), "{name}: {text}");
+            assert!(
+                crate::owner_message::validate_rendered(&text).is_empty(),
+                "{name}: {text}"
+            );
+            assert!(
+                text.contains(report.trim()),
+                "{name}: the details keep the report"
+            );
         }
     }
 }

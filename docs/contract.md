@@ -19820,6 +19820,11 @@ A **refusal** always names the next action and its audience:
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
   or open a draft.
+- The question's chat line names the blocker: "The agent found a blocker: <clause>." The clause is the start of the
+  report's first sentence, before a colon when at least three words come before it, and at most ten words. When the
+  clause cannot fit the owner note (§7.2, "Rules for `done`: the handover text"), the line says that the agent
+  reported a blocker. The whole report stays in the details. `the_blocker_note_names_the_blocker` in
+  [`done.rs`](../crates/adlc/src/engine/done.rs) pins this.
 - The blocker handover question also shows the old-core notice of §7.1, "A core older than the newest build of its
   source", when ADLC is behind its own source. It adds the changed-module line when a newer commit changes the
   module of the open step or of the saved refusal's code. No other handover shows this notice.
