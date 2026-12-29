@@ -143,6 +143,8 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    const SHORT_TIMEOUT: Duration = Duration::from_millis(150);
+
     struct Fixture(crate::testutil::Scratch);
 
     impl Fixture {
@@ -166,7 +168,7 @@ case "$FIXTURE_MODE" in
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
   slow) : > "$FIXTURE_START"; while [ ! -e "$FIXTURE_RELEASE" ]; do /bin/sleep 0.02; done ;;
-  descendant) /bin/sleep 2 & exit 0 ;;
+  descendant) : > "$FIXTURE_START"; /bin/sleep 30 & exit 0 ;;
   large) printf '%s' "$FIXTURE_VALUE" ;;
   invalid) printf '\377' ;;
   *) exit 14 ;;
@@ -214,22 +216,32 @@ esac
             return;
         }
         let started = Instant::now();
+        let short = std::env::var_os("LOOKUP_TEST_SHORT").is_some();
         let real_timeout = std::env::var_os("LOOKUP_TEST_REAL_TIMEOUT").is_some();
-        let clock = real_timeout.then(adlc_base::clock::Manual::new);
+        let timeout = short.then_some(SHORT_TIMEOUT);
+        let clock = (short || real_timeout).then(adlc_base::clock::Manual::new);
         let _guard = clock.as_ref().map(adlc_base::clock::Manual::install);
         let _advance = clock.as_ref().map(|clock| {
             let base = PathBuf::from(std::env::var_os("TMPDIR").unwrap());
-            crate::test_advance::AdvanceAfter::new_with_release(
-                clock,
-                base.join("gh-started"),
-                super::TIMEOUT,
-                Some(base.join("gh-release")),
-            )
+            if short {
+                crate::test_advance::AdvanceAfter::new(
+                    clock,
+                    base.join("gh-started"),
+                    SHORT_TIMEOUT,
+                )
+            } else {
+                crate::test_advance::AdvanceAfter::new_with_release(
+                    clock,
+                    base.join("gh-started"),
+                    super::TIMEOUT,
+                    Some(base.join("gh-release")),
+                )
+            }
         });
         let logical_started = adlc_base::clock::now();
         let repo = std::env::current_dir().unwrap();
-        let result = if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
-            lookup_with_timeout("example.test", &repo, Duration::from_millis(150))
+        let result = if let Some(timeout) = timeout {
+            lookup_with_timeout("example.test", &repo, timeout)
         } else {
             lookup("example.test", &repo)
         };
@@ -244,8 +256,14 @@ esac
                 assert!(!error.contains(&value));
             }
         }
-        if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
-            assert!(started.elapsed() < Duration::from_secs(1));
+        if let Some(timeout) = timeout {
+            let moved = adlc_base::clock::since(logical_started);
+            assert!(moved >= timeout, "logical time moved by {moved:?}");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(20),
+                "the lookup took {elapsed:?}"
+            );
         }
         if real_timeout {
             let moved = adlc_base::clock::since(logical_started);

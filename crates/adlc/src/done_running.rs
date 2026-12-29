@@ -1056,6 +1056,8 @@ mod tests {
         const CHILD_DIR: &str = "ADLC_TEST_DONE_LIVENESS_DIR";
         const PROBE_DIR: &str = "ADLC_TEST_DONE_LIVENESS_PROBE";
         const INHERITED: &str = "ADLC_TEST_DONE_INHERITED";
+        const DEADLINE_ENV: &str = "ADLC_TEST_DONE_LIVENESS_DEADLINE_MS";
+        const LONG_DEADLINE: &str = "60000";
         const TEST: &str = "done_running::tests::the_marker_lives_as_long_as_its_guard";
         #[cfg(target_os = "linux")]
         if let Some(dir) = std::env::var_os("ADLC_TEST_DONE_CRASH_ORIGIN_DIR") {
@@ -1101,6 +1103,7 @@ mod tests {
             let mut inherited = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(INHERITED, dir.as_os_str())
+                .env(DEADLINE_ENV, LONG_DEADLINE)
                 .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                     marker
                         .liveness
@@ -1144,6 +1147,7 @@ mod tests {
                 let probe = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
                     .env(PROBE_DIR, fixture.as_os_str())
+                    .env(DEADLINE_ENV, LONG_DEADLINE)
                     .status()
                     .unwrap();
                 assert!(probe.success());
@@ -1220,6 +1224,7 @@ mod tests {
                 std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
                     .env("ADLC_TEST_DONE_INHERITED_ECHO", echo.as_os_str())
+                    .env(DEADLINE_ENV, LONG_DEADLINE)
                     .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                         listener,
                     )))
@@ -1250,7 +1255,8 @@ mod tests {
             let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
             probe
                 .args(["--exact", TEST, "--nocapture"])
-                .env(PROBE_DIR, echo.as_os_str());
+                .env(PROBE_DIR, echo.as_os_str())
+                .env(DEADLINE_ENV, LONG_DEADLINE);
             #[cfg(target_os = "macos")]
             probe.env(
                 "ADLC_TEST_DONE_SIGNATURE_RECEIVED",
@@ -1380,6 +1386,7 @@ mod tests {
             let probe = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(PROBE_DIR, fixture.as_os_str())
+                .env(DEADLINE_ENV, LONG_DEADLINE)
                 .status()
                 .unwrap();
             assert!(probe.success());
@@ -1512,6 +1519,7 @@ mod tests {
                 .args(["--exact", TEST, "--nocapture"])
                 .env("ADLC_TEST_DONE_CRASH_ORIGIN_DIR", crashed.as_os_str())
                 .env("ADLC_TEST_DONE_CRASH_ORIGIN", failure)
+                .env(DEADLINE_ENV, LONG_DEADLINE)
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(17));
@@ -1633,6 +1641,7 @@ mod tests {
                     let probe = std::process::Command::new(std::env::current_exe().unwrap())
                         .args(["--exact", TEST, "--nocapture"])
                         .env(PROBE_DIR, dir.as_os_str())
+                        .env(DEADLINE_ENV, LONG_DEADLINE)
                         .status()
                         .unwrap();
                     assert!(probe.success());
@@ -1785,6 +1794,7 @@ mod tests {
         let probe = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])
             .env(PROBE_DIR, unverifiable.as_os_str())
+            .env(DEADLINE_ENV, LONG_DEADLINE)
             .status()
             .unwrap();
         assert!(probe.success());
@@ -1911,7 +1921,8 @@ mod tests {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", TEST, "--nocapture"])
-            .env(CHILD_DIR, cross.as_os_str());
+            .env(CHILD_DIR, cross.as_os_str())
+            .env(DEADLINE_ENV, LONG_DEADLINE);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -2398,6 +2409,7 @@ mod tests {
             let probe = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(PROBE_DIR, renamed.as_os_str())
+                .env(DEADLINE_ENV, LONG_DEADLINE)
                 .status()
                 .unwrap();
             assert!(probe.success());

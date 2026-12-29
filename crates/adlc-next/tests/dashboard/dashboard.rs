@@ -1670,6 +1670,14 @@ mod opencode_data {
         u64::from(std::process::id())
     }
 
+    /// Runs a part that a stand-in server answers with a manual clock and limits that no
+    /// local answer reaches. The slow and quiet cases stay outside it.
+    fn answering<T>(f: impl FnOnce() -> T) -> T {
+        let clock = adlc_base::clock::Manual::new();
+        let _guard = clock.install();
+        opencode::with_limits(Duration::from_secs(60), Duration::from_secs(120), f)
+    }
+
     fn secret() -> String {
         format!("pw-{}-synthetic", std::process::id())
     }
@@ -1771,6 +1779,10 @@ mod opencode_data {
 
     #[test]
     fn owner_actions_send_and_read_the_session_api() {
+        answering(owner_actions_send_and_read_the_session_api_inner);
+    }
+
+    fn owner_actions_send_and_read_the_session_api_inner() {
         let messages = json!({"data": [
             {"type":"assistant","time":{"created":3000,"completed":4000},
              "content":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Done with step one."}]},
@@ -1930,6 +1942,10 @@ mod opencode_data {
 
     #[test]
     fn a_matching_server_answers_for_its_sessions_and_gets_the_password() {
+        answering(a_matching_server_answers_for_its_sessions_and_gets_the_password_inner);
+    }
+
+    fn a_matching_server_answers_for_its_sessions_and_gets_the_password_inner() {
         let (port, heads) = fake(healthy());
         let dir = support::scratch_repo("dashboard-opencode-load");
         let file = register(&dir, port, pid(), Some(&secret()));
@@ -1961,6 +1977,10 @@ mod opencode_data {
 
     #[test]
     fn a_guarded_server_gets_the_password_only_from_its_own_process() {
+        answering(a_guarded_server_gets_the_password_only_from_its_own_process_inner);
+    }
+
+    fn a_guarded_server_gets_the_password_only_from_its_own_process_inner() {
         let dir = support::scratch_repo("dashboard-opencode-guarded");
         let ids = vec!["s1".to_owned()];
         // This test process holds the listener, so it is the registered server.
@@ -1996,6 +2016,10 @@ mod opencode_data {
 
     #[test]
     fn an_open_server_gets_the_password_only_from_its_own_process() {
+        answering(an_open_server_gets_the_password_only_from_its_own_process_inner);
+    }
+
+    fn an_open_server_gets_the_password_only_from_its_own_process_inner() {
         let dir = support::scratch_repo("dashboard-opencode-open-owner");
         let ids = vec!["s1".to_owned()];
         // Another live process that does not hold the port. The fake copies its pid into the
@@ -2033,6 +2057,10 @@ mod opencode_data {
 
     #[test]
     fn a_wrong_stopped_or_unlinked_server_gets_no_answers() {
+        answering(a_wrong_stopped_or_unlinked_server_gets_no_answers_inner);
+    }
+
+    fn a_wrong_stopped_or_unlinked_server_gets_no_answers_inner() {
         let dir = support::scratch_repo("dashboard-opencode-refuse");
         let (port, heads) = fake(healthy());
         let ids = vec!["s1".to_owned()];
@@ -2155,6 +2183,10 @@ mod opencode_data {
 
     #[test]
     fn session_title_comes_with_the_session_reply() {
+        answering(session_title_comes_with_the_session_reply_inner);
+    }
+
+    fn session_title_comes_with_the_session_reply_inner() {
         let (port, heads) = fake(|path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
@@ -2201,6 +2233,10 @@ mod opencode_data {
 
     #[test]
     fn a_live_refresh_shows_the_server_session_name_after_the_repository() {
+        answering(a_live_refresh_shows_the_server_session_name_after_the_repository_inner);
+    }
+
+    fn a_live_refresh_shows_the_server_session_name_after_the_repository_inner() {
         let (path, _, _) = fixture("dashboard-opencode-live-name");
         let mut snap = snapshot(&path, false);
         let open = snap.runs[0].session.open.clone();
@@ -2256,6 +2292,10 @@ mod opencode_data {
 
     #[test]
     fn activity_comes_from_the_session_reply_and_the_status_list() {
+        answering(activity_comes_from_the_session_reply_and_the_status_list_inner);
+    }
+
+    fn activity_comes_from_the_session_reply_and_the_status_list_inner() {
         let (port, heads) = fake(|path| {
             Some(match path {
                 "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
@@ -2377,7 +2417,7 @@ mod opencode_data {
             let ids = opencode::session_ids(&snap.runs);
             let watched = opencode::watched_ids(&snap.runs, &ids);
             assert_eq!(watched, ["builder1"]);
-            let infos = opencode::load_watching_at(&file, &ids, &watched).unwrap();
+            let infos = answering(|| opencode::load_watching_at(&file, &ids, &watched)).unwrap();
             opencode::apply(&mut snap.runs, &infos);
             assert_eq!(snap.runs[0].session.busy, expected, "{own:?} {builder:?}");
             assert_eq!(snap.runs[0].state, state, "{own:?} {builder:?}");
@@ -2404,7 +2444,7 @@ mod opencode_data {
             });
             let dir = support::scratch_repo("dashboard-opencode-activity-fail");
             let file = register(&dir, port, pid(), None);
-            let infos = opencode::load_info_at(&file, &["s1".to_owned()]).unwrap();
+            let infos = answering(|| opencode::load_info_at(&file, &["s1".to_owned()])).unwrap();
             assert_eq!(infos["s1"].busy, None);
             assert_eq!(infos["s1"].title.as_deref(), Some("Kept"));
         }
@@ -2412,7 +2452,10 @@ mod opencode_data {
         let (port, heads) = fake(healthy());
         let dir = support::scratch_repo("dashboard-opencode-activity-none");
         let file = register(&dir, port, pid(), None);
-        assert_eq!(opencode::load_info_at(&file, &[]), Some(Default::default()));
+        assert_eq!(
+            answering(|| opencode::load_info_at(&file, &[])),
+            Some(Default::default())
+        );
         assert_eq!(heads.lock().unwrap().len(), 1);
     }
 
@@ -2466,37 +2509,41 @@ mod opencode_data {
         let dir = support::scratch_repo("dashboard-opencode-openchamber");
         let file = register(&dir, port, pid(), None);
 
-        // Only an object under `metadata.openchamber` marks a session that OpenChamber used.
-        let ids: Vec<String> = ["s1", "s2", "s3", "s4"].map(str::to_owned).to_vec();
-        let infos = opencode::load_info_at(&file, &ids).unwrap();
-        let marked: Vec<Option<bool>> = ids.iter().map(|id| infos[id].openchamber).collect();
-        assert_eq!(marked, [Some(true), None, None, None]);
-        assert_eq!(infos["s1"].title.as_deref(), Some("T"));
+        answering(|| {
+            // Only an object under `metadata.openchamber` marks a session that OpenChamber used.
+            let ids: Vec<String> = ["s1", "s2", "s3", "s4"].map(str::to_owned).to_vec();
+            let infos = opencode::load_info_at(&file, &ids).unwrap();
+            let marked: Vec<Option<bool>> = ids.iter().map(|id| infos[id].openchamber).collect();
+            assert_eq!(marked, [Some(true), None, None, None]);
+            assert_eq!(infos["s1"].title.as_deref(), Some("T"));
+        });
 
-        // A message page comes newest first, with the cursor of the older page.
-        let mut server = opencode::Server::discover_at(&file).unwrap();
-        server.patient();
-        let value = server.messages_page("s1", 200, None).unwrap();
-        let chat = web_chat::from_opencode(&value).unwrap();
-        let texts: Vec<&str> = chat.messages.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(texts, ["Fix it", "Done."]);
-        assert_eq!(chat.older.as_deref(), Some("c 2"));
-        let value = server.messages_page("s1", 200, Some("c 2")).unwrap();
-        let chat = web_chat::from_opencode(&value).unwrap();
-        assert!(chat.messages.is_empty());
-        assert_eq!(chat.older, None);
-        // An id that is not plain is never sent.
-        assert!(server.messages_page("s1/../x", 200, None).is_none());
-        assert!(server.messages_page("", 200, None).is_none());
-        assert!(
-            !heads
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|head| head.contains("/../x")),
-            "{:?}",
-            heads.lock().unwrap()
-        );
+        answering(|| {
+            // A message page comes newest first, with the cursor of the older page.
+            let mut server = opencode::Server::discover_at(&file).unwrap();
+            server.patient();
+            let value = server.messages_page("s1", 200, None).unwrap();
+            let chat = web_chat::from_opencode(&value).unwrap();
+            let texts: Vec<&str> = chat.messages.iter().map(|m| m.text.as_str()).collect();
+            assert_eq!(texts, ["Fix it", "Done."]);
+            assert_eq!(chat.older.as_deref(), Some("c 2"));
+            let value = server.messages_page("s1", 200, Some("c 2")).unwrap();
+            let chat = web_chat::from_opencode(&value).unwrap();
+            assert!(chat.messages.is_empty());
+            assert_eq!(chat.older, None);
+            // An id that is not plain is never sent.
+            assert!(server.messages_page("s1/../x", 200, None).is_none());
+            assert!(server.messages_page("", 200, None).is_none());
+            assert!(
+                !heads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|head| head.contains("/../x")),
+                "{:?}",
+                heads.lock().unwrap()
+            );
+        });
 
         // A page that the owner reads waits longer than the run list does: a reply after 1.5 s
         // and one over 1 MiB come only to the patient reader.

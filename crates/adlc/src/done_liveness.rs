@@ -6,6 +6,23 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DEADLINE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long a liveness challenge or the responder start may take. A test build reads
+/// `ADLC_TEST_DONE_LIVENESS_DEADLINE_MS`, so a loaded host cannot decide the result.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn deadline() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(millis) = std::env::var("ADLC_TEST_DONE_LIVENESS_DEADLINE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return std::time::Duration::from_millis(millis);
+    }
+    DEADLINE
+}
+
 #[cfg(target_os = "linux")]
 mod pending;
 
@@ -267,7 +284,7 @@ impl Liveness {
         {
             return;
         }
-        let Ok(public) = started.recv_timeout(std::time::Duration::from_millis(250)) else {
+        let Ok(public) = started.recv_timeout(deadline()) else {
             return;
         };
         #[cfg(target_os = "linux")]

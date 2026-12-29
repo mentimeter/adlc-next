@@ -428,9 +428,10 @@ mod tests {
     fn the_login_path_is_the_marked_line_within_the_time_limit() {
         let scratch = adlc_conformance::fixture::Scratch::temp("login-path");
         let runs = "echo 'Using Node'\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n";
+        let quick = std::time::Duration::from_secs(60);
         // Name, the fake shell's file name, its mode, whether SHELL is relative, its script,
-        // the PATH that ADLC reads.
-        for (name, file, mode, relative, script, expected) in [
+        // the PATH that ADLC reads, and the time limit.
+        for (name, file, mode, relative, script, expected, timeout) in [
             (
                 "startup noise",
                 "zsh",
@@ -438,6 +439,7 @@ mod tests {
                 false,
                 runs,
                 Some("/opt/tools/bin:/usr/bin"),
+                quick,
             ),
             (
                 "no mark",
@@ -446,6 +448,7 @@ mod tests {
                 false,
                 "echo /opt/tools/bin\n",
                 None,
+                quick,
             ),
             (
                 "a shell that hangs",
@@ -454,8 +457,9 @@ mod tests {
                 false,
                 "exec /bin/sleep 30\n",
                 None,
+                std::time::Duration::from_secs(2),
             ),
-            ("a relative SHELL", "zsh", 0o755, true, runs, None),
+            ("a relative SHELL", "zsh", 0o755, true, runs, None, quick),
             (
                 "a file that is not executable",
                 "zsh",
@@ -463,6 +467,7 @@ mod tests {
                 false,
                 runs,
                 None,
+                quick,
             ),
             (
                 "a name outside the allowlist",
@@ -471,6 +476,7 @@ mod tests {
                 false,
                 runs,
                 None,
+                quick,
             ),
         ] {
             let folder = scratch.join(name.replace(' ', "-"));
@@ -489,12 +495,14 @@ mod tests {
                 shell
             };
             let started = std::time::Instant::now();
-            let got = read_login_path_with(&shell, &scratch, std::time::Duration::from_secs(2));
+            let got = read_login_path_with(&shell, &scratch, timeout);
             assert_eq!(got.as_deref(), expected.map(std::ffi::OsStr::new), "{name}");
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(20),
-                "{name}"
-            );
+            if name == "a shell that hangs" {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(20),
+                    "{name}"
+                );
+            }
         }
     }
 }

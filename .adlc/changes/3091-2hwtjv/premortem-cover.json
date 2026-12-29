@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "spec.md Changes and Behavior choices: the product time limits stay, a manual clock controls the answering tests, and answering terminal, login, dashboard and liveness paths use long limits while the slow and quiet cases keep the default limits"
+    }
+  ]
+}

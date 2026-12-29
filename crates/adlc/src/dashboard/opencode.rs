@@ -20,6 +20,34 @@ const PATIENT_TIMEOUT: Duration = Duration::from_secs(8);
 /// The biggest reply of a page that the owner reads in the web view.
 const PATIENT_MAX_REPLY: u64 = 32 * 1024 * 1024;
 
+#[cfg(feature = "fixture-tables")]
+thread_local! {
+    static LIMITS: std::cell::Cell<Option<(Duration, Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `request` and `total` as the request timeout and total budget of the server
+/// lookups on this thread. A test uses this to give a local stand-in server enough time.
+#[cfg(feature = "fixture-tables")]
+pub fn with_limits<T>(request: Duration, total: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(Duration, Duration)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIMITS.with(|limits| limits.set(self.0));
+        }
+    }
+    let previous = LIMITS.with(|limits| limits.replace(Some((request, total))));
+    let _restore = Restore(previous);
+    f()
+}
+
+fn limits() -> (Duration, Duration) {
+    #[cfg(feature = "fixture-tables")]
+    if let Some(limits) = LIMITS.with(|limits| limits.get()) {
+        return limits;
+    }
+    (REQUEST_TIMEOUT, TOTAL_BUDGET)
+}
+
 /// Whether `id` is safe in a URL path.
 pub fn plain_id(id: &str) -> bool {
     !id.is_empty()
@@ -328,10 +356,11 @@ impl Server {
         if proc.join("self").exists() && !proc.join(registration.pid.to_string()).exists() {
             return None;
         }
+        let (timeout, total) = limits();
         let mut server = Self {
             registration,
-            deadline: adlc_base::clock::now() + TOTAL_BUDGET,
-            timeout: REQUEST_TIMEOUT,
+            deadline: adlc_base::clock::now() + total,
+            timeout,
             max_reply: MAX_REPLY,
         };
         // The first probe carries no password: the port may now belong to another program.
