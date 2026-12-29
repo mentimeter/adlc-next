@@ -1,0 +1,102 @@
+{
+  "decisions": [
+    {
+      "answer": "yes",
+      "by": "owner",
+      "id": "D1",
+      "question": "This branch has 1 commits that no run has checked:\n- `pulse the unread dot slowly`\n\nThe agent reports that the chat agreed this:\n> `Make the amber unread dot on ADLC board cards in OpenChamber slowly pulse, so an unread card draws the eye in a subtle way, not a party. It follows the merged pull request #3064 that replaced the Unread chip with the dot.`\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+      "specSection": "Intent"
+    }
+  ],
+  "id": "T-01MAZK3YT2CTKSKMMK0WN904B2",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(openchamber): pulse the unread dot slowly 🟡",
+  "request": {
+    "source": {
+      "kind": "retroactive",
+      "ref": null
+    },
+    "text": "Check the 1 commits on this branch that no run has checked."
+  },
+  "retroactive": {
+    "base": "9fde64669d252d7fcac3513fac09ab8d830e1569",
+    "baseRef": "refs/remotes/origin/HEAD",
+    "commitCount": 1,
+    "commits": [
+      {
+        "sha": "e25f880d6ebb783632d1ff0e6942d219b82df0ee",
+        "subject": "feat(openchamber): pulse the unread dot slowly"
+      }
+    ],
+    "head": "e25f880d6ebb783632d1ff0e6942d219b82df0ee",
+    "intent": {
+      "decision": "D1",
+      "source": "answer"
+    },
+    "owner": {
+      "approverCount": 0,
+      "changesRequested": [],
+      "changesRequestedCount": 0,
+      "head": "e25f880d6ebb783632d1ff0e6942d219b82df0ee",
+      "kind": "runner",
+      "pullRequest": {
+        "author": "rebelliard",
+        "draft": false,
+        "headSha": "e25f880d6ebb783632d1ff0e6942d219b82df0ee",
+        "number": 3066,
+        "url": "https://github.com/mentimeter/adlc-next/pull/3066"
+      },
+      "readAt": "2026-12-29T00:27:38Z",
+      "reason": "no-approval-of-head",
+      "staleApproverCount": 0,
+      "staleApprovers": []
+    },
+    "patchId": "e319672deeafbf4f8ece079613542943fb17f098"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "apps/openchamber/kit/tokens.css",
+    "apps/openchamber/ui/page/main.js",
+    "apps/openchamber/ui/panel/main.js",
+    "apps/openchamber/test/kit.test.ts"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "apps/openchamber/kit/tokens.css changes code or executable data"
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "branch",
+      "id": "retroactive",
+      "reason": "This branch already has committed work that no run has checked."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "base-proof",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Pulse the unread dot slowly"
+}
