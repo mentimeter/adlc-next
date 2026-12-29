@@ -18962,6 +18962,9 @@ waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) a
 - When the run finishes with a recorded pull request, the instruction tells the agent to link it (`session.link` with
   the pull request URL, title `Pull request #<n>`, kind `change`), then start the wait `adlc/pr-feedback` with `args`
   `{run}` and end its turn.
+- The `adlc/pr-feedback` wait wakes the chat when a fresh feedback item arrives, such as a failing check, a conflict, a
+  review or a comment, or when a new merge conflict appears. Checks that settle with no new item and no new conflict
+  do not wake it. The wait ends when the pull request is merged or closed.
 - A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
   `args` `{run}` and end its turn.
 
@@ -19150,6 +19153,12 @@ is `a_second_fixer_waits_while_the_first_is_outstanding` in
   while the child works, for example at each wake.
 - Its instruction says that nothing changed for the owner. The agent writes no message to the owner about it, unless
   the owner asked something.
+- The finished packet in a session that already received the same finished message has it. ADLC records the session
+  and a hash of the finished instruction when a `next` or `done` reply gives it to the chat. A later reply in the same
+  session with the same hash sets `quiet: true` and replaces the instruction: the owner already has the finished
+  message and findings, shows them again only when asked, and the agent reports only what a wake brought. It still
+  tells the agent to link the pull request and start the wait in OpenChamber. A changed finished message, such as after
+  new findings, shows again, and another session gets the full message once. `status` still shows `reviewFindings`.
 - A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
 
 #### Packet field: `phaseIntro`

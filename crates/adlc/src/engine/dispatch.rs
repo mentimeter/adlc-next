@@ -2098,6 +2098,11 @@ impl Engine {
             crate::next_step::prune_shown(&mut st, &answered);
             crate::next_step::mark_shown(&mut st, &session, &mut reply);
         }
+        // The finished message reaches each session once (contract §7.2, "Packet field:
+        // `quiet`").
+        if matches!(op, "next" | "done") {
+            crate::next_step::mark_finished(&mut st, &session, &mut reply, &repo);
+        }
         // A `signals-state` refusal means signals.json does not match its digest, so the
         // size notice must not read it: the refusal keeps run state as it was.
         if matches!(op, "next" | "done" | "answer" | "status")

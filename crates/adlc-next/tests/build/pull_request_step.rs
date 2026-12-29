@@ -2343,3 +2343,118 @@ fn finished_message_names_the_draft_hold() {
         .to_owned();
     assert_eq!(plain, today);
 }
+
+/// A finished run shows its finished message and findings once in each chat. A repeat in a
+/// chat that already got the same finished message is quiet.
+#[test]
+fn finished_message_reaches_each_session_once() {
+    use adlc::{engine::Engine, git::discover, state};
+    use serde_json::json;
+    let fixture = Repo::new();
+    let top = fixture.0.clone();
+    let repo = discover(&top).unwrap();
+    let engine = Engine::new(top, pull_request_table());
+    let start = engine.handle(&json!({"session":"chat-a","op":"start","request":"Export rows"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap().to_owned();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    let url = "https://github.com/example/project/pull/7";
+    std::fs::write(
+        dir.join("pull-request.json"),
+        json!({
+            "schema": "adlc.pull-request/1",
+            "number": 7,
+            "url": url,
+            "headRef": "main",
+            "headSha": "0".repeat(40),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let review = json!({
+        "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+        "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+        "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+        "evidence": [], "last_id": 1,
+        "unfixed": [{
+            "id": "R1", "group": "follow-up",
+            "finding": {
+                "id": "F-1", "reviewer": "review", "severity": "low",
+                "path": "src/lib.rs", "line": 3, "text": "Name the case."
+            }
+        }],
+    });
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let mut st = state::load(&repo.common_dir, &run).unwrap();
+    st.status = state::RunStatus::Finished;
+    st.waiting_for = state::WaitingFor::Owner;
+    state::save_atomic(&dir, &st).unwrap();
+    let message = format!("🎉 The run is finished.\n\n🔗 Pull request: {url}");
+    let findings = json!({
+        "followUps": [{
+            "id": "R1", "step": "review", "severity": "low", "reviewer": "review",
+            "path": "src/lib.rs", "line": 3, "text": "Name the case."
+        }]
+    });
+    let cases = [
+        ("next in chat A is full", "chat-a", "next", "full"),
+        ("a second next in A is quiet", "chat-a", "next", "quiet"),
+        ("next in chat B is full", "chat-b", "next", "full"),
+        ("done in chat C is full", "chat-c", "done", "full"),
+        (
+            "next in chat C after done is quiet",
+            "chat-c",
+            "next",
+            "quiet",
+        ),
+        (
+            "status in A still has review findings",
+            "chat-a",
+            "status",
+            "status",
+        ),
+    ];
+    for (label, session, op, kind) in cases {
+        let reply = engine.handle(&json!({"session": session, "op": op}));
+        assert_eq!(reply["ok"], true, "{label}: {reply}");
+        match kind {
+            "full" => {
+                assert!(
+                    reply.get("quiet").and_then(|quiet| quiet.as_bool()) != Some(true),
+                    "{label}: {reply}"
+                );
+                let instruction = reply["instruction"].as_str().unwrap_or_default();
+                assert!(instruction.contains(&message), "{label}: {reply}");
+                assert!(
+                    instruction.contains("Show each finding as a short card"),
+                    "{label}: {reply}"
+                );
+                assert!(instruction.contains("R1"), "{label}: {reply}");
+                assert_eq!(reply["reviewFindings"], findings, "{label}: {reply}");
+            }
+            "quiet" => {
+                assert_eq!(reply["quiet"], true, "{label}: {reply}");
+                let instruction = reply["instruction"].as_str().unwrap_or_default();
+                assert!(
+                    !instruction.contains("🎉 The run is finished."),
+                    "{label}: {reply}"
+                );
+                assert!(!instruction.contains("short card"), "{label}: {reply}");
+                assert!(!instruction.contains("R1"), "{label}: {reply}");
+                assert!(
+                    instruction.contains("The owner already has the finished message and findings"),
+                    "{label}: {reply}"
+                );
+                assert!(
+                    instruction.contains("Report only what a wake brought"),
+                    "{label}: {reply}"
+                );
+            }
+            "status" => {
+                assert_eq!(reply["reviewFindings"], findings, "{label}: {reply}");
+                assert_eq!(reply["finished"], true, "{label}: {reply}");
+            }
+            _ => unreachable!(),
+        }
+    }
+}

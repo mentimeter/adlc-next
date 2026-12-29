@@ -73,9 +73,10 @@ ADLC.
   (`setInstructions`); the note is removed when the run finishes or stops. ADLC asks agents to link the spec and
   pull request to the run's chat.
 - **Waits**: the service offers two waits for agents (`contributes.waits`). `adlc/pr-feedback` wakes a chat with a
-  short summary when the run's pull request gets a failing check, a merge conflict, a review or comment, or its
-  checks settle. `adlc/child-run` wakes a leader chat when the child run needs the owner, finishes or fails. ADLC
-  asks agents to start them after the pull request opens and in a leader chat's `status` reply.
+  short summary when the run's pull request gets a failing check, a merge conflict, a review or comment. It ends
+  when the pull request is merged or closed. `adlc/child-run` wakes a leader chat when the child run needs the
+  owner, finishes or fails. ADLC asks agents to start them after the pull request opens and in a leader chat's
+  `status` reply.
 - **Archive and Delete** in a card's menu archive or delete its chat like OpenChamber's sidebar. This covers Done,
   Stopped, Failed and Abandoned runs. Archive archives the run's chat in OpenChamber (OpenCode `PATCH /api/session/<id>`
   with `archived: true`); Delete, or Shift with the column bulk button, deletes the chat (`DELETE /api/session/<id>`). A run

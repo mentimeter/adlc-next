@@ -1,6 +1,7 @@
 //! What a packet asks the agent to tell the owner when the turn ends (contract §7.2,
 //! "Packet field: `quiet`" and "Packet field: `nextStep`").
-use crate::state::{Question, RunState, ShownQuestion};
+use crate::git::Repo;
+use crate::state::{Question, RunState, RunStatus, ShownFinished, ShownQuestion};
 use serde_json::{Value, json};
 
 /// The owner-text rule. Every packet that waits on the owner carries it, and so do the
@@ -178,6 +179,39 @@ pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
     };
     reply["instruction"] = json!(instruction);
     reply["shown"] = json!(again);
+}
+
+/// Marks a finished reply that a session already received with the same finished instruction
+/// (contract §7.2, "Packet field: `quiet`"). The reply is quiet and asks the agent to show the
+/// finished message and findings again only if the owner asks, and to report only what a wake
+/// brought. A changed finished instruction shows again, and another session gets it once.
+pub(crate) fn mark_finished(st: &mut RunState, session: &str, reply: &mut Value, repo: &Repo) {
+    if reply["ok"] != true || st.status != RunStatus::Finished || !reply["step"].is_null() {
+        return;
+    }
+    let Some(instruction) = reply["instruction"].as_str() else {
+        return;
+    };
+    let hash = adlc_evidence::sha256(instruction.as_bytes());
+    if st
+        .shown_finished
+        .iter()
+        .any(|shown| shown.session == session && shown.hash == hash)
+    {
+        let mut text = "The owner already has the finished message and findings from an earlier message: show them again only if the owner asks. Report only what a wake brought.".to_string();
+        if let Some(line) = crate::openchamber::packet_instruction(repo, st, None, true) {
+            text.push(' ');
+            text.push_str(&line);
+        }
+        reply["quiet"] = json!(true);
+        reply["instruction"] = json!(text);
+        return;
+    }
+    st.shown_finished.retain(|shown| shown.session != session);
+    st.shown_finished.push(ShownFinished {
+        session: session.to_string(),
+        hash,
+    });
 }
 
 #[cfg(test)]
