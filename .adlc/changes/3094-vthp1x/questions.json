@@ -1,0 +1,22 @@
+[
+  {
+    "id": "D1",
+    "text": "In the reported run, ADLC received only the word \"Pull\"; the link never reached it. Which question should this change limit?",
+    "options": [
+      {
+        "label": "Guard the new question",
+        "effect": "A request with a link or issue reference never gets the \"What should this run change?\" question. Planner questions stay as they are."
+      },
+      {
+        "label": "Also guide the planner",
+        "effect": "As above, and the planner brief says to ask what change you want only when the request, its links, its issue and the chat name nothing."
+      },
+      {
+        "label": "Keep current behavior",
+        "effect": "No change. The lost link happened before ADLC, so the issue closes with an explanation."
+      }
+    ],
+    "recommended": "Guard the new question",
+    "reason": "The new question can still fire on a link request today; a planner rule would not have helped, since ADLC saw no link."
+  }
+]
