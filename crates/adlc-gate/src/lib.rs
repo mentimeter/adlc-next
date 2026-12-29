@@ -162,12 +162,11 @@ fn verify_scoped(
         } = ticket::find(&view.path, &view.base, &view.head, &diff)?;
         stacked = selected;
         git.certificate(&view.path, &id)?;
-        eval_seen = adlc_evidence::read_chain(&view.path, &id)?
-            .iter()
-            .any(|(_, bytes)| {
-                serde_json::from_slice::<serde_json::Value>(bytes)
-                    .is_ok_and(|v| v["predicate"]["eval"] == true)
-            });
+        let entries = adlc_evidence::read_chain(&view.path, &id)?;
+        eval_seen = entries.iter().any(|(_, bytes)| {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .is_ok_and(|v| v["predicate"]["eval"] == true)
+        });
         if !allow_eval && eval_seen {
             return Err(adlc_evidence::Error {
                 message: "Eval evidence is not a person's certificate.".into(),
@@ -176,14 +175,22 @@ fn verify_scoped(
                         .into(),
             });
         }
-        let chain = adlc_evidence::check_chain(&view.path, &id, &adlc_evidence::Verify::Unsigned)?;
-        if chain.eval {
+        let chain =
+            match adlc_evidence::check_chain(&view.path, &id, &adlc_evidence::Verify::Unsigned) {
+                Ok(chain) => Some(chain),
+                Err(error) if error.message.starts_with("newer-writer:") => None,
+                Err(error) => return Err(error),
+            };
+        if let Some(chain) = chain
+            && chain.eval
+        {
             eval_report = Some(chain.signatures);
         }
         let clock = times::Clock::at(now.to_string(), comments, input.pr);
         let mut checked = checks::check(
             &view,
             &id,
+            &entries,
             &folder,
             &ticket,
             &policy,
@@ -272,6 +279,7 @@ fn verify_scoped(
         carried,
         matrix,
         producer_warnings,
+        newer_writer_warn,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -288,6 +296,8 @@ fn verify_scoped(
     } else if findings.is_empty() {
         if eval_seen {
             Verdict::Eval
+        } else if newer_writer_warn {
+            Verdict::Warn
         } else {
             Verdict::Pass
         }

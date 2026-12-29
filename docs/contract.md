@@ -27923,6 +27923,19 @@ signer, so a forged value is attributable to that signer.
   ``Producer disclosure: this is not the published `v0.1.0-alpha.7` release build; a local or fork build may have written the statement.``
   The plain-text report keeps the build identity and both commit ids.
 - A statement written before `tool.build` existed has no build value. Its bytes do not change.
+- A statement from a newer adlc-next with a field, step or result that the gate does not know has the outcome
+  `newer-writer`. The gate compares `predicate.tool.version` by version number only. A statement from the same or an
+  older version with the same data fails as before. A build of another commit with the same version number fails as
+  before.
+- The chain check runs the signature check and the raw-byte type, ticket, subject and `previous` link checks before
+  it reports `newer-writer`. A bad signature or a broken link fails as before.
+- The gate never counts a `newer-writer` statement as checked. Its step reads `Not checked` in the status comment,
+  never a pass.
+- `gate.newerWriter` chooses the result. `warn` is the default: the gate passes with a warning. `fail` makes the gate
+  fail where the repository enforces the check. The warning or finding names the writer version, the gate version and
+  the fix: update the gate pin, or publish a release that reads the data.
+- The gate reads `gate.newerWriter` from `.adlc/config.json` of the trusted base and from the organisation policy.
+  The policy `lock["gate.newerWriter"]` wins over the base config. An invalid value refuses verification.
 
 #### Output
 

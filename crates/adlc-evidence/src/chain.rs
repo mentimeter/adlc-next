@@ -191,10 +191,66 @@ pub fn check_chain_entries_delegated(
     delegations: &[crate::Delegation],
     now: &str,
 ) -> Result<ChainReport, Error> {
-    check_entries(repo, ticket, verify, entries)?;
+    check_chain_entries_delegated_at(
+        repo,
+        ticket,
+        verify,
+        entries,
+        allowed,
+        delegations,
+        now,
+        false,
+    )
+    .map(|(report, _)| report)
+}
+
+/// Checks like [`check_chain_entries_delegated`], and returns the newer-writer statements
+/// instead of failing on them. The gate still runs its own checks on the statements.
+pub fn check_chain_entries_delegated_with_newer(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allowed: crate::Allowed,
+    delegations: &[crate::Delegation],
+    now: &str,
+) -> Result<(ChainReport, Vec<NewerWriterEntry>), Error> {
+    check_chain_entries_delegated_at(
+        repo,
+        ticket,
+        verify,
+        entries,
+        allowed,
+        delegations,
+        now,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_chain_entries_delegated_at(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allowed: crate::Allowed,
+    delegations: &[crate::Delegation],
+    now: &str,
+    allow_newer: bool,
+) -> Result<(ChainReport, Vec<NewerWriterEntry>), Error> {
+    let newer = if allow_newer {
+        check_entries_with_newer(repo, ticket, verify, entries)?
+    } else {
+        check_entries(repo, ticket, verify, entries)?;
+        Vec::new()
+    };
     let mut signatures = Vec::new();
-    for (commit, bytes) in entries {
-        let st = statement::decode(commit, bytes)?;
+    for (index, (commit, bytes)) in entries.iter().enumerate() {
+        let st = if allow_newer && newer.iter().any(|entry| entry.index == index + 1) {
+            statement_for_gate(commit, bytes)?
+        } else {
+            statement::decode(commit, bytes)?
+        };
         let actor = sign::actor(repo, commit)?;
         if st.predicate.eval != (actor == "eval") {
             return Err(invalid(commit, "the eval marker and actor must agree"));
@@ -261,14 +317,20 @@ pub fn check_chain_entries_delegated(
             delegation: delegated,
         });
     }
-    Ok(ChainReport {
+    let report = ChainReport {
         eval: entries.first().is_some_and(|(_, bytes)| {
-            statement::decode("", bytes).is_ok_and(|st| st.predicate.eval)
+            let st = if allow_newer {
+                statement_for_gate("", bytes).ok()
+            } else {
+                statement::decode("", bytes).ok()
+            };
+            st.is_some_and(|st| st.predicate.eval)
         }),
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
         commits: entries.iter().map(|e| e.0.clone()).collect(),
         signatures: crate::SignatureReport::new(signatures),
-    })
+    };
+    Ok((report, newer))
 }
 
 /// Reads the chain once and checks it. Callers reuse the returned entries,
@@ -299,6 +361,25 @@ pub fn entry_signals(entries: &[(String, Vec<u8>)]) -> Result<Vec<String>, Error
     Ok(signals)
 }
 
+fn replace_statement_errors(error: &mut Error, entries: &[(String, Vec<u8>)]) {
+    for (i, (commit, _)) in entries.iter().enumerate() {
+        error.message = error.message.replace(
+            &format!("Statement {}:", i + 1),
+            &format!("Certificate commit {commit}:"),
+        );
+    }
+}
+
+fn newer_writer_error(index: usize, version: &str) -> Error {
+    Error::new(
+        format!(
+            "newer-writer: Statement {index}: written by adlc-next {version}; this check is adlc-next {}.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        "Update the gate pin to a release that reads the new data, or publish a release that reads it, then check the chain again.",
+    )
+}
+
 fn check_entries(
     repo: &Path,
     ticket: &str,
@@ -306,19 +387,473 @@ fn check_entries(
     entries: &[(String, Vec<u8>)],
 ) -> Result<(), Error> {
     let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
-    check_statements(ticket, &statements, None).map_err(|mut error| {
-        for (i, (commit, _)) in entries.iter().enumerate() {
-            error.message = error.message.replace(
-                &format!("Statement {}:", i + 1),
-                &format!("Certificate commit {commit}:"),
-            );
-        }
+    let newer = check_statements_detailed(ticket, &statements, None).map_err(|mut error| {
+        replace_statement_errors(&mut error, entries);
+        error
+    })?;
+    // A newer writer is reported only after every signature verifies on the raw bytes.
+    for (commit, _) in entries {
+        sign::verify(repo, commit, verify)?;
+    }
+    if let Some(first) = newer.first() {
+        let mut error = newer_writer_error(first.index, &first.version);
+        replace_statement_errors(&mut error, entries);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn check_entries_with_newer(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+) -> Result<Vec<NewerWriterEntry>, Error> {
+    let statements: Vec<_> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
+    let newer = check_statements_detailed(ticket, &statements, None).map_err(|mut error| {
+        replace_statement_errors(&mut error, entries);
         error
     })?;
     for (commit, _) in entries {
         sign::verify(repo, commit, verify)?;
     }
-    Ok(())
+    Ok(newer)
+}
+
+/// A statement that a newer adlc-next wrote with data this check does not know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerWriter {
+    pub step: String,
+    pub version: String,
+}
+
+/// One newer-writer statement in a chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerWriterEntry {
+    /// The 1-based statement index used in error messages.
+    pub index: usize,
+    pub step: String,
+    pub version: String,
+}
+
+fn newer_writer_version(predicate: &serde_json::Value) -> Option<&str> {
+    let version = predicate["tool"]["version"].as_str()?;
+    (crate::release::compare_versions(version, env!("CARGO_PKG_VERSION"))
+        == Some(std::cmp::Ordering::Greater))
+    .then_some(version)
+}
+
+fn known_result_str(result: &str) -> bool {
+    matches!(result, "pass" | "fail" | "needs-attention" | "not-run")
+}
+
+fn unknown_result_value(predicate: &serde_json::Value) -> bool {
+    predicate["result"]
+        .as_str()
+        .is_some_and(|result| !known_result_str(result))
+}
+
+fn result_valid(predicate: &serde_json::Value) -> bool {
+    match predicate["result"].as_str() {
+        Some("pass" | "fail" | "needs-attention") => predicate.get("reason").is_none(),
+        Some("not-run") => predicate["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty()),
+        _ => false,
+    }
+}
+
+fn unknown_keys(object: &serde_json::Map<String, serde_json::Value>, known: &[&str]) -> bool {
+    object.keys().any(|key| !known.contains(&key.as_str()))
+}
+
+/// Whether the statement JSON holds a field that the schema does not know.
+fn has_unknown_field(value: &serde_json::Value) -> bool {
+    let Some(root) = value.as_object() else {
+        return false;
+    };
+    if unknown_keys(root, &["_type", "subject", "predicateType", "predicate"]) {
+        return true;
+    }
+    if root
+        .get("subject")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|subjects| {
+            subjects.iter().any(|subject| {
+                let Some(subject) = subject.as_object() else {
+                    return false;
+                };
+                unknown_keys(subject, &["name", "digest"])
+                    || subject
+                        .get("digest")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|digest| {
+                            unknown_keys(digest, &["gitCommit", "gitTree", "patchId"])
+                        })
+            })
+        })
+    {
+        return true;
+    }
+    let Some(predicate) = root.get("predicate").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if unknown_keys(
+        predicate,
+        &[
+            "ticket",
+            "step",
+            "eval",
+            "result",
+            "reason",
+            "signals",
+            "reviewers",
+            "missingCapabilities",
+            "evidence",
+            "tool",
+            "previous",
+            "time",
+        ],
+    ) {
+        return true;
+    }
+    if predicate
+        .get("reviewers")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|reviewers| {
+            reviewers.iter().any(|reviewer| {
+                reviewer.as_object().is_some_and(|reviewer| {
+                    unknown_keys(
+                        reviewer,
+                        &[
+                            "id",
+                            "model",
+                            "confirmed",
+                            "dismissed",
+                            "needsPerson",
+                            "followUps",
+                        ],
+                    )
+                })
+            })
+        })
+    {
+        return true;
+    }
+    if predicate
+        .get("evidence")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|evidence| {
+            evidence.iter().any(|entry| {
+                entry
+                    .as_object()
+                    .is_some_and(|entry| unknown_keys(entry, &["name", "digest"]))
+            })
+        })
+    {
+        return true;
+    }
+    predicate
+        .get("tool")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|tool| unknown_keys(tool, &["version", "policy", "build"]))
+}
+
+/// Whether `value` is a newer-writer statement. The flag is true when its result is an
+/// unknown string; a missing, null or non-string result is not unknown data.
+fn newer_kind(value: &serde_json::Value) -> Option<bool> {
+    let predicate = value.get("predicate")?;
+    newer_writer_version(predicate)?;
+    let unknown_result = unknown_result_value(predicate);
+    if !unknown_result && !result_valid(predicate) {
+        return None;
+    }
+    (unknown_result || has_unknown_field(value)).then_some(unknown_result)
+}
+
+/// A JSON value that keeps its object member order, so the exact bytes can be checked.
+#[derive(Clone)]
+enum Ordered {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<Ordered>),
+    Object(Vec<(String, Ordered)>),
+}
+
+impl serde::Serialize for Ordered {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self {
+            Self::Null => serializer.serialize_unit(),
+            Self::Bool(value) => serializer.serialize_bool(*value),
+            Self::Number(number) => number.serialize(serializer),
+            Self::String(text) => serializer.serialize_str(text),
+            Self::Array(items) => {
+                let mut sequence = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    sequence.serialize_element(item)?;
+                }
+                sequence.end()
+            }
+            Self::Object(entries) => {
+                let mut map = serializer.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct OrderedVisitor;
+        impl<'de> Visitor<'de> for OrderedVisitor {
+            type Value = Ordered;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Ordered, E> {
+                Ok(Ordered::Bool(value))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Ordered, E> {
+                Ok(Ordered::Number(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Ordered, E> {
+                Ok(Ordered::Number(value.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Ordered, E> {
+                serde_json::Number::from_f64(value)
+                    .map(Ordered::Number)
+                    .ok_or_else(|| E::custom("invalid JSON number"))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Ordered, E> {
+                Ok(Ordered::String(value.into()))
+            }
+            fn visit_string<E>(self, value: String) -> Result<Ordered, E> {
+                Ok(Ordered::String(value))
+            }
+            fn visit_unit<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Null)
+            }
+            fn visit_none<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Null)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Ordered, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = sequence.next_element()? {
+                    items.push(item);
+                }
+                Ok(Ordered::Array(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Ordered, A::Error> {
+                let mut entries: Vec<(String, Ordered)> = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if entries.iter().any(|(seen, _)| *seen == key) {
+                        return Err(serde::de::Error::custom("duplicate object key"));
+                    }
+                    let value = map.next_value()?;
+                    entries.push((key, value));
+                }
+                Ok(Ordered::Object(entries))
+            }
+        }
+        deserializer.deserialize_any(OrderedVisitor)
+    }
+}
+
+fn filter_ordered_object(value: Ordered, keep: &[&str]) -> Ordered {
+    match value {
+        Ordered::Object(entries) => Ordered::Object(
+            entries
+                .into_iter()
+                .filter(|(key, _)| keep.contains(&key.as_str()))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn sanitize_subjects(value: Ordered) -> Ordered {
+    match value {
+        Ordered::Array(items) => Ordered::Array(
+            items
+                .into_iter()
+                .map(|item| match item {
+                    Ordered::Object(entries) => Ordered::Object(
+                        entries
+                            .into_iter()
+                            .filter_map(|(key, value)| match key.as_str() {
+                                "name" => Some((key, value)),
+                                "digest" => Some((
+                                    key,
+                                    filter_ordered_object(
+                                        value,
+                                        &["gitCommit", "gitTree", "patchId"],
+                                    ),
+                                )),
+                                _ => None,
+                            })
+                            .collect(),
+                    ),
+                    other => other,
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn sanitize_reviewers(value: Ordered) -> Ordered {
+    match value {
+        Ordered::Array(items) => Ordered::Array(
+            items
+                .into_iter()
+                .map(|item| {
+                    filter_ordered_object(
+                        item,
+                        &[
+                            "id",
+                            "model",
+                            "confirmed",
+                            "dismissed",
+                            "needsPerson",
+                            "followUps",
+                        ],
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn sanitize_evidence(value: Ordered) -> Ordered {
+    match value {
+        Ordered::Array(items) => Ordered::Array(
+            items
+                .into_iter()
+                .map(|item| filter_ordered_object(item, &["name", "digest"]))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn sanitize_predicate(value: Ordered, unknown_result: bool) -> Ordered {
+    let Ordered::Object(entries) = value else {
+        return value;
+    };
+    Ordered::Object(
+        entries
+            .into_iter()
+            .filter_map(|(key, value)| match key.as_str() {
+                "ticket"
+                | "step"
+                | "eval"
+                | "signals"
+                | "missingCapabilities"
+                | "previous"
+                | "time" => Some((key, value)),
+                "result" => Some((
+                    key,
+                    if unknown_result {
+                        Ordered::String("pass".into())
+                    } else {
+                        value
+                    },
+                )),
+                "reason" => (!unknown_result).then_some((key, value)),
+                "reviewers" => Some((key, sanitize_reviewers(value))),
+                "evidence" => Some((key, sanitize_evidence(value))),
+                "tool" => Some((
+                    key,
+                    filter_ordered_object(value, &["version", "policy", "build"]),
+                )),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn sanitize_root(value: Ordered, unknown_result: bool) -> Ordered {
+    let Ordered::Object(entries) = value else {
+        return value;
+    };
+    Ordered::Object(
+        entries
+            .into_iter()
+            .filter_map(|(key, value)| match key.as_str() {
+                "_type" | "predicateType" => Some((key, value)),
+                "subject" => Some((key, sanitize_subjects(value))),
+                "predicate" => Some((key, sanitize_predicate(value, unknown_result))),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+enum NewerFormatError {
+    Shape,
+    Bytes,
+}
+
+/// Checks the known fields and exact bytes of a newer-writer statement, and decodes its
+/// known fields. An unknown result is replaced by a passing result for the known-field check.
+fn validate_newer(bytes: &[u8], unknown_result: bool) -> Result<Statement, NewerFormatError> {
+    let Some(raw) = bytes.strip_suffix(b"\n") else {
+        return Err(NewerFormatError::Bytes);
+    };
+    let ordered: Ordered = serde_json::from_slice(raw).map_err(|_| NewerFormatError::Bytes)?;
+    let reserialized = serde_json::to_vec(&ordered).map_err(|_| NewerFormatError::Bytes)?;
+    if reserialized != raw {
+        return Err(NewerFormatError::Bytes);
+    }
+    let sanitized = sanitize_root(ordered, unknown_result);
+    let sanitized_bytes = serde_json::to_vec(&sanitized).map_err(|_| NewerFormatError::Shape)?;
+    let sanitized_value: serde_json::Value =
+        serde_json::from_slice(&sanitized_bytes).map_err(|_| NewerFormatError::Shape)?;
+    let statement: Statement =
+        serde_json::from_value(sanitized_value).map_err(|_| NewerFormatError::Shape)?;
+    let canonical = statement::encode(&statement).map_err(|_| NewerFormatError::Shape)?;
+    if canonical.strip_suffix(b"\n") != Some(sanitized_bytes.as_slice()) {
+        return Err(NewerFormatError::Bytes);
+    }
+    Ok(statement)
+}
+
+/// Decodes a statement for the gate. A newer-writer statement decodes its known fields.
+pub fn statement_for_gate(commit: &str, bytes: &[u8]) -> Result<Statement, Error> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return statement::decode(commit, bytes);
+    };
+    let Some(unknown_result) = newer_kind(&value) else {
+        return statement::decode(commit, bytes);
+    };
+    validate_newer(bytes, unknown_result).map_err(|error| match error {
+        NewerFormatError::Shape => invalid(commit, "statement fields do not match the schema"),
+        NewerFormatError::Bytes => invalid(
+            commit,
+            "statement bytes are not canonical JSON followed by one newline",
+        ),
+    })
+}
+
+/// Returns the step and writer version of `bytes` when it is a statement that a newer
+/// adlc-next wrote with an unknown result or field.
+pub fn newer_writer(bytes: &[u8]) -> Option<NewerWriter> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let unknown_result = newer_kind(&value)?;
+    let statement = validate_newer(bytes, unknown_result).ok()?;
+    let version = newer_writer_version(&value["predicate"])?;
+    Some(NewerWriter {
+        step: statement.predicate.step,
+        version: version.to_string(),
+    })
 }
 
 /// Checks stored bytes, shape, links and an optional expected subject without git.
@@ -327,13 +862,27 @@ pub fn check_statements(
     statements: &[Vec<u8>],
     head: Option<&Digest>,
 ) -> Result<(), Error> {
-    let mut previous = None;
+    match check_statements_detailed(ticket, statements, head)?.first() {
+        Some(entry) => Err(newer_writer_error(entry.index, &entry.version)),
+        None => Ok(()),
+    }
+}
+
+fn check_statements_detailed(
+    ticket: &str,
+    statements: &[Vec<u8>],
+    head: Option<&Digest>,
+) -> Result<Vec<NewerWriterEntry>, Error> {
+    let mut previous: Option<String> = None;
     let mut previous_step: Option<String> = None;
+    // Whether the preceding statement was a newer-writer statement, whose step is unknown.
+    let mut previous_newer = false;
     let mut eval = None;
     // The step and stored-bytes digest of each earlier not-run statement.
     let mut not_run: Vec<(String, String)> = Vec::new();
     // Whether a passing plan approval came earlier in the chain.
     let mut approved = false;
+    let mut newer_writer: Vec<NewerWriterEntry> = Vec::new();
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -350,14 +899,11 @@ pub fn check_statements(
         if predicate["ticket"] != ticket {
             return Err(invalid("wrong-ticket", "statement ticket does not match"));
         }
-        let valid_result = match predicate["result"].as_str() {
-            Some("pass" | "fail" | "needs-attention") => predicate.get("reason").is_none(),
-            Some("not-run") => predicate["reason"]
-                .as_str()
-                .is_some_and(|reason| !reason.trim().is_empty()),
-            _ => false,
-        };
-        if !valid_result {
+        let writer_version = newer_writer_version(predicate).map(str::to_owned);
+        let is_newer = writer_version.is_some();
+        let valid_result = result_valid(predicate);
+        let unknown_result = is_newer && unknown_result_value(predicate);
+        if !valid_result && !unknown_result {
             return Err(invalid(
                 "bad-result",
                 "only not-run requires a non-empty reason; use a known result",
@@ -392,33 +938,93 @@ pub fn check_statements(
                 "subject must name one change with hex digests",
             ));
         }
-        let st: Statement = serde_json::from_value(value)
-            .map_err(|_| invalid("not-canonical", "statement fields do not match the schema"))?;
-        if eval.is_some_and(|eval| eval != st.predicate.eval) {
-            return Err(invalid(
-                "mixed-eval-chain",
-                "a chain must be all eval or all real",
-            ));
-        }
-        eval = Some(st.predicate.eval);
-        if statement::encode(&st)? != *bytes {
-            return Err(invalid(
-                "not-canonical",
-                "statement bytes are not canonical JSON followed by one newline",
-            ));
-        }
-        if head.is_some_and(|head| subjects[0].digest != *head) {
-            return Err(invalid(
-                "wrong-subject",
-                "subject does not match the expected head",
-            ));
-        }
-        if st.predicate.previous != previous {
-            return Err(invalid(
-                "broken-chain",
-                "previous does not match the preceding statement's SHA-256",
-            ));
-        }
+        let check_link = |predicate: &serde_json::Value| -> Result<(), Error> {
+            let raw_previous = predicate.get("previous");
+            let matches = match (&previous, raw_previous) {
+                (None, None) => true,
+                (None, Some(value)) => value.is_null(),
+                (Some(expected), Some(value)) => value.as_str() == Some(expected),
+                (Some(_), None) => false,
+            };
+            if !matches {
+                return Err(invalid(
+                    "broken-chain",
+                    "previous does not match the preceding statement's SHA-256",
+                ));
+            }
+            if head.is_some_and(|head| subjects[0].digest != *head) {
+                return Err(invalid(
+                    "wrong-subject",
+                    "subject does not match the expected head",
+                ));
+            }
+            Ok(())
+        };
+        let newer_known = is_newer && !unknown_result && has_unknown_field(&value);
+        let newer_statement = is_newer && (unknown_result || has_unknown_field(&value));
+        let st: Statement = if newer_statement {
+            // Known fields and formatting must still hold; an unknown result is not decoded.
+            let st = validate_newer(bytes, unknown_result).map_err(|error| match error {
+                NewerFormatError::Shape => {
+                    invalid("not-canonical", "statement fields do not match the schema")
+                }
+                NewerFormatError::Bytes => invalid(
+                    "not-canonical",
+                    "statement bytes are not canonical JSON followed by one newline",
+                ),
+            })?;
+            if eval.is_some_and(|eval| eval != st.predicate.eval) {
+                return Err(invalid(
+                    "mixed-eval-chain",
+                    "a chain must be all eval or all real",
+                ));
+            }
+            eval = Some(st.predicate.eval);
+            check_link(predicate)?;
+            if unknown_result {
+                newer_writer.push(NewerWriterEntry {
+                    index: i + 1,
+                    step: st.predicate.step,
+                    version: writer_version.clone().unwrap_or_default(),
+                });
+                previous = Some(sha::digest(bytes));
+                previous_step = None;
+                previous_newer = true;
+                continue;
+            }
+            st
+        } else {
+            let st: Statement =
+                serde_json::from_value::<Statement>(value.clone()).map_err(|_| {
+                    invalid("not-canonical", "statement fields do not match the schema")
+                })?;
+            if eval.is_some_and(|eval| eval != st.predicate.eval) {
+                return Err(invalid(
+                    "mixed-eval-chain",
+                    "a chain must be all eval or all real",
+                ));
+            }
+            eval = Some(st.predicate.eval);
+            if statement::encode(&st)? != *bytes {
+                return Err(invalid(
+                    "not-canonical",
+                    "statement bytes are not canonical JSON followed by one newline",
+                ));
+            }
+            if head.is_some_and(|head| subjects[0].digest != *head) {
+                return Err(invalid(
+                    "wrong-subject",
+                    "subject does not match the expected head",
+                ));
+            }
+            if st.predicate.previous != previous {
+                return Err(invalid(
+                    "broken-chain",
+                    "previous does not match the preceding statement's SHA-256",
+                ));
+            }
+            st
+        };
         if st
             .predicate
             .evidence
@@ -478,7 +1084,7 @@ pub fn check_statements(
                 ));
             }
         }
-        if matches!(st.predicate.result, crate::StepResult::NotRun { .. }) {
+        if !newer_statement && matches!(st.predicate.result, crate::StepResult::NotRun { .. }) {
             not_run.push((st.predicate.step.clone(), sha::digest(bytes)));
         }
         if st.predicate.step == crate::FEEDBACK_ROUND_STEP
@@ -506,6 +1112,7 @@ pub fn check_statements(
             && (st.predicate.result != crate::StepResult::Pass
                 || !crate::base_move_evidence(&st.predicate.evidence)
                 || !approved
+                || previous_newer
                 || previous_step.as_deref().is_some_and(closing))
         {
             return Err(invalid(
@@ -513,16 +1120,25 @@ pub fn check_statements(
                 "a base-move must pass, follow a passing plan-approval, precede no closed chain and carry one base-move evidence entry",
             ));
         }
-        if st.predicate.step == "plan-approval" && st.predicate.result == crate::StepResult::Pass {
+        if !newer_statement
+            && st.predicate.step == "plan-approval"
+            && st.predicate.result == crate::StepResult::Pass
+        {
             approved = true;
         }
         // Only a feedback round, a resolution round or a certificate for the same patch id
         // may follow a certificate; it must follow it directly.
         if closing(&st.predicate.step) && i + 1 != statements.len() {
             let follows = st.predicate.step == "certificate"
-                && serde_json::from_slice::<Statement>(&statements[i + 1]).is_ok_and(|next| {
-                    crate::reopens(&next.predicate.step) || same_patch_certificate(&st, &next)
-                });
+                && serde_json::from_slice::<serde_json::Value>(&statements[i + 1])
+                    .ok()
+                    .is_some_and(|next_value| {
+                        newer_kind(&next_value).is_none()
+                            && serde_json::from_value::<Statement>(next_value).is_ok_and(|next| {
+                                crate::reopens(&next.predicate.step)
+                                    || same_patch_certificate(&st, &next)
+                            })
+                    });
             if !follows {
                 return Err(invalid(
                     "closing-not-last",
@@ -530,10 +1146,23 @@ pub fn check_statements(
                 ));
             }
         }
-        previous_step = Some(st.predicate.step.clone());
+        if newer_known {
+            newer_writer.push(NewerWriterEntry {
+                index: i + 1,
+                step: st.predicate.step.clone(),
+                version: writer_version.clone().unwrap_or_default(),
+            });
+        }
+        if newer_statement {
+            previous_step = None;
+            previous_newer = true;
+        } else {
+            previous_step = Some(st.predicate.step.clone());
+            previous_newer = false;
+        }
         previous = Some(sha::digest(bytes));
     }
-    Ok(())
+    Ok(newer_writer)
 }
 
 /// Appends with compare-and-swap; it never changes HEAD, the index or files.

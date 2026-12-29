@@ -104,6 +104,11 @@ impl Resigner {
 
     /// Writes `commit` again with a synthetic signature, and moves `reference` to the new commit.
     pub fn sign(&mut self, commit: &str, reference: &str) {
+        self.sign_commit(commit, reference);
+    }
+
+    /// Like [`Self::sign`], and returns the signed commit id.
+    pub fn sign_commit(&mut self, commit: &str, reference: &str) -> String {
         use std::io::Read;
         self.read.send(&format!("{commit}\n"));
         let header = self.read.line();
@@ -126,6 +131,7 @@ impl Resigner {
             .send(&format!("start\nupdate {reference} {signed}\ncommit\n"));
         assert_eq!(self.refs.line(), "start: ok");
         assert_eq!(self.refs.line(), "commit: ok");
+        signed
     }
 }
 

@@ -104,6 +104,155 @@ fn vectors_match_check_statements() {
     }
 }
 
+fn newer_writer_bytes(entries: &[(String, Vec<u8>)], previous: Option<&str>) -> Vec<u8> {
+    let mut text = String::from_utf8(entries[2].1.clone()).unwrap();
+    text.pop();
+    if let Some(previous) = previous {
+        let marker = "\"previous\":";
+        let start = text.find(marker).unwrap() + marker.len();
+        let end = text[start..].find(",\"time\":").unwrap() + start;
+        text.replace_range(start..end, &serde_json::to_string(previous).unwrap());
+    }
+    text = text.replacen("\"version\":\"0.0.0\"", "\"version\":\"999.0.0\"", 1);
+    text = text.replacen("\"predicate\":{", "\"predicate\":{\"futureField\":true,", 1);
+    text.push('\n');
+    text.into_bytes()
+}
+
+fn tree_for_statement(repo: &std::path::Path, bytes: &[u8]) -> String {
+    let blob =
+        String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], bytes)).unwrap();
+    let listing = format!("100644 blob {}\tstatement.json\n", blob.trim());
+    String::from_utf8(git_bytes(repo, &["mktree"], listing.as_bytes()))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+fn commit_statement(repo: &std::path::Path, parent: &str, bytes: &[u8], sign: bool) -> String {
+    let tree = tree_for_statement(repo, bytes);
+    let commit = if sign {
+        git(
+            repo,
+            &[
+                "commit-tree",
+                "-S",
+                &tree,
+                "-p",
+                parent,
+                "-m",
+                "Record certificate",
+            ],
+        )
+    } else {
+        git(
+            repo,
+            &[
+                "commit-tree",
+                "--no-gpg-sign",
+                &tree,
+                "-p",
+                parent,
+                "-m",
+                "Record certificate",
+            ],
+        )
+    };
+    git(
+        repo,
+        &["update-ref", &format!("refs/adlc/cert/{TICKET}"), &commit],
+    );
+    commit
+}
+
+fn commit_with_old_signature(
+    repo: &std::path::Path,
+    original: &str,
+    parent: &str,
+    bytes: &[u8],
+) -> String {
+    let tree = tree_for_statement(repo, bytes);
+    let raw = String::from_utf8(git_bytes(repo, &["cat-file", "commit", original], &[])).unwrap();
+    let (headers, message) = raw.split_once("\n\n").unwrap();
+    let mut rebuilt = String::new();
+    for line in headers.lines() {
+        if line.starts_with("tree ") {
+            rebuilt.push_str(&format!("tree {tree}\n"));
+        } else if line.starts_with("parent ") {
+            rebuilt.push_str(&format!("parent {parent}\n"));
+        } else {
+            rebuilt.push_str(line);
+            rebuilt.push('\n');
+        }
+    }
+    rebuilt.push('\n');
+    rebuilt.push_str(message);
+    let commit = String::from_utf8(git_bytes(
+        repo,
+        &["hash-object", "-w", "-t", "commit", "--stdin"],
+        rebuilt.as_bytes(),
+    ))
+    .unwrap()
+    .trim()
+    .to_string();
+    git(
+        repo,
+        &["update-ref", &format!("refs/adlc/cert/{TICKET}"), &commit],
+    );
+    commit
+}
+
+#[test]
+fn newer_writer_keeps_signature_and_link_checks() {
+    if isolated("chain::newer_writer_keeps_signature_and_link_checks") {
+        return;
+    }
+    for case in ["good signature", "changed byte", "broken previous"] {
+        let repo = Repo::new();
+        let Some((signer, verify)) = key(&repo.0) else {
+            return;
+        };
+        let entries = chain(&repo.0, &signer);
+        let parent = &entries[1].0;
+        match case {
+            "good signature" => {
+                let bytes = newer_writer_bytes(&entries, None);
+                commit_statement(&repo.0, parent, &bytes, true);
+                let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
+                assert!(
+                    error.message.starts_with("newer-writer:"),
+                    "{case}: {error:?}"
+                );
+                assert!(!error.next.is_empty());
+            }
+            "changed byte" => {
+                let bytes = newer_writer_bytes(&entries, None);
+                let original = commit_statement(&repo.0, parent, &bytes, true);
+                let mut tampered = bytes;
+                tampered.insert(0, b' ');
+                let changed = commit_with_old_signature(&repo.0, &original, parent, &tampered);
+                let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
+                assert!(error.message.contains(&changed), "{case}: {error:?}");
+                assert!(
+                    !error.message.starts_with("newer-writer:"),
+                    "{case}: {error:?}"
+                );
+            }
+            "broken previous" => {
+                let bytes = newer_writer_bytes(&entries, Some("sha256:wrong"));
+                commit_statement(&repo.0, parent, &bytes, true);
+                let error = check_chain(&repo.0, TICKET, &verify).unwrap_err();
+                assert!(
+                    error.message.starts_with("broken-chain:"),
+                    "{case}: {error:?}"
+                );
+                assert!(!error.next.is_empty());
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
 #[test]
 fn subject_digest_shapes_and_head_binding() {
     let repo = Repo::new();

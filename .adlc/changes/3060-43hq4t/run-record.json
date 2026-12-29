@@ -1,0 +1,562 @@
+{
+  "decisions": [
+    {
+      "answer": "Default to warn",
+      "answeredAt": 1798504464183,
+      "askedAt": 1798504334051,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Default to fail",
+        "Default to warn",
+        "Message only, no setting"
+      ],
+      "question": "The issue asks for `warn` as the default of `gate.newerWriter`. A warning still lets the pull request merge. The writer version is only what the writer claims, so anyone who can sign a run record could claim a newer version and merge work that nothing checked. Which default should the merge check use?",
+      "source": "owner"
+    },
+    {
+      "answer": "Version number only",
+      "answeredAt": 1798504464327,
+      "askedAt": 1798504334051,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Version number only",
+        "Any other build counts",
+        "Ask GitHub the order"
+      ],
+      "question": "A build of `main` has the same version number as the last release, so a version compare does not see it as newer. Its new data would still fail as a plain error. How should the check treat a same-version build of another commit?",
+      "source": "owner"
+    },
+    {
+      "answer": "Leave it out",
+      "answeredAt": 1798504464428,
+      "askedAt": 1798504334051,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Leave it out",
+        "Add it here"
+      ],
+      "question": "The issue leaves one optional part to planning: a setting such as `gate.officialBuild` with `release` or `main`, so that builds of `main` count as official. Should this change add it?",
+      "source": "owner"
+    },
+    {
+      "answer": "Fields, steps and results",
+      "answeredAt": 1798504464542,
+      "askedAt": 1798504334051,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "Fields, steps and results",
+        "Also evidence names"
+      ],
+      "question": "The issue names a new evidence kind as unknown data. Today the check ignores evidence names that it does not know, so there is nothing to classify. A missing step shows up as missing instead. What should count as unknown data?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798504607726,
+      "id": "approval-449fd9c474c0",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Run the chain link check on newer statements before accepting them.",
+      "group": "disputed",
+      "id": "R1",
+      "impact": "A forged newer record can break the chain and still pass with only a warning.",
+      "line": 1020,
+      "path": "crates/adlc-evidence/src/chain.rs",
+      "problem": "A newer statement with a wrong link to the previous statement is accepted with a warning instead of failing.",
+      "reason": "The current newer-statement branch already calls check_link(predicate) after validate_newer and before recording an unknown-result warning or continuing. The same call guards newer statements with unknown fields before they can be recorded later. It compares the raw previous field against the preceding statement's digest and returns broken-chain on mismatch, as required by Done when 4 and the contract. The existing integration test passed, including its signed newer statement with a wrong link to a preceding statement. The statement vectors also passed, including the newer-writer broken-previous case. The proposed check is already in the right place; adding it again would duplicate it.",
+      "reviewer": "fix",
+      "severity": "high",
+      "step": "review",
+      "text": "The fix moved the previous-link check into the non-newer branch and removed the earlier check_link calls. A newer-writer statement is accepted after validate_newer without comparing its previous digest to the preceding statement digest, so a broken link passes with a warning instead of failing as broken-chain. Old newer paths called check_link(predicate) before continuing; run that check for newer statements too."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "files": 10,
+        "from": "light",
+        "modules": 4,
+        "origin": "plan scope",
+        "to": "full"
+      },
+      {
+        "at": "review",
+        "from": "full",
+        "origin": "R1-correctness-1",
+        "signal": "sensitive-code",
+        "tag": "sensitive",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 11,
+      "lightLines": 150,
+      "lines": 1219,
+      "modules": 4
+    },
+    "final": "deep",
+    "gates": {
+      "person": 5,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "run": "T-01MAZJZYN0BQTYKPFH7Y43HQ4T",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "conformance/vectors/evidence/statements.jsonl and crates/adlc-evidence/tests/it/chain.rs newer_writer_keeps_signature_and_link_checks: only unknown fields, results and steps from a newer version are newer-writer; malformed known fields and noncanonical bytes such as statements.tool-build-null-not-canonical still fail as before",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "by": "crates/adlc-gate/tests/it/newer_writer.rs newer_writer_is_never_certified_contract row 'two newer steps each get a row' and the gate helper that reads every entry in the chain",
+          "item": 2,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "The done-when limits newer-writer to unknown fields, steps or results, but the implementation classifies any strict-decode or re-encoding failure from a newer version as newer-writer. Should malformed known fields or noncanonical bytes still fail, even when the writer claims a newer version?"
+        },
+        {
+          "kind": "failure-cause",
+          "text": "The chain returns one newer-writer error naming Statement N, while the matrix requires a row for every newer-writer step. A chain can contain multiple affected steps or writer versions; the spec does not say how their identities and versions reach the gate after run checks are skipped."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Enforced repositories keep failing, now with the clear newer-writer message. A repository opts into `warn` in its settings or policy.",
+            "label": "Default to fail"
+          },
+          {
+            "effect": "As the issue asks: enforced repositories pass with a warning, until someone sets `fail`.",
+            "label": "Default to warn"
+          },
+          {
+            "effect": "The check names the newer writer and the fix, and the result stays as today. No new setting.",
+            "label": "Message only, no setting"
+          }
+        ],
+        "reason": "A default that lets unchecked work merge on a claimed version is unsafe; the clear message still solves the confusion.",
+        "recommended": "Default to fail",
+        "text": "The issue asks for `warn` as the default of `gate.newerWriter`. A warning still lets the pull request merge. The writer version is only what the writer claims, so anyone who can sign a run record could claim a newer version and merge work that nothing checked. Which default should the merge check use?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "Only a higher version number counts as newer. A same-version build of `main` fails as today, with today's message.",
+            "label": "Version number only"
+          },
+          {
+            "effect": "A same-version record from a build that is not this check's own build also counts as newer. This also covers older and fork builds.",
+            "label": "Any other build counts"
+          },
+          {
+            "effect": "The check asks GitHub whether the writer's commit comes after its own release commit. It needs a network call and more work.",
+            "label": "Ask GitHub the order"
+          }
+        ],
+        "reason": "It is what the issue's rule says, it is exact, and it does not widen what counts as newer.",
+        "recommended": "Version number only",
+        "text": "A build of `main` has the same version number as the last release, so a version compare does not see it as newer. Its new data would still fail as a plain error. How should the check treat a same-version build of another commit?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "No new official-build setting. A later issue can add it.",
+            "label": "Leave it out"
+          },
+          {
+            "effect": "Adds the setting with `release` as the default. Builds that claim a `main` commit count as official under `main`. The change grows.",
+            "label": "Add it here"
+          }
+        ],
+        "reason": "It is a separate decision and keeps this change to one outcome.",
+        "recommended": "Leave it out",
+        "scopeOnly": true,
+        "text": "The issue leaves one optional part to planning: a setting such as `gate.officialBuild` with `release` or `main`, so that builds of `main` count as official. Should this change add it?"
+      },
+      {
+        "id": "D4",
+        "options": [
+          {
+            "effect": "Unknown fields, step names and results count. Evidence names stay as today.",
+            "label": "Fields, steps and results"
+          },
+          {
+            "effect": "Adds a list of known evidence names. An unknown name from a newer version counts too. The list must stay complete, or valid records from today start to fail.",
+            "label": "Also evidence names"
+          }
+        ],
+        "reason": "Those are what the check rejects today; a new name list risks failing valid records.",
+        "recommended": "Fields, steps and results",
+        "scopeOnly": true,
+        "text": "The issue names a new evidence kind as unknown data. Today the check ignores evidence names that it does not know, so there is nothing to classify. A missing step shows up as missing instead. What should count as unknown data?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that every record has a valid trusted signature before returning a warning.",
+          "impact": "A repository can accept unchecked work from a record that no trusted person signed.",
+          "line": 182,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "A newer record can pass the merge check without a valid signature.",
+          "risk": "signature-bypass",
+          "severity": "high",
+          "tag": "sensitive",
+          "text": "The early return follows check_chain with Verify::Unsigned and skips checks::check, so the signature loop in check_entries is also run with unsigned verification. The new integration fixture demonstrates the path: rewrite creates unsigned commits with --no-gpg-sign despite git signing being configured, and the newer-field cases expect Verdict::Warn. Thus a missing or bad signature does not fail as required. Check that trusted signature verification runs before this return."
+        },
+        {
+          "fix": "Check that a result is present and has the right type before treating it as new.",
+          "impact": "The default setting lets malformed records pass with a warning.",
+          "line": 514,
+          "path": "crates/adlc-evidence/src/chain.rs",
+          "problem": "A missing or non-text result is reported as a newer result instead of an invalid record.",
+          "risk": "malformed-result",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "known_result returns false both for an unrecognized string and for a missing, null, or non-string result. For a claimed newer version, unknown_result therefore bypasses bad-result and the branch at line 593 marks the statement as newer without decoding it. A record with no result and no unknown fields is consequently accepted as a warning instead of failing."
+        },
+        {
+          "fix": "Check known fields and record formatting separately from the extra field.",
+          "impact": "A malformed record can pass with a warning instead of failing validation.",
+          "line": 611,
+          "path": "crates/adlc-evidence/src/chain.rs",
+          "problem": "An extra field can hide an unrelated error in a known field.",
+          "risk": "masked-malformation",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When any unknown field is present, newer_unknown makes every strict decoding failure take the newer-writer branch. For example, a newer statement with futureField and a non-string predicate.time fails Statement decoding, but is marked newer after only the link check. The canonical-byte branch at line 638 similarly masks unrelated noncanonical formatting when an unknown field is present. Both cases contradict the requirement that malformed known fields and noncanonical bytes still fail."
+        },
+        {
+          "fix": "Check all step names before accepting the newer-record warning.",
+          "impact": "A run that should fail can pass with a warning.",
+          "line": 182,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "An unknown step from an older writer can be hidden by a newer record in the same run.",
+          "risk": "mixed-version-step",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "If one chain entry has a newer unknown field and another has an unknown step from the same or an older version, check_chain returns newer-writer for the field and this return skips checks::check, where unknown step names and their versions are validated. Under the default setting the run warns instead of producing the required old-version unknown-step failure. Check all step identities independently before taking this early return."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-fix1-1",
+          "reason": "The unchanged line between the hunks retains check_link(predicate) after validate_newer and before the unknown-result branch, so it checks both newer-writer paths.",
+          "upheld": true
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Run the chain link check on newer statements before accepting them.",
+          "impact": "A forged newer record can break the chain and still pass with only a warning.",
+          "line": 1020,
+          "path": "crates/adlc-evidence/src/chain.rs",
+          "problem": "A newer statement with a wrong link to the previous statement is accepted with a warning instead of failing.",
+          "risk": null,
+          "severity": "high",
+          "tag": "sensitive",
+          "text": "The fix moved the previous-link check into the non-newer branch and removed the earlier check_link calls. A newer-writer statement is accepted after validate_newer without comparing its previous digest to the preceding statement digest, so a broken link passes with a warning instead of failing as broken-chain. Old newer paths called check_link(predicate) before continuing; run that check for newer statements too."
+        }
+      ]
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Show the skipped certificate rows as not checked, and still check a readable certificate; check this with a new table row.",
+          "impact": "Reviewers cannot see that the final head check never ran, so a stale run can pass with only a warning.",
+          "line": 2668,
+          "path": "crates/adlc-gate/src/checks.rs",
+          "problem": "With a new kind of step from a newer version, the final certificate check is skipped and its row disappears from the status.",
+          "risk": "hidden-unchecked-step",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "When any statement from a newer writer has an unknown step (has_newer_unknown_step), the gate skips the certificate and minimal step checks (the match arm added near line 1962) and then removes the certificate and minimal rows from the matrix with rows.retain. newer_writer_rows only adds rows for the newer-writer steps, so the certificate and minimal rows are gone, not shown as Not checked. This happens even when the certificate statement is an ordinary, readable statement and the unknown step sits earlier in the chain. Done when 3 and the contract say a step that is not checked reads Not checked, never disappears. Because the certificate binds the checked work to the head, a run with a newer unknown step can pass with a warning while the status comment does not show that the certificate was skipped. Skip the certificate and minimal checks only when they cannot be evaluated, and show a Not checked row for them instead of removing them. Add a row with a newer unknown step in the middle of a chain that has a readable certificate."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Still run every check on statements the gate can read, and treat only the unknown parts as unchecked; check this against the failing-step cases.",
+          "impact": "Anyone who can write the run record can bypass approval and review checks in repositories that keep the default setting.",
+          "line": 181,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "A forged statement that claims a newer version makes the gate skip all run checks and pass with a warning.",
+          "risk": "security-control-bypass",
+          "severity": "high",
+          "tag": "sensitive",
+          "text": "When check_chain or checks::check returns an error that starts with `newer-writer:`, verify_scoped returns newer_writer_checked and skips every remaining run check (plan approval, reviewer results, failed or missing steps, test proof, waivers, policy). Under the default `gate.newerWriter: warn`, the verdict becomes Verdict::Warn (lib.rs ~302), which is a pass with a warning. The trigger is fully author-controlled. A statement only needs `predicate.tool.version` above the gate version (for example 999.0.0) plus one extra field, an unknown `result`, or an unknown `step` (checks.rs ~1004-1015). The gate calls check_chain with `Verify::Unsigned` here, so no trusted signature binds the claimed version. A PR author can append one forged statement to a chain that holds honest `fail` results or lacks the required approvals, and the gate then reports only a warning instead of the failures the base caught. Even a fully known chain with a real failing step loses that failure. The spec names warn as the default, but it does not name skipping the checks on statements the gate can read, or trusting a self-declared version. Checks on known statements should still run, and only the unknown parts should read Not checked."
+        },
+        {
+          "fix": "Check what the skipped rules would catch, and keep the approval rules on any statement that sets the approved state.",
+          "impact": "A forged approval can unlock later checks that depend on it, in any repository.",
+          "line": 550,
+          "path": "crates/adlc-evidence/src/chain.rs",
+          "problem": "A newer-version claim lets a statement skip its step checks and still set the plan-approved state for later steps.",
+          "risk": "skipped-validation",
+          "severity": "medium",
+          "tag": "sensitive",
+          "text": "For a statement that claims a newer version and holds unknown data, check_statements runs only the link check (`check_link`) and then `continue`s (new paths near lines 572-650, and the `newer_unknown` branch after the strict decode). It skips every later per-statement check that applies to that step. The `mark_newer` closure also records `approved = true` for a `plan-approval` pass and updates `previous_step` and `not_run` from raw, unverified fields. It does this without the checks that the base ran on those statements. A forged `plan-approval` statement that claims a version above the gate's and adds one unknown field therefore sets `approved` without the approval rules that the base enforced. Later statements then validate against that state. The contract text says the signature check runs first, but `sign::verify` is called only on the error path, and the gate uses `Verify::Unsigned` in verify_scoped."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Run the gate's signature checks on every record before the newer-version report, and test it with an unsigned record.",
+          "impact": "Anyone who can push a record can merge unchecked work with a warning, even without a valid signature.",
+          "line": 182,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "An unsigned record that claims a newer version gets a warning instead of failing the signature check.",
+          "risk": "signature-bypass",
+          "severity": "high",
+          "tag": "sensitive",
+          "text": "Done when 4 says the signature of a newer-writer record still runs and a bad signature fails as today. The gate calls check_chain with Verify::Unsigned, so the sign::verify loop added to check_entries checks nothing on this path. On a newer-writer error, verify_scoped then returns newer_writer_checked at once and skips checks::check, where the gate's own signing checks run (the same applies to the unknown-step return at line 205 if those checks come after the step check). The new test confirms this: rewrite() in crates/adlc-gate/tests/it/newer_writer.rs commits the changed statements with --no-gpg-sign in a repository configured with signing.mode git, and the rows still expect Verdict::Warn. So an unsigned record that claims a newer version passes with a warning. The spec's Out of scope accepts this only for someone who can sign a run record. Before newer_writer_checked returns, run the gate's signature checks (the configured Verify, or the signer checks from checks::check) on every chain entry, and add a row with an unsigned newer-writer record that expects a failure."
+        },
+        {
+          "fix": "Check what the test-run result is, and keep it ahead of the newer-version warning if it is stricter.",
+          "impact": "If test-run records must never certify a change, such a run could now pass with only a warning.",
+          "line": 302,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "A test run's record from a newer version gets the newer-version warning instead of the test-run result it got before.",
+          "risk": "verdict-precedence",
+          "severity": "medium",
+          "tag": null,
+          "text": "The verdict now checks newer_writer_warn before eval_seen, so a newer-writer warning replaces the verdict an eval chain got before. The spec says nothing about eval runs, so this is a behaviour change outside the spec. If the eval branch makes a stricter verdict (for example, eval records never certify), an eval chain with a newer-writer record now passes with a warning. Check what the eval branch returns. If it is stricter than Warn, put it first."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-evidence --test it newer_writer_keeps_signature_and_link_checks",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-evidence --test it vectors_match_check_statements",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc-evidence/src/chain.rs",
+              "crates/adlc-evidence/tests/it/chain.rs",
+              "conformance/vectors/evidence/statements.jsonl",
+              "docs/contract.md",
+              ".adlc/changes/3060-43hq4t/spec.md",
+              ".adlc/changes/3060-43hq4t/review-verdicts.json"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The current newer-statement branch already calls check_link(predicate) after validate_newer and before recording an unknown-result warning or continuing. The same call guards newer statements with unknown fields before they can be recorded later. It compares the raw previous field against the preceding statement's digest and returns broken-chain on mismatch, as required by Done when 4 and the contract. The existing integration test passed, including its signed newer statement with a wrong link to a preceding statement. The statement vectors also passed, including the newer-writer broken-previous case. The proposed check is already in the right place; adding it again would duplicate it.",
+          "verdict": "dismissed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate --test it newer_writer",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate --test it post_build_steps_require_present_current_patch_ids",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3060-43hq4t/spec.md",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/src/matrix.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-gate/tests/it/newer_writer.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-evidence/src/chain.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-second-opinion-1",
+          "reason": "The missing row is real. With a newer unknown step anywhere in the chain, checks.rs removes both closing-step rows after matrix.rs has selected the required or recorded steps; only steps named by the newer-writer entries are added back as Not checked. The existing unknown-step tests passed, but they replace the final certificate and assert only the future-step row, not the certificate row. The head-check claim is too broad: a readable certificate or minimal statement remains in latest and still reaches patch and subject validation; the ordinary patch-validation test also passed. What the required-step match actually suppresses is the finding for an absent closing statement or an explicit Fail or NeedsAttention result. The proposed fix can work at these two points: preserve normal validation and rows for readable closing statements, and mark any required closing step whose check is deliberately skipped as Not checked instead of deleting its row. A middle-of-chain table case should keep the readable certificate and assert both rows; a separate case can assert the skipped closing row.",
+          "tagVerdict": {
+            "reason": "The public status-comment contract requires a row for each required or recorded step; the gate deletes that row for certificate or minimal when it sees a newer unknown step.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "The change has 638 changed lines (limit 500), 4 modules (limit 3)",
+        "signal": "wide-change"
+      },
+      {
+        "reason": "crates/adlc-evidence/src/chain.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "review: R1-correctness-1 (sensitive) The early return follows check_chain with Verify::Unsigned and skips checks::check, so the signature loop in check_entries…",
+        "signal": "sensitive-code"
+      },
+      {
+        "reason": "crates/adlc-gate/tests/it/newer_writer.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.9fde64669d252d7fcac3513fac09ab8d830e1569",
+        "commitTime": 1798503406,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 4,
+            "id": "correctness",
+            "raised": 4
+          },
+          {
+            "dismissed": 1,
+            "disputed": 1,
+            "id": "fix",
+            "raised": 1
+          },
+          {
+            "confirmed": 2,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "confirmed": 2,
+            "id": "spec-diff",
+            "raised": 2
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 1,
+            "id": "second-opinion",
+            "raised": 1
+          }
+        ],
+        "rounds": 1,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 40,
+      "unplanned": 3,
+      "unplannedPaths": [
+        "crates/adlc-evidence/src/lib.rs",
+        "crates/adlc-evidence/tests/it/chain.rs",
+        "crates/adlc-gate/tests/support/mod.rs"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":39317,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798503925560,"step":"plan","testMs":0,"usage":[{"costUsd":1.9576732,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":43,"ms":408280,"tokens":35358},"tokens":{"cacheRead":3087791,"cacheWrite":126359,"input":90,"output":20592,"reasoning":14806}}],"wallMs":408560},
+      {"adlcMs":38710,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"ownerWaitMs":144664,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798504334120,"step":"questions","testMs":0,"usage":[{"costUsd":0.5050834700000001,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":820532,"cacheWrite":37893,"input":36195,"output":9310,"reasoning":1517}}],"wallMs":240847},
+      {"adlcMs":1329,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"ownerWaitMs":34942,"phase":1,"startedAt":1798504574967,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.057485339999999996,"role":"main","tokens":{"cacheRead":171666,"cacheWrite":4422,"input":5260,"output":3348,"reasoning":58}}],"wallMs":34942},
+      {"adlcMs":3643,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"phase":1,"startedAt":1798504609909,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0027554600000000004,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":4,"ms":4943,"tokens":610},"tokens":{"cacheRead":328192,"input":1690,"output":692}},{"costUsd":0.026568,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":9828,"tokens":525},"tokens":{"cacheRead":30405,"cacheWrite":17847,"input":9,"output":546}}],"wallMs":20822},
+      {"adlcMs":8868,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"phase":3,"startedAt":1798504630731,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00138533,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":12756,"tokens":69},"tokens":{"cacheRead":47616,"input":4313,"output":69}}],"wallMs":12743},
+      {"adlcMs":793647,"buildMs":141562,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798504643474,"wallMs":1054515},{"startedAt":1798507676437,"wallMs":261831},{"startedAt":1798508766560,"wallMs":232266}],"step":"build","testMs":345931,"usage":[{"costUsd":0.22941887000000002,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":16186624,"input":199031,"output":98728}}],"wallMs":1548612},
+      {"adlcMs":351595,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"lint-failed":1},"rounds":[{"startedAt":1798505697989,"wallMs":280552},{"startedAt":1798507938268,"wallMs":75572},{"startedAt":1798508998826,"wallMs":31324}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.014336409999999999,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":8,"ms":314224,"tokens":1984},"tokens":{"cacheRead":2149632,"input":6245,"output":2027}}],"wallMs":387448},
+      {"adlcMs":70993,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":2},"rounds":[{"startedAt":1798505978541,"wallMs":36648},{"startedAt":1798508013840,"wallMs":45380},{"startedAt":1798509030150,"wallMs":24455}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.01923623,"role":"main","tokens":{"cacheRead":2077696,"input":22999,"output":3098}},{"costUsd":0.002147505,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":4133,"tokens":373},"tokens":{"cacheRead":12953,"cacheWrite":14647,"input":6,"output":373}}],"wallMs":106483},
+      {"adlcMs":386246,"buildMs":83342,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"bad-request":1,"interrupted-evidence":4,"reviewer-not-answered":2,"test-failed":1,"test-narrow-fallback":1,"unclassified":1,"unknown-question":1},"rounds":[{"startedAt":1798506015189,"wallMs":1661248},{"startedAt":1798509054605,"wallMs":3135310}],"step":"review","testMs":246074,"usage":[{"costUsd":1.3488445199999999,"role":"main","tokens":{"cacheRead":12784513,"cacheWrite":236264,"input":162786,"output":38841,"reasoning":1231}},{"costUsd":0.1613882,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":22,"ms":88587,"tokens":4897},"tokens":{"cacheRead":587149,"cacheWrite":85787,"input":72,"output":4945}},{"costUsd":0.028741999999999997,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":4335,"tokens":246},"tokens":{"cacheRead":45790,"cacheWrite":8574,"input":9,"output":271}},{"costUsd":0.05963119999999999,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":17,"ms":226633,"tokens":43853},"tokens":{"cacheRead":906240,"input":44892,"output":43877}},{"costUsd":0.229895,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":9,"ms":65492,"tokens":7153},"tokens":{"cacheRead":286135,"cacheWrite":51767,"input":22,"output":3170,"reasoning":4012}},{"costUsd":0.5731297999999999,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":8,"ms":78365,"tokens":6023},"tokens":{"cacheRead":261589,"cacheWrite":80056,"input":18,"output":2428,"reasoning":3595}},{"costUsd":0.5974594,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":12,"ms":79431,"tokens":2987},"tokens":{"cacheRead":313017,"input":118454,"output":3052}},{"costUsd":0.2564050600000001,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":96,"ms":720305,"tokens":126642},"tokens":{"cacheRead":17850112,"input":162050,"output":126642}},{"costUsd":0.10700559999999999,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":8,"ms":26113,"tokens":1383},"tokens":{"cacheRead":155951,"cacheWrite":31013,"input":24,"output":1383}}],"wallMs":4796558},
+      {"adlcMs":173544,"buildMs":24758,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"unclassified":1},"startedAt":1798508059220,"step":"second-opinion","testMs":112136,"usage":[{"costUsd":0.07720534999999998,"model":"vercel/vmc/adlc-mid","role":"fixer","speed":{"messages":40,"ms":207444,"tokens":36791},"tokens":{"cacheRead":3499520,"input":91667,"output":36791}},{"costUsd":0.23601718000000002,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":4984469,"cacheWrite":50548,"input":12248,"output":5840}},{"costUsd":0.02689328,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":127863,"tokens":25429},"tokens":{"cacheRead":70656,"input":4336,"output":25456}},{"costUsd":0.6703198,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":11,"ms":104455,"tokens":9880},"tokens":{"cacheRead":416669,"cacheWrite":77858,"input":24,"output":2933,"reasoning":6947}}],"wallMs":707340}
+    ]
+  }
+}
