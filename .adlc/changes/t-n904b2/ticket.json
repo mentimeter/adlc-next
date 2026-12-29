@@ -6,6 +6,13 @@
       "id": "D1",
       "question": "This branch has 1 commits that no run has checked:\n- `pulse the unread dot slowly`\n\nThe agent reports that the chat agreed this:\n> `Make the amber unread dot on ADLC board cards in OpenChamber slowly pulse, so an unread card draws the eye in a subtle way, not a party. It follows the merged pull request #3064 that replaced the Unread chip with the dot.`\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
       "specSection": "Intent"
+    },
+    {
+      "answer": "maybe a tad slower",
+      "by": "agent",
+      "id": "D2",
+      "question": "How fast should the unread dot pulse?",
+      "specSection": "Behavior choices"
     }
   ],
   "id": "T-01MAZK3YT2CTKSKMMK0WN904B2",
