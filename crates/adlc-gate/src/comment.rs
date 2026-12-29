@@ -420,6 +420,42 @@ mod tests {
     }
 
     #[test]
+    fn verified_committer_requires_a_valid_verified_signature_and_login() {
+        let sha = "a".repeat(40);
+        let verified = json!({
+            "sha": sha,
+            "committer": {"login": "builder-login"},
+            "commit": {"verification": {"verified": true, "reason": "valid"}},
+        });
+        let login = serve(&verified.to_string(), "200 OK", |client| {
+            client.verified_committer(&sha).unwrap()
+        });
+        assert_eq!(login, "builder-login");
+        for (verified, reason, login) in [
+            (false, "unsigned", "builder-login"),
+            (true, "unknown_key", "builder-login"),
+            (true, "valid", ""),
+        ] {
+            let body = json!({
+                "sha": sha,
+                "committer": {"login": login},
+                "commit": {"verification": {"verified": verified, "reason": reason}},
+            });
+            let error = serve(&body.to_string(), "200 OK", |client| {
+                client.verified_committer(&sha).unwrap_err()
+            });
+            assert_eq!(
+                error.message, "The statement commit is not verified by a GitHub committer.",
+                "{verified} {reason} {login:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Sign each statement with a listed builder's GitHub key, then rerun the job."
+            );
+        }
+    }
+
+    #[test]
     fn next_action_comment_responses() {
         let next = "Check that the job token can read and write pull request comments, then rerun the job.";
         let error = response("{}", "200 OK", |client| client.list(7).err().unwrap());

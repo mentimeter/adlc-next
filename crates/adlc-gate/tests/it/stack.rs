@@ -323,8 +323,10 @@ fn wrong_parent_link_fails_closed() {
     assert!(r.text.contains(REBASE), "{}", r.text);
 }
 
-#[test]
-fn merged_parent_commits_stay_out_of_the_judged_range() {
+/// A child of a parent run that main squash-merged, while the child branch still carries
+/// the parent's commits. With `main_change`, a later commit on main edits or reverts the
+/// parent's change. The child's statements certify parent_tip..head.
+fn squash_merged_child(main_change: Option<&str>) -> Stack {
     let repo = Repo::new();
     write(&repo, ".adlc/config.json", CONFIG);
     let fork = repo.commit(".adlc/config.json", CONFIG);
@@ -341,8 +343,6 @@ fn merged_parent_commits_stay_out_of_the_judged_range() {
         "#[test] fn behavior() { assert!(false); }\n",
     );
     let head = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
-    // Main holds a squash merge of the parent, while the child branch still carries the
-    // parent's commits. The child's statements certify parent_tip..head.
     git(&repo.0, &["checkout", "--quiet", "-b", "squash", &fork]);
     write(&repo, &ticket_path(PARENT), &parent_ticket);
     write(&repo, "parent.rs", "fn parent() -> u8 { 1 }\n");
@@ -357,15 +357,50 @@ fn merged_parent_commits_stay_out_of_the_judged_range() {
             "Parent (squash)",
         ],
     );
+    match main_change {
+        Some("modified") => {
+            write(&repo, "parent.rs", "fn parent() -> u8 { 2 }\n");
+            git(&repo.0, &["add", "--", "parent.rs"]);
+            git(
+                &repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Main edits parent",
+                ],
+            );
+        }
+        Some("reverted") => {
+            git(&repo.0, &["rm", "--quiet", "--", "parent.rs"]);
+            git(
+                &repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Main reverts parent",
+                ],
+            );
+        }
+        _ => {}
+    }
     let base = git(&repo.0, &["rev-parse", "HEAD"]);
     git(&repo.0, &["checkout", "--quiet", "main"]);
     chain(&repo, &parent_tip, &first, &head);
-    let s = Stack {
+    Stack {
         repo,
         base,
         head,
         parent_tip,
-    };
+    }
+}
+
+#[test]
+fn merged_parent_commits_stay_out_of_the_judged_range() {
+    let s = squash_merged_child(None);
     let r = report(&s, Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(!r.text.contains("restack"), "{}", r.text);
@@ -376,6 +411,22 @@ fn merged_parent_commits_stay_out_of_the_judged_range() {
         "{}",
         r.text
     );
+}
+
+#[test]
+fn main_change_after_squash_merge_asks_for_restack() {
+    for change in ["modified", "reverted"] {
+        let s = squash_merged_child(Some(change));
+        let r = report(&s, Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{change}: {}", r.text);
+        assert!(
+            r.text.contains(
+                "The pull request still carries the commits of its parent branch `parent`; merge the parent pull request first, then run adlc-next restack on this branch."
+            ),
+            "{change}: {}",
+            r.text
+        );
+    }
 }
 
 #[test]
