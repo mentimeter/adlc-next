@@ -378,11 +378,12 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
 }
 
 /// The git commands that resolve an open base-sync conflict at `pull-request`: `git merge
-/// origin/<default>`, `git merge --abort` and a plain commit with `--no-edit`, `-m` or `-F`.
-pub(crate) fn base_sync_resolution(command: &str) -> Lone<()> {
+/// origin/<default>`, `git merge --abort` and a plain commit with `--no-edit` or `-m`, for
+/// origin's default branch `default`.
+pub(crate) fn base_sync_resolution(command: &str, default: Option<&str>) -> Lone<()> {
     match lone_args(command, &["merge"]) {
         Ok(Some(args)) => {
-            return match merge_resolution(&args) {
+            return match merge_resolution(&args, default) {
                 Ok(()) => Lone::Form(()),
                 Err(why) => Lone::Refused(why),
             };
@@ -400,7 +401,7 @@ pub(crate) fn base_sync_resolution(command: &str) -> Lone<()> {
     }
 }
 
-fn merge_resolution(args: &[Word]) -> Result<(), String> {
+fn merge_resolution(args: &[Word], default: Option<&str>) -> Result<(), String> {
     let words: Vec<&str> = args
         .iter()
         .map(|word| {
@@ -419,6 +420,12 @@ fn merge_resolution(args: &[Word]) -> Result<(), String> {
     let Some(branch) = reference.strip_prefix("origin/") else {
         return Err("merge only `origin/<default>`, not another ref".into());
     };
+    let Some(default) = default else {
+        return Err("the default branch of origin is not recorded".into());
+    };
+    if branch != default {
+        return Err(format!("merge only `origin/{default}`, not another ref"));
+    }
     if branch.is_empty()
         || branch.starts_with('-')
         || !branch
@@ -444,7 +451,7 @@ fn commit_resolution(args: &[Word]) -> Result<(), String> {
                 message = true;
                 at += 1;
             }
-            "-m" | "-F" => {
+            "-m" => {
                 let value = args
                     .get(at + 1)
                     .ok_or_else(|| format!("`{text}` needs a value"))?;
@@ -462,7 +469,7 @@ fn commit_resolution(args: &[Word]) -> Result<(), String> {
     if message {
         Ok(())
     } else {
-        Err("use `--no-edit`, `-m` or `-F`".into())
+        Err("use `--no-edit` or `-m`".into())
     }
 }
 

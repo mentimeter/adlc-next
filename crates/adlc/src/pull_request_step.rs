@@ -1207,10 +1207,16 @@ pub(crate) fn base_sync_conflict_files(dir: &Path) -> Option<Vec<String>> {
     )
 }
 
-fn default_branch_name(top: &Path) -> String {
-    crate::worktree::default_branch(top)
-        .or_else(|| adlc_evidence::origin_default_branch(top).ok().flatten())
-        .unwrap_or_else(|| "main".into())
+/// The default branch name recorded for an open base-sync conflict, or `None` when no
+/// conflict is open or its record has no default branch.
+pub(crate) fn base_sync_conflict_default(dir: &Path) -> Option<String> {
+    if !dir.join(BASE_SYNC_CONFLICT_FILE).exists() {
+        return None;
+    }
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(BASE_SYNC_CONFLICT_FILE)).ok()?)
+            .unwrap_or_else(|_| json!({}));
+    value["default"].as_str().map(str::to_owned)
 }
 
 fn log_base_sync(
@@ -1274,16 +1280,16 @@ fn log_resolution(
 }
 
 fn base_sync_conflict_refusal(
-    top: &Path,
     dir: &Path,
     number: u64,
     draft: bool,
+    default: &str,
     default_tip: &str,
     files: &[String],
 ) -> Result<Outcome, Refusal> {
-    let default = default_branch_name(top);
     let record = json!({
         "schema": "adlc.base-sync-conflict/1",
+        "default": default,
         "defaultTip": default_tip,
         "files": files,
     });
@@ -1310,6 +1316,44 @@ fn base_sync_conflict_refusal(
             ),
         ))
     }
+}
+
+/// Moves the local checkout from the certified commit to the earlier update merge `target`
+/// that origin's run branch holds, so the agent's resolution builds on that merge.
+fn prepare_conflict_checkout(
+    top: &Path,
+    branch: &str,
+    certified: &str,
+    target: &str,
+) -> Result<(), String> {
+    if target == certified {
+        return Ok(());
+    }
+    let local = read_git(top, &["rev-parse", "HEAD"]).map_err(|refusal| refusal.message)?;
+    if local == target {
+        return Ok(());
+    }
+    let reference = format!("refs/heads/{branch}");
+    let on_branch = read_git(top, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .as_deref()
+        == Some(reference.as_str());
+    if !on_branch || local != certified {
+        return Err(format!("the checkout is not on `{branch}` at {certified}"));
+    }
+    let mut command = adlc_evidence::git_checkout_command(top)
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    let output = command
+        .args(["reset", "--quiet", "--keep", target])
+        .output()
+        .map_err(|error| format!("cannot run git reset: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git reset --keep failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
 }
 
 fn resolution_at(
@@ -1393,7 +1437,14 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             let mut accepted = false;
             if head == branch_head {
                 tip_cache = crate::reopen::default_tip(ctx.top);
-                if let Some(found) = tip_cache
+                if head != certified
+                    && tip_cache.as_deref().is_some_and(|tip| {
+                        adlc_evidence::is_update_merge(ctx.top, &head, certified, tip)
+                            .unwrap_or(false)
+                    })
+                {
+                    accepted = true;
+                } else if let Some(found) = tip_cache
                     .as_deref()
                     .and_then(|tip| resolution_at(ctx.top, certified, &head, tip))
                 {
@@ -1582,7 +1633,24 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                     "ADLC updated the branch; call done again.",
                                 ));
                             }
-                            Ok(adlc_evidence::BaseSync::Conflict { default_tip, files }) => {
+                            Ok(adlc_evidence::BaseSync::Conflict {
+                                default,
+                                default_tip,
+                                head: sync_head,
+                                files,
+                            }) => {
+                                if let Err(why) = prepare_conflict_checkout(
+                                    ctx.top, branch, certified, &sync_head,
+                                ) {
+                                    return Ok(not_ready(
+                                        format!(
+                                            "ADLC could not prepare the checkout for the conflict with origin's `{default}` branch: {why}."
+                                        ),
+                                        format!(
+                                            "Check out `{branch}` at {certified} with a clean working tree, then call done."
+                                        ),
+                                    ));
+                                }
                                 log_base_sync(
                                     ctx.state_dir,
                                     "conflict",
@@ -1593,10 +1661,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                     ms,
                                 )?;
                                 return base_sync_conflict_refusal(
-                                    ctx.top,
                                     ctx.state_dir,
                                     pr.number,
                                     pr.draft,
+                                    &default,
                                     &default_tip,
                                     &files,
                                 );

@@ -2627,6 +2627,53 @@ fn base_sync_repo(default_changes: &[(&str, &str)]) -> BaseSyncRepo {
     }
 }
 
+/// Advances origin's default branch `main` again in the fixture's clone.
+fn advance_default(fixture: &BaseSyncRepo, path: &str, text: &str) -> String {
+    let clone = fixture.repo.0.join(".git/person");
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(clone.join(parent)).unwrap();
+    }
+    std::fs::write(clone.join(path), text).unwrap();
+    git(&clone, &["add", "--", path]);
+    git(
+        &clone,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "Advance the default branch",
+            "--",
+            path,
+        ],
+    );
+    git(&clone, &["push", "--quiet", "origin", "main"]);
+    git(&clone, &["rev-parse", "HEAD"])
+}
+
+/// Rewrites origin's default branch `main` from `fixture.base` with one change at `path`.
+fn rewrite_default(fixture: &BaseSyncRepo, path: &str, text: &str) -> String {
+    let clone = fixture.repo.0.join(".git/person");
+    git(&clone, &["reset", "--quiet", "--hard", &fixture.base]);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(clone.join(parent)).unwrap();
+    }
+    std::fs::write(clone.join(path), text).unwrap();
+    git(&clone, &["add", "--", path]);
+    git(
+        &clone,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "Rewrite the default branch",
+            "--",
+            path,
+        ],
+    );
+    git(&clone, &["push", "--quiet", "--force", "origin", "main"]);
+    git(&clone, &["rev-parse", "HEAD"])
+}
+
 fn base_sync_pull(head: &str, draft: bool) -> PullRequest {
     PullRequest {
         number: 7,
@@ -2721,6 +2768,52 @@ fn base_sync_before_ready() {
     );
     assert!(event["ms"].is_u64(), "{event}");
 
+    // A second update builds on the earlier update merge on origin and the run accepts it.
+    let chained = base_sync_repo(&[("default-only.md", "one\n")]);
+    let outcome = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&chained.certified, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("ADLC updated the branch; call done again")),
+        "{outcome:?}"
+    );
+    let remote_path = chained.repo.0.join(".git/remote.git");
+    let first_update = git(&remote_path, &["rev-parse", "refs/heads/change"]);
+    let second_default_tip = advance_default(&chained, "more-default.md", "two\n");
+    let outcome = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&first_update, false)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("ADLC updated the branch; call done again")),
+        "{outcome:?}"
+    );
+    let second_update = git(&remote_path, &["rev-parse", "refs/heads/change"]);
+    assert_ne!(second_update, first_update);
+    assert_eq!(
+        git(&remote_path, &["rev-parse", "refs/heads/change^1"]),
+        first_update
+    );
+    assert_eq!(
+        git(&remote_path, &["rev-parse", "refs/heads/change^2"]),
+        second_default_tip
+    );
+    assert_eq!(
+        git(&chained.repo.0, &["rev-parse", "refs/heads/change"]),
+        chained.certified
+    );
+    let outcome = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&second_update, false)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
+
     // Current: the default branch tip is already in the run branch, and the step passes.
     let current = base_sync_repo(&[]);
     let outcome = base_sync_check(
@@ -2807,6 +2900,7 @@ fn base_sync_before_ready() {
     )
     .unwrap();
     assert_eq!(file["files"], serde_json::json!(["src/lib.rs"]));
+    assert_eq!(file["default"], "main");
     assert_eq!(file["defaultTip"], conflict.default_tip.as_str());
     let events = base_sync_events(&conflict.dir);
     let event = events.last().expect("base-sync event");
@@ -3002,4 +3096,135 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
             if next.contains(&format!("git reset --keep {}", outside.certified))),
         "{outcome:?}"
     );
+
+    // A conflict after an earlier update: ADLC moves the checkout onto origin's update
+    // merge, so the resolution builds on it and the plain push is a fast-forward.
+    let chained = base_sync_repo(&[("default-only.md", "one\n")]);
+    let _ = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&chained.certified, false)],
+        Settings::default(),
+    );
+    let chained_remote = chained.repo.0.join(".git/remote.git");
+    let earlier = git(&chained_remote, &["rev-parse", "refs/heads/change"]);
+    assert_ne!(earlier, chained.certified);
+    let default_tip = advance_default(&chained, "src/lib.rs", "pub fn run() -> u32 { 7 }\n");
+    let outcome = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&earlier, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("src/lib.rs") && next.contains("git merge origin/main")),
+        "{outcome:?}"
+    );
+    assert_eq!(git(&chained.repo.0, &["rev-parse", "HEAD"]), earlier);
+    assert_eq!(
+        git(&chained.repo.0, &["rev-parse", "refs/heads/change"]),
+        earlier
+    );
+    assert_eq!(
+        git(&chained_remote, &["rev-parse", "refs/heads/change"]),
+        earlier
+    );
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(chained.dir.join("base-sync-conflict.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["default"], "main");
+    assert_eq!(record["defaultTip"], default_tip.as_str());
+    let resolution = resolve_base_sync(&chained, "pub fn run() -> u32 { 1 }\n", None);
+    assert_eq!(
+        git(&chained_remote, &["rev-parse", "refs/heads/change"]),
+        resolution
+    );
+    let outcome = base_sync_check(
+        &chained,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    assert!(!chained.dir.join("base-sync-conflict.json").exists());
+
+    // A hard conflict after an earlier update can still be aborted from the moved checkout.
+    let chained_hard = base_sync_repo(&[("default-only.md", "one\n")]);
+    let _ = base_sync_check(
+        &chained_hard,
+        vec![base_sync_pull(&chained_hard.certified, false)],
+        Settings::default(),
+    );
+    let earlier = git(
+        &chained_hard.repo.0.join(".git/remote.git"),
+        &["rev-parse", "refs/heads/change"],
+    );
+    let _ = advance_default(&chained_hard, "src/lib.rs", "pub fn run() -> u32 { 7 }\n");
+    let _ = base_sync_check(
+        &chained_hard,
+        vec![base_sync_pull(&earlier, true)],
+        Settings::default(),
+    );
+    let started = fixture::output(
+        &chained_hard.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--no-ff",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+        &[],
+    );
+    assert!(!started.status.success());
+    git(&chained_hard.repo.0, &["merge", "--abort"]);
+    assert_eq!(git(&chained_hard.repo.0, &["rev-parse", "HEAD"]), earlier);
+    let outcome = base_sync_check(
+        &chained_hard,
+        vec![base_sync_pull(&earlier, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("git merge --abort") && next.contains("blocker")),
+        "{outcome:?}"
+    );
+    assert_eq!(git(&chained_hard.repo.0, &["rev-parse", "HEAD"]), earlier);
+
+    // A rewritten default branch updates origin's local tracking ref to the new tip.
+    let rewritten = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &rewritten,
+        vec![base_sync_pull(&rewritten.certified, true)],
+        Settings::default(),
+    );
+    assert_eq!(
+        git(
+            &rewritten.repo.0,
+            &["rev-parse", "refs/remotes/origin/main"]
+        ),
+        rewritten.default_tip
+    );
+    let rewritten_tip = rewrite_default(&rewritten, "src/lib.rs", "pub fn run() -> u32 { 9 }\n");
+    let outcome = base_sync_check(
+        &rewritten,
+        vec![base_sync_pull(&rewritten.certified, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("git merge origin/main")),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        git(
+            &rewritten.repo.0,
+            &["rev-parse", "refs/remotes/origin/main"]
+        ),
+        rewritten_tip
+    );
+    let events = base_sync_events(&rewritten.dir);
+    let event = events.last().expect("base-sync event");
+    assert_eq!(event["result"], "conflict");
+    assert_eq!(event["defaultTip"], rewritten_tip.as_str());
 }

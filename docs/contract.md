@@ -9651,17 +9651,21 @@ resolution over it.
 
 When the run wants its pull request ready for review, ADLC first brings origin's run branch up to date with origin's
 default branch (§9.1, "Update merges"). ADLC writes and pushes the update merge itself, inside the `base-sync`
-phase, and keeps the local branch at the certified commit. A stacked run is not updated and logs `result: skipped`.
-A branch that already holds the default branch tip is left as it is and logs `result: current`. A branch that is
-behind is updated and logs `result: updated`; the check then refuses and asks for `done` again. A failed fetch or
-push logs `result: failed` and keeps the previous behavior.
+phase. After a clean update, the local branch stays at the certified commit. A stacked run is not updated and logs
+`result: skipped`. A branch that already holds the default branch tip is left as it is and logs `result: current`. A
+branch that is behind is updated and logs `result: updated`; the check then refuses and asks for `done` again. A
+failed fetch or push logs `result: failed` and keeps the previous behavior. ADLC moves the local
+`refs/remotes/origin/<default>` ref to the default branch tip it checked, also when origin's default branch was
+rewritten.
 
 When the merge conflicts, the pull request stays a draft and a ready pull request is refused with `gh pr ready <n>
---undo`. ADLC writes `base-sync-conflict.json` in the run folder with the conflicting files and the default branch
-commit, and logs `result: conflict`. The refusal names the files, `git merge origin/<default>`, a plain push, and
-the blocker report with `git merge --abort` when the conflict is hard. While that file exists, `mayWrite` at
-`pull-request` lists only those files, and the shell may run only `git merge origin/<default>`, `git merge --abort`
-and a plain `git commit` with `--no-edit`, `-m` or `-F` (with `-a` or `--all` to stage resolved files). A resolution
+--undo`. ADLC writes `base-sync-conflict.json` in the run folder with the conflicting files, the default branch name
+and its commit, and logs `result: conflict`. When origin's run branch holds an earlier update merge over the
+certified commit, ADLC first moves the local checkout to that merge, so the resolution builds on it and the push is a
+fast-forward. The refusal names the files, `git merge origin/<default>`, a plain push, and the blocker report with
+`git merge --abort` when the conflict is hard. While that file exists, `mayWrite` at `pull-request` lists only those
+files, and the shell may run only `git merge origin/<default>` for the recorded default branch, `git merge --abort`
+and a plain `git commit` with `--no-edit` or `-m` (with `-a` or `--all` to stage resolved files). A resolution
 that `resolution::find` accepts logs `result: resolved` and clears the file. A mechanical resolution goes on to
 ready. An edited resolution holds the draft and passes the step with a resolution flag, which opens a resolution
 round after the run finishes (§6, "Conflict resolutions after the certificate"). A resolution that changes another

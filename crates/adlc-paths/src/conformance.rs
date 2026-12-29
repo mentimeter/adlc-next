@@ -109,6 +109,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
         StepContext,
         TestConfigRepair,
         Option<PendingRestore>,
+        Option<String>,
         String,
         Value,
     );
@@ -118,6 +119,11 @@ pub fn tool_before_reply(input: &Value) -> Value {
             None | Some(Value::Bool(false)) => TestConfigRepair::Inactive,
             Some(Value::Bool(true)) => TestConfigRepair::Writable,
             Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
+        };
+        let base_sync_default = match context.get("baseSyncDefault") {
+            None => None,
+            Some(Value::String(branch)) => Some(branch.clone()),
+            Some(_) => return Err("field `context.baseSyncDefault` must be a string".into()),
         };
         let restore = pending_restore(context)?;
         let request = object_field(object, "request")?;
@@ -140,10 +146,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, restore, tool, args))
+        Ok((step, repair, restore, base_sync_default, tool, args))
     };
     match read() {
-        Ok((step, repair, restore, tool, args)) => {
+        Ok((step, repair, restore, base_sync_default, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -162,8 +168,18 @@ pub fn tool_before_reply(input: &Value) -> Value {
                     })
                     .unwrap_or_else(|| {
                         // The same order as the session guard.
-                        crate::restore::check(&step, restore.as_ref(), &tool, &args)
-                            .unwrap_or_else(|| decide_guarded(&step, &[], &tool, &args, repair))
+                        crate::restore::check(&step, restore.as_ref(), &tool, &args).unwrap_or_else(
+                            || {
+                                decide_guarded(
+                                    &step,
+                                    &[],
+                                    &tool,
+                                    &args,
+                                    repair,
+                                    base_sync_default.as_deref(),
+                                )
+                            },
+                        )
                     })
                     .to_json();
             reply["id"] = id;

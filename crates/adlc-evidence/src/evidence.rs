@@ -1351,9 +1351,13 @@ pub enum BaseSync {
         default_tip: String,
         files: Vec<String>,
     },
-    /// The update merge conflicts. ADLC pushed nothing.
+    /// The update merge conflicts. ADLC pushed nothing. `default` is origin's default
+    /// branch name, `head` is the tip of origin's run branch that the resolution builds on,
+    /// and `files` are the conflicting files.
     Conflict {
+        default: String,
         default_tip: String,
+        head: String,
         files: Vec<String>,
     },
     /// Origin was unreachable, or the fetch or push failed.
@@ -1479,7 +1483,12 @@ fn sync_run_branch_inner(repo: &Path, branch: &str, certified: &str) -> Result<B
     }
     let Some(head) = write_merge(repo, first, &default_tip, BASE_SYNC_MERGE_MESSAGE)? else {
         let files = conflict_files(repo, first, &default_tip)?;
-        return Ok(BaseSync::Conflict { default_tip, files });
+        return Ok(BaseSync::Conflict {
+            default: default_branch,
+            default_tip,
+            head: first.to_owned(),
+            files,
+        });
     };
     let reference = format!("refs/heads/{branch}");
     if push_specs(&publisher, "origin", &[format!("{head}:{reference}")]).is_err() {
@@ -1527,7 +1536,8 @@ fn fetch_object_refs(
     Ok(())
 }
 
-/// Moves the local `refs/remotes/origin/<branch>` ref forward to `tip`, as `git fetch` would.
+/// Moves the local `refs/remotes/origin/<branch>` ref to `tip`, as `git fetch` would, also
+/// when origin's default branch was rewritten.
 fn track_default(repo: &Path, branch: &str, tip: &str) -> Result<(), Error> {
     if branch.is_empty() {
         return Ok(());
@@ -1536,7 +1546,7 @@ fn track_default(repo: &Path, branch: &str, tip: &str) -> Result<(), Error> {
     let old = git::resolve(repo, &reference)?;
     match old {
         Some(old) if old == tip => {}
-        Some(old) if crate::update_merge::is_ancestor(repo, &old, tip)? => {
+        Some(old) => {
             git::text(
                 repo,
                 &[
@@ -1550,7 +1560,6 @@ fn track_default(repo: &Path, branch: &str, tip: &str) -> Result<(), Error> {
                 &[],
             )?;
         }
-        Some(_) => {}
         None => {
             git::text(
                 repo,

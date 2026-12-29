@@ -163,6 +163,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                     test_config_repair: self.1,
                     restore: None,
                     broad_test: None,
+                    base_sync_default: None,
                 },
             )];
             if self.0 {
@@ -173,6 +174,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                         test_config_repair: TestConfigRepair::Inactive,
                         restore: None,
                         broad_test: None,
+                        base_sync_default: None,
                     },
                 ));
             }
