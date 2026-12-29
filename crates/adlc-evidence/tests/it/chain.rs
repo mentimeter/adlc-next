@@ -105,15 +105,18 @@ fn vectors_match_check_statements() {
 }
 
 fn newer_writer_bytes(entries: &[(String, Vec<u8>)], previous: Option<&str>) -> Vec<u8> {
-    let mut value: serde_json::Value = serde_json::from_slice(&entries[2].1).unwrap();
-    value["predicate"]["tool"]["version"] = serde_json::json!("999.0.0");
-    value["predicate"]["futureField"] = serde_json::json!(true);
+    let mut text = String::from_utf8(entries[2].1.clone()).unwrap();
+    text.pop();
     if let Some(previous) = previous {
-        value["predicate"]["previous"] = serde_json::json!(previous);
+        let marker = "\"previous\":";
+        let start = text.find(marker).unwrap() + marker.len();
+        let end = text[start..].find(",\"time\":").unwrap() + start;
+        text.replace_range(start..end, &serde_json::to_string(previous).unwrap());
     }
-    let mut bytes = serde_json::to_vec(&value).unwrap();
-    bytes.push(b'\n');
-    bytes
+    text = text.replacen("\"version\":\"0.0.0\"", "\"version\":\"999.0.0\"", 1);
+    text = text.replacen("\"predicate\":{", "\"predicate\":{\"futureField\":true,", 1);
+    text.push('\n');
+    text.into_bytes()
 }
 
 fn tree_for_statement(repo: &std::path::Path, bytes: &[u8]) -> String {

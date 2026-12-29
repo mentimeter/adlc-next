@@ -175,46 +175,77 @@ enum Edit {
     ToolField,
     Result,
     Step,
+    Fail,
+}
+
+/// Edits a canonical statement while keeping its known fields in canonical order.
+fn edited_bytes(bytes: &[u8], edit: Edit, version: &str, previous: Option<&str>) -> Vec<u8> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    let old_version = value["predicate"]["tool"]["version"].as_str().unwrap();
+    let mut text = String::from_utf8(bytes.to_vec()).unwrap();
+    text.pop();
+    if let Some(previous) = previous {
+        let marker = "\"previous\":";
+        let start = text.find(marker).unwrap() + marker.len();
+        let end = text[start..].find(",\"time\":").unwrap() + start;
+        text.replace_range(start..end, &serde_json::to_string(previous).unwrap());
+    }
+    text = text.replacen(
+        &format!("\"version\":\"{old_version}\""),
+        &format!("\"version\":\"{version}\""),
+        1,
+    );
+    match edit {
+        Edit::PredicateField => {
+            text = text.replacen("\"predicate\":{", "\"predicate\":{\"futureField\":true,", 1);
+        }
+        Edit::ToolField => {
+            text = text.replacen("\"tool\":{", "\"tool\":{\"futureField\":true,", 1);
+        }
+        Edit::Result => {
+            let old = value["predicate"]["result"].as_str().unwrap();
+            text = text.replacen(
+                &format!("\"result\":\"{old}\""),
+                "\"result\":\"future-result\"",
+                1,
+            );
+        }
+        Edit::Fail => {
+            let old = value["predicate"]["result"].as_str().unwrap();
+            text = text.replacen(&format!("\"result\":\"{old}\""), "\"result\":\"fail\"", 1);
+        }
+        Edit::Step => {
+            let old = value["predicate"]["step"].as_str().unwrap();
+            text = text.replacen(
+                &format!("\"step\":\"{old}\""),
+                "\"step\":\"future-step\"",
+                1,
+            );
+        }
+    }
+    let mut bytes = text.into_bytes();
+    bytes.push(b'\n');
+    bytes
 }
 
 fn rewrite(repo: &Path, entries: &[(String, Vec<u8>)], changes: &[(usize, Edit, &str)]) {
+    rewrite_with(repo, entries, changes, true);
+}
+
+fn rewrite_with(
+    repo: &Path,
+    entries: &[(String, Vec<u8>)],
+    changes: &[(usize, Edit, &str)],
+    sign: bool,
+) {
     let Some(start) = changes.iter().map(|(index, _, _)| *index).min() else {
         return;
     };
     let mut new_bytes: Vec<Vec<u8>> = entries.iter().map(|(_, bytes)| bytes.clone()).collect();
     for i in start..entries.len() {
-        let change = changes.iter().find(|(index, _, _)| *index == i);
-        if let Some((_, edit, version)) = change {
-            match edit {
-                Edit::Step => {
-                    let mut st: Statement = serde_json::from_slice(&entries[i].1).unwrap();
-                    st.predicate.step = "future-step".into();
-                    st.predicate.tool.version = (*version).into();
-                    if i > start {
-                        st.predicate.previous = Some(sha256(&new_bytes[i - 1]));
-                    }
-                    let mut bytes = serde_json::to_vec(&st).unwrap();
-                    bytes.push(b'\n');
-                    new_bytes[i] = bytes;
-                }
-                _ => {
-                    let mut value: serde_json::Value =
-                        serde_json::from_slice(&entries[i].1).unwrap();
-                    value["predicate"]["tool"]["version"] = json!(version);
-                    if i > start {
-                        value["predicate"]["previous"] = json!(sha256(&new_bytes[i - 1]));
-                    }
-                    match edit {
-                        Edit::PredicateField => value["predicate"]["futureField"] = json!(true),
-                        Edit::ToolField => value["predicate"]["tool"]["futureField"] = json!(true),
-                        Edit::Result => value["predicate"]["result"] = json!("future-result"),
-                        Edit::Step => unreachable!(),
-                    }
-                    let mut bytes = serde_json::to_vec(&value).unwrap();
-                    bytes.push(b'\n');
-                    new_bytes[i] = bytes;
-                }
-            }
+        if let Some((_, edit, version)) = changes.iter().find(|(index, _, _)| *index == i) {
+            let previous = (i > start).then(|| sha256(&new_bytes[i - 1]));
+            new_bytes[i] = edited_bytes(&entries[i].1, *edit, version, previous.as_deref());
         } else {
             let mut st: Statement = serde_json::from_slice(&entries[i].1).unwrap();
             st.predicate.previous = Some(sha256(&new_bytes[i - 1]));
@@ -228,6 +259,7 @@ fn rewrite(repo: &Path, entries: &[(String, Vec<u8>)], changes: &[(usize, Edit, 
     } else {
         Some(entries[start - 1].0.clone())
     };
+    let mut resigner = sign.then(|| support::Resigner::new(repo));
     for bytes in &new_bytes[start..] {
         let blob =
             String::from_utf8(git_bytes(repo, &["hash-object", "-w", "--stdin"], bytes)).unwrap();
@@ -249,7 +281,10 @@ fn rewrite(repo: &Path, entries: &[(String, Vec<u8>)], changes: &[(usize, Edit, 
             args.extend(["-p", parent.as_str()]);
         }
         let commit = git(repo, &args);
-        parent = Some(commit);
+        parent = Some(match resigner.as_mut() {
+            Some(resigner) => resigner.sign_commit(&commit, &format!("refs/adlc/cert/{ID}")),
+            None => commit,
+        });
     }
     git(
         repo,
@@ -451,6 +486,33 @@ fn newer_writer_follows_the_setting_contract() {
             );
         }
     }
+    // A newer-writer record from an unsigned commit fails the signature check.
+    let f = Fixture::new(&config(&json!({}), false), None);
+    let entries = f.chain();
+    rewrite_with(
+        &f.repo.0,
+        &entries,
+        &[(5, Edit::PredicateField, "999.0.0")],
+        false,
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(report.text.contains("Signatures:"), "{}", report.text);
+    // A newer-writer record does not hide a failed step in the readable chain.
+    let f = Fixture::new(&config(&json!({}), false), None);
+    let entries = f.chain();
+    rewrite(
+        &f.repo.0,
+        &entries,
+        &[
+            (2, Edit::Fail, GATE_VERSION),
+            (5, Edit::PredicateField, "999.0.0"),
+        ],
+    );
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(report.text.contains("Missing passing"), "{}", report.text);
+    assert!(report.text.contains("Newer writer"), "{}", report.text);
 }
 
 #[test]

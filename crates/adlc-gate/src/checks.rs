@@ -970,6 +970,7 @@ fn branch_test_removals(
 pub(crate) fn check(
     view: &git::View,
     id: &str,
+    entries: &[(String, Vec<u8>)],
     folder: &str,
     ticket: &Value,
     policy: &BasePolicy,
@@ -985,11 +986,10 @@ pub(crate) fn check(
     let top = view.path.as_path();
     let base = view.base.as_str();
     let head = view.head.as_str();
-    let entries = adlc_evidence::read_chain(top, id)?;
     let statements: Vec<Statement> = entries
         .iter()
-        .map(|(_, bytes)| {
-            serde_json::from_slice(bytes).map_err(|_| {
+        .map(|(commit, bytes)| {
+            adlc_evidence::statement_for_gate(commit, bytes).map_err(|_| {
                 error(
                     "Invalid statement; restore the certificate ref.",
                     "Restore the certificate ref with valid statements, then retry verify.",
@@ -999,28 +999,41 @@ pub(crate) fn check(
         .collect::<Result<_, _>>()?;
     let eval = statements.first().is_some_and(|st| st.predicate.eval);
     let mut findings = vec![];
+    let is_newer = |st: &Statement| {
+        adlc_evidence::release::compare_versions(
+            &st.predicate.tool.version,
+            env!("CARGO_PKG_VERSION"),
+        ) == Some(std::cmp::Ordering::Greater)
+    };
     let unknown_steps: Vec<&Statement> = statements
         .iter()
         .filter(|st| !statement_kind(&st.predicate.step))
         .collect();
-    if !unknown_steps.is_empty() {
-        let is_newer = |st: &&Statement| {
-            adlc_evidence::release::compare_versions(
-                &st.predicate.tool.version,
-                env!("CARGO_PKG_VERSION"),
-            ) == Some(std::cmp::Ordering::Greater)
-        };
-        if unknown_steps.iter().all(is_newer) {
-            return Err(error(
-                "newer-writer: statement step is unknown to this gate.",
-                "Update the gate pin to a release that reads the new data, or publish a release that reads it, then retry verify.",
-            ));
-        }
+    let unknown_newer: Vec<(usize, String, String)> = unknown_steps
+        .iter()
+        .filter(|st| is_newer(st))
+        .map(|st| {
+            (
+                statements
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, *st))
+                    .unwrap_or(0),
+                st.predicate.step.clone(),
+                st.predicate.tool.version.clone(),
+            )
+        })
+        .collect();
+    if !unknown_steps.is_empty() && unknown_newer.len() != unknown_steps.len() {
         return Err(error(
             "Unknown statement step; use only contract 9.2 statement kinds and regenerate the certificate.",
             "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
+    let has_newer_unknown_step = !unknown_newer.is_empty();
+    let unknown_newer: Vec<(usize, String, String)> = unknown_newer
+        .into_iter()
+        .map(|(index, step, version)| (index + 1, step, version))
+        .collect();
     let size_name = adlc_signals::steps::RUN_SIZE_EVIDENCE;
     let size_present = statements.iter().any(|statement| {
         statement
@@ -1389,7 +1402,7 @@ pub(crate) fn check(
         prompt_approvals(
             top,
             &statements,
-            &entries,
+            entries,
             policy,
             &report_name,
             &mut violations,
@@ -1399,7 +1412,7 @@ pub(crate) fn check(
             top,
             id,
             &statements,
-            &entries,
+            entries,
             policy,
             host,
             clock,
@@ -1426,7 +1439,7 @@ pub(crate) fn check(
             top,
             id,
             &statements,
-            &entries,
+            entries,
             policy,
             host,
             clock,
@@ -1440,7 +1453,7 @@ pub(crate) fn check(
             top,
             id,
             &statements,
-            &entries,
+            entries,
             policy,
             host,
             clock,
@@ -1452,7 +1465,7 @@ pub(crate) fn check(
     // The approver of each policy plan approval: the GitHub author of a retroactive run's pull
     // request, or the rules and the model approver of the human gate policy.
     let mut policy_approvers = Vec::new();
-    for (statement, (sha, _)) in statements.iter().zip(&entries) {
+    for (statement, (sha, _)) in statements.iter().zip(entries) {
         if statement.predicate.step == "plan-approval"
             && !statement.predicate.eval
             && adlc_evidence::actor(top, sha)? == "policy"
@@ -1518,11 +1531,11 @@ pub(crate) fn check(
     if !policy.delegated_signers {
         delegations.clear();
     }
-    let report = adlc_evidence::check_chain_entries_delegated(
+    let (report, mut newer_writers) = adlc_evidence::check_chain_entries_delegated_with_newer(
         top,
         id,
         &verification,
-        &entries,
+        entries,
         adlc_evidence::Allowed {
             express: policy.allow_express,
             policy: allow_policy,
@@ -1532,6 +1545,16 @@ pub(crate) fn check(
         &delegations,
         clock.now(),
     )?;
+    for (index, step, version) in unknown_newer {
+        if !newer_writers.iter().any(|entry| entry.index == index) {
+            newer_writers.push(adlc_evidence::NewerWriterEntry {
+                index,
+                step,
+                version,
+            });
+        }
+    }
+    newer_writers.sort_by_key(|entry| entry.index);
     let mut delegated: Vec<(String, usize)> = Vec::new();
     for id in report
         .signatures
@@ -1569,7 +1592,7 @@ pub(crate) fn check(
     }
     let policy_approved = statements
         .iter()
-        .zip(&entries)
+        .zip(entries)
         .filter(|(st, _)| st.predicate.step == "plan-approval")
         .map(|(_, (sha, _))| adlc_evidence::actor(top, sha))
         .collect::<Result<Vec<_>, _>>()?
@@ -1609,7 +1632,7 @@ pub(crate) fn check(
         });
     }
     if policy_approved {
-        for (statement, (sha, _)) in statements.iter().zip(&entries) {
+        for (statement, (sha, _)) in statements.iter().zip(entries) {
             if statement.predicate.step == "plan-approval"
                 && adlc_evidence::actor(top, sha)? == "policy"
                 && adlc_evidence::approver(top, sha)?.is_none()
@@ -1624,7 +1647,7 @@ pub(crate) fn check(
                 table.settles(gate, &changed, scope) == Some(adlc_signals::gates::Settles::Grant)
             })
         });
-        for (statement, (sha, _)) in statements.iter().zip(&entries) {
+        for (statement, (sha, _)) in statements.iter().zip(entries) {
             if statement.predicate.step == "plan-approval"
                 && adlc_evidence::actor(top, sha)? == "policy"
                 && adlc_evidence::approver(top, sha)? == Some(adlc_evidence::Approver::Model)
@@ -1780,7 +1803,7 @@ pub(crate) fn check(
         top,
         change_context,
         head,
-        &entries,
+        entries,
         &statements,
         &report,
         eval,
@@ -1936,6 +1959,8 @@ pub(crate) fn check(
                 report_name(step),
                 step,
             )),
+            _ if has_newer_unknown_step
+                && matches!(step.as_str(), "certificate" | "minimal") => {}
             _ => findings.push(format!(
                 "Missing passing {} statement; run this step and publish its certificate.",
                 report_name(step)
@@ -2324,7 +2349,7 @@ pub(crate) fn check(
         id,
         folder,
         &statements,
-        &entries,
+        entries,
         &report.signatures,
         policy,
         &is_test,
@@ -2561,39 +2586,93 @@ pub(crate) fn check(
     // gate does not report it a second time as a test changed after test-first.
     let fixed = fixed_paths(reader, top, id, &statements);
     changed_tests.retain(|path| !fixed.contains(path));
+    let mut newer_steps_raw: Vec<String> = Vec::new();
+    let mut newer_steps: Vec<String> = Vec::new();
+    let mut versions: Vec<String> = Vec::new();
+    for entry in &newer_writers {
+        let raw = if entry.step.is_empty() {
+            "unknown"
+        } else {
+            entry.step.as_str()
+        };
+        if !newer_steps_raw.iter().any(|step| step == raw) {
+            newer_steps_raw.push(raw.to_string());
+            newer_steps.push(redactor.scrub(raw));
+        }
+        if !versions.iter().any(|version| version == &entry.version) {
+            versions.push(entry.version.clone());
+        }
+    }
+    let fail_newer = matches!(policy.newer_writer, crate::policy::NewerWriter::Fail);
+    let mut producer_warnings = Vec::new();
+    let mut newer_writer_warn = false;
+    if !newer_writers.is_empty() {
+        let writers = if versions.is_empty() {
+            "an unknown version".to_string()
+        } else {
+            versions
+                .iter()
+                .map(|version| {
+                    format!(
+                        "adlc-next {}",
+                        crate::report::name(&redactor.scrub(version))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let gate = crate::report::name(&redactor.scrub(env!("CARGO_PKG_VERSION")));
+        let line = format!(
+            "Newer writer: {writers} wrote statements this gate does not know; this gate is adlc-next {gate}. Update the gate pin to a release that reads the data, or publish a release that reads the data."
+        );
+        if fail_newer {
+            findings.push(line);
+        } else {
+            producer_warnings.push(line);
+            newer_writer_warn = true;
+        }
+    }
     let spec_path = format!(".adlc/changes/{folder}/spec.md");
-    let matrix = crate::matrix::Matrix {
-        rows: crate::matrix::rows(&crate::matrix::Facts {
-            statements: current,
-            required: &required,
-            waived: &waived,
-            redactor,
-            head,
-            flaky: !flaky.is_empty(),
-            known_base: !known_base.is_empty(),
-            unproven: &unproven_records,
-            changed_tests: changed_tests.len(),
-            changed_checks,
-            checks_not_frozen,
-            express_approved,
-            github_approved: gate_record.as_ref().is_some_and(|record| {
-                record
-                    .decisions
-                    .iter()
-                    .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
-            }),
-            no_test_proof: no_test_proof.is_some(),
-            test_first_off,
-            test_first_off_refused,
-            config_only_no_test,
-            preserved_behaviour_no_test,
-            retroactive: existing,
-            mutation_incomplete: mutation_error_valid == Some(true),
-            mutation_off: mutation_off_valid == Some(true),
-            zero_mutants: crate::capabilities::no_mutants(reader, top, id, &statements, redactor)
-                .is_some(),
-            carried: carried.is_some(),
+    let mut rows = crate::matrix::rows(&crate::matrix::Facts {
+        statements: current,
+        required: &required,
+        waived: &waived,
+        redactor,
+        head,
+        flaky: !flaky.is_empty(),
+        known_base: !known_base.is_empty(),
+        unproven: &unproven_records,
+        changed_tests: changed_tests.len(),
+        changed_checks,
+        checks_not_frozen,
+        express_approved,
+        github_approved: gate_record.as_ref().is_some_and(|record| {
+            record
+                .decisions
+                .iter()
+                .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
         }),
+        no_test_proof: no_test_proof.is_some(),
+        test_first_off,
+        test_first_off_refused,
+        config_only_no_test,
+        preserved_behaviour_no_test,
+        retroactive: existing,
+        mutation_incomplete: mutation_error_valid == Some(true),
+        mutation_off: mutation_off_valid == Some(true),
+        zero_mutants: crate::capabilities::no_mutants(reader, top, id, &statements, redactor)
+            .is_some(),
+        carried: carried.is_some(),
+    });
+    if has_newer_unknown_step {
+        rows.retain(|row| row.step != "certificate" && row.step != "minimal");
+    }
+    if !newer_writers.is_empty() {
+        rows.retain(|row| !newer_steps_raw.contains(&row.step));
+        rows.extend(crate::matrix::newer_writer_rows(&newer_steps, fail_newer));
+    }
+    let matrix = crate::matrix::Matrix {
+        rows,
         level: recorded_size.clone(),
         spec: git::file(top, head, &spec_path)
             .ok()
@@ -2629,8 +2708,8 @@ pub(crate) fn check(
         countersigned,
         carried,
         matrix,
-        producer_warnings: Vec::new(),
-        newer_writer_warn: false,
+        producer_warnings,
+        newer_writer_warn,
     })
 }
 
@@ -5503,9 +5582,11 @@ mod tests {
         let view = git::View::new(&repo.0, "HEAD", "HEAD").unwrap();
         git::GitRead::certificate(&git::SafeGit(repo.0.clone()), &view.path, "synthetic").unwrap();
         let policy = BasePolicy::read(&view.path, &view.base, None).unwrap();
+        let entries = adlc_evidence::read_chain(&view.path, "synthetic").unwrap();
         let error = match check(
             &view,
             "synthetic",
+            &entries,
             "synthetic",
             &serde_json::json!({}),
             &policy,
