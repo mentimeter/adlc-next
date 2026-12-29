@@ -61,9 +61,12 @@ pub(crate) struct Report {
     /// The follow-ups list: the follow-ups and the not-fixed findings that are not design
     /// changes, highest severity first (see [`super::follow_ups::follow_up_entries`]).
     pub follow_ups: Vec<FollowUpRow>,
-    /// The "Run time" and "Review" sections from the run record's stats (see
+    /// The "Run time" and "Added after approval" sections from the run record's stats (see
     /// [`crate::run_stats::block`]), or empty without stats.
     pub stats: String,
+    /// The "Review" section from the run record's stats (see [`crate::run_stats::review`]),
+    /// or empty without stats. It comes right after Follow-ups.
+    pub review: String,
     /// The line that ends the page, from the run record's stats.
     pub version: Option<super::version_line::VersionLine>,
     /// Whether the page holds the detail sections after the summary: the change statistics,
@@ -601,6 +604,7 @@ impl Report {
                 &|path| certified.and_then(|commit| super::view_url(top, commit, path)),
                 note,
             );
+            report.review = crate::run_stats::review(&stats);
         }
         report.mutants = crate::mutation_explanations::list(dir);
         report.tool_owned = crate::tool_ignore::recorded(dir);
@@ -687,7 +691,7 @@ impl Report {
         let mut parts: Vec<String> = Vec::new();
         if let Some(size) = self.size {
             parts.push(format!(
-                "Run: {}{}",
+                "Level: {}{}",
                 e(&size_meter(size)),
                 self.rule_note(&e)
             ));
@@ -782,6 +786,7 @@ impl Report {
             findings_list(out, e, &self.follow_ups);
             out.push_str("</section>");
         }
+        out.push_str(&self.review);
         if !self.flagged_failures.is_empty() {
             let _ = write!(
                 out,
@@ -948,14 +953,6 @@ impl Report {
             }
         };
         out.push_str("<section class=\"stats\" aria-label=\"Change statistics\">");
-        if let Some(size) = self.size {
-            let _ = write!(
-                out,
-                "<div class=\"stat \"><span>Run:</span><strong>{}</strong>{}</div>",
-                e(&size_meter(size)),
-                self.rule_note(e)
-            );
-        }
         for (label, value, tone) in [
             ("Files changed", stat(number(self.files.len() as u64)), ""),
             (
@@ -1058,7 +1055,7 @@ impl Report {
                 out.push_str("</div><p class=\"note\">Image links are shown when they are available in the record. Flaky shots are warnings.</p>");
             }
         } else {
-            out.push_str("<p class=\"muted\">Visual evidence unavailable. No readable visual-check record was found.</p>");
+            out.push_str("<p class=\"muted\">Visual evidence unavailable.</p>");
         }
         out.push_str("</section>");
 
@@ -1532,6 +1529,11 @@ mod tests {
                 },
             ],
             detail: true,
+            size: Some("deep"),
+            review: crate::run_stats::review(&serde_json::json!({
+                "findings": [{"step": "review", "reviewers": [{"id": "correctness", "raised": 1}]}],
+                "scope": {"changed": 3, "unplanned": 2}
+            })),
             questions: vec![
                 QuestionRow {
                     phase: "P1 Plan".into(),
@@ -1682,6 +1684,19 @@ mod tests {
             html.contains("<h2>Follow-ups (defects: 1 high · suggestions: 1 low)</h2>"),
             "{html}"
         );
+        // The Review section comes right after Follow-ups, and the level shows only in the header.
+        let follow_ups = html.find("<h2>Follow-ups").unwrap();
+        let review = html.find("<h2>🔍 Review</h2>").unwrap();
+        let flagged = html.find("<h2>⚠️ Flagged failures").unwrap();
+        assert!(follow_ups < review && review < flagged, "{html}");
+        assert!(
+            html.contains("<p class=\"meta\">Level: deep ●●●●"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("<span>Run:</span>") && !html.contains("<span>Level:</span>"),
+            "{html}"
+        );
         assert!(
             html.contains(
                 "Nothing is needed from you. To act on one, ask your agent to \"fix R1\"."
@@ -1780,7 +1795,8 @@ mod tests {
         .render();
         assert!(empty.contains("Changed files unavailable"));
         assert!(empty.contains("Validation unavailable"));
-        assert!(empty.contains("Visual evidence unavailable"));
+        assert!(empty.contains("<p class=\"muted\">Visual evidence unavailable.</p>"));
+        assert!(!empty.contains("No readable visual-check record was found"));
         assert!(empty.contains("Added registry package versions unavailable"));
         assert!(!empty.contains("every step passed"));
         assert!(!empty.contains("No changed files."));

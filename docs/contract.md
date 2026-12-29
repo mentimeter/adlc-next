@@ -10007,7 +10007,7 @@ report for the rest (see "`pull-request`: artifacts"):
 
 - 🟡 [ADLC follow-ups (suggestions: 5 low)](https://github.com/example/project/pull/7/artifacts/2)
 
-- 🏁 **Run**: light ●●○○
+- 🏁 **Level**: light ●●○○
 
 - ⏱️ Duration: 2h 41m machine + 1h 28m waiting for you = 4h 09m total
 
@@ -10077,10 +10077,10 @@ The duration line is a list item, `- ⏱️ Duration: …`. It sums the wall tim
 Machine time is the wall time less the owner wait. The times have the form of §7.2, "Run stats", and `+` marks a
 partial value.
 
-The block also shows the current size as one list item, such as `- 🏁 **Run**: light ●●○○`. The size has a meter of
+The block also shows the current size as one list item, such as `- 🏁 **Level**: light ●●○○`. The size has a meter of
 four dots: `quick ●○○○`, `light ●●○○`, `full ●●●○` and `deep ●●●●`. A size that a repository floor set ends with
 ``(repo rule: `<glob>`)`` (§5, "Level floors"). The run report and the architecture tour show the same meter after
-`Run:`.
+`Level:`.
 
 When the run has a passing `base-proof` statement and a published run report, the block shows one Test proof line when
 at least one changed test file is not proof or proves only by a build or load failure:
@@ -10315,14 +10315,13 @@ ADLC block of the description links (see "`pull-request`: the ADLC block"):
 
 | Summary part | Source |
 |---|---|
-| Run level, with its meter of four dots, such as `full ●●●○` | ADLC's current run level |
 | Follow-ups (counts): the hint `Nothing is needed from you. To act on one, ask your agent to "fix <id>".`, then one card for each finding. A card has a heading line with the id, a badge with the severity, and the link, then the labels `Problem`, `Why it matters`, `Fix` and, when there is one, `Reason`, and a folded `Full reviewer text`. At 720 pixels wide or less, a label and its text stack. The heading counts defects and suggestions as the follow-ups summary does, such as `Follow-ups (defects: 1 high · suggestions: 1 low)` | The review records, as the follow-ups list of the description shows it (see "`pull-request`: the follow-up sections") |
+| Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope. It comes right after Follow-ups | The `stats` section of the run record |
 | Flagged failures (n): each failed check that ADLC flagged and continued, folded under its step, cause, failed tests, command and bounded failure summary. The section says that the gate stays red and CI decides | The `build-failure-continued` evidence of each `fail` statement with `flagged: true` (§6, "Build failure: ADLC goes on") |
 | Questions (n): each answered question, folded under its id and text | Run state. See the rules below |
 | Done when (n): one row for each Done-when line, each outside state and the premortem, with what backs it and what the records show | The spec at the commit, the statements of the certificate chain, and the premortem records of the run folder. See "The Done-when table" below |
 | Test proof: a counts line and a folded per-file table, with the path, the base result, the Run B failure, the `Done when` lines and the moved note. A preserved-behaviour run shows the route, the kept behaviours and the tests reviewer's result in place of the table. A run without a `base-proof` statement has no section | The latest passing `base-proof` statement's evidence, the `baseTests` stats, the spec's `- Keeps:` lines, the tests reviewer's result and the run log. See "The Test proof section" below |
 | Run time: the duration line, one row for each phase, the settings that added work, the feedback rounds and a retroactive run | The `stats` section of the run record (§7.2, "Run stats") |
-| Review: one line with the totals, such as `7 raised · 5 confirmed · 2 follow-ups`, a folded table of the findings by step and reviewer, and the planned scope | The `stats` section of the run record |
 | Added after approval: one line for each signal that the run raised after the plan approval, with its id and short reason. A named file that the certified commit holds links to its page there | `addedAfterApproval` in the `stats` section of the run record (§5, "Signals after approval"). The page shows it even when the section has no step |
 | Test selection: one line for the last `build` or `static-checks` check that resolved `"auto"` | The `test-selection` evidence of the certificate chain. A run without the entry has no line; an entry that ADLC cannot read shows "unavailable" |
 | The version line of the ADLC block, at the end of the page | The `stats` section of the run record |
@@ -10438,7 +10437,7 @@ ADLC renders the report from run data only, and no model writes any of it. The d
 | Added registry package versions | The changed lockfiles at the run base and the commit (§5, "`advisory-check`"). Other dependency kinds are not listed |
 
 The page title is the title of the change, with no run handle. The page header, with or without the detail, is one
-line of parts in this order, joined with ` · `: `Run: full ●●●○`, the named issue, `Spec` and `Commit`, which shows the
+line of parts in this order, joined with ` · `: `Level: full ●●●○`, the named issue, `Spec` and `Commit`, which shows the
 last 6 digits of the commit. The commit, the issue and the spec link to their pages. The line reads the origin of the
 repository and run state. A reference without a known web address stays plain text.
 

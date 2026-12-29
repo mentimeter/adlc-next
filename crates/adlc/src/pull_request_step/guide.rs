@@ -546,7 +546,7 @@ pub(crate) const HEAVY_LOAD_LINE: &str = "- ⚠️ The machine was under heavy l
 
 /// The ADLC block, the last part of the footer (contract §6, "`pull-request`: the ADLC
 /// block"): its heading, then the `incomplete` lines of checks that did not pass, the
-/// follow-ups part, the run line, the duration line, the heavy load note and the version
+/// follow-ups part, the level line, the duration line, the heavy load note and the version
 /// line, each when it has one. The note comes only with the duration line. Empty when it has none. `first` marks the first section of the
 /// footer, whose heading starts with the compass.
 fn adlc_block(
@@ -565,7 +565,7 @@ fn adlc_block(
         .map(Some)
         .chain([
             Some(follow_ups.to_owned()).filter(|part| !part.is_empty()),
-            size.map(|size| format!("- 🏁 **Run**: {size}")),
+            size.map(|size| format!("- 🏁 **Level**: {size}")),
             duration.map(|line| format!("- {line}")),
             heavy_load.then(|| HEAVY_LOAD_LINE.to_owned()),
             stats
@@ -1115,17 +1115,17 @@ mod tests {
             };
             assert_eq!(body, expected, "{name}");
         }
-        // The run line is a list item with the size meter. The follow-ups item comes before it.
+        // The level line is a list item with the size meter. The follow-ups item comes before it.
         for (size, expected) in [
-            (Some("quick ●○○○"), Some("- 🏁 **Run**: quick ●○○○")),
-            (Some("light ●●○○"), Some("- 🏁 **Run**: light ●●○○")),
-            (Some("full ●●●○"), Some("- 🏁 **Run**: full ●●●○")),
-            (Some("deep ●●●●"), Some("- 🏁 **Run**: deep ●●●●")),
+            (Some("quick ●○○○"), Some("- 🏁 **Level**: quick ●○○○")),
+            (Some("light ●●○○"), Some("- 🏁 **Level**: light ●●○○")),
+            (Some("full ●●●○"), Some("- 🏁 **Level**: full ●●●○")),
+            (Some("deep ●●●●"), Some("- 🏁 **Level**: deep ●●●●")),
             (None, None),
         ] {
             let block = adlc_block(None, "- 🟡 follow-ups", true, &[], false, size);
             assert_eq!(
-                block.lines().find(|line| line.contains("**Run**")),
+                block.lines().find(|line| line.contains("**Level**")),
                 expected
             );
             assert_eq!(

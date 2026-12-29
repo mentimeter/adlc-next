@@ -997,7 +997,6 @@ pub(crate) fn block_linked(
         text.push_str(&format!("<p class=\"muted\">{line}.</p>"));
     }
     text.push_str("</section>");
-    text.push_str(&review_html(stats));
     text.push_str(&added_html(stats, link));
     text
 }
@@ -1091,8 +1090,8 @@ fn rounds_html(stats: &Value) -> String {
 }
 
 /// The "Review" section: the review findings by reviewer and the planned scope. Empty when the
-/// section has neither.
-fn review_html(stats: &Value) -> String {
+/// section has neither. The run report shows it right after Follow-ups.
+pub fn review(stats: &Value) -> String {
     let mut rows = String::new();
     // The totals of the five counts, in the order of the table's columns.
     let mut totals = [0u64; 5];

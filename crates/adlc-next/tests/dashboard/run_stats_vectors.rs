@@ -88,6 +88,14 @@ fn run_stats_block_vectors_pass() {
             "{}",
             case.at()
         );
+        if let Some(review) = case.value.get("review").and_then(Value::as_str) {
+            assert_eq!(
+                run_stats::review(&case.value["stats"]),
+                review,
+                "{} review",
+                case.at()
+            );
+        }
     }
 }
 

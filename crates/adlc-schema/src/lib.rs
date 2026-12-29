@@ -1474,6 +1474,8 @@ pub const SPECS: &[Spec] = &[
             req("stats", Ty::Obj),
             // The folded block for the description, or the empty text when the section has no step.
             req("expect", Ty::Str),
+            // The Review section, when the case checks it apart from the run time block.
+            opt("review", Ty::Str),
         ],
         check: |_| Ok(()),
     },
