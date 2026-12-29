@@ -2926,9 +2926,13 @@ fn base_sync_before_ready() {
     );
 }
 
-/// Resolve the open base-sync conflict in `fixture` with `text`, optionally add `extra`, push
-/// the merge and return its commit.
-fn resolve_base_sync(fixture: &BaseSyncRepo, text: &str, extra: Option<(&str, &str)>) -> String {
+/// Resolve the open base-sync conflict in `fixture` with `text`, optionally add `extra`, and
+/// return the resolution commit without pushing it.
+fn resolve_base_sync_locally(
+    fixture: &BaseSyncRepo,
+    text: &str,
+    extra: Option<(&str, &str)>,
+) -> String {
     let started = fixture::output(
         &fixture.repo.0,
         &[
@@ -2952,7 +2956,13 @@ fn resolve_base_sync(fixture: &BaseSyncRepo, text: &str, extra: Option<(&str, &s
         &fixture.repo.0,
         &["commit", "--quiet", "--no-gpg-sign", "--no-edit"],
     );
-    let resolution = git(&fixture.repo.0, &["rev-parse", "HEAD"]);
+    git(&fixture.repo.0, &["rev-parse", "HEAD"])
+}
+
+/// Resolve the open base-sync conflict in `fixture` with `text`, optionally add `extra`, push
+/// the merge and return its commit.
+fn resolve_base_sync(fixture: &BaseSyncRepo, text: &str, extra: Option<(&str, &str)>) -> String {
+    let resolution = resolve_base_sync_locally(fixture, text, extra);
     git(
         &fixture.repo.0,
         &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
@@ -3008,6 +3018,87 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
             if next.contains("git merge --abort") && next.contains("blocker")),
         "{outcome:?}"
     );
+
+    // A conflict followed by a clean update clears the old conflict record.
+    let cleared = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let outcome = base_sync_check(
+        &cleared,
+        vec![base_sync_pull(&cleared.certified, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, .. }
+            if message.contains("conflicts") && message.contains("src/lib.rs")),
+        "{outcome:?}"
+    );
+    assert!(cleared.dir.join("base-sync-conflict.json").exists());
+    let _ = rewrite_default(&cleared, "default-only.md", "two\n");
+    let outcome = base_sync_check(
+        &cleared,
+        vec![base_sync_pull(&cleared.certified, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. }
+            if next.contains("ADLC updated the branch; call done again")),
+        "{outcome:?}"
+    );
+    assert!(!cleared.dir.join("base-sync-conflict.json").exists());
+    let event = base_sync_events(&cleared.dir)
+        .last()
+        .cloned()
+        .expect("base-sync event");
+    assert_eq!(event["result"], "updated");
+
+    // A conflict followed by a current branch clears the old conflict record.
+    let current = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &current,
+        vec![base_sync_pull(&current.certified, true)],
+        Settings::default(),
+    );
+    assert!(current.dir.join("base-sync-conflict.json").exists());
+    let current_clone = current.repo.0.join(".git/person");
+    git(
+        &current_clone,
+        &["reset", "--quiet", "--hard", &current.base],
+    );
+    git(
+        &current_clone,
+        &["push", "--quiet", "--force", "origin", "main"],
+    );
+    let _ = base_sync_check(
+        &current,
+        vec![base_sync_pull(&current.certified, true)],
+        Settings::default(),
+    );
+    assert!(!current.dir.join("base-sync-conflict.json").exists());
+    let event = base_sync_events(&current.dir)
+        .last()
+        .cloned()
+        .expect("base-sync event");
+    assert_eq!(event["result"], "current");
+
+    // A conflict followed by a stacked skip clears the old conflict record.
+    let skipped = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
+    let _ = base_sync_check(
+        &skipped,
+        vec![base_sync_pull(&skipped.certified, true)],
+        Settings::default(),
+    );
+    assert!(skipped.dir.join("base-sync-conflict.json").exists());
+    stack_signals(&skipped.dir, &skipped.base);
+    let _ = base_sync_check(
+        &skipped,
+        vec![base_sync_pull(&skipped.certified, false)],
+        Settings::default(),
+    );
+    assert!(!skipped.dir.join("base-sync-conflict.json").exists());
+    let event = base_sync_events(&skipped.dir)
+        .last()
+        .cloned()
+        .expect("base-sync event");
+    assert_eq!(event["result"], "skipped");
 
     // Mechanical resolution: taking one side passes, and the conflict file is cleared.
     let mechanical = base_sync_repo(&[("src/lib.rs", "pub fn run() -> u32 { 7 }\n")]);
@@ -3146,6 +3237,58 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
     );
     assert_eq!(outcome, Outcome::Pass);
     assert!(!chained.dir.join("base-sync-conflict.json").exists());
+
+    // A chained resolution committed locally but not pushed asks for the push, not a reset.
+    let unpushed = base_sync_repo(&[("default-only.md", "one\n")]);
+    let _ = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&unpushed.certified, false)],
+        Settings::default(),
+    );
+    let earlier = git(
+        &unpushed.repo.0.join(".git/remote.git"),
+        &["rev-parse", "refs/heads/change"],
+    );
+    let _ = advance_default(&unpushed, "src/lib.rs", "pub fn run() -> u32 { 7 }\n");
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&earlier, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("src/lib.rs") && next.contains("git merge origin/main")),
+        "{outcome:?}"
+    );
+    let resolution = resolve_base_sync_locally(&unpushed, "pub fn run() -> u32 { 1 }\n", None);
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&earlier, true)],
+        Settings::default(),
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if next.contains("git push origin HEAD")
+                && !next.contains("git reset")
+                && !message.contains("Check out")),
+        "{outcome:?}"
+    );
+    assert_eq!(git(&unpushed.repo.0, &["rev-parse", "HEAD"]), resolution);
+    let event = base_sync_events(&unpushed.dir)
+        .last()
+        .cloned()
+        .expect("base-sync event");
+    assert_eq!(event["result"], "conflict");
+    git(
+        &unpushed.repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/change"],
+    );
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
 
     // A hard conflict after an earlier update can still be aborted from the moved checkout.
     let chained_hard = base_sync_repo(&[("default-only.md", "one\n")]);

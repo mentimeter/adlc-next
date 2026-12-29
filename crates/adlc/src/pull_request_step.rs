@@ -1189,6 +1189,10 @@ fn certificate_error() -> Refusal {
 /// The file that records an open base-sync conflict in the run folder.
 pub(crate) const BASE_SYNC_CONFLICT_FILE: &str = "base-sync-conflict.json";
 
+fn clear_base_sync_conflict(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(BASE_SYNC_CONFLICT_FILE));
+}
+
 /// The conflicting files of an open base-sync conflict, or `None` when no conflict is open.
 pub(crate) fn base_sync_conflict_files(dir: &Path) -> Option<Vec<String>> {
     if !dir.join(BASE_SYNC_CONFLICT_FILE).exists() {
@@ -1264,7 +1268,7 @@ fn log_resolution(
     certified: &str,
     default_tip: Option<&str>,
 ) -> Result<(), Refusal> {
-    let _ = std::fs::remove_file(dir.join(BASE_SYNC_CONFLICT_FILE));
+    clear_base_sync_conflict(dir);
     if base_sync_resolution_logged(dir, &found.commit) {
         return Ok(());
     }
@@ -1316,6 +1320,22 @@ fn base_sync_conflict_refusal(
             ),
         ))
     }
+}
+
+/// Whether the local resolution commit already merges `default_tip` over the update merge
+/// `target` that origin's run branch holds, so only its push is missing.
+fn local_resolution_needs_push(
+    top: &Path,
+    resolution: Option<&Resolution>,
+    target: &str,
+    default_tip: &str,
+) -> bool {
+    let Some(found) = resolution else {
+        return false;
+    };
+    read_git(top, &["rev-parse", &format!("{}^1", found.commit)])
+        .is_ok_and(|parent| parent == target)
+        && crate::signals::is_ancestor(top, default_tip, &found.commit).unwrap_or(false)
 }
 
 /// Moves the local checkout from the certified commit to the earlier update merge `target`
@@ -1581,6 +1601,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         if expected == Some(false) {
             let stack = crate::signals::active_stack(ctx.top, ctx.state_dir, &head);
             if stack.is_some() {
+                clear_base_sync_conflict(ctx.state_dir);
                 log_base_sync(
                     ctx.state_dir,
                     "skipped",
@@ -1604,6 +1625,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                         });
                         match sync {
                             Ok(adlc_evidence::BaseSync::Current) => {
+                                clear_base_sync_conflict(ctx.state_dir);
                                 log_base_sync(
                                     ctx.state_dir,
                                     "current",
@@ -1619,6 +1641,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                 default_tip,
                                 files,
                             }) => {
+                                clear_base_sync_conflict(ctx.state_dir);
                                 log_base_sync(
                                     ctx.state_dir,
                                     "updated",
@@ -1639,6 +1662,28 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                 head: sync_head,
                                 files,
                             }) => {
+                                if local_resolution_needs_push(
+                                    ctx.top,
+                                    resolution.as_ref(),
+                                    &sync_head,
+                                    &default_tip,
+                                ) {
+                                    log_base_sync(
+                                        ctx.state_dir,
+                                        "conflict",
+                                        certified,
+                                        Some(&default_tip),
+                                        None,
+                                        &files,
+                                        ms,
+                                    )?;
+                                    return Ok(not_ready(
+                                        format!(
+                                            "The conflict resolution on `{branch}` is committed locally but not yet on origin, so origin's `{branch}` branch still conflicts with origin's `{default}` branch."
+                                        ),
+                                        "Run `git push origin HEAD`, then call done.",
+                                    ));
+                                }
                                 if let Err(why) = prepare_conflict_checkout(
                                     ctx.top, branch, certified, &sync_head,
                                 ) {
