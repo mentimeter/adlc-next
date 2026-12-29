@@ -925,6 +925,7 @@ fn previous_covered(repo: &Repo, st: &state::RunState, dir: &Path) -> Option<Cov
         &repo.top,
         &[
             "show",
+            // adlc-lint-ignore run-data-reference -- Reads the approved plan spec from the approval commit.
             &format!("{commit}:.adlc/changes/{}/spec.md", st.folder()),
         ],
     )
@@ -933,6 +934,7 @@ fn previous_covered(repo: &Repo, st: &state::RunState, dir: &Path) -> Option<Cov
         &repo.top,
         &[
             "show",
+            // adlc-lint-ignore run-data-reference -- Reads the approved plan ticket from the approval commit.
             &format!("{commit}:.adlc/changes/{}/ticket.json", st.folder()),
         ],
     )

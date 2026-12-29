@@ -733,6 +733,7 @@ pub(crate) fn restore_approved_plan(
     let folder = st.folder();
     let mut changed = false;
     for file in ["spec.md", "ticket.json"] {
+        // adlc-lint-ignore run-data-reference -- Reads the approved plan file from its commit.
         let path = format!("{commit}:.adlc/changes/{folder}/{file}");
         let text = read(&repo.top, &["show", &path]).map_err(|error| {
             Refusal::new(
@@ -744,6 +745,7 @@ pub(crate) fn restore_approved_plan(
                 "Ask the owner to check the run's evidence chain, then call next.",
             )
         })?;
+        // adlc-lint-ignore run-data-reference -- Restores the approved plan file into the working tree.
         let target = repo.top.join(format!(".adlc/changes/{folder}/{file}"));
         if std::fs::read_to_string(&target).ok().as_deref() != Some(text.as_str()) {
             if let Some(parent) = target.parent() {
@@ -768,6 +770,7 @@ pub(crate) fn restore_approved_plan(
     if changed {
         // ADLC commits the restored plan files with its own plan subject.
         let folder = st.folder();
+        // adlc-lint-ignore run-data-reference -- Names the restored plan folder in the refusal.
         let prefix = format!(".adlc/changes/{folder}");
         let committed = crate::planning::commit_run_folder(repo, "plan-approval", folder, true);
         if !committed {

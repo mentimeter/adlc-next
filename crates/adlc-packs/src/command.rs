@@ -1618,6 +1618,7 @@ mod settle_tests {
         }
         #[cfg(not(unix))]
         {
+            // adlc-lint-ignore shell-command-from-values -- The non-Unix test fallback asks sh to probe the pid of its own child.
             !Command::new("sh")
                 .args(["-c", &format!("kill -0 {pid}")])
                 .stderr(Stdio::null())

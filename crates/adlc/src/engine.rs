@@ -9585,7 +9585,9 @@ mod tests {
             .unwrap();
             crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap()
         };
+        // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
         let spec_path = format!(".adlc/changes/{folder}/spec.md");
+        // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
         let ticket_path = format!(".adlc/changes/{folder}/ticket.json");
         let spec = "# Export rows\n\n## Intent\nKeep rows readable.\n\n## Done when\nRows are exported.\n\n## Behavior choices\n- Plain text.\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `true`\n";
         let ticket = json!({"schema":"adlc.ticket/1","id":run,"title":"Export","scope":["src/**"],"size":"full","steps":["plan"],"decisions":[],"tests":{"required":false,"skipReason":"Docs"}}).to_string();
