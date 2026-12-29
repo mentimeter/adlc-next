@@ -1,0 +1,1 @@
+{"fixes":[{"review":"ran","size":"light","tier":"cheap"},{"carried":["frozen-test"],"review":"ran","size":"quick","tier":"mid"}],"paths":["crates/adlc-next/tests/dashboard/dashboard.rs","crates/adlc/src/dashboard/repos.rs","crates/adlc/src/github_token.rs"],"schema":"adlc.fix-paths/1"}
