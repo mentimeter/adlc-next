@@ -296,7 +296,7 @@ fn done_takes_the_harness_answer_from_the_working_tree() {
     assert_eq!(
         premortem_step::check_with(&f.ctx(true), true),
         Outcome::Waiting {
-            message: "A harness subagent runs the premortem. Dispatch it as given, write .adlc/changes/runs/r1/premortem.json, then call done.".into(),
+            message: "A harness subagent runs the premortem. Dispatch it as given, write .adlc/changes/r1/premortem.json, then call done.".into(),
         }
     );
     f.harness_answer(&two_items().to_string());
@@ -370,7 +370,19 @@ fn require_cover_fails_closed_and_keeps_a_checked_copy() {
         "{}",
         refusal.message
     );
-    assert!(refusal.next.contains("git add -- "), "{}", refusal.next);
+    assert!(
+        refusal.next.contains("without committing it"),
+        "{}",
+        refusal.next
+    );
+    assert!(
+        refusal.next.contains(&format!(
+            ".adlc/changes/{RUN}/{}",
+            premortem_step::COVER_FILE
+        )),
+        "{}",
+        refusal.next
+    );
     assert!(premortem_step::acted_on(&f.state).is_err());
 
     for bad in ["{", "[]"] {
