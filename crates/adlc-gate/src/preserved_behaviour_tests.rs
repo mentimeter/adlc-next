@@ -473,7 +473,7 @@ fn row_fail_required_ci_missing() {
 }
 
 /// A retroactive plan whose preserved-behaviour line is ignored by ADLC because it lists a
-/// changed test in `## Changed tests`, with the normal proof the core records for that run.
+/// changed test in `## Changed tests`, with the normal proof ADLC records for that run.
 fn ignored_route_plan_changed_tests(f: &mut Fixture) {
     f.approval_spec = SPEC.replace(
         "## Quality repairs\nNone.",
