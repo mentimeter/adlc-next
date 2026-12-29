@@ -1,0 +1,15 @@
+{
+  "complete": true,
+  "findings": [
+    {
+      "severity": "medium",
+      "path": "crates/adlc-next/tests/dashboard/dashboard.rs",
+      "line": 1432,
+      "risk": "weakened-test",
+      "problem": "A lock test drops its timeout and assertion, going beyond the stated reason for editing this test file.",
+      "impact": "If starting a run ever waits on that held lock again, the test will hang instead of failing cleanly.",
+      "fix": "Restore the bounded wait and assertion in the lock test, or update the stated test reason and keep a safe stop.",
+      "text": "In `crates/adlc-next/tests/dashboard/dashboard.rs` (lines 1403, 1423, 1431-1432), `held_repository_lock_does_not_block_start` removes its bounded `try_wait`/`kill` loop and `assert!(timely, ...)` assertion. This change goes beyond the `changedTests` reason for `crates/adlc-next/tests/dashboard/dashboard.rs` (\"long limits where the server answers.\") and the spec's scope for `opencode_data`, and leaves the test to hang forever instead of failing if the child process blocks on the lock held by the parent thread."
+    }
+  ]
+}
