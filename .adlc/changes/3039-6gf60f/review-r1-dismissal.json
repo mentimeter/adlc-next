@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-correctness-1","upheld":false,"reason":"The ASCII-only parser limits the effect on reported names, but it does not refute the log corruption. Decoding before removing the marker replaces the split character, so the helper cannot restore the original line even when no bytes were dropped."}]}
