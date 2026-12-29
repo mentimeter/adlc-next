@@ -604,6 +604,15 @@ fn approved_preserved_behaviour_retroactive_records_run_a_proof() {
     assert_eq!(reply["step"], "build", "{reply}");
     let proof = updating.evidence("base-proof", "base-proof");
     assert_ne!(proof["kind"], "preserved-behaviour", "{proof}");
+    let pending = Run::open_refactor_updating_test(false);
+    let packet = pending.call(&["done"]);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert!(
+        packet["questions"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Ignored in the plan")),
+        "{packet}"
+    );
 }
 
 fn remove_raw_evidence(run: &Run) {

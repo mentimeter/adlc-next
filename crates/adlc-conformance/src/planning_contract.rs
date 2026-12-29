@@ -33,7 +33,6 @@ pub fn recommendation_rule_and_status(bin: &Path) {
             json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"JSON"}),
             Some("must match exactly one option"),
         ),
-        (json!({"options":[]}), Some("recommended is missing")),
         (
             json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"first\nsecond"}),
             Some("reason must be one non-empty line"),

@@ -278,10 +278,49 @@ pub fn include_approved_tests(
     Ok(())
 }
 
+/// Whether ADLC ignores the approved plan's preserved-behaviour no-new-test claim because
+/// the plan or the recorded change updates existing tests.
+pub fn kept_behaviours_ignored(
+    top: &Path,
+    run_dir: &Path,
+    folder: &str,
+    plan: &adlc_ticket::approval::Covered,
+) -> bool {
+    let Some(work) = plan.retroactive.as_ref() else {
+        return false;
+    };
+    let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str()) else {
+        return false;
+    };
+    let Ok(packs) = adlc_pack_model::manifest::builtin() else {
+        return false;
+    };
+    let data = adlc_packs::test_data::TestData::of_run(top, run_dir);
+    let plan_changes_tests = plan
+        .changed_tests
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    adlc_packs::existing_test_change::preserved_route_ignored_in_change(
+        top,
+        base,
+        recorded,
+        folder,
+        plan_changes_tests,
+        packs,
+        &data,
+    )
+    .is_some()
+}
+
 /// Add the tests reviewer when a retroactive plan uses the preserved-behaviour no-new-test
 /// route: a nonblank `- No new test:` reason and at least one `- Keeps:` behaviour.
-pub fn include_kept_behaviours(plan: &adlc_ticket::approval::Covered, choices: &mut Vec<Choice>) {
-    if plan.retroactive.is_none()
+pub fn include_kept_behaviours(
+    plan: &adlc_ticket::approval::Covered,
+    ignored: bool,
+    choices: &mut Vec<Choice>,
+) {
+    if ignored
+        || plan.retroactive.is_none()
         || adlc_ticket::spec::no_new_test_reason_in_section(&plan.behavior_choices).is_none()
         || adlc_ticket::spec::kept_behaviour_lines_in_section(&plan.behavior_choices).is_empty()
     {

@@ -821,7 +821,10 @@ pub(crate) fn why(
                 .map_err(failure)?;
             }
             if let Ok(Some(plan)) = covered_approved(top, run, mode) {
-                adlc_review::choose::include_kept_behaviours(&plan, &mut choices);
+                let folder = crate::state::folder_in_dir(dir, run);
+                let ignored =
+                    adlc_review::choose::kept_behaviours_ignored(top, dir, &folder, &plan);
+                adlc_review::choose::include_kept_behaviours(&plan, ignored, &mut choices);
             }
             adlc_review::choose::include_mutation_explanations(top, run, &mut choices);
             (choices, "would-run")

@@ -1488,9 +1488,35 @@ impl Packet {
             adlc_packs::team_lint::for_paths(top, base, &guide_paths).map_err(|e| e.to_string())?;
         rules.notices.extend(team.notices);
         let lint = Lint::build(top, to, &lint_files, team.docs, &choice)?;
-        let retroactive = serde_json::from_str::<Value>(&ticket)
-            .is_ok_and(|ticket| ticket.get("retroactive").is_some());
-        let kept_behaviours = if retroactive {
+        let ticket_value = serde_json::from_str::<Value>(&ticket).ok();
+        let retroactive = ticket_value
+            .as_ref()
+            .is_some_and(|ticket| ticket.get("retroactive").is_some());
+        let plan_changes_tests = adlc_ticket::spec::parse(&spec)
+            .ok()
+            .is_some_and(|spec| !spec.changed_test_paths().is_empty());
+        let route_ignored = ticket_value
+            .as_ref()
+            .and_then(|ticket| ticket.get("retroactive"))
+            .is_some_and(|work| {
+                let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str())
+                else {
+                    return false;
+                };
+                let data = adlc_packs::test_data::TestData::at_base(top, base).unwrap_or_default();
+                let packs = adlc_pack_model::manifest::builtin().unwrap_or_default();
+                adlc_packs::existing_test_change::preserved_route_ignored_in_change(
+                    top,
+                    base,
+                    recorded,
+                    folder,
+                    plan_changes_tests,
+                    packs,
+                    &data,
+                )
+                .is_some()
+            });
+        let kept_behaviours = if retroactive && !route_ignored {
             adlc_ticket::spec::parse(&spec)
                 .ok()
                 .filter(|spec| spec.config_no_test_reason().is_some())

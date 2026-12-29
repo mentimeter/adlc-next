@@ -472,6 +472,90 @@ fn row_fail_required_ci_missing() {
     f.fails("needs the trusted base's required CI check `ci-test` on the certified commit");
 }
 
+/// A retroactive plan whose preserved-behaviour line is ignored by ADLC because it lists a
+/// changed test in `## Changed tests`, with the normal proof ADLC records for that run.
+fn ignored_route_plan_changed_tests(f: &mut Fixture) {
+    f.approval_spec = SPEC.replace(
+        "## Quality repairs\nNone.",
+        "## Quality repairs\nNone.\n\n## Changed tests\n- `tests/behavior.rs`: the assertion follows the behavior.",
+    );
+    f.repo.commit(
+        "tests/behavior.rs",
+        "#[test]\nfn answer() { assert_eq!(42, 42); }\n#[test]\nfn extra() { assert_eq!(42, 42); }\n",
+    );
+    let spec_path = format!(".adlc/changes/{ID}/spec.md");
+    let head = f.repo.commit(&spec_path, &f.approval_spec);
+    f.head = head.clone();
+    f.proof = head;
+    f.proof_value.as_mut().unwrap()["head"] = json!(f.proof);
+    f.proof_value.as_mut().unwrap()["kind"] = json!("test-report");
+}
+
+fn row_pass_ignored_route_changed_tests() {
+    let mut f = Fixture::new();
+    ignored_route_plan_changed_tests(&mut f);
+    f.chain();
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        !report.text.contains("preserved-behaviour route"),
+        "{}",
+        report.text
+    );
+}
+
+fn row_pass_ignored_route_branch_tests() {
+    let mut f = Fixture::with_config_and(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+        true,
+    );
+    f.proof_value.as_mut().unwrap()["kind"] = json!("test-report");
+    f.chain();
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        !report.text.contains("preserved-behaviour route"),
+        "{}",
+        report.text
+    );
+}
+
+fn row_pass_ignored_route_github_approval() {
+    let mut f = Fixture::new();
+    ignored_route_plan_changed_tests(&mut f);
+    f.person = false;
+    f.approver = Some(Approver::Github);
+    f.chain();
+    let report = f.report();
+    // The fixture records no gate-record, so the policy approval cannot close the run. The
+    // ignored route must not be the reason it fails.
+    assert!(
+        report.text.contains("has no gate-record"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("`- No new test:`"), "{}", report.text);
+    assert!(
+        !report
+            .text
+            .contains("automatic approval by the pull request author does not count"),
+        "{}",
+        report.text
+    );
+}
+
+fn row_fail_ignored_route_h_head_weakening() {
+    let mut f = Fixture::new();
+    f.head = f
+        .repo
+        .commit("tests/behavior.rs", "#[test]\nfn answer() {}\n");
+    f.proof = f.head.clone();
+    f.proof_value.as_mut().unwrap()["head"] = json!(f.proof);
+    f.proof_value.as_mut().unwrap()["kind"] = json!("test-report");
+    f.chain();
+    f.fails("Missing or invalid base-proof evidence for the preserved-behaviour route");
+}
+
 #[test]
 fn preserved_behaviour_route_checks_each_condition() {
     type Row = (&'static str, fn());
@@ -502,6 +586,22 @@ fn preserved_behaviour_route_checks_each_condition() {
         ("weakened test verdict", row_fail_tests_review_weakened_test),
         ("required CI failed", row_fail_required_ci_failed),
         ("required CI missing", row_fail_required_ci_missing),
+        (
+            "ignored route changed tests",
+            row_pass_ignored_route_changed_tests,
+        ),
+        (
+            "ignored route branch tests",
+            row_pass_ignored_route_branch_tests,
+        ),
+        (
+            "ignored route GitHub approval",
+            row_pass_ignored_route_github_approval,
+        ),
+        (
+            "ignored route H..HEAD weakening",
+            row_fail_ignored_route_h_head_weakening,
+        ),
     ];
     for (name, run) in rows {
         let result = std::panic::catch_unwind(*run);
