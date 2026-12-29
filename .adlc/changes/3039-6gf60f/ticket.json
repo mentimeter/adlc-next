@@ -1,0 +1,53 @@
+{
+  "decisions": [],
+  "id": "T-01MAZV86RBVZMVB7YMQM6GF60F",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3039",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): finish noted base-proof failures without asking 🩹",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3039"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/3039"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-packs/src/base_proof.rs",
+    "crates/adlc-packs/src/nextest.rs",
+    "crates/adlc-packs/tests/it/base_proof.rs",
+    "crates/adlc/src/build_steps.rs",
+    "crates/adlc/src/engine.rs",
+    "crates/adlc/src/engine/done.rs",
+    "crates/adlc/src/engine/base_note.rs",
+    "conformance/vectors/retroactive/base-proof.jsonl",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes runtime behavior for large nextest logs and accepted base-proof notes, and updates the contract to match."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Finish a noted failed base run without an owner question"
+}
