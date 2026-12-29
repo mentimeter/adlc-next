@@ -58,13 +58,34 @@ pub fn verify_with_eval(
     comments: &dyn Comments,
     allow_eval: bool,
 ) -> Report {
-    verify_at(
+    verify_at_builders(
         input,
         git,
         host,
         comments,
         allow_eval,
         &adlc_evidence::timestamp(),
+        None,
+    )
+}
+
+/// Like [`verify_with_eval`], with the `ADLC_BUILDERS` value from the job environment.
+pub fn verify_with_eval_builders(
+    input: Input<'_>,
+    git: &dyn GitRead,
+    host: &dyn HostVerifier,
+    comments: &dyn Comments,
+    allow_eval: bool,
+    builders: Option<&str>,
+) -> Report {
+    verify_at_builders(
+        input,
+        git,
+        host,
+        comments,
+        allow_eval,
+        &adlc_evidence::timestamp(),
+        builders,
     )
 }
 
@@ -79,7 +100,22 @@ pub fn verify_at(
     allow_eval: bool,
     now: &str,
 ) -> Report {
-    adlc_evidence::reuse_object_reads(|| verify_scoped(input, git, host, comments, allow_eval, now))
+    verify_at_builders(input, git, host, comments, allow_eval, now, None)
+}
+
+/// Like [`verify_at`], with the `ADLC_BUILDERS` value.
+pub fn verify_at_builders(
+    input: Input<'_>,
+    git: &dyn GitRead,
+    host: &dyn HostVerifier,
+    comments: &dyn Comments,
+    allow_eval: bool,
+    now: &str,
+    builders: Option<&str>,
+) -> Report {
+    adlc_evidence::reuse_object_reads(|| {
+        verify_scoped(input, git, host, comments, allow_eval, now, builders)
+    })
 }
 
 fn verify_scoped(
@@ -89,6 +125,7 @@ fn verify_scoped(
     comments: &dyn Comments,
     allow_eval: bool,
     now: &str,
+    builders: Option<&str>,
 ) -> Report {
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
@@ -122,6 +159,7 @@ fn verify_scoped(
     let mut exempt_note = None;
     let mut broad_tests = None;
     let mut comment_producer_warnings: Vec<String> = Vec::new();
+    let mut comment_producer_disclosures: Vec<String> = Vec::new();
     let mut comment_producer_violations: Vec<String> = Vec::new();
     let mut producer_violation_count = 0usize;
     let mut comment_broad_findings: Vec<String> = Vec::new();
@@ -161,6 +199,22 @@ fn verify_scoped(
             stacked: selected,
         } = ticket::find(&view.path, &view.base, &view.head, &diff)?;
         stacked = selected;
+        let parent = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)?;
+        let judged_base = parent.judged_base.clone();
+        let diff = match &judged_base {
+            Some(base) => {
+                let mut own = adlc_signals::diff_between_renames(&view.path, base, &view.head)
+                    .map_err(|_| {
+                        git::error(
+                            "Cannot read the committed diff; fetch base and head objects.",
+                            git::HISTORY_NEXT,
+                        )
+                    })?;
+                adlc_signals::mark_generated(&view.path, base, &mut own);
+                own
+            }
+            None => diff,
+        };
         git.certificate(&view.path, &id)?;
         let entries = adlc_evidence::read_chain(&view.path, &id)?;
         eval_seen = entries.iter().any(|(_, bytes)| {
@@ -199,22 +253,33 @@ fn verify_scoped(
             input.redactor,
             git,
             &clock,
+            judged_base.as_deref(),
         )?;
+        let mut producer_statements = Vec::new();
+        let mut producer_commits = Vec::new();
+        for (commit, bytes) in &entries {
+            if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(bytes) {
+                producer_commits.push(commit.clone());
+                producer_statements.push(statement);
+            }
+        }
         let producer = crate::producer::check(
-            &adlc_evidence::read_chain(&view.path, &id)?
-                .iter()
-                .filter_map(|(_, bytes)| {
-                    serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
-                })
-                .collect::<Vec<_>>(),
+            &producer_statements,
+            &producer_commits,
+            &checked.statement_signatures,
             &policy,
             comments,
             input.redactor,
+            builders,
         );
         producer_violation_count = producer.violations.len();
         for notice in producer.warnings {
             checked.producer_warnings.push(notice.report);
             comment_producer_warnings.push(notice.comment);
+        }
+        for notice in producer.disclosures {
+            checked.producer_disclosures.push(notice.report);
+            comment_producer_disclosures.push(notice.comment);
         }
         for notice in producer.violations {
             checked.violations.push(notice.report);
@@ -222,10 +287,10 @@ fn verify_scoped(
         }
         // A run that started on a parent branch passes only after its parent merged (§10,
         // "Runs on a parent branch").
-        if let Some(finding) = stack::parent_finding(&view.path, &view.base, &view.head, &ticket)? {
+        if let Some(finding) = parent.finding {
             checked.findings.push(finding);
         }
-        // Broad tests that CI runs need their CI checks on the certified commit (contract §10).
+        // Broad tests that CI runs are left to CI (contract §10).
         let before_broad = checked.findings.len();
         {
             let mut findings = crate::broad_tests::Findings {
@@ -236,7 +301,6 @@ fn verify_scoped(
                 &view,
                 &id,
                 git,
-                comments,
                 input.redactor,
                 &mut findings,
                 checked.preserved_ci,
@@ -279,6 +343,8 @@ fn verify_scoped(
         carried,
         matrix,
         producer_warnings,
+        producer_disclosures,
+        statement_signatures: _,
         newer_writer_warn,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
@@ -355,6 +421,9 @@ fn verify_scoped(
     }
     for warning in &producer_warnings {
         text.push_str(&format!("{warning}\n"));
+    }
+    for disclosure in &producer_disclosures {
+        text.push_str(&format!("{disclosure}\n"));
     }
     if let Some(record) = &gate_record {
         text.push_str(&format!(
@@ -600,6 +669,12 @@ fn verify_scoped(
         .into_iter()
         .chain(comment_findings)
         .collect();
+    let disclosure_lines: Vec<String> =
+        if comment_producer_disclosures.len() == producer_disclosures.len() {
+            comment_producer_disclosures
+        } else {
+            producer_disclosures
+        };
     let body = input.redactor.scrub(&matrix::comment(&matrix::Parts {
         verdict: &verdict,
         blocking: &blocking,
@@ -613,6 +688,7 @@ fn verify_scoped(
             .as_ref()
             .map(|record| human_gates(record, grant.as_deref(), "by policy")),
         notes,
+        disclosures: disclosure_lines,
         no_run,
     }));
     // A refused or failed eval chain still replaces any earlier status comment.

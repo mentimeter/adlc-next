@@ -123,6 +123,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          ADLC_BUILDERS: ${{ vars.ADLC_BUILDERS }}
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/adlc-bin/adlc-next" verify --base "$BASE_SHA" --head "$HEAD_SHA" \

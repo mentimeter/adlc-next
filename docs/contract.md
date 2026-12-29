@@ -28002,6 +28002,17 @@ signer, so a forged value is attributable to that signer.
 - An absent or unofficial build is a warning by default. With `gate.requireOfficialBuild: true` it fails in every mode.
 - A build below `gate.minToolVersion`, a version, is a warning by default. With `gate.requireOfficialBuild: true` it
   fails. The failure message tells the owner to update adlc-next and add the missing step in a feedback round.
+- `ADLC_BUILDERS` is a GitHub variable that the gate job passes to `adlc-next verify`. It lists allowed local
+  builders: a JSON array with single or double quotes, or a comma list of GitHub logins. Logins compare
+  case-insensitively. A value that does not parse lists no builder and adds one visible warning that names
+  `ADLC_BUILDERS`. A host without a value lists no builder.
+- A build counts as a listed builder's only when each of its statements has a certified, non-delegated signature and
+  its commit is verified by a GitHub login in `ADLC_BUILDERS`. The gate reads the verified committer login from the
+  commits API. Unsigned, delegated run-key and unverified statements never count. A host that cannot report the
+  verified committer keeps the visible warning.
+- An absent or unofficial build whose statements a listed login signed goes to the folded disclosures of the status
+  comment instead of a warning or failure, also under `gate.requireOfficialBuild: true`. The version floor rule does
+  not change. Without `ADLC_BUILDERS`, or for every other login, a local build stays a visible warning.
 - If the release lookup fails, the gate warns by default and fails only with `gate.requireOfficialBuild: true`.
 - The gate reads `gate.requireOfficialBuild` and `gate.minToolVersion` from `.adlc/config.json` of the trusted base and
   from the organisation policy. The policy `lock["gate.requireOfficialBuild"]` and `lock["gate.minToolVersion"]` win
@@ -28047,22 +28058,27 @@ The comment has these parts, in this order:
 4. The `Level` bullet, when the record has a run level. It is always the first list item. It shows the recorded run
    level with four dots, filled for the level and empty after it, such as `light ●●○○`, and a link to `spec.md` at the
    head when the file exists there and the host gives a web address.
-5. On a verdict other than `Passed`: one bullet for each human gate violation and each finding.
-6. Bullets, in this order: `Human gates` (the counts of the record, when the closing statement has one); then one
+5. Bullets, in this order: `Human gates` (the counts of the record, when the closing statement has one); then one
    bullet each for the cases that apply: unsigned signing mode, stacked pull request, retroactive run, opened trust
-   root, delegated run signer and owner countersignature.
+   root, delegated run signer and owner countersignature; then the visible warnings such as an unlisted local build.
+6. The table `Root cause | What to do`. When the gate found no problem it has one row:
+   `No problems found | Nothing`. Otherwise it has one row for each root cause of the violations and findings.
+   Findings that no known cause matches each get their own row. Each action is `Nothing` or a sentence that the owner
+   gives their agent. The comment never asks the owner to rerun jobs or run commands.
 7. The table `Check | Result | Details`. It has one row for each step that the run required or recorded:
    `plan-approval`, `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review`, `second-opinion`,
    `visual-check`, `certificate` and `minimal`. A step with many statements, such as six `build` rounds, has one row
-   with the latest result and the number of runs. The `certificate` row says `Valid on <short commit>`; the short
-   commit links to the commit page when the host gives a web address. The comment has no `<details>` section.
+   with the latest result and the number of runs. A step that a root cause names never shows a pass. The `certificate`
+   row says `Valid on <short commit>`; the short commit links to the commit page when the host gives a web address.
+8. A folded `<details><summary>Disclosures</summary>` block, when there are disclosure lines. Disclosures include a
+   listed builder's local build.
 
 | Result | Meaning |
 |---|---|
-| ✅ | The step passed with no caveat. |
+| ✅ | The step passed with no caveat and no root cause names it. |
 | ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, a plan that no person approved, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
 | ⚪ | The step is off, ran with 0 mutants, has a valid waiver, or the round scope skipped it. |
-| ❌ | The step failed, needs a person, or has no passing statement that it requires. |
+| ❌ | The step failed, needs a person, has no passing statement that it requires, or a failing root cause names it. |
 
 The comment leaves out the routine notices: virtual model aliases, the harness route and `Statement removal protection
 (9.5): not-checked.` A reader finds them in the plain-text report. Untrusted text in a cell is a code span, and a `|` in
@@ -28174,10 +28190,13 @@ round's scope, signals, carried risks and second opinion in its comment.
 - **Carried confirmed findings.** The gate reads the `confirmed-findings` evidence (§9.2) of each passing `review` and
   `second-opinion` statement before the round. When the round changes one of its paths, the gate adds the carried risk
   `confirmed-finding`. An entry whose digest does not match its statement fails the gate.
-- **Plan revisions.** For each feedback round, the gate compares the covered plan digest and the Appendix checks hash
-  at the round's baseline and at the round's certificate. When they differ, a passing person-signed `plan-approval`
-  must sit between the round statement and the round's first `build`. Its evidence must cover the head plan. The gate
-  otherwise fails with "changed the covered plan without a signed plan revision before its build".
+- **Plan revisions.** For each feedback round, the gate checks the covered plan and the Appendix checks hash at each
+  `build`'s change commit and at the head. A build whose plan differs from the round baseline's needs an earlier
+  passing person-signed `plan-approval` of that plan in the round. A build on the baseline plan needs the owner's
+  earlier approval of the baseline plan. The head plan needs an owner approval too. Each approval's evidence must
+  cover the plan it approves. A round with two plan approvals passes when each build runs on a plan that the owner
+  approved. A build on an unapproved plan fails with "changed the covered plan without a signed plan revision before
+  its build". The [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin the rule.
 
 The gate does not see an Appendix check failure from a run folder. That check writes no statement. ADLC records
 that carried risk; the gate trusts ADLC for it.
@@ -29149,43 +29168,33 @@ Tests were not written first. ADLC proved them against the base (base-proof).
 [Gate scenarios](../crates/adlc-gate/tests/it/retroactive.rs) pin the derived report and rebase checks.
 #### Broad tests in CI at the gate
 
-A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The trusted base decides
-whether the gate requires proof from CI: when `test.broadTests` is `ci` and `test.ciChecks` names checks, each named
-check must pass on the certified commit, whether or not the last certificate has a `broad-tests` entry.
+A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The gate does not read
+the results of other CI workflows: it judges only the validity of ADLC work. When the trusted base names CI test
+checks, the gate passes the run and the report says `Full test suite left to CI`, also when a CI test job has not
+started, has not finished or failed.
 
 - The gate reads the `broad-tests` entry of the last `certificate` statement only.
 - The gate reads `test.broadTests` and `test.ciChecks` from `.adlc/config.json` of the trusted base, never from the head
   or the evidence.
-- When the trusted base names CI checks, the gate checks them whether or not the certificate has a `broad-tests` entry.
-  When the entry is present, the gate validates it.
+- When the trusted base names CI checks, the gate validates the `broad-tests` entry when it is present and returns
+  `Full test suite left to CI`. It does not read CI check results for this route.
 - When the trusted base runs the broad tests locally, a certificate without the entry adds no requirement; with the
   entry, the gate gives the "runs them locally" finding.
-- The preserved-behaviour route also checks the base CI checks on the certified commit. The gate does not report one
-  missing check twice.
-- The certified commit is the commit of the certificate's `change` subject.
-- The gate asks the host for the latest result of each check run and commit status on that commit. A rerun replaces
-  the earlier result of the same name.
-- Each named check must have passed on that exact commit. A pass on another commit does not count.
+- The preserved-behaviour route still checks the base CI checks on the certified commit; that is its proof. The gate
+  does not report one missing check twice.
 
-Each of these cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode. It names the check and
-the next action. In the status comment a finding about a check result is a plain sentence without the commit id, such
-as ``The CI check `tests (ubuntu-latest)` did not run on the certified commit. Run it on that commit, then rerun the gate.``
-The plain-text report keeps the commit id.
+Each of the evidence cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode.
 
 | Case | Next action |
 |---|---|
-| A named check did not run on the certified commit | Run it on that commit, then rerun the gate |
-| A named check has not finished | Wait for it to finish, then rerun the gate |
-| A named check finished with any result other than success | Fix the broad tests in a new run, then certify again |
-| The host cannot report the checks | The host's next action, for example a missing token permission |
 | The trusted base runs the broad tests locally (`test.broadTests` is not `ci`), and the certificate has a `broad-tests` entry | Run the broad tests in a new run, or set both keys on the base branch |
 | The base config has invalid `test.broadTests` or `test.ciChecks` | Fix the base config (§11.1, "Broad tests in CI") |
 | The `broad-tests` entry is present but missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
 
-When every check passed, the report names the checks and the certified commit. On GitHub, the job token needs
-`checks: read` and `statuses: read`.
+The preserved-behaviour route's CI check reads CI results on the certified commit. On GitHub, the job token needs
+`checks: read` and `statuses: read` for that route.
 
-The checks are the rows of `broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit` in
+The checks are `broad_tests_in_ci_never_read_ci_results` and `broad_tests_evidence_checks_stay` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Stacked pull requests
@@ -29203,9 +29212,11 @@ the head tree refuse, whether one or both changed in the diff.
 - The child's `links.stack.parent` must name a merged ticket. The gate follows each parent link through the changed
   tickets. The chain must reach every merged ticket on the branch, with no loop.
 - The gate then judges the child run only. It reads the child's ticket and certificate chain, and not the parent's.
-- The gate judges the same diff as for any pull request: `merge-base(base, head)..head`. That diff still holds the
-  parent's changes. The child run's base is the same merge base, so the child's statements certify that diff. The
-  signals, the patch id and the diff checks use it.
+- The gate selects the child from the normal diff `merge-base(base, head)..head`. When the child branch still carries
+  a parent's commits and the base already holds the parent's changes (a squash merge), the gate judges the child's
+  own range `links.stack.base..head` for signals, patch ids and subjects. It checks whether the base holds the
+  parent's changes with `git merge-tree --write-tree base tip`, as `restack` does. When the base does not hold them,
+  the gate asks for a restack.
 
 The status comment adds one line before the findings:
 
@@ -29236,11 +29247,11 @@ commits after the parent's tip. The gate passes such a run only after its parent
 | Case | Finding |
 |---|---|
 | `links.stack.parent` names a run, and the base has no run folder of that run | The parent is not merged: merge it first, then run `adlc-next restack` |
-| The head carries the parent's tip, and the base does not | The pull request still carries the parent's commits: merge the parent first, then run `adlc-next restack` |
+| The head carries the parent's tip, the base does not hold it, and the base does not hold its changes | The pull request still carries the parent's commits: merge the parent first, then run `adlc-next restack` |
 
-The patch id check still runs. A pull request whose diff holds more than the run's own commits has a different patch
-id. A tip that the clone does not hold adds no finding.
-[Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the rule.
+When the head carries the parent's tip and the base holds the parent's changes, the gate passes and adds no restack
+finding. It judges `links.stack.base..head` for signals, patch ids and subjects. A tip that the clone does not hold
+adds no finding. [Stacked-base vectors](../conformance/vectors/gate/stacked-base.jsonl) pin the rule.
 ## 11. Packs
 
 ### 11.1 Language pack

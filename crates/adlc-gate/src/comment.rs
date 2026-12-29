@@ -60,6 +60,15 @@ pub trait Comments {
             "Run the gate with a host that can read the adlc-next releases, then rerun the job.",
         ))
     }
+    /// The GitHub login of the verified committer of the statement commit `commit`. The host
+    /// returns an error when the commit is not verified or it cannot report the login, so a
+    /// host without this lookup keeps the visible producer warning.
+    fn verified_committer(&self, _commit: &str) -> Result<String, Error> {
+        Err(error(
+            "The host did not report the verified committer of a statement commit.",
+            "Run the gate with a host that reports GitHub commit verification, then rerun the job.",
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -247,6 +256,39 @@ impl Comments for GitHubComments {
     }
     fn release_tag_commit(&self, version: &str) -> Result<Option<String>, Error> {
         crate::producer::release_tag_commit(&self.0, version)
+    }
+    fn verified_committer(&self, commit: &str) -> Result<String, Error> {
+        if !adlc_evidence::object_id(commit) {
+            return Err(error(
+                "The statement commit id is not a full commit id.",
+                "Restore the certificate ref, then retry verify.",
+            ));
+        }
+        let value = self
+            .0
+            .api_call(
+                "GET",
+                &format!("/repos/{}/commits/{commit}", self.0.repository()),
+                None,
+            )
+            .map_err(comment_error)?;
+        let verified = value["commit"]["verification"]["verified"]
+            .as_bool()
+            .unwrap_or(false)
+            && value["commit"]["verification"]["reason"].as_str() == Some("valid");
+        let login = value["committer"]["login"].as_str().filter(|login| {
+            !login.is_empty()
+                && login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+        match (verified, login) {
+            (true, Some(login)) => Ok(login.to_owned()),
+            _ => Err(error(
+                "The statement commit is not verified by a GitHub committer.",
+                "Sign each statement with a listed builder's GitHub key, then rerun the job.",
+            )),
+        }
     }
     fn created(&self, pr: u64) -> Result<String, Error> {
         let pull = self

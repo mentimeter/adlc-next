@@ -324,6 +324,61 @@ fn wrong_parent_link_fails_closed() {
 }
 
 #[test]
+fn merged_parent_commits_stay_out_of_the_judged_range() {
+    let repo = Repo::new();
+    write(&repo, ".adlc/config.json", CONFIG);
+    let fork = repo.commit(".adlc/config.json", CONFIG);
+    let parent_ticket = ticket(PARENT, None);
+    write(&repo, &ticket_path(PARENT), &parent_ticket);
+    repo.commit(&ticket_path(PARENT), &parent_ticket);
+    let parent_tip = repo.commit("parent.rs", "fn parent() -> u8 { 1 }\n");
+    let child_ticket = json!({"schema":"adlc.ticket/1","id":CHILD,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"full","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":PARENT,"branch":"parent","base":parent_tip}}}).to_string();
+    write(&repo, &ticket_path(CHILD), &child_ticket);
+    repo.commit(&ticket_path(CHILD), &child_ticket);
+    write(&repo, "tests/behavior.rs", "");
+    let first = repo.commit(
+        "tests/behavior.rs",
+        "#[test] fn behavior() { assert!(false); }\n",
+    );
+    let head = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+    // Main holds a squash merge of the parent, while the child branch still carries the
+    // parent's commits. The child's statements certify parent_tip..head.
+    git(&repo.0, &["checkout", "--quiet", "-b", "squash", &fork]);
+    write(&repo, &ticket_path(PARENT), &parent_ticket);
+    write(&repo, "parent.rs", "fn parent() -> u8 { 1 }\n");
+    git(&repo.0, &["add", "--", &ticket_path(PARENT), "parent.rs"]);
+    git(
+        &repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Parent (squash)",
+        ],
+    );
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(&repo.0, &["checkout", "--quiet", "main"]);
+    chain(&repo, &parent_tip, &first, &head);
+    let s = Stack {
+        repo,
+        base,
+        head,
+        parent_tip,
+    };
+    let r = report(&s, Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(!r.text.contains("restack"), "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "Stacked pull request: judged run `{CHILD}` only. Its merged parent runs: `{PARENT}`.\n"
+        )),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
 fn unmerged_parent_fails_closed() {
     let s = stack(Some(PARENT), false);
     let r = report(&s, Mode::Enforce);
