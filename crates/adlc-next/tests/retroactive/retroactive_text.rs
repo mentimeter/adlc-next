@@ -183,22 +183,22 @@ fn retroactive_plan_names_changed_tests_before_approval() {
         message.contains("spec.md:3: Heading `## Unexpected`"),
         "{message}"
     );
+    // A retroactive plan accepts an existing test change with no reason and notes it in
+    // the plan instead of asking the planner to justify the engineer's edit.
     std::fs::write(&spec, &gaps).unwrap();
     support::planning::commit(&f.repo, &folder);
     let checked = f.ask("done", json!({}));
-    assert_eq!(
-        checked["refusal"]["code"], "existing-test-change",
-        "{checked}"
-    );
-    let next = checked["refusal"]["next"].as_str().unwrap();
-    assert!(
-        next.contains("expected.test.js") && next.contains("Revise") && !next.contains("Restore"),
-        "{next}"
-    );
-    std::fs::write(&spec, gaps.replace("\n---", "\n## Changed tests\n- `expected.test.js`: The existing check now expects two results.\n\n---")).unwrap();
-    support::planning::commit(&f.repo, &folder);
-    let checked = f.ask("done", json!({}));
     assert_eq!(checked["step"], "questions", "{checked}");
+    let updated = std::fs::read_to_string(&spec).unwrap();
+    assert!(
+        updated.contains("- `expected.test.js`: Reason not stated in the commits."),
+        "{updated}"
+    );
+    assert_eq!(
+        updated.matches("`expected.test.js`").count(),
+        1,
+        "{updated}"
+    );
 }
 
 #[test]

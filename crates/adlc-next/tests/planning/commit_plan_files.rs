@@ -390,9 +390,15 @@ fn planning_dirty_repeats_handover_and_retry() {
                 question["text"].as_str().unwrap().contains(message),
                 "{question}"
             );
-            // The agent's next action stays out of the owner's question.
+            // The refused check's fix hint reaches the owner, but the agent's own instruction
+            // to show the question stays out.
+            let text = question["text"].as_str().unwrap();
+            let fix = next.trim_end_matches(", then call done again.");
+            assert_ne!(fix, next, "{next}");
+            assert!(text.contains(&format!("Fix: {fix}.")), "{question}");
+            assert!(!text.contains("call done"), "{question}");
             assert!(
-                !question["text"].as_str().unwrap().contains(next),
+                !text.contains("Show the owner the text below"),
                 "{question}"
             );
         }

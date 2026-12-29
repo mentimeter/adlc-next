@@ -214,6 +214,7 @@ impl Engine {
         st.rerun_failures.remove("build");
         st.waits.remove("build");
         st.plan_problems.remove("build");
+        st.tried.remove("build");
         Self::log_auto_retry(
             dir,
             "build",

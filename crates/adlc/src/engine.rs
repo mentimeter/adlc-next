@@ -1663,20 +1663,18 @@ impl Engine {
         {
             return Self::reverted(st, step, code, message, reverted);
         }
+        let mut facts =
+            handover::facts_now(&repo.top, &run_dir, step, code, owner_fix, now_millis());
+        if matches!(step, "plan" | "questions" | "plan-approval") {
+            facts.plan = handover::plan_digest(&repo.top, st.folder());
+        }
         let failure = state::CountedRefusal {
             step: step.into(),
             message: message.clone(),
             next: next.clone(),
             code: Some(code.into()),
             fingerprint: None,
-            facts: Some(handover::facts_now(
-                &repo.top,
-                &run_dir,
-                step,
-                code,
-                owner_fix,
-                now_millis(),
-            )),
+            facts: Some(facts),
         };
         if !free && let Some(refusal) = self.repeat_after_retry(st, repo, step, code, &failure) {
             return refusal;
@@ -2292,6 +2290,7 @@ impl Engine {
         st.waits.remove(step);
         st.setup_refusals.remove(step);
         st.plan_problems.remove(step);
+        st.tried.remove(step);
         st.rerun_failures.remove(step);
         st.counted_refusal = None;
         if step == "build" {
@@ -2517,6 +2516,7 @@ impl Engine {
         st.flail.remove(&step);
         st.waits.remove(&step);
         st.plan_problems.remove(&step);
+        st.tried.remove(&step);
         st.nudges.remove(&step);
         st.rerun_failures.remove(&step);
         if st.questions.is_empty() {
@@ -2862,10 +2862,12 @@ impl Engine {
             "Nothing changed since the last retry at step `{step}`. ADLC ran the checks again on the same tree and base, and they failed the same way: {clause}.\n\n{}",
             crate::repeat_failure::context(repo, &run_dir, st, step)
         );
-        let text = handover::question(
+        let hint = handover::owner_fix_hint(&failure.next);
+        let text = handover::question_with_hint(
             &intro,
             &failure.message,
             facts,
+            hint.as_deref(),
             &format!("give the agent {FLAIL_LIMIT} more tries."),
         );
         st.nudges.remove(step);
@@ -3087,11 +3089,25 @@ impl Engine {
             st.planning_dirty = None;
         }
         st.nudges.remove(step);
-        let count = st.flail.entry(step.clone()).or_insert(0);
+        let tries_now = {
+            let count = st.flail.entry(step.clone()).or_insert(0);
+            if !free {
+                *count += 1;
+            }
+            *count
+        };
         if !free {
-            *count += 1;
+            // Keep one record for each counted try. A reset of the step's tries elsewhere
+            // leaves old records, so the count of tries, not the list, decides what stays.
+            let record = handover::try_check(&failure);
+            let tries = st.tried.entry(step.clone()).or_default();
+            tries.push(record);
+            let keep = usize::try_from(tries_now).unwrap_or(usize::MAX);
+            if tries.len() > keep {
+                tries.drain(..tries.len() - keep);
+            }
         }
-        if *count < FLAIL_LIMIT || free {
+        if tries_now < FLAIL_LIMIT || free {
             if failure.fingerprint.is_none() {
                 failure.fingerprint = fingerprint();
             }
@@ -3103,8 +3119,10 @@ impl Engine {
             // The same reset as the owner's `retry`. The refusal stays saved, so a `done` on an
             // unchanged checkout still hands over at once.
             st.flail.remove(step);
+            st.tried.remove(step);
             st.waits.remove(step);
             st.plan_problems.remove(step);
+            st.tried.remove(step);
             st.rerun_failures.remove(step);
             if failure.fingerprint.is_none() {
                 failure.fingerprint = fingerprint();
@@ -3143,10 +3161,18 @@ impl Engine {
             .render()
         } else {
             let facts = failure.facts.clone().unwrap_or_default();
-            handover::question(
-                &handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT),
+            let tries = st.tried.get(step).map(Vec::as_slice).unwrap_or_default();
+            let intro = format!(
+                "{}{}",
+                handover::tries_sentence(step, facts.cause.as_deref(), FLAIL_LIMIT),
+                handover::tries_summary(tries)
+            );
+            let hint = handover::owner_fix_hint(next);
+            handover::question_with_hint(
+                &intro,
                 message,
                 &facts,
+                hint.as_deref(),
                 &format!("give the agent {FLAIL_LIMIT} more tries."),
             )
         };
@@ -3357,6 +3383,9 @@ impl Engine {
             if let Some(tries) = counted.flail.get(step) {
                 st.flail.insert(step.to_string(), *tries);
             }
+            if let Some(tried) = counted.tried.get(step) {
+                st.tried.insert(step.to_string(), tried.clone());
+            }
             if let Some(entry) = counted.rerun_failures.get(step) {
                 st.rerun_failures.insert(step.to_string(), entry.clone());
             }
@@ -3373,6 +3402,7 @@ impl Engine {
         {
             st.pending_mutation_skip = Some(pending.clone());
             st.flail.remove(step);
+            st.tried.remove(step);
             st.nudges.remove(step);
             st.waits.remove(step);
             st.rerun_failures.remove(step);
@@ -3406,8 +3436,10 @@ impl Engine {
                 st.rounds.insert(key.clone(), *n);
             }
             st.flail.remove(step);
+            st.tried.remove(step);
             st.waits.remove(step);
             st.plan_problems.remove(step);
+            st.tried.remove(step);
             st.nudges.remove(step);
             st.rerun_failures.remove(step);
             if let Some(refusal) = counted
@@ -3422,6 +3454,9 @@ impl Engine {
             return;
         };
         st.flail.insert(step.to_string(), tries);
+        if let Some(tried) = counted.tried.get(step) {
+            st.tried.insert(step.to_string(), tried.clone());
+        }
         if let Some(entry) = counted.rerun_failures.get(step) {
             st.rerun_failures.insert(step.to_string(), entry.clone());
         }
@@ -4265,6 +4300,7 @@ impl Engine {
                     }
                     st.setup_refusals.remove(step);
                     st.plan_problems.remove(step);
+                    st.tried.remove(step);
                     st.waits.remove(step);
                     if step == "build" {
                         st.build_failure_ms = 0;
@@ -7563,7 +7599,17 @@ mod tests {
                         intro.push(' ');
                         intro.push_str(&handover::since_text(&facts, v["current"].as_str(), now));
                     }
-                    handover::question(&intro, message, &facts, "give the agent 3 more tries.")
+                    let tried: Vec<state::TryCheck> =
+                        serde_json::from_value(v["tried"].clone()).unwrap_or_default();
+                    intro.push_str(&handover::tries_summary(&tried));
+                    let hint = v["next"].as_str().and_then(handover::owner_fix_hint);
+                    handover::question_with_hint(
+                        &intro,
+                        message,
+                        &facts,
+                        hint.as_deref(),
+                        "give the agent 3 more tries.",
+                    )
                 }
             };
             assert!(

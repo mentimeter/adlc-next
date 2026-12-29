@@ -844,6 +844,7 @@ fn reopen_at(st: &mut crate::state::RunState, open: usize, again: &[String]) {
         st.waits.remove(id);
         st.nudges.remove(id);
         st.plan_problems.remove(id);
+        st.tried.remove(id);
         st.auto_retried.remove(id);
         let prefix = format!("{id}:");
         st.rounds.retain(|key, _| !key.starts_with(&prefix));

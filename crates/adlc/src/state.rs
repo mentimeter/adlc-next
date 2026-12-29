@@ -452,6 +452,29 @@ pub struct RefusalFacts {
     /// How long that command ran, in milliseconds.
     #[serde(rename = "commandMs", default, skip_serializing_if = "Option::is_none")]
     pub command_ms: Option<u64>,
+    /// A digest of the plan files when ADLC refused, for a planning step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+/// One counted try's failed check, for the owner's handover text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryCheck {
+    /// The refusal code, such as `not-ready`.
+    #[serde(default)]
+    pub code: String,
+    /// The refusal's trace cause, such as `plan-rules` or `test-failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// The first problem lines of the refusal, each short.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// How many more problem lines the refusal had.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub more: u32,
+    /// A digest of the plan files when ADLC refused, for a planning step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 /// ADLC's provenance for a named issue. Issue text lives only in issue.md.
@@ -781,6 +804,11 @@ pub struct RunState {
     /// Plan-rules problems seen, by step id, since the last `retry`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plan_problems: BTreeMap<String, PlanProblems>,
+    /// One record of the failed check for each counted try at a step, oldest first, for the
+    /// owner's handover text. ADLC clears it with the step's tries and keeps at most as many
+    /// records as the step's try count.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tried: BTreeMap<String, Vec<TryCheck>>,
     /// Failed test names of reruns at each step since its tries were cleared.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rerun_failures: BTreeMap<String, RerunFailures>,
@@ -2709,6 +2737,7 @@ pub(crate) mod tests {
             build_fix_scope: None,
             planning_dirty: None,
             plan_problems: BTreeMap::new(),
+            tried: BTreeMap::new(),
             rerun_failures: BTreeMap::new(),
             test_command_commit: None,
             test_command_recovery: false,

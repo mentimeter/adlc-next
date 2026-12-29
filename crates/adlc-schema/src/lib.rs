@@ -1096,6 +1096,10 @@ pub const SPECS: &[Spec] = &[
             // The time of the handover and its checkout, for a handover after spent reminders.
             opt("now", Ty::Count),
             opt("current", Ty::NonEmptyStr),
+            // The refusal's next action, whose owner-safe part the details show as the fix.
+            opt("next", Ty::NonEmptyStr),
+            // The counted tries at the step, as in `state.json` `tried`, oldest first.
+            opt("tried", Ty::List),
             req("expect", Ty::Obj),
         ],
         check: |v| {

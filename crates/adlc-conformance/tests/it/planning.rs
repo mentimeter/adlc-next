@@ -212,9 +212,14 @@ fn planning_dirty_handover_contract() {
     assert_eq!(question["id"], "handover-plan", "{packet}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     assert!(question["text"].as_str().unwrap().contains(message));
-    // The agent's next action stays out of the owner's question (contract §7.2, "the
-    // handover text").
-    assert!(!question["text"].as_str().unwrap().contains(next));
+    // The refused check's fix hint reaches the owner; the agent's own instruction to show the
+    // question stays out (contract §7.2, "the handover text").
+    let text = question["text"].as_str().unwrap();
+    let fix = next.trim_end_matches(", then call done again.");
+    assert_ne!(fix, next, "{next}");
+    assert!(text.contains(&format!("Fix: {fix}.")), "{text}");
+    assert!(!text.contains("call done"), "{text}");
+    assert!(!text.contains("Show the owner the text below"), "{text}");
     let answer = ask(
         &mut serve,
         &mut id,
@@ -433,12 +438,13 @@ fn new_plan_problems_add_no_try_contract() {
     let question = &packet["questions"][0];
     assert_eq!(question["id"], "handover-plan", "{packet}");
     let text = question["text"].as_str().unwrap();
+    let message = first["refusal"]["message"].as_str().unwrap();
+    let hint = first["refusal"]["next"].as_str().unwrap();
     assert_eq!(
         text,
         format!(
-            "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
-             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>",
-            first["refusal"]["message"].as_str().unwrap(),
+            "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\nEarlier tries failed on:\n- Tries 1 and 2: {message}\n\nThe plan files did not change since try 2, and try 3 failed the same check again. A retry will probably fail the same way.\n\n- {message}\n  Fix: {hint}\n\n\
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>"
         )
     );
     assert!(last["refusal"]["next"].as_str().unwrap().contains(text));

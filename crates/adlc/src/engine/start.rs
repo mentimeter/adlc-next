@@ -1372,6 +1372,7 @@ impl Engine {
                 build_fix_scope: None,
                 planning_dirty: None,
                 plan_problems: BTreeMap::new(),
+                tried: BTreeMap::new(),
                 rerun_failures: BTreeMap::new(),
                 test_command_commit: None,
                 test_command_recovery: false,

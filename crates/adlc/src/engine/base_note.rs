@@ -64,6 +64,7 @@ impl Engine {
         st.waits.remove(step);
         st.setup_refusals.remove(step);
         st.plan_problems.remove(step);
+        st.tried.remove(step);
         st.counted_refusal = None;
         st.open += 1;
         st.waiting_for = WaitingFor::Agent;

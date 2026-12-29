@@ -3460,8 +3460,15 @@ the step, and the guard does not deny the write.
 The `tests` reviewer checks each change to an existing test against the approved `## Changed tests`, when the plan has
 that section, and against the request (see the `tests` reviewer, below).
 
-For a retroactive run, `plan` refuses before approval unless it names each affected test file in `B..H`. Revise the plan,
-not the tests.
+At `plan`, `questions` and `plan-approval`, a change to an existing test file that `## Changed tests` does not list
+refuses the step. The planner revises the plan, not the tests.
+
+In a retroactive run, the reasons for changed existing tests belong to the engineer who made the commits. Before
+the plan checks of a `done` at `plan` or `questions`, ADLC adds an entry under `## Changed tests` for each affected
+test file that the plan does not list, with the reason `Reason not stated in the commits.` When the change adds a
+focus or skip marker to the file, the reason names the marker. So every check and the approval see the final plan,
+and the step does not refuse. At `plan-approval`, ADLC does not change the plan, and the refusal above applies. The
+`tests` reviewer still checks the change.
 
 #### One builder across steps
 
@@ -20051,8 +20058,8 @@ the handover ("the automatic retry" below). At a round limit it ends the run ("a
 signal-driven mutation run can instead continue after a recognized blocker (§6, "Mutation: continue after a blocker").
 
 - The question text is an owner note ("the handover text" below). Its chat part names the cause in plain words;
-  its folded details keep the last refusal's failure. Neither part holds the refusal's next action. The next action is
-  for the agent.
+  its folded details keep the failures of the tries at the step. Neither part holds the agent's instruction to show
+  the question and submit the reply. The instruction is for the agent.
 - The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
@@ -20134,8 +20141,16 @@ For a handover question, the chat part names the cause in plain words. The detai
 4. The owner's fix, if the refusal has one, sits in the details. Only a refusal whose cause the agent cannot fix has
    an owner's fix: `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence
    push (code `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-`
-   for choices, numbered for ordered steps). The text never shows the agent's next action.
-5. The details list the choices: `retry` and `stop`. When a test command failed, the `retry` item names the longest
+   for choices, numbered for ordered steps). Without an owner's fix, the details show the last refused check's own
+   fix hint as `Fix:`, after the problems as a list. ADLC cuts the notes for the planner from the hint, removes each
+   closing `then call done` clause, and leaves out each line that still addresses the agent, such as a dispatch. A
+   hint with nothing left adds no `Fix:`. The text never shows the agent's instruction to show the question.
+5. Each counted try at the step since its tries were cleared leaves a short record of its failed check: its first
+   problem lines, or the failed tests of a failed command. After the first try, the details list the earlier tries
+   under `Earlier tries failed on:`, grouped by try number when a check repeats. At a planning step, the details also
+   say whether the plan files changed since the previous try, and whether the last try failed on a new check, the
+   check of the previous try again, or an earlier check again.
+6. The details list the choices: `retry` and `stop`. When a test command failed, the `retry` item names the longest
    one and how long it ran: "Retry runs `<command>` again. It took 23 min last time." The action line repeats only
    the recommended reply.
 
