@@ -84,25 +84,10 @@ fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
 
 /// Runs git with `input` on stdin and returns its stdout.
 fn git_stdin(dir: &Path, args: &[&str], input: &str) -> String {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
+    adlc_conformance::test_env::git_in_with_input(dir, args, input)
         .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        .trim()
+        .to_owned()
 }
 
 /// Commits `record` on `refs/adlc/record/<run>` with its tree holding the record file at

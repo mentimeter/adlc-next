@@ -713,11 +713,13 @@ pub fn require_cover(
         crate::path_text::run_path(&state_dir.join(ITEMS_FILE)).display()
     );
     // After a finish, the cover record lives in the run record (contract §7.2, "Folded
-    // run files"). A feedback round's build reads it there.
+    // run files"). A feedback round's build reads it there. A finish also keeps the copy that
+    // it took in the run's state folder, which serves a run whose record is not in the checkout.
     let folded = || {
         let dir = top.join(&path);
         let dir = dir.parent()?;
         adlc_evidence::run_data::folded(dir, COVER_FILE)
+            .or_else(|| std::fs::read(state_dir.join("run-files").join(COVER_FILE)).ok())
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     };
     let record = match read_cover(&top.join(&path)).map(|record| record.or_else(folded)) {

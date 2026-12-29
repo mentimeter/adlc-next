@@ -24,6 +24,9 @@ mod ask;
 mod base_note;
 mod dispatch;
 mod done;
+// The round-trip tests take step files through the real finish code.
+#[cfg(test)]
+pub(crate) use done::take_step_files;
 pub(crate) mod handover;
 mod kept_forward;
 pub(crate) mod leader_wait;

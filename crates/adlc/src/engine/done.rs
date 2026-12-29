@@ -144,20 +144,27 @@ fn drop_from_index(top: &Path, path: &str) {
 /// Takes the folded step files of the run from the working tree: checks each through the
 /// empty-file rule, stores its content in run state and on the evidence ref, and removes the
 /// working copy. A file that the branch already committed by an older run stays as it is.
-fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Result<(), Refusal> {
+/// Returns whether it removed a working copy, so the caller saves run state only then.
+pub(crate) fn take_step_files(
+    repo: &Repo,
+    dir: &Path,
+    st: &mut RunState,
+    step: &str,
+) -> Result<bool, Refusal> {
     if matches!(step, "plan" | "questions") {
-        return Ok(());
+        return Ok(false);
     }
     let folder = st.folder().to_string();
     // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
     let root = repo.top.join(".adlc/changes").join(&folder);
     let entries = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
             return Err(state_io(dir, &error));
         }
     };
+    let mut took = false;
     let mut names: Vec<String> = entries
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| entry.file_name().into_string().ok())
@@ -200,8 +207,9 @@ fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Re
             Err(error) => return Err(state_io(dir, &error)),
         }
         drop_from_index(&repo.top, &relative);
+        took = true;
     }
-    Ok(())
+    Ok(took)
 }
 
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
@@ -2405,11 +2413,15 @@ impl Engine {
                 | Outcome::ContinuedFailure { .. }
         );
         if pass_like {
-            take_step_files(repo, &dir, st, open.id)?;
+            let took = take_step_files(repo, &dir, st, open.id)?;
             if crate::second_opinion_step::review_like(open.id) {
                 crate::review_step::refresh_taken_tree(&repo.top, &dir, open.id)?;
             }
-            state::save_atomic(&dir, st).map_err(|error| state_io(&dir, &error))?;
+            // A later refusal leaves the taken files only in run state, so save it. A done
+            // that took nothing leaves the saved state as it was.
+            if took {
+                state::save_atomic(&dir, st).map_err(|error| state_io(&dir, &error))?;
+            }
         }
         let clean = if let Some(head) = checked_head {
             let result = timing::phase("clean-after", || {
