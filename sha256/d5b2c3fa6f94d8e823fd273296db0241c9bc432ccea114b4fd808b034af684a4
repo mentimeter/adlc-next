@@ -1,0 +1,1 @@
+{"paths":["crates/adlc-gate/src/matrix.rs","crates/adlc-gate/src/producer.rs","crates/adlc-gate/src/round_scope.rs","crates/adlc-gate/src/stack.rs","crates/adlc-gate/tests/it/gate.rs","crates/adlc-gate/tests/it/producer.rs"],"schema":"adlc.confirmed-findings/1"}
