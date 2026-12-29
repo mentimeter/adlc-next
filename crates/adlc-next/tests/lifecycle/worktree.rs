@@ -2207,8 +2207,87 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         "{clean_move}"
     );
 
+    dirty_topic_branch_cases();
+
     #[cfg(unix)]
     pr_link_routing_cases();
+}
+
+/// New work on a dirty checkout of another branch goes to a fresh worktree from origin's
+/// default branch, and the checkout stays as it was. A request about this branch still meets
+/// the clean-tree check.
+fn dirty_topic_branch_cases() {
+    let f = Fixture::new("worktree-start-dirty-topic");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    dirty_topic(&f);
+    let base = git(&f.main, &["rev-parse", "origin/main"]);
+    let before = bytes(&f);
+    // Name, request, whether OpenChamber runs, and the reply's worktree, or None for the refusal.
+    let rows = [
+        (
+            "OpenChamber moves the session",
+            "Add CSV export",
+            true,
+            Some(
+                json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+            ),
+        ),
+        (
+            "another harness gets a managed worktree",
+            "Add CSV export",
+            false,
+            Some(json!(f.slot(1))),
+        ),
+        (
+            "a request about this branch keeps the check",
+            "continue this branch",
+            true,
+            None,
+        ),
+    ];
+    for (name, request, openchamber, expected) in rows {
+        let env: &[(&str, &str)] = if openchamber {
+            &[("OPENCHAMBER_RUNTIME", "desktop")]
+        } else {
+            &[]
+        };
+        let reply = serve_with(
+            &f.main,
+            &settings,
+            json!({"id":"s-topic","session":"s-topic","op":"start","request":request}),
+            env,
+        );
+        match expected {
+            Some(worktree) => {
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                let got = if worktree.is_object() {
+                    &reply["worktree"]["move"]
+                } else {
+                    &reply["worktree"]["path"]
+                };
+                assert_eq!(got, &worktree, "{name}: {reply}");
+                assert_eq!(reply["worktree"]["base"], json!(base), "{name}: {reply}");
+                assert_message(reply["text"].as_str().unwrap(), request);
+            }
+            None => {
+                assert!(reply["worktree"].is_null(), "{name}: {reply}");
+                assert_eq!(
+                    reply["refusal"]["code"], "uncommitted-changes",
+                    "{name}: {reply}"
+                );
+            }
+        }
+        assert!(
+            !f.common().join("adlc-next/runs").exists(),
+            "{name}: {reply}"
+        );
+        assert_eq!(
+            git(&f.main, &["branch", "--show-current"]),
+            "topic",
+            "{name}"
+        );
+        assert!(bytes(&f) == before, "{name}: the checkout changed");
+    }
 }
 
 /// A GitHub-shaped origin whose SSH transport reads a local bare repository. The fake `gh`

@@ -13364,6 +13364,18 @@ clean-tree check, so uncommitted changes or locally excluded linked worktrees in
 When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
 stays here. When preparing a worktree fails and the clean-tree check then refuses, the refusal names the failure.
 
+On any other branch, and in any checkout, a request to `start` on a dirty working tree also hands off new work from
+origin's default branch, with the same modes and the same failure rule. The session checkout does not change. These
+requests keep the clean-tree check instead:
+
+- a direction for this branch;
+- a go-ahead request (§7.2, "The start context");
+- a request that a "Continuing this branch" hand-off carried;
+- a stacked run, which has a parent branch.
+
+A run cannot start on the dirty tree, so `start` does not ask the owner whether an unclear request is for this
+branch. `dirty_topic_branch_cases` in [`worktree.rs`](../crates/adlc-next/tests/lifecycle/worktree.rs) pins this.
+
 **A branch with an open run.** Separate work is a request from a session outside the open run of its branch.
 `command` and `start` always hand separate work off as new work from origin's default branch, with no question to the
 owner. `ask` acts as `new` here. Only `off`, which the owner sets on purpose, keeps ADLC from making a worktree.
@@ -13455,7 +13467,8 @@ The check is `the_command_reply_hands_the_request_to_the_worktree` in
 [`worktree.rs`](../crates/adlc-next/tests/lifecycle/worktree.rs).
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
-Its clean-tree check still applies. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
+On a dirty working tree, new work hands off as on any other branch, and a request that keeps the clean-tree check
+refuses. If ADLC cannot prepare a worktree, or is in eval mode, a request starts here
 as new work. Without a request, the agent asks the owner for the next request where it is.
 
 **Hand-off of new work.** ADLC takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
@@ -17907,7 +17920,8 @@ For signal-driven step tables (`builtin` and `signals-fixture`), `start` require
 rules.
 
 - `start` first checks for detached HEAD and an open run.
-- Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
+- Then it refuses `uncommitted-changes`, before it creates a run folder or records the base. With a request and
+  `worktree.mode` `reuse` or `new`, new work hands off to a worktree first (§7.1, "New work in a worktree").
 - With or without a request, the next action follows the rules below.
 - For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
   owner to choose how to handle the changes, and tells the agent not to move, delete or revert the files.
