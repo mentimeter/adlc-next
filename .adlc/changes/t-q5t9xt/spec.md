@@ -8,9 +8,9 @@ The pull request comment and run report say "Run" for the level; the CI check sa
 
 1. The ADLC block of the pull request description shows `🏁 **Level**: <meter>`, such as `🏁 **Level**: deep ●●●●`. No line says `**Run**:`.
 2. The run report and code tour headers show `Level: <meter>`. The run report shows the level only in its header.
-3. Without a readable visual record, the run report shows only "Visual evidence unavailable.". The Validation overview shows one line, such as `✓ 6 passed · 0 failed · 1 other`, then a result-colored tag per step, then the footnote.
+3. Without a readable visual record, the run report shows only "Visual evidence unavailable.". The Validation overview shows one line, such as `✓ 6 passed · 0 failed · 1 other`, then a tag per step with its name and result, colored by that result, then the footnote.
 4. A run report with its detail shows What is unusual, Follow-ups, Review, then Visual evidence. Other sections keep their order.
-5. ADLC builds Review apart from Run time. Review shows a funnel from raised to fixed, dismissed, not fixed and follow-up counts. Then a "Reviewed by" tag per reviewer, amber when it left a follow-up. A clean review shows "nothing to fix". Review has no "Changed files" line.
+5. ADLC builds Review apart from Run time. Review shows a funnel from raised to fixed, dismissed, not fixed and follow-up counts. Then a "Reviewed by" tag per reviewer, amber when it left a follow-up, and a folded table of counts by step and reviewer. A clean review shows "nothing to fix". Review has no "Changed files" line.
 6. The run report's Done when table is folded by default.
 
 ## Behavior choices
@@ -18,6 +18,7 @@ The pull request comment and run report say "Run" for the level; the CI check sa
 - The change statistics strip stays directly above What is unusual and moves with it.
 - A run report without its detail still has no What is unusual and no Visual evidence.
 - A stats section with no reviewers shows no Review section.
+- A run report without its detail has no statistics strip, so it shows the `Changed files: N, outside the planned scope: N.` line after Review.
 - The CI check and lines such as `Run: <id>` that name the run id do not change.
 
 ## Out of scope
@@ -31,7 +32,7 @@ The pull request comment and run report say "Run" for the level; the CI check sa
 - `crates/adlc/src/pull_request_step/tour.rs`: the level rows expect `Level:`.
 - `crates/adlc/src/pull_request_step/guide.rs`: the level line rows expect `**Level**`.
 - `crates/adlc-next/tests/dashboard/run_stats_vectors.rs`: the vector test also checks the Review section alone.
-- `conformance/vectors/run-state/run-stats-block.jsonl`: Review leaves the run time vector. Its own vectors cover findings, a clean review, a not-fixed finding and no reviewers.
+- `conformance/vectors/run-state/run-stats-block.jsonl`: Review leaves the run time vector. Its own vectors cover findings, a clean review, a not-fixed finding and no reviewers, each with the folded table.
 
 ---
 
@@ -58,11 +59,11 @@ The pull request comment and run report say "Run" for the level; the CI check sa
 
 - `guide.rs`: the ADLC block item reads `🏁 **Level**`. Check 1.
 - `run_report.rs` and `tour.rs`: the header part reads `Level:`. The statistics strip drops its level item. Check 2.
-- `run_report.rs`: the missing-visual text drops its second sentence. The Validation overview renders a count line and one tag per step. Check 3.
+- `run_report.rs`: the missing-visual text drops its second sentence. The Validation overview renders a count line and one tag per step with its result. Check 3.
 - `run_report.rs`: the Done when table sits in a closed `<details>`. Check 6.
-- `run_report.rs`: the page renders the statistics strip and What is unusual before Follow-ups, then Review, then Visual evidence, when the page has its detail. The rest of the detail keeps its order after the summary. Check 4.
-- `run_stats.rs`: `block_linked` no longer appends the Review section. A public `review` builds it, and the report stores it in its own field. The schema gets an optional `review` field for vectors. The Review section renders the funnel and reviewer tags, without the scope line. Check 5.
-- `docs/contract.md`: says `Level` in the ADLC block and the header, drops the summary row for the level, and states the new section order. It describes the new Review, Validation overview and folded Done when table. No check: docs.
+- `run_report.rs`: the page renders the statistics strip and What is unusual before Follow-ups, then Review, then Visual evidence, when the page has its detail. The rest of the detail keeps its order after the summary. Without detail, the scope line follows Review. Check 4.
+- `run_stats.rs`: `block_linked` no longer appends the Review section. A public `review` builds it, and the report stores it in its own field. The schema gets an optional `review` field for vectors. The Review section renders the funnel, reviewer tags and folded table, without the scope line. A public `scope_line` builds the line for reports without detail. Check 5.
+- `docs/contract.md`: says `Level` in the ADLC block and the header, drops the summary row for the level, and states the new section order. It describes the new Review, the scope line without detail, the Validation overview and folded Done when table. No check: docs.
 
 ### Implementation choices
 
