@@ -1307,6 +1307,11 @@ fn delayed_test_first(setup: impl FnOnce(&Repo), on_failure: Option<&str>) -> Ru
         setup,
         Start::Deferred,
     );
+    let folder = format!(
+        ".adlc/changes/{}",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
+    support::planning::commit(&run.repo.0, &folder);
     std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
     run

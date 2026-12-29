@@ -1724,8 +1724,17 @@ impl Engine {
         }
         // The plan files ride in the first work commit: amend that commit before the clean
         // check when the plan files are still in the working tree.
-        let ignore_pending_plan = !matches!(open.id, "plan" | "questions" | "plan-approval")
+        let mut ignore_pending_plan = !matches!(open.id, "plan" | "questions" | "plan-approval")
             && crate::planning::amend_plan_files_into_head(repo, &dir, st);
+        // With test-first off, no work commit precedes its passing done, so the plan files
+        // need their own commit to bind the statement to the change.
+        if ignore_pending_plan
+            && open.id == "test-first"
+            && st.test_first_off().is_some()
+            && crate::planning::commit_plan_files(repo, &dir, "plan-approval", st)
+        {
+            ignore_pending_plan = false;
+        }
         // A done takes the run's step files from the working tree after the step's check passes.
         // The clean checks allow them while the step check reads them. Plan files that wait for
         // the first work commit are allowed too.
