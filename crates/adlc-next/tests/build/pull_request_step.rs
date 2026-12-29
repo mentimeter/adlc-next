@@ -2348,6 +2348,26 @@ fn finished_message_names_the_draft_hold() {
 /// chat that already got the same finished message is quiet.
 #[test]
 fn finished_message_reaches_each_session_once() {
+    const CHILD: &str = "ADLC_FINISHED_MESSAGE_OPENCHAMBER_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pull_request_step::finished_message_reaches_each_session_once",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("OPENCHAMBER_RUNTIME", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        return;
+    }
     use adlc::{engine::Engine, git::discover, state};
     use serde_json::json;
     let fixture = Repo::new();
@@ -2403,47 +2423,39 @@ fn finished_message_reaches_each_session_once() {
     st.pull_request = state::PullRequestRef::read(&dir);
     state::save_atomic(&dir, &st).unwrap();
     let message = format!("🎉 The run is finished.\n\n🔗 Pull request: {url}");
-    let openchamber = adlc::worktree::Host::detect() == adlc::worktree::Host::OpenChamber;
     let check_openchamber = |label: &str, instruction: &str| {
-        if openchamber {
-            assert!(
-                instruction.contains("In OpenChamber, link the pull request to this chat"),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains("action \"session.link\""),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains(&format!("\"url\":\"{url}\"")),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains("\"title\":\"Pull request #7\""),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains("action \"wait.start\""),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains("\"source\":\"adlc/pr-feedback\""),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains(&format!("\"run\":\"{run}\"")),
-                "{label}: {instruction}"
-            );
-            assert!(
-                instruction.contains("and end your turn"),
-                "{label}: {instruction}"
-            );
-        } else {
-            assert!(
-                !instruction.contains("In OpenChamber, link the pull request"),
-                "{label}: {instruction}"
-            );
-        }
+        assert!(
+            instruction.contains("In OpenChamber, link the pull request to this chat"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("action \"session.link\""),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains(&format!("\"url\":\"{url}\"")),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("\"title\":\"Pull request #7\""),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("action \"wait.start\""),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("\"source\":\"adlc/pr-feedback\""),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains(&format!("\"run\":\"{run}\"")),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("and end your turn"),
+            "{label}: {instruction}"
+        );
     };
     let cases = [
         ("next in chat A is full", "chat-a", "next", "full", None),
