@@ -859,8 +859,9 @@ impl Engine {
             return Err(refusal);
         }
         // A request that only asks to start a new run, such as `New run`, names no work. With
-        // no context, the agent asks the owner what to change. This comes before any worktree
-        // move or retroactive check of the commits on the branch.
+        // no context, ADLC asks the owner what the run should change before any run, folder
+        // or worktree exists. Their answer starts the run. A later start replaces the question.
+        crate::start_goal::clear(repo, session);
         if self.eval.is_none()
             && context.is_none()
             && approved_work.is_none()
@@ -868,7 +869,7 @@ impl Engine {
                 .as_deref()
                 .is_some_and(crate::start_context::new_run)
         {
-            return Err(crate::start_context::missing());
+            return crate::start_goal::ask(repo, session, obj);
         }
         let clean_next = (
             crate::retroactive::entry::DIRTY_NEXT,

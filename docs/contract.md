@@ -18260,10 +18260,17 @@ A **new-run request** only asks to start or restart a run, such as `New run` or 
 words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it names a new run: it
 holds `new`, `fresh`, `restart`, `again` or `over` with `run`, `start` or `restart`. It names no change.
 
-- With no context, `start` refuses `missing-context`. It does this before a worktree hand-off and before any check of
-  the commits on the branch. The agent asks the owner what to change.
+- With no context, `start` asks the owner what the run should change. It asks before a worktree hand-off and before
+  any check of the commits on the branch, so no run, run folder or worktree exists yet.
+- The reply has `waitingFor: owner` and one question with an id that starts with `start-goal-`, `freeText: true` and
+  one option, `Stop, I'm not ready`. ADLC saves the start call for the session, without its request.
+- The agent sends the owner's words with `answer` and that question id, in `reply`. The words become the request of
+  an ordinary `start`, with the saved fields and every check of a start, so sizing, the judge and the planner read
+  them.
+- The stop option, or `stop`, starts nothing. A `next` before the answer shows the question again. A later `start` in
+  the session replaces the question.
 - With a context, the request acts as a go-ahead request on what the context says.
-- Eval runs do not refuse.
+- Eval runs do not ask.
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 

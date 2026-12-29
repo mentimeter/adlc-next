@@ -554,6 +554,7 @@ impl Engine {
                 .and_then(Value::as_str)
                 .is_some_and(|id| {
                     id.starts_with(crate::worktree::choice::PREFIX)
+                        || id.starts_with(crate::start_goal::PREFIX)
                         || id.starts_with("retroactive-choice-")
                 })
         {
@@ -646,6 +647,33 @@ impl Engine {
         }
         if op == "start" && crate::worktree::choice::pending(&repo, &session) {
             return Err(crate::worktree::choice::pending_refusal());
+        }
+        // The question of what a new run should change also comes before any run exists. The
+        // owner's words become the request of an ordinary start, with every check of a start.
+        if op == "answer"
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(crate::start_goal::PREFIX))
+        {
+            let (answer, mut start) = crate::start_goal::take(&repo, &session, obj)?;
+            return match answer {
+                crate::start_goal::Answer::Stop => Ok(json!({
+                    "ok": true,
+                    "text": "No run started. Tell the owner that in one line. Do not call start until the owner asks for a run.",
+                })),
+                crate::start_goal::Answer::Goal(words) => {
+                    start.insert("op".into(), json!("start"));
+                    start.insert("session".into(), json!(session));
+                    start.insert("request".into(), json!(words));
+                    self.dispatch(&Value::Object(start), announce, phased)
+                }
+            };
+        }
+        if op == "next"
+            && let Some(reply) = crate::start_goal::peek(&repo, &session)
+        {
+            return Ok(reply);
         }
         let explicit_holder = op != "start"
             && !obj

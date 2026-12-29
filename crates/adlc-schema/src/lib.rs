@@ -2684,6 +2684,9 @@ pub const SPECS: &[Spec] = &[
             opt("namedIssue", Ty::Obj),
             // The owner's personal settings file.
             opt("settings", Ty::Obj),
+            // The owner's words for the question that a new-run request asks before the
+            // run starts (contract §7.2, "The start context").
+            opt("goalAnswer", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -2695,6 +2698,10 @@ pub const SPECS: &[Spec] = &[
             let mut fields = packet.to_vec();
             fields.extend([
                 opt("code", Ty::NonEmptyStr),
+                // The start asks what the run should change before any run exists.
+                opt("asksGoal", Ty::Bool),
+                // No run starts.
+                opt("noRun", Ty::Bool),
                 opt("contextIncludes", Ty::StrList),
                 opt("contextExcludesSecret", Ty::Bool),
                 opt("signalsExclude", Ty::StrList),
