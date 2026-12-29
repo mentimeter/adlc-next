@@ -732,6 +732,9 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         };
     }
     let editable = ticket_is_editable(ctx, step);
+    if editable {
+        crate::ignored_prose::record(ctx);
+    }
     if editable
         && let Err(error) = crate::retroactive::ticket::prepare(ctx)
             .and_then(|()| crate::start_context::link_in_ticket(ctx))

@@ -17,6 +17,7 @@ enum BaseTest {
     Red,
     Flaky,
     BrokenLegacy,
+    Existing,
 }
 pub struct Run {
     pub repo: Repo,
@@ -81,6 +82,26 @@ impl Run {
             false,
             approve,
             true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            true,
+        )
+    }
+    /// A retroactive behavior-preserving plan whose branch updates an existing test.
+    pub fn open_refactor_updating_test(approve: bool) -> Self {
+        Self::open_options(
+            true,
+            BaseTest::Existing,
+            false,
+            false,
+            None,
+            false,
+            approve,
+            false,
             false,
             false,
             false,
@@ -262,8 +283,15 @@ impl Run {
         repo.commit(".gitignore", "/target/\n");
         repo.commit("src/lib.rs", "pub fn answer() -> u32 { 0 }\n");
         let broken_legacy = matches!(base, BaseTest::BrokenLegacy);
+        let existing = matches!(base, BaseTest::Existing);
         match base {
             BaseTest::None => {}
+            BaseTest::Existing => {
+                repo.commit(
+                    "tests/expected.rs",
+                    "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 0); }\n",
+                );
+            }
             BaseTest::Red => {
                 repo.commit(
                     "tests/base.rs",
@@ -482,6 +510,14 @@ impl Run {
             } else {
                 "- Rows export as plain text."
             });
+        let spec = if existing && preserved {
+            spec.replace(
+                "## Quality repairs\nNone.",
+                "## Quality repairs\nNone.\n\n## Changed tests\n- `tests/expected.rs`: the expectation follows the new answer.",
+            )
+        } else {
+            spec
+        };
         std::fs::write(folder.join("spec.md"), with_practice(spec)).unwrap();
         if practice {
             std::fs::write(

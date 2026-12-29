@@ -595,18 +595,26 @@ pub fn check_plan(ctx: &crate::steps::CheckCtx) -> Result<(), Refusal> {
         .filter(|path| tests.is_test(path))
         .collect();
     let planned = planned_from_spec(&spec, &changed_files);
+    let ignored = crate::ignored_prose::ctx_reason(ctx).is_some();
     let input = PlanInput {
         behavior_change: true,
         live_changed_tests,
         changed_files,
-        config_only_reason: spec.config_no_test_reason().map(str::to_owned),
+        config_only_reason: if ignored {
+            None
+        } else {
+            spec.config_no_test_reason().map(str::to_owned)
+        },
         config_only_diff: adlc_signals::config_only_between(ctx.top, base, head, ctx.folder)
             .unwrap_or(false),
-        kept_behaviours: spec
-            .kept_behaviours()
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+        kept_behaviours: if ignored {
+            Vec::new()
+        } else {
+            spec.kept_behaviours()
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        },
         test_paths: planned.tests,
         changed_test_paths: spec
             .changed_test_paths()

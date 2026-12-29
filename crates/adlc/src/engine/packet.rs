@@ -1355,6 +1355,17 @@ impl Engine {
             };
             packet["notice"] = json!(combined);
         }
+        if matches!(step.as_str(), Some("plan" | "questions"))
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Agent
+            && let Some(notice) = crate::ignored_prose::packet_notice(&state_dir)
+        {
+            let combined = match packet["notice"].as_str() {
+                Some(earlier) if !earlier.is_empty() => format!("{earlier} {notice}"),
+                _ => notice,
+            };
+            packet["notice"] = json!(combined);
+        }
         if let Some(stop) = &st.stopped {
             packet["status"] = json!("stopped");
             packet["stopped"] = stop.clone();

@@ -984,6 +984,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
             + &crate::agent_question::notice(st)
             + &crate::recommended::notice(st)
             + &crate::planning::unlinked_answers_notice(repo, st)
+            + &crate::ignored_prose::approval_notice(&dir)
             + &crate::practice_records::raised_by_notice(repo, st)
             + &crate::measure_step::planned_targets_notice(repo, st)
             + &crate::signals::late_signal_notice(repo, st)?
@@ -1969,6 +1970,13 @@ fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     if st.retroactive.is_some()
         && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some()
+        && crate::ignored_prose::preserved_route_ignored_reason(
+            &repo.top,
+            &dir,
+            &st.run,
+            st.folder(),
+        )
+        .is_none()
     {
         return Err(crate::leader_answer::not_allowed(
             "approve this plan: a retroactive plan that uses `- No new test:` needs a person to approve it",
@@ -2155,8 +2163,16 @@ pub(crate) fn github_approvable(
     };
     // The retroactive approval compares the signal gates only, not the plan's section gates.
     let gates = approval_gates_of(&signals, false, false, covered.linked_agreed);
-    let no_new_test =
-        adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some();
+    let state_dir = state::run_dir(&repo.common_dir, &st.run);
+    let no_new_test = adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices)
+        .is_some()
+        && crate::ignored_prose::preserved_route_ignored_reason(
+            &repo.top,
+            &state_dir,
+            &st.run,
+            st.folder(),
+        )
+        .is_none();
     Ok(
         (gates.as_deref() == Some(&[adlc_signals::gates::RETROACTIVE.to_string()][..])
             && covered.retroactive.is_some()
