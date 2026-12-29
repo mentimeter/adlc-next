@@ -1,0 +1,1 @@
+{"schema":"adlc.review-tags/1","findings":[{"id":"R1-security-1","tag":"sensitive","reason":"require_clean_in_scope_ignoring drops every path that `ignore` names from both `hidden` and `changed` before the scope and cleanliness checks."},{"id":"R1-security-2","tag":"sensitive","reason":"`amend_plan_files_into_head` runs at every non-planning `done`."}]}
