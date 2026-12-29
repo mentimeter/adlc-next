@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Every listed test",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue lists about twelve tests that race a real time window, and asks for one class per pull request. This change fixes only the two late-output tests in the command runner. How much of the issue should this pull request cover?",
+      "specSection": "Done when"
+    }
+  ],
   "id": "T-01MB0QQW21CWHBWT0FDN2HWTJV",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/3091",
@@ -7,7 +15,7 @@
       "parent": null
     }
   },
-  "pullRequestTitle": "test(packs): order late-output tests by a hook, not sleep 🧭",
+  "pullRequestTitle": "test: order racing tests by events, not real time 🧭",
   "request": {
     "source": {
       "kind": "issue",
@@ -19,7 +27,19 @@
   "scope": [
     "crates/adlc-packs/src/command.rs",
     "crates/adlc-packs/src/command/tests.rs",
-    "crates/adlc-packs/tests/it/command.rs"
+    "crates/adlc-packs/tests/it/command.rs",
+    "crates/adlc-packs/src/command/slots.rs",
+    "crates/adlc-evidence/src/git_deadline_tests.rs",
+    "crates/adlc-conformance/tests/it/terminal.rs",
+    "crates/adlc-ticket/src/program.rs",
+    "crates/adlc-mutator/tests/it/run_loop.rs",
+    "crates/adlc/src/github_token.rs",
+    "crates/adlc/src/done_liveness.rs",
+    "crates/adlc/src/done_liveness/loopback.rs",
+    "crates/adlc/src/done_liveness/socket.rs",
+    "crates/adlc/src/done_running.rs",
+    "crates/adlc/src/dashboard/opencode.rs",
+    "crates/adlc-next/tests/dashboard/dashboard.rs"
   ],
   "signals": [
     {
@@ -55,5 +75,5 @@
     "required": true,
     "skipReason": null
   },
-  "title": "Order the late-output tests by a hook, not a sleep"
+  "title": "Order racing tests by events, not by real time"
 }
