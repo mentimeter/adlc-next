@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-second-opinion-2","upheld":false,"reason":"The diff confirms that the message enters producer warnings, but it does not show how lib.rs routes those warnings or whether matrix.rs excludes them from cause classification. The decisive routing cannot be verified from the packet."}]}
