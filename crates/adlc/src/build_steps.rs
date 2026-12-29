@@ -80,7 +80,7 @@ macro_rules! build_brief {
     };
     ($config:literal, $tests:expr) => {
         concat!(
-    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " ", $tests, " If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). ADLC then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    "Build the approved change for run {run}. ", adlc_review::core_only!(), " Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " ", $tests, " If a test outside the change fails without the change causing it, do not edit or retry it: call done with a report naming the test and why, as `text` (`--test-report <report>`). ADLC asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. Batch edits per commit, then run one filtered test command, not one per test. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason instead of by; done refuses without it. Commit only your changes, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. ", run_checks_here!(), "After build passes, keep calling done while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!(), " ", blocker_note!(full)
         )
     };
@@ -2555,6 +2555,19 @@ mod tests {
             );
         }
         assert!(!EXISTING_REQUEST_BUILD_BRIEF.contains("every Check N pass"));
+        for text in [
+            BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
+            BUILD_BRIEF_TESTS_AT_BUILD,
+            PLANNED_CONFIG_BUILD_BRIEF_TESTS_AT_BUILD,
+        ] {
+            assert!(
+                text.contains("Batch edits per commit")
+                    && text.contains("one filtered test command")
+                    && text.contains("not one per test"),
+                "every build brief batches edits and tests once per commit: {text}"
+            );
+        }
     }
 
     #[test]
@@ -2650,6 +2663,12 @@ mod tests {
                 "Synthetic request",
             );
             assert!(text.starts_with("Continue as the builder in this session; do not dispatch."));
+            if step == "build" {
+                assert!(
+                    crate::steps::word_count(&text) <= 300,
+                    "the continued build instruction fits 300 words: {text}"
+                );
+            }
             texts.push(text);
         }
         texts.push(BUILD_BRIEF_TESTS_AT_BUILD.into());
