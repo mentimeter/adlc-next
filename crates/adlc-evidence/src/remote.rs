@@ -34,8 +34,9 @@ pub fn record_ref(run: &str) -> Result<String, Error> {
     crate::git::reference("record", run)
 }
 
-/// Fetches the record refs from origin, best effort, into their local refs. Both the canonical
-/// refs and the branch mirror are read. Returns whether either fetch answered.
+/// Fetches the record refs from origin, best effort, and advances the local refs only when that
+/// is safe. A canonical ref wins over its branch mirror. A local ref that has advanced ahead of
+/// origin is kept. Returns whether origin answered.
 pub fn fetch_record_refs(repo: &Path) -> bool {
     let Ok(publisher) = crate::program::Publisher::new(repo) else {
         return false;
@@ -44,27 +45,109 @@ pub fn fetch_record_refs(repo: &Path) -> bool {
         return false;
     };
     let local = crate::program::local_url(&url);
-    let mut answered = false;
-    for (from, to) in [
-        ("refs/adlc/record/*", "refs/adlc/record/*"),
-        ("refs/heads/adlc/record/*", "refs/adlc/record/*"),
-    ] {
-        let pack;
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        if local {
-            let Ok(upload) = publisher.pack("upload-pack", &url) else {
-                continue;
-            };
-            pack = format!("--upload-pack={upload}");
-            args.push(&pack);
+    let pack = if local {
+        match publisher.pack("upload-pack", &url) {
+            Ok(upload) => Some(format!("--upload-pack={upload}")),
+            Err(_) => return false,
         }
-        let spec = format!("+{from}:{to}");
-        args.extend(["origin", &spec]);
-        if matches!(publisher.bounded_text(&args, LIMIT), Ok(Some(_))) {
-            answered = true;
+    } else {
+        None
+    };
+    let mut list = vec![
+        "ls-remote",
+        "--refs",
+        "--",
+        "origin",
+        "refs/adlc/record/*",
+        "refs/heads/adlc/record/*",
+    ];
+    if let Some(pack) = &pack {
+        list.insert(1, pack);
+    }
+    let Ok(Some(listed)) = publisher.bounded_text(&list, LIMIT) else {
+        return false;
+    };
+    let mut canonical = std::collections::BTreeMap::new();
+    let mut mirror = std::collections::BTreeMap::new();
+    for line in listed.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if !crate::object_id(oid) {
+            continue;
+        }
+        if let Some(run) = name.strip_prefix("refs/adlc/record/")
+            && record_ref(run).is_ok()
+        {
+            canonical.insert(run.to_owned(), oid.to_owned());
+        } else if let Some(run) = name.strip_prefix("refs/heads/adlc/record/")
+            && record_ref(run).is_ok()
+        {
+            mirror
+                .entry(run.to_owned())
+                .or_insert_with(|| oid.to_owned());
         }
     }
-    answered
+    // Each run has one source: its canonical ref when origin has it, else its branch mirror.
+    let mut chosen: Vec<(String, String)> = canonical
+        .into_keys()
+        .map(|run| {
+            let remote = format!("refs/adlc/record/{run}");
+            (run, remote)
+        })
+        .collect();
+    for run in mirror.into_keys() {
+        if !chosen.iter().any(|(kept, _)| kept == &run) {
+            let remote = format!("refs/heads/adlc/record/{run}");
+            chosen.push((run, remote));
+        }
+    }
+    if chosen.is_empty() {
+        return true;
+    }
+    let specs: Vec<String> = chosen
+        .iter()
+        .map(|(run, remote)| format!("+{remote}:refs/adlc/record-fetch/{run}"))
+        .collect();
+    let mut fetch = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+    if let Some(pack) = &pack {
+        fetch.push(pack);
+    }
+    fetch.push("origin");
+    fetch.extend(specs.iter().map(String::as_str));
+    let fetched = matches!(publisher.bounded_text(&fetch, LIMIT), Ok(Some(_)));
+    for (run, _) in &chosen {
+        let temp = format!("refs/adlc/record-fetch/{run}");
+        if fetched
+            && let Ok(Some(incoming)) = crate::git::resolve_live(repo, &temp)
+            && let Ok(local_ref) = record_ref(run)
+        {
+            let local_tip = crate::git::resolve_live(repo, &local_ref).ok().flatten();
+            let advance = match &local_tip {
+                None => true,
+                Some(tip) if *tip == incoming => false,
+                Some(tip) => {
+                    crate::git::run(repo, &["merge-base", "--is-ancestor", tip, &incoming], &[])
+                        .is_ok()
+                }
+            };
+            if advance {
+                let mut args = vec![
+                    "update-ref",
+                    "-m",
+                    "Fetch the run record from origin",
+                    &local_ref,
+                    &incoming,
+                ];
+                if let Some(tip) = &local_tip {
+                    args.push(tip.as_str());
+                }
+                let _ = crate::git::run(repo, &args, &[]);
+            }
+        }
+        let _ = crate::git::run(repo, &["update-ref", "-d", &temp], &[]);
+    }
+    fetched
 }
 
 /// The ref of the owner's countersignature of a run's closing statement (contract §10,

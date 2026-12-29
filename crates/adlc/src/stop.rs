@@ -348,6 +348,9 @@ fn stop_locked(
     // A stop during mutation can leave a mutant in a source file. Restore it, or refuse.
     let restored = crate::mutant_leftover::recover_for_stop(repo, &st, dir)?;
     let step = state::step_id(dir, st.open);
+    let planning_stop = step
+        .as_deref()
+        .is_some_and(|step| matches!(step, "plan" | "questions" | "plan-approval"));
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     let children = end_children(dir, &st, session);
     // The ended `done` was the bound child's: its dispatch record ends with it.
@@ -415,6 +418,13 @@ fn stop_locked(
     if let Some(pending) = confirmation {
         crate::confirm::check_generation(repo, pending)?;
     }
+    if planning_stop && !crate::planning::commit_plan_files(repo, dir, "plan-approval", &st) {
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            "The run is not stopped: ADLC could not commit the plan files.",
+            "Make `git commit` work in this checkout, for example by fixing the signing setup, then run stop again.",
+        ));
+    }
     if let Err(error) = notifications.persist(repo, dir, &mut st, &request, &mut reply, None) {
         // A relayed or remote stop must say that the stop is saved even when its log entry is not.
         if (words.is_some()
@@ -432,11 +442,6 @@ fn stop_locked(
             ));
         }
         return Err(error);
-    }
-    let dir = state::run_dir(&repo.common_dir, run);
-    let step = crate::state::step_id(&dir, st.open);
-    if step.is_some_and(|step| matches!(step.as_str(), "plan" | "questions" | "plan-approval")) {
-        crate::planning::commit_plan_files(repo, &dir, "plan-approval", &st);
     }
     crate::run_record::after_stop(repo, &mut st);
     Ok(reply)

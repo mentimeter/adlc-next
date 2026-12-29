@@ -117,6 +117,56 @@ fn stop_during_planning_commits_plan_files() {
 }
 
 #[test]
+fn stop_during_planning_refuses_when_the_plan_commit_fails() {
+    let path = support::scratch_repo("stop-planning-commit-fails");
+    std::fs::write(path.join("README.md"), "Synthetic\n").unwrap();
+    git(&path, &["add", "README.md"]);
+    git(&path, &["commit", "-q", "-m", "Base"]);
+    let base = git_out(&path, &["rev-parse", "HEAD"]);
+    let engine = Engine::new(
+        path.to_path_buf(),
+        steps::StepTable::new(vec![steps::Step {
+            id: "plan",
+            instruction: "Plan the change.",
+            may_write: &["**"],
+            why: "Synthetic planning step",
+            check: |_| steps::Outcome::Pass,
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let started = ask(&engine, "start", json!({"request":"Add a synthetic note"}));
+    let run = started["run"].as_str().unwrap();
+    let folder = adlc_evidence::run_folder::name(run, None);
+    let dir = path.join(format!(".adlc/changes/{folder}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spec.md"), "# Synthetic spec\n").unwrap();
+    std::fs::write(dir.join("ticket.json"), format!("{{\"id\":\"{run}\"}}\n")).unwrap();
+    git(&path, &["config", "commit.gpgsign", "true"]);
+    git(&path, &["config", "gpg.program", "false"]);
+    let repo = git::discover(&path).unwrap();
+    let error = stop::stop(&repo, Some(run), &mut Choice(true)).unwrap_err();
+    assert_eq!(error.code, "uncommitted-changes", "{error:?}");
+    assert_eq!(
+        state::load(&repo.common_dir, run).unwrap().status,
+        RunStatus::Open
+    );
+    assert_eq!(git_out(&path, &["rev-parse", "HEAD"]), base);
+    assert!(
+        !git_out(
+            &path,
+            &[
+                "status",
+                "--porcelain",
+                "--",
+                &format!(".adlc/changes/{folder}")
+            ]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn confirmation_receives_structured_fields_without_parsing_text() {
     struct Inspect<'a> {
         run: &'a str,

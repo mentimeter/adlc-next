@@ -114,25 +114,71 @@ fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
     let _ = state::append_log(dir, &event);
 }
 
-/// The paths under the run folder that `done` takes from the working tree, so the clean check
-/// allows them while the step check reads them.
-fn ignore_step_files(folder: &str) -> impl Fn(&str) -> bool + 'static {
+/// The step files under the run folder that the open step may write now. The clean check allows
+/// only these while the step check reads them, and `done` takes only these from the working tree.
+fn owned_step_files(step: &str, dir: &Path, folder: &str) -> Vec<String> {
     // adlc-lint-ignore run-data-reference -- The clean check exempts the run's own step files.
     let prefix = format!(".adlc/changes/{folder}/");
-    move |path: &str| {
-        path.strip_prefix(&prefix)
-            .is_some_and(|rest| !rest.contains('/') && adlc_evidence::run_data::folds(rest))
+    if crate::second_opinion_step::review_like(step) {
+        let kind = adlc_review::step::Kind::for_step(step);
+        let mut owned: Vec<String> = adlc_review::step::may_write_kind(dir, folder, kind)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| {
+                path.strip_prefix(&prefix)
+                    .is_some_and(|name| !name.contains('/') && adlc_evidence::run_data::folds(name))
+            })
+            .collect();
+        if adlc_review::state::load_kind(dir, kind)
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.phase == adlc_review::state::Phase::Fixing)
+        {
+            let fixes = format!("{prefix}{}", kind.file("-fixes.json"));
+            if !owned.contains(&fixes) {
+                owned.push(fixes);
+            }
+        }
+        return owned;
     }
+    let names: &[&str] = match step {
+        "premortem" => &["premortem.json"],
+        "plan-approval" => &["questions.json"],
+        "build" => &["premortem-cover.json", "test-removals.json"],
+        "mutation" => &["mutation.json"],
+        _ => &[],
+    };
+    names.iter().map(|name| format!("{prefix}{name}")).collect()
 }
 
-fn path_in_head(top: &Path, path: &str) -> bool {
+fn head_bytes(top: &Path, path: &str) -> Option<Vec<u8>> {
     adlc_evidence::git_read_command(top)
         .ok()
         .and_then(|mut command| {
-            command.args(["cat-file", "-e", &format!("HEAD:{path}")]);
+            command.args(["cat-file", "blob", &format!("HEAD:{path}")]);
             adlc_evidence::git_output(&mut command, &[]).ok()
         })
-        .is_some_and(|out| out.status.success())
+        .filter(|out| out.status.success())
+        .map(|out| out.stdout)
+}
+
+fn restore_head(top: &Path, path: &str) -> Result<(), Refusal> {
+    let restored = adlc_evidence::git_checkout_command(top)
+        .ok()
+        .and_then(|mut command| {
+            command.args(["--literal-pathspecs", "checkout", "HEAD", "--", path]);
+            adlc_evidence::git_output(&mut command, &[]).ok()
+        })
+        .is_some_and(|out| out.status.success());
+    if restored {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            "evidence",
+            format!("Cannot restore the committed copy of {path}."),
+            format!("Restore it with `git checkout HEAD -- {path}`, then call done again."),
+        ))
+    }
 }
 
 fn path_in_index(top: &Path, path: &str) -> bool {
@@ -156,10 +202,54 @@ fn drop_from_index(top: &Path, path: &str) {
     }
 }
 
-/// Takes the folded step files of the run from the working tree: checks each through the
+fn store_step_file(
+    repo: &Repo,
+    dir: &Path,
+    st: &mut RunState,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), Refusal> {
+    match adlc_evidence::run_data::folded_value(bytes) {
+        Some(value) => {
+            let kind = if name.starts_with("review") || name.starts_with("second-opinion") {
+                adlc_evidence::EvidenceKind::ReviewerAnswer
+            } else {
+                adlc_evidence::EvidenceKind::TestOutput
+            };
+            let entry = adlc_evidence::put_evidence(&repo.top, &st.run, kind, bytes)
+                .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+            let copies = dir.join("run-files");
+            std::fs::create_dir_all(&copies).map_err(|error| state_io(dir, &error))?;
+            std::fs::write(copies.join(name), bytes).map_err(|error| state_io(dir, &error))?;
+            if !adlc_evidence::run_data::clean_reviewer_answer(name, bytes) {
+                st.run_files.insert(name.to_owned(), value);
+            }
+            st.run_file_digests.insert(name.to_owned(), entry.digest);
+            Ok(())
+        }
+        None => {
+            st.run_files.remove(name);
+            st.run_file_digests.remove(name);
+            match std::fs::remove_file(dir.join("run-files").join(name)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(state_io(dir, &error)),
+            }
+        }
+    }
+}
+
+/// Takes the owned folded step files of the run from the working tree: checks each through the
 /// empty-file rule, stores its content in run state and on the evidence ref, and removes the
-/// working copy. A file that the branch already committed by an older run stays as it is.
-fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Result<(), Refusal> {
+/// working copy. A file that the branch already committed by an older run stays as it is; when
+/// its working copy changed, the new bytes are taken and the committed copy is restored.
+fn take_step_files(
+    repo: &Repo,
+    dir: &Path,
+    st: &mut RunState,
+    step: &str,
+    owned: &[String],
+) -> Result<(), Refusal> {
     if matches!(step, "plan" | "questions") {
         return Ok(());
     }
@@ -182,39 +272,32 @@ fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Re
         if !adlc_evidence::run_data::folds(&name) {
             continue;
         }
+        // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
+        let relative = format!(".adlc/changes/{folder}/{name}");
+        if !owned.iter().any(|path| path == &relative) {
+            continue;
+        }
         let path = root.join(&name);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => {}
             _ => continue,
         }
-        // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
-        let relative = format!(".adlc/changes/{folder}/{name}");
-        if path_in_head(&repo.top, &relative) {
+        let bytes = std::fs::read(&path).map_err(|error| state_io(dir, &error))?;
+        let committed = head_bytes(&repo.top, &relative);
+        if committed.as_deref() == Some(bytes.as_slice()) {
             continue;
         }
-        let bytes = std::fs::read(&path).map_err(|error| state_io(dir, &error))?;
-        if let Some(value) = adlc_evidence::run_data::folded_value(&bytes) {
-            let kind = if name.starts_with("review") || name.starts_with("second-opinion") {
-                adlc_evidence::EvidenceKind::ReviewerAnswer
-            } else {
-                adlc_evidence::EvidenceKind::TestOutput
-            };
-            let entry = adlc_evidence::put_evidence(&repo.top, &st.run, kind, &bytes)
-                .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
-            let copies = dir.join("run-files");
-            std::fs::create_dir_all(&copies).map_err(|error| state_io(dir, &error))?;
-            std::fs::write(copies.join(&name), &bytes).map_err(|error| state_io(dir, &error))?;
-            if !adlc_evidence::run_data::clean_reviewer_answer(&name, &bytes) {
-                st.run_files.insert(name.clone(), value);
+        store_step_file(repo, dir, st, &name, &bytes)?;
+        if committed.is_some() {
+            restore_head(&repo.top, &relative)?;
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(state_io(dir, &error)),
             }
-            st.run_file_digests.insert(name.clone(), entry.digest);
+            drop_from_index(&repo.top, &relative);
         }
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(state_io(dir, &error)),
-        }
-        drop_from_index(&repo.top, &relative);
     }
     Ok(())
 }
@@ -1733,7 +1816,7 @@ impl Engine {
         // check when the plan files are still in the working tree.
         let planning = matches!(open.id, "plan" | "questions" | "plan-approval");
         let mut ignore_pending_plan =
-            !planning && crate::planning::amend_plan_files_into_head(repo, &dir, st);
+            !planning && crate::planning::amend_plan_files_into_head(repo, &dir, st)?;
         // With test-first off, no work commit precedes its passing done, so the plan files
         // need their own commit to bind the statement to the change.
         if ignore_pending_plan
@@ -1744,13 +1827,13 @@ impl Engine {
             ignore_pending_plan = false;
         }
         // A done takes the run's step files from the working tree after the step's check passes.
-        // The clean checks allow them while the step check reads them. Plan files that wait for
-        // the first work commit are allowed too.
-        let ignore_step_files = ignore_step_files(st.folder());
+        // The clean checks allow only the files the open step may write, while the step check
+        // reads them. Plan files that wait for the first work commit are allowed too.
+        let owned_step_files = owned_step_files(open.id, &dir, st.folder());
         // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
         let plan_prefix = format!(".adlc/changes/{}/", st.folder());
-        let ignore_step_files = move |path: &str| {
-            ignore_step_files(path)
+        let ignore_step_files = |path: &str| {
+            owned_step_files.iter().any(|owned| owned == path)
                 || (ignore_pending_plan
                     && path.strip_prefix(&plan_prefix).is_some_and(|name| {
                         !name.contains('/') && adlc_evidence::run_data::KEPT.contains(&name)
@@ -2202,8 +2285,8 @@ impl Engine {
                 | Outcome::FailedOnBase { .. }
                 | Outcome::ContinuedFailure { .. }
         );
-        if pass_like {
-            take_step_files(repo, &dir, st, open.id)?;
+        if pass_like || matches!(&outcome, Outcome::Continue) {
+            take_step_files(repo, &dir, st, open.id, &owned_step_files)?;
             if crate::second_opinion_step::review_like(open.id) {
                 crate::review_step::refresh_taken_tree(&repo.top, &dir, open.id)?;
             }

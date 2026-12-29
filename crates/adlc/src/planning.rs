@@ -664,36 +664,44 @@ fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option
     .then(|| parent.to_owned())
 }
 
-/// The plan files in the working tree that differ from `HEAD`, through one `git status`.
+/// The plan files that differ from `HEAD`, both staged and unstaged.
 fn plan_status_paths(repo: &crate::git::Repo, prefix: &str) -> Option<Vec<String>> {
     let files: Vec<String> = ["ticket.json", "spec.md", "questions.json", "practices.json"]
         .into_iter()
         .map(|name| format!("{prefix}/{name}"))
         .collect();
-    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
-    command.args([
-        "ls-files",
-        "--modified",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-    ]);
-    command.args(&files);
-    let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(
-        output
+    let mut paths = Vec::new();
+    for args in [
+        vec![
+            "ls-files",
+            "--modified",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ],
+        vec!["diff", "--cached", "--name-only", "-z", "HEAD", "--"],
+    ] {
+        let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
+        command.args(&args);
+        command.args(&files);
+        let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        for path in output
             .stdout
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
             .filter_map(|entry| std::str::from_utf8(entry).ok())
-            .map(str::to_owned)
-            .filter(|path| files.contains(path))
-            .collect(),
-    )
+        {
+            if files.iter().any(|file| file == path) && !paths.iter().any(|seen| seen == path) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    paths.sort();
+    Some(paths)
 }
 
 fn plan_changed_paths(repo: &crate::git::Repo, step: &str, prefix: &str) -> Option<Vec<String>> {
@@ -891,100 +899,227 @@ pub(crate) fn commit_plan_files(
     plan_update_index(&repo.top, &blobs)
 }
 
-/// Amends the first work commit with the plan files that are still uncommitted, before the
-/// clean-tree check (contract §7.2, "Plan files commit"). Returns whether dirty plan files are
-/// left in the working tree because `HEAD` is the run base or a commit that ADLC must not amend,
-/// such as a plan commit named by an approval statement.
+/// The plan digest that the run's current approval covers, from run state. `None` when the run
+/// has no recorded approval.
+fn approved_plan_digest(dir: &std::path::Path) -> Option<String> {
+    let current: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("current-approval.json")).ok()?).ok()?;
+    if current["schema"] != "adlc.approval-current/1" || current["status"] != "approved" {
+        return None;
+    }
+    let id = current["id"].as_str()?;
+    let suffix = id.strip_prefix("approval-")?;
+    if suffix.len() != 12 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let request: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("approvals").join(format!("{suffix}.json"))).ok()?,
+    )
+    .ok()?;
+    let hash = request["hash"].as_str()?;
+    (approval_id_for_hash(hash) == id).then(|| hash.to_owned())
+}
+
+fn approval_id_for_hash(hash: &str) -> String {
+    format!("approval-{}", hash.get(7..19).unwrap_or_default())
+}
+
+/// Replays the commit `original` on `parent` with the same message and author, and the new tree.
+fn plan_replay_commit(
+    top: &std::path::Path,
+    tree: &str,
+    parent: &str,
+    original: &str,
+) -> Option<String> {
+    let raw = plan_git_read(
+        top,
+        &[
+            "show",
+            "-s",
+            "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B",
+            "--end-of-options",
+            original,
+        ],
+    )?;
+    let fields: Vec<&[u8]> = raw.splitn(7, |byte| *byte == 0).collect();
+    let [
+        author_name,
+        author_email,
+        author_date,
+        committer_name,
+        committer_email,
+        committer_date,
+        message,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let author_name = text(author_name);
+    let author_email = text(author_email);
+    let author_date = text(author_date);
+    let committer_name = text(committer_name);
+    let committer_email = text(committer_email);
+    let committer_date = text(committer_date);
+    let message = text(message);
+    let message = message.trim_end_matches('\n');
+    let sign = plan_text(top, &["config", "--bool", "commit.gpgSign"]).as_deref() == Some("true");
+    if sign && adlc_evidence::signing_programs(top).is_err() {
+        return None;
+    }
+    let mut command = adlc_evidence::git_write_command(top).ok()?;
+    command.env_remove("GIT_INDEX_FILE");
+    command.env("GIT_AUTHOR_NAME", author_name);
+    command.env("GIT_AUTHOR_EMAIL", author_email);
+    command.env("GIT_AUTHOR_DATE", author_date);
+    command.env("GIT_COMMITTER_NAME", committer_name);
+    command.env("GIT_COMMITTER_EMAIL", committer_email);
+    command.env("GIT_COMMITTER_DATE", committer_date);
+    command.args([
+        "commit-tree",
+        tree,
+        if sign { "-S" } else { "--no-gpg-sign" },
+        "-p",
+        parent,
+        "-m",
+        message,
+    ]);
+    let _refs = adlc_evidence::git_runs(&command);
+    let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Amends the oldest unpushed, unrecorded work commit with the plan files that are still
+/// uncommitted, before the clean-tree check (contract §7.2, "Plan files commit"). Replays its
+/// descendants on top. Returns whether dirty plan files are left in the working tree because
+/// `HEAD` is the run base or a commit that ADLC must not amend, such as a plan commit named by
+/// an approval statement.
 pub(crate) fn amend_plan_files_into_head(
     repo: &crate::git::Repo,
     dir: &std::path::Path,
     st: &crate::state::RunState,
-) -> bool {
+) -> Result<bool, crate::refusal::Refusal> {
     // adlc-lint-ignore run-data-reference -- The plan commit check reads the run's changed paths.
     let prefix = format!(".adlc/changes/{}", st.folder());
     let Some(paths) = plan_status_paths(repo, &prefix) else {
-        return false;
+        return Ok(false);
     };
     if paths.is_empty() {
-        return false;
+        return Ok(false);
+    }
+    if let Some(digest) = approved_plan_digest(dir) {
+        let covered = covered_plan(&repo.top, &st.run)?;
+        if covered.hash() != digest {
+            return Err(crate::refusal::Refusal::new(
+                "plan-changed-after-approval",
+                "The covered plan files differ from the plan the owner approved, so ADLC did not add them to the work commit.",
+                "Restore the approved text above the `---` line and the approved decisions, or ask the owner to approve a changed plan, then call done again.",
+            ));
+        }
     }
     let Some(branch) = st.branch.as_deref() else {
-        return false;
+        return Ok(false);
     };
     let reference = format!("refs/heads/{branch}");
     if plan_text(&repo.top, &["symbolic-ref", "-q", "HEAD"]).as_deref() != Some(reference.as_str())
     {
-        return false;
+        return Ok(false);
     }
     let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
-        return false;
+        return Ok(false);
     };
     let protected = plan_protected(&repo.top, dir, st);
-    if protected.contains(&head) || plan_commit_pushed(&repo.top, &head) {
-        return true;
-    }
-    let Some(commit) = plan_text(&repo.top, &["cat-file", "commit", &head]) else {
-        return false;
-    };
-    let subject = plan_text(
-        &repo.top,
-        &["log", "-1", "--format=%s", "--end-of-options", &head],
-    )
-    .unwrap_or_default();
-    if subject == PLAN_FILES_SUBJECT
-        || subject == RUN_FIELDS_SUBJECT
-        || subject == crate::run_record::COMMIT_MESSAGE
-    {
-        return true;
-    }
-    let Some(line) = plan_text(
-        &repo.top,
-        &[
-            "rev-list",
-            "--parents",
-            "--max-count=1",
-            "--end-of-options",
-            &head,
-        ],
-    ) else {
-        return false;
-    };
-    let [_, parent] = line.split(' ').collect::<Vec<_>>()[..] else {
-        return false;
-    };
-    let message = commit
-        .split_once("\n\n")
-        .map(|(_, body)| body.trim_end_matches('\n'))
+    let mut chain: Vec<String> = Vec::new();
+    let mut current = head.clone();
+    while !protected.contains(&current) && !plan_commit_pushed(&repo.top, &current) {
+        let subject = plan_text(
+            &repo.top,
+            &["log", "-1", "--format=%s", "--end-of-options", &current],
+        )
         .unwrap_or_default();
-    let message = if message.is_empty() {
-        &subject
-    } else {
-        message
-    };
+        if subject == PLAN_FILES_SUBJECT
+            || subject == RUN_FIELDS_SUBJECT
+            || subject == crate::run_record::COMMIT_MESSAGE
+        {
+            break;
+        }
+        let Some(line) = plan_text(
+            &repo.top,
+            &[
+                "rev-list",
+                "--parents",
+                "--max-count=1",
+                "--end-of-options",
+                &current,
+            ],
+        ) else {
+            return Ok(false);
+        };
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [_, parent] = parts[..] else {
+            return Ok(false);
+        };
+        chain.push(current.clone());
+        current = parent.to_owned();
+    }
+    if chain.is_empty() {
+        return Ok(true);
+    }
+    chain.reverse();
     let index = plan_index(&repo.top, &st.run);
-    let Some((tree, blobs)) = plan_tree_with_working_files(&repo.top, &head, &paths, &index) else {
-        return false;
+    let mut first_blobs = Vec::new();
+    let mut parent = {
+        let line = plan_text(
+            &repo.top,
+            &[
+                "rev-list",
+                "--parents",
+                "--max-count=1",
+                "--end-of-options",
+                &chain[0],
+            ],
+        )
+        .unwrap_or_default();
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [_, parent] = parts[..] else {
+            return Ok(false);
+        };
+        parent.to_owned()
     };
-    let Some(new) = plan_commit_tree(&repo.top, &tree, parent, message) else {
-        return false;
-    };
+    let mut new_tip = String::new();
+    for (index_in_chain, original) in chain.iter().enumerate() {
+        let Some((tree, blobs)) = plan_tree_with_working_files(&repo.top, original, &paths, &index)
+        else {
+            return Ok(false);
+        };
+        if index_in_chain == 0 {
+            first_blobs = blobs;
+        }
+        let Some(new) = plan_replay_commit(&repo.top, &tree, &parent, original) else {
+            return Ok(false);
+        };
+        parent = new.clone();
+        new_tip = new;
+    }
     let Some(mut command) = adlc_evidence::git_publish_command(&repo.top).ok() else {
-        return false;
+        return Ok(false);
     };
     command.args([
         "update-ref",
         "-m",
         "adlc: add the plan files to the first work commit",
         &reference,
-        &new,
+        &new_tip,
         &head,
     ]);
     let _refs = adlc_evidence::git_runs(&command);
     if !adlc_evidence::git_output(&mut command, &[]).is_ok_and(|out| out.status.success()) {
-        return false;
+        return Ok(false);
     }
-    let _ = plan_update_index(&repo.top, &blobs);
-    false
+    let _ = plan_update_index(&repo.top, &first_blobs);
+    Ok(false)
 }
 
 /// Whether the ticket is locked, so that only the owner commits plan files at `plan-approval`.
