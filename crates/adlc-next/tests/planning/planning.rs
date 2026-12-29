@@ -4908,12 +4908,13 @@ fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
     let packet = model.one(Call::send("next"));
     assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
     let text = packet["questions"][0]["text"].as_str().unwrap();
+    let message = first["refusal"]["message"].as_str().unwrap();
+    let hint = first["refusal"]["next"].as_str().unwrap();
     assert_eq!(
         text,
         format!(
-            "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
-             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>",
-            first["refusal"]["message"].as_str().unwrap(),
+            "**ADLC needs your decision: the plan fails.**\n- The plan needs a small change.\n- Your commits and the run folder stay on the branch.\n**Next:** reply `retry`.\n\n<details>\n<summary>Details</summary>\n\nThe agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\nEarlier tries failed on:\n- Tries 1 and 2: {message}\n\nThe plan files did not change since try 2, and try 3 failed the same check again. A retry will probably fail the same way.\n\n- {message}\n  Fix: {hint}\n\n\
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run. The commits stay on the branch, and you can resume the run later.\n\n</details>"
         )
     );
     assert_eq!(reply["refusal"]["message"], first["refusal"]["message"]);

@@ -353,6 +353,7 @@ fn reopen(dir: &Path, st: &mut RunState, step: Option<String>) {
         st.nudges.remove(step);
         st.setup_refusals.remove(step);
         st.plan_problems.remove(step);
+        st.tried.remove(step);
         st.waits.remove(step);
         if st
             .planning_dirty

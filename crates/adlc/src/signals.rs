@@ -799,10 +799,12 @@ const MARKER_NEXT: &str = " If a match is not a focus or skip marker, reword the
 
 /// Check the paths ADLC found before planning (B..H for a retroactive run).
 pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
-    if !load(ctx.state_dir)?.is_some_and(|run| {
-        run.signals.contains(SignalId::Retroactive)
-            || run.signals.contains(SignalId::ExistingTestChange)
-    }) {
+    let Some(signals) = load(ctx.state_dir)? else {
+        return Ok(());
+    };
+    if !(signals.signals.contains(SignalId::Retroactive)
+        || signals.signals.contains(SignalId::ExistingTestChange))
+    {
         return Ok(());
     }
     let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
@@ -826,9 +828,79 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
         &missing,
         format!("The plan does not give a reason for each existing test change: {paths}."),
         format!(
-            "Revise spec.md to list {paths} under ## Changed tests with a reason for each file. Commit the plan and call done."
+            "Revise spec.md to list {paths} under ## Changed tests with a reason for each file, then call done again."
         ),
     ))
+}
+
+/// The note that ADLC adds under `## Changed tests` for an existing test that a retroactive
+/// run changed and the planner did not list.
+pub(crate) const RETROACTIVE_TEST_REASON: &str = "Reason not stated in the commits.";
+
+/// In a retroactive run, adds a `## Changed tests` entry for each changed existing test that
+/// the plan does not list. The engineer who made the commits owns the reasons, so ADLC notes
+/// the edit instead of asking the planner to justify it. A line that adds a focus or skip
+/// marker names the marker, so the owner sees it at plan approval. ADLC calls this before the
+/// plan checks, never at plan approval. A plan that ADLC cannot read stays as it is: the plan
+/// checks then report its problems, and [`check_planned_existing_tests`] refuses.
+pub(crate) fn note_retroactive_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
+    // A probe only reads the step, so it never writes the plan.
+    if !ctx.on_done
+        || !load(ctx.state_dir)?.is_some_and(|run| run.signals.contains(SignalId::Retroactive))
+    {
+        return Ok(());
+    }
+    let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
+    let Some(head) = head(ctx.top)? else {
+        return Ok(());
+    };
+    let tests = TestFiles::of_run(ctx.top, ctx.state_dir)?;
+    let diffs = committed_test_diffs(ctx.top, &st, &head, &tests)?;
+    let mut missing = existing_test_changes_in(&diffs, &tests);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let path = ctx
+        .top
+        .join(".adlc")
+        .join("changes")
+        .join(ctx.folder)
+        .join("spec.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let Ok(spec) = adlc_ticket::spec::parse(&text) else {
+        return Ok(());
+    };
+    let named = spec.changed_test_paths();
+    missing.retain(|change| !named.contains(&change.path));
+    let entries: Vec<(String, String)> = missing
+        .iter()
+        .filter(|change| !change.path.contains('`'))
+        .map(|change| {
+            let reason = match change.marker_line {
+                Some((marker, _)) => format!(
+                    "{RETROACTIVE_TEST_REASON} The commits add `{}` to it.",
+                    marker.replace('`', "'").trim()
+                ),
+                None => RETROACTIVE_TEST_REASON.to_owned(),
+            };
+            (change.path.to_owned(), reason)
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let Some(updated) = adlc_ticket::spec::add_changed_tests(&text, &entries) else {
+        return Ok(());
+    };
+    std::fs::write(&path, updated).map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot write spec.md: {error}."),
+            "Make the run folder writable, then call done again.",
+        )
+    })
 }
 
 /// Raise `existing-test-change` when the committed diff changes an existing test. The
@@ -3601,6 +3673,7 @@ pub(crate) fn reopen_build_after_handover(
         st.waits.remove(id);
         st.nudges.remove(id);
         st.plan_problems.remove(id);
+        st.tried.remove(id);
         st.auto_retried.remove(id);
         let prefix = format!("{id}:");
         st.rounds.retain(|key, _| !key.starts_with(&prefix));

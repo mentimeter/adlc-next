@@ -576,7 +576,7 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
     }
     if let Some(body) = spec.section(Section::OutsideStates) {
         let start = spec.starts[&Section::OutsideStates];
-        let next = "Use one line per state: - <dependency> — <state>: <behavior>. Test: `<test file>`, or end it with . Cannot happen: <reason> instead.";
+        let next = "Use one line per state: - <dependency> — <state>: <behavior>. Test: `<test file>`, or end it with `. Cannot happen: <reason>` instead.";
         if body.trim().is_empty() {
             errors.push(problem(
                 Some(start - 1),
@@ -640,6 +640,57 @@ fn nested_file(line: &str) -> Option<&str> {
         .strip_prefix(' ')?
         .trim_start();
     item.starts_with('`').then_some(item)
+}
+
+/// Adds each `(path, reason)` entry under `## Changed tests`, creating the section in its
+/// required place when it is missing. Returns `None` when `text` is not a valid spec.
+pub fn add_changed_tests(text: &str, entries: &[(String, String)]) -> Option<String> {
+    if entries.is_empty() {
+        return Some(text.to_owned());
+    }
+    let spec = parse(text).ok()?;
+    let normalized = text.replace("\r\n", "\n");
+    let mut lines: Vec<String> = normalized.split('\n').map(str::to_owned).collect();
+    let divider = spec.divider?;
+    let added: Vec<String> = entries
+        .iter()
+        .map(|(path, reason)| format!("- `{path}`: {reason}"))
+        .collect();
+    let next_human = |from: Section| {
+        spec.starts
+            .iter()
+            .filter(|(section, _)| **section > from && **section != Section::Appendix)
+            .map(|(_, line)| line - 2)
+            .chain(spec.practices.iter().map(|practice| practice.line - 1))
+            .min()
+            .unwrap_or(divider)
+    };
+    if let Some(&start) = spec.starts.get(&Section::ChangedTests) {
+        let body_start = start - 1;
+        let end = next_human(Section::ChangedTests);
+        let insert = (body_start..end)
+            .rev()
+            .find(|&index| !lines[index].trim().is_empty())
+            .map_or(body_start, |index| index + 1);
+        lines.splice(insert..insert, added);
+    } else {
+        let at = next_human(Section::QualityRepairs);
+        let mut block = vec!["## Changed tests".to_owned()];
+        block.extend(added);
+        block.push(String::new());
+        if at > 0 && !lines[at - 1].trim().is_empty() {
+            block.insert(0, String::new());
+        }
+        lines.splice(at..at, block);
+    }
+    let updated = lines.join("\n");
+    parse(&updated).ok()?;
+    // Keep the file's own line endings, so that only the added lines change.
+    Some(if text.contains("\r\n") {
+        updated.replace('\n', "\r\n")
+    } else {
+        updated
+    })
 }
 
 pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
@@ -2012,6 +2063,70 @@ mod absence_tests {
             ("sh -c 'grep \"pattern && false\" file'", false),
         ] {
             assert_eq!(absence_only(command), absence, "{command}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod add_changed_tests_tests {
+    use super::*;
+
+    const LISTED: &str = include_str!("../tests/fixtures/specs/listed.md");
+
+    #[test]
+    fn adds_changed_test_entries_in_the_required_place() {
+        let entries = || {
+            vec![(
+                "tests/view.test.ts".to_owned(),
+                "Reason not stated in the commits.".to_owned(),
+            )]
+        };
+        let with_practice =
+            LISTED.replace("\n---", "\n## Team review\n- Reviewed by the team.\n\n---");
+        let with_section = LISTED.replace(
+            "\n---",
+            "\n## Changed tests\n- `tests/a.test.ts`: The label moved.\n\n## Outside states\n- Flag — on: it works. Cannot happen: no flag.\n\n---",
+        );
+        let cases: [(&str, &str, Option<&str>); 4] = [
+            (
+                "missing section",
+                LISTED,
+                Some(
+                    "## Changed tests\n- `tests/view.test.ts`: Reason not stated in the commits.\n\n---\n",
+                ),
+            ),
+            (
+                "before a practice section",
+                &with_practice,
+                Some(
+                    "## Changed tests\n- `tests/view.test.ts`: Reason not stated in the commits.\n\n## Team review",
+                ),
+            ),
+            (
+                "existing section",
+                &with_section,
+                Some(
+                    "- `tests/a.test.ts`: The label moved.\n- `tests/view.test.ts`: Reason not stated in the commits.\n\n## Outside states",
+                ),
+            ),
+            ("invalid spec", "# Only a title\n", None),
+        ];
+        let crlf = LISTED.replace('\n', "\r\n");
+        let updated = add_changed_tests(&crlf, &entries()).unwrap();
+        assert!(
+            !updated.replace("\r\n", "").contains('\n'),
+            "crlf: {updated:?}"
+        );
+        for (name, text, expected) in cases {
+            let updated = add_changed_tests(text, &entries());
+            match expected {
+                Some(expected) => {
+                    let updated = updated.unwrap_or_else(|| panic!("{name}: no update"));
+                    assert!(updated.contains(expected), "{name}: {updated}");
+                    assert!(parse(&updated).is_ok(), "{name}: {updated}");
+                }
+                None => assert!(updated.is_none(), "{name}: {updated:?}"),
+            }
         }
     }
 }

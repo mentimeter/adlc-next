@@ -2936,6 +2936,7 @@ impl Engine {
                 }
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
+                st.tried.remove(open.id);
                 st.waits.remove(open.id);
                 if crate::second_opinion_step::review_like(open.id) {
                     // The builder returned before review. A step that review

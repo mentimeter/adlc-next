@@ -469,7 +469,7 @@ pub fn check_spec(issue_body: &str, spec: &Spec) -> Vec<Problem> {
             message: format!(
                 "Named issue Done-when item is missing from the plan: `{item}`."
             ),
-            next: "Give each named-issue Done-when item its own ## Done when outcome with a Check N: `<command>` or Check N: pull-request: <record> under ### Checks, or an ## Out of scope line with a reason (`- <item>: <reason>`). Do not fold items together or place them only in ## Behavior choices or ### Changes. Commit spec.md and call done again.".into(),
+            next: "Give each named-issue Done-when item its own ## Done when outcome with a Check N: `<command>` or Check N: pull-request: <record> under ### Checks, or an ## Out of scope line with a reason (`- <item>: <reason>`). Do not fold items together or place them only in ## Behavior choices or ### Changes. Then call done again.".into(),
         })
         .collect()
 }

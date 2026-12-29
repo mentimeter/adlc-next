@@ -1,9 +1,10 @@
 //! The text of a handover question (contract 7.2) and the problem fingerprints
 //! that decide whether a plan refusal adds a try.
 
-use crate::state::RefusalFacts;
+use crate::state::{RefusalFacts, TryCheck};
 use adlc_packs::config::OnFailureSetting;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -313,7 +314,229 @@ pub(crate) fn facts_now(
         logs,
         command: longest.map(|run| run.command.clone()),
         command_ms: longest.map(|run| u64::try_from(run.took.as_millis()).unwrap_or(u64::MAX)),
+        plan: None,
     }
+}
+
+/// A digest of the plan files in the run folder, or `None` when none exist.
+pub(crate) fn plan_digest(top: &Path, folder: &str) -> Option<String> {
+    let dir = top.join(".adlc").join("changes").join(folder);
+    let mut hasher = Sha256::new();
+    let mut any = false;
+    for file in crate::planning::PLAN_COMMIT_FILES {
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            hasher.update(file.as_bytes());
+            hasher.update([0]);
+            hasher.update(&bytes);
+            hasher.update([0]);
+            any = true;
+        }
+    }
+    any.then(|| adlc_evidence::lower_hex(&hasher.finalize()))
+}
+
+/// Words that address the agent, not the owner. A line of a fix hint that holds one is left
+/// out of the owner's text (contract §7.2, "Rules for `done`: the handover text").
+const AGENT_TERMS: [&str; 15] = [
+    "call done",
+    "call next",
+    "dispatch",
+    "builder",
+    "planner",
+    "subagent",
+    "main agent",
+    "ask the owner",
+    "brief",
+    "handover",
+    "packet",
+    "relay",
+    "adlc_next",
+    "adlc-next",
+    "this session",
+];
+
+/// The notes that ADLC appends to a plan refusal's next action for the planner only. The
+/// owner's fix ends where one starts.
+const PLANNER_NOTES: [&str; 3] = [
+    " Too many tests hold ",
+    " Hint, not a refusal:",
+    " If no change to the plan files can fix this",
+];
+
+/// The clauses that end a hint sentence with the agent's next call.
+const DONE_CLAUSES: [&str; 6] = [
+    ", then call done again",
+    ", then call done",
+    " then call done again",
+    " then call done",
+    " and call done again",
+    " and call done",
+];
+
+/// The part of a refused check's next action that the owner can read as a fix. ADLC cuts the
+/// planner's notes, removes the closing `then call done` clause of each sentence, and leaves
+/// out each line that still addresses the agent. `None` when nothing is left.
+pub(crate) fn owner_fix_hint(next: &str) -> Option<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for line in next.lines() {
+        let line = PLANNER_NOTES
+            .iter()
+            .filter_map(|note| line.find(note))
+            .min()
+            .map_or(line, |at| &line[..at]);
+        let mut sentences: Vec<String> = Vec::new();
+        for sentence in line.split_inclusive(". ") {
+            let mut sentence = sentence.trim().trim_end_matches('.').to_owned();
+            let lower = sentence.to_lowercase();
+            if let Some(clause) = DONE_CLAUSES.iter().find(|clause| lower.ends_with(*clause)) {
+                sentence.truncate(sentence.len() - clause.len());
+            }
+            let sentence = sentence.trim();
+            if !sentence.is_empty() {
+                sentences.push(format!("{sentence}."));
+            }
+        }
+        let line = sentences.join(" ");
+        let lower = line.to_lowercase();
+        if line.is_empty() || AGENT_TERMS.iter().any(|term| lower.contains(term)) {
+            continue;
+        }
+        kept.push(line);
+    }
+    (!kept.is_empty()).then(|| kept.join("\n"))
+}
+
+/// One counted try's failed check, for the owner's handover text.
+pub(crate) fn try_check(failure: &crate::state::CountedRefusal) -> TryCheck {
+    let facts = failure.facts.as_ref();
+    let cause = facts.and_then(|facts| facts.cause.clone());
+    let output = cause
+        .as_deref()
+        .is_some_and(|cause| OUTPUT_CAUSES.contains(&cause));
+    // A failed command's output is long and changes from run to run. Its failed tests and its
+    // cause tell the tries apart.
+    let all: Vec<String> = match facts.filter(|facts| output && !facts.tests.is_empty()) {
+        Some(facts) => facts
+            .tests
+            .iter()
+            .filter(|name| plain(name))
+            .map(|name| format!("`{name}` failed"))
+            .collect(),
+        None if output => vec![
+            cause_clause(cause.as_deref())
+                .unwrap_or("the checks failed")
+                .to_owned(),
+        ],
+        None => lines(&failure.message)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    };
+    TryCheck {
+        code: failure.code.clone().unwrap_or_default(),
+        cause,
+        more: u32::try_from(all.len().saturating_sub(TRY_PROBLEMS)).unwrap_or(u32::MAX),
+        problems: all.into_iter().take(TRY_PROBLEMS).map(short).collect(),
+        plan: facts.and_then(|facts| facts.plan.clone()),
+    }
+}
+
+/// The most problem lines that one try's record keeps.
+const TRY_PROBLEMS: usize = 4;
+
+/// A problem line of at most 240 characters.
+fn short(line: String) -> String {
+    if line.chars().count() > 240 {
+        let mut short: String = line.chars().take(239).collect();
+        short.push('…');
+        short
+    } else {
+        line
+    }
+}
+
+/// The other tries that failed at a step, before the last try, and whether the plan files
+/// changed between the last two tries. Empty for a first try.
+pub(crate) fn tries_summary(tries: &[TryCheck]) -> String {
+    if tries.len() < 2 {
+        return String::new();
+    }
+    let last = &tries[tries.len() - 1];
+    let previous_try = &tries[tries.len() - 2];
+    let earlier = &tries[..tries.len() - 1];
+    let mut text = String::from("\n\nEarlier tries failed on:");
+    let mut index = 0;
+    while index < earlier.len() {
+        let mut end = index + 1;
+        while end < earlier.len() && same_check(&earlier[index], &earlier[end]) {
+            end += 1;
+        }
+        let label = match end - index {
+            1 => format!("Try {}", index + 1),
+            2 => format!("Tries {} and {}", index + 1, end),
+            _ => format!("Tries {} to {}", index + 1, end),
+        };
+        text.push_str(&format!("\n- {label}: {}", check_summary(&earlier[index])));
+        index = end;
+    }
+    if let (Some(now), Some(before)) = (last.plan.as_deref(), previous_try.plan.as_deref()) {
+        let changed = now != before;
+        let previous = tries.len() - 1;
+        let number = tries.len();
+        let again = if same_check(previous_try, last) {
+            "failed the same check again"
+        } else if earlier.iter().any(|try_check| same_check(try_check, last)) {
+            "failed an earlier check again"
+        } else {
+            "failed on a new check"
+        };
+        let sentence = match (changed, again) {
+            (true, "failed on a new check") => format!(
+                "The plan files changed since try {previous}, and try {number} {again}. The earlier checks may pass now."
+            ),
+            (true, _) => {
+                format!("The plan files changed since try {previous}, but try {number} {again}.")
+            }
+            (false, "failed the same check again") => format!(
+                "The plan files did not change since try {previous}, and try {number} {again}. A retry will probably fail the same way."
+            ),
+            (false, _) => format!(
+                "The plan files did not change since try {previous}, but try {number} {again}."
+            ),
+        };
+        text.push_str("\n\n");
+        text.push_str(&sentence);
+    }
+    text
+}
+
+/// One short line for a failed try.
+fn check_summary(check: &TryCheck) -> String {
+    let Some(first) = check.problems.first() else {
+        return "a check failed.".to_owned();
+    };
+    let more =
+        check.problems.len().saturating_sub(1) + usize::try_from(check.more).unwrap_or(usize::MAX);
+    match more {
+        0 => first.clone(),
+        more => format!("{first} (and {more} more)"),
+    }
+}
+
+/// Whether two tries failed on the same set of checks.
+fn same_check(left: &TryCheck, right: &TryCheck) -> bool {
+    let key = |check: &TryCheck| -> BTreeSet<String> {
+        check
+            .problems
+            .iter()
+            .flat_map(|problem| fingerprints(problem))
+            .collect()
+    };
+    let (left_key, right_key) = (key(left), key(right));
+    !left_key.is_empty()
+        && left_key == right_key
+        && left.cause == right.cause
+        && left.more == right.more
 }
 
 /// A digest of the local files that git ignores in the checkout at `top`, without the run
@@ -393,12 +616,24 @@ pub(crate) fn question_note(
     facts: &RefusalFacts,
     retry: &str,
 ) -> crate::owner_message::OwnerNote {
+    question_note_with_hint(intro, message, facts, None, retry)
+}
+
+/// [`question_note`] with the refused check's own fix hint, shown as the `Fix:` line when
+/// the owner has no fix of their own.
+pub(crate) fn question_note_with_hint(
+    intro: &str,
+    message: &str,
+    facts: &RefusalFacts,
+    hint: Option<&str>,
+    retry: &str,
+) -> crate::owner_message::OwnerNote {
     let cause = facts.cause.as_deref();
     crate::owner_message::OwnerNote::new(crate::owner_message::headline_for_cause(cause))
         .line(crate::owner_message::cause_line(cause))
         .line(crate::owner_message::safe_line())
         .reply("retry")
-        .detail(legacy_question(intro, message, facts, retry))
+        .detail(legacy_question(intro, message, facts, hint, retry))
         .finish("handover.question")
 }
 
@@ -407,8 +642,25 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
     question_note(intro, message, facts, retry).render()
 }
 
+/// [`question`] with the refused check's own fix hint.
+pub(crate) fn question_with_hint(
+    intro: &str,
+    message: &str,
+    facts: &RefusalFacts,
+    hint: Option<&str>,
+    retry: &str,
+) -> String {
+    question_note_with_hint(intro, message, facts, hint, retry).render()
+}
+
 /// The old handover text, kept as the details of a shaped owner note.
-fn legacy_question(intro: &str, message: &str, facts: &RefusalFacts, retry: &str) -> String {
+fn legacy_question(
+    intro: &str,
+    message: &str,
+    facts: &RefusalFacts,
+    hint: Option<&str>,
+    retry: &str,
+) -> String {
     let retry = match (&facts.command, facts.command_ms) {
         (Some(command), Some(ms)) if plain(command) => format!(
             "{retry} Retry runs `{command}` again. It took {} last time.",
@@ -420,9 +672,11 @@ fn legacy_question(intro: &str, message: &str, facts: &RefusalFacts, retry: &str
         .cause
         .as_deref()
         .is_some_and(|cause| OUTPUT_CAUSES.contains(&cause));
-    let fix = facts.owner_fix.as_deref().unwrap_or_default();
+    let owner_fix = facts.owner_fix.as_deref().filter(|fix| !fix.is_empty());
+    let fix = owner_fix.or(hint).unwrap_or_default();
     if !output {
-        return legacy_owner_text(intro, message, fix, &retry);
+        // A check's own hint never turns the problems into one block of program output.
+        return legacy_owner_text_with(intro, message, fix, &retry, owner_fix.is_some());
     }
     let mut text = format!("{intro}\n");
     let names: Vec<&String> = facts.tests.iter().filter(|name| plain(name)).collect();
@@ -483,7 +737,7 @@ pub(crate) fn report_note(
 /// The text of [`question`] without its choices, for a failure that the owner reads but does
 /// not answer.
 fn legacy_report(intro: &str, message: &str, facts: &RefusalFacts) -> String {
-    let text = legacy_question(intro, message, facts, "");
+    let text = legacy_question(intro, message, facts, None, "");
     match text.find(CHOICES) {
         Some(at) => text[..at].trim_end().to_owned(),
         None => text,
@@ -559,6 +813,17 @@ pub(crate) fn owner_text_note(
 
 /// The old owner text, kept as the details of a shaped owner note.
 fn legacy_owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> String {
+    legacy_owner_text_with(intro, problems, fixes, retry, true)
+}
+
+/// [`legacy_owner_text`]. Without `block`, problems of several lines with one fix stay a list.
+fn legacy_owner_text_with(
+    intro: &str,
+    problems: &str,
+    fixes: &str,
+    retry: &str,
+    block: bool,
+) -> String {
     let lines_of_problems = lines(problems);
     let fixes = lines(fixes);
     let mut unique: Vec<&str> = Vec::new();
@@ -576,7 +841,7 @@ fn legacy_owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> S
         for (problem, fix) in lines_of_problems.iter().zip(&fixes) {
             text.push_str(&format!("- {problem}\n  Fix: {fix}\n"));
         }
-    } else if lines_of_problems.len() > 1 && fixes.len() == 1 {
+    } else if block && lines_of_problems.len() > 1 && fixes.len() == 1 {
         let fence = "`".repeat(longest_backtick_run(problems).max(2) + 1);
         text.push_str(&format!(
             "\nProblem:\n\n{fence}text\n{}\n{fence}\n\nFix: {}\n",
@@ -584,7 +849,7 @@ fn legacy_owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) -> S
             fixes[0]
         ));
     } else if fixes.is_empty() {
-        // Only the owner's fix is shown. Without one, the problems stand alone.
+        // Without a fix, the problems stand alone.
         if !lines_of_problems.is_empty() {
             text.push('\n');
             for problem in &lines_of_problems {
@@ -1021,6 +1286,100 @@ mod tests {
                 "spec.md: Sentence is long.",
                 "ticket.json: Bad: field."
             ]
+        );
+    }
+
+    fn sample_try(problem: &str, plan: &str) -> TryCheck {
+        TryCheck {
+            code: "not-ready".into(),
+            cause: Some("plan-rules".into()),
+            problems: vec![problem.into()],
+            more: 0,
+            plan: Some(plan.into()),
+        }
+    }
+
+    #[test]
+    fn handover_details_name_every_earlier_try_and_the_fix_hint() {
+        let outside = "spec.md:43: ## Outside states needs a dependency.";
+        let reasons = "The plan does not give a reason for each existing test change.";
+        let cases = [
+            (
+                "new check after a plan change",
+                vec![
+                    sample_try(outside, "a"),
+                    sample_try(outside, "a"),
+                    sample_try(reasons, "b"),
+                ],
+                format!(
+                    "\n\nEarlier tries failed on:\n- Tries 1 and 2: {outside}\n\n\
+                     The plan files changed since try 2, and try 3 failed on a new check. The earlier checks may pass now."
+                ),
+            ),
+            (
+                "same check on an unchanged plan",
+                vec![
+                    sample_try(outside, "a"),
+                    sample_try(outside, "a"),
+                    sample_try(outside, "a"),
+                ],
+                format!(
+                    "\n\nEarlier tries failed on:\n- Tries 1 and 2: {outside}\n\n\
+                     The plan files did not change since try 2, and try 3 failed the same check again. A retry will probably fail the same way."
+                ),
+            ),
+        ];
+        for (name, tries, expected) in cases {
+            assert_eq!(tries_summary(&tries), expected, "{name}");
+        }
+        let back = tries_summary(&[
+            sample_try(outside, "a"),
+            sample_try(reasons, "b"),
+            sample_try(outside, "c"),
+        ]);
+        assert!(
+            back.ends_with(
+                "The plan files changed since try 2, but try 3 failed an earlier check again."
+            ),
+            "{back}"
+        );
+        for (name, next, expected) in [
+            (
+                "closing call",
+                "Revise spec.md to list `a.rs`, then call done again.",
+                Some("Revise spec.md to list `a.rs`."),
+            ),
+            (
+                "planner notes",
+                "Add a reason. Too many tests hold `Header` for a hint. If no change to the plan files can fix this, call done with a blocker report in `reason` instead.",
+                Some("Add a reason."),
+            ),
+            (
+                "agent line",
+                "Fix the title.\nDispatch the planner with the change, then call done.",
+                Some("Fix the title."),
+            ),
+            (
+                "only the agent",
+                "Call next to see the open question.",
+                None,
+            ),
+        ] {
+            assert_eq!(owner_fix_hint(next).as_deref(), expected, "{name}");
+        }
+        assert!(tries_summary(&[sample_try(outside, "a")]).is_empty());
+        let text = question_with_hint(
+            "The agent could not finish step `plan` after 3 tries.",
+            reasons,
+            &RefusalFacts::default(),
+            Some("Revise spec.md to list the file under ## Changed tests, then call done again."),
+            "give the agent 3 more tries.",
+        );
+        assert!(
+            text.contains(&format!(
+                "\n- {reasons}\n  Fix: Revise spec.md to list the file under ## Changed tests, then call done again.\n"
+            )),
+            "{text}"
         );
     }
 }

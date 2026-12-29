@@ -486,7 +486,8 @@ pub fn commits_plan_files_at_done(_step: &str) -> bool {
 }
 
 /// The run files that a plan commit holds.
-const PLAN_COMMIT_FILES: &[&str] = &["ticket.json", "spec.md", "questions.json", "practices.json"];
+pub(crate) const PLAN_COMMIT_FILES: &[&str] =
+    &["ticket.json", "spec.md", "questions.json", "practices.json"];
 
 /// Whether a planning `done` at `step` commits the plan files as one plan commit: a team review,
 /// a retroactive run, or a plan revision in a feedback round. The other planning steps leave
@@ -1287,6 +1288,13 @@ fn check_with_ticket_write(
             message: error.message,
             next: error.next,
         };
+    }
+    // Before any check reads the plan, so that every check and the approval digest see the
+    // final text. At plan approval the plan must not change, so the check below refuses.
+    if !matches!(stage, Stage::Approval)
+        && let Err(error) = crate::signals::note_retroactive_existing_tests(ctx)
+    {
+        return Outcome::Refused(error);
     }
     let mut answers: Vec<_> = ctx
         .answers
