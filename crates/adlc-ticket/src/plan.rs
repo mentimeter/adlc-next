@@ -823,7 +823,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "questions.json",
                 format!("Question {id}: {message}"),
                 format!(
-                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer): your own advice. Remove repeated options, and give reason as one non-empty line. If the agent already asked the owner, set askedByAgent: true and put the owner's choice in earlierAnswer, not in recommended. Call done again."
+                    "For {id}, set recommended to one non-empty string matching exactly one option: your own advice. On a free-text question with options: [], recommended is optional: give it only when it is a possible owner answer, never an instruction to the owner. Remove repeated options, and give reason as one non-empty line. If the agent already asked the owner, set askedByAgent: true and put the owner's choice in earlierAnswer, not in recommended. Call done again."
                 ),
             )]
         };
@@ -834,9 +834,12 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             None => None,
         }
         .filter(|s| !s.trim().is_empty());
+        // A free-text question needs no recommendation. When the planner has no answer to
+        // suggest, the owner types one.
         let recommended = match (recommended, marked.as_slice()) {
-            (None, [one]) if entry["recommended"].is_null() => one.clone(),
-            (Some(text), _) => text,
+            (None, [one]) if entry["recommended"].is_null() => Some(one.clone()),
+            (Some(text), _) => Some(text),
+            (None, []) if options.is_empty() && entry["recommended"].is_null() => None,
             (None, _) => {
                 return Err(recommendation_problem(if entry["recommended"].is_array() {
                     "more than one recommended answer is not allowed; use one string."
@@ -845,7 +848,10 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 }));
             }
         };
-        if !options.is_empty() && options.iter().filter(|o| **o == recommended).count() != 1 {
+        if let Some(recommended) = &recommended
+            && !options.is_empty()
+            && options.iter().filter(|o| *o == recommended).count() != 1
+        {
             return Err(recommendation_problem(
                 "recommended must match exactly one option, byte for byte.",
             ));
@@ -905,7 +911,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             text: text.into(),
             options,
             effects,
-            recommended: Some(recommended),
+            recommended,
             reason: Some(reason.into()),
             scope_only,
             asked_by_agent,

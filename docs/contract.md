@@ -3071,7 +3071,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes the ticket and the spec; ADLC commits them | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command or only lists a file that the run writes; no changed path in an evidence folder; run folder committed and clean after core updates | Any signal |
-| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
+| `questions` | Relays ADLC's questions, each option's effect, the recommended answer and reason; submits the answers; ADLC commits the plan files | Each planner question with options has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder committed and clean after core updates | `owner-decision` |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; ADLC commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder committed and clean after core updates | `full` and `deep` levels, and approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when ADLC names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; ADLC keeps the items for the builder | `behavior-change` except a light change, `sensitive-code`, `wide-change-deep` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
@@ -19254,10 +19254,12 @@ name different options, ADLC refuses it and names the options.
   "Concerns about the request"). `questionPrompt`, `questionPage` and `nativeQuestion` leave it out, and the
   instruction says to ask it in chat.
 - Planner entries in `questions.json` write each option as `{label, effect}`.
-- Planner entries in `questions.json` require `recommended`, one non-empty string. It is the planner's own advice.
+- Planner entries in `questions.json` require `recommended`, one non-empty string, when they have options. It is the
+  planner's own advice.
+- A question with `options: []` asks for free text. Its `recommended` is optional: the planner gives one only when it
+  is a possible owner answer, never an instruction to the owner. It still needs one non-empty string when present.
 - Planner entries also require `reason`, one non-empty line.
 - With options, the recommendation must match exactly one label, byte for byte. Labels cannot repeat.
-- With `options: []`, the recommendation is a suggested free-text answer.
 - ADLC refuses invalid recommendations to the planner. The refusal names the question and the fix.
 - Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
