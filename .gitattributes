@@ -8,3 +8,8 @@
 apps/openchamber/build/service/main.js linguist-generated
 apps/openchamber/ui/page/main.js linguist-generated
 apps/openchamber/ui/panel/main.js linguist-generated
+
+# Run data fills most of a run's pull request diff. Mark the run record and the ticket generated, so
+# GitHub folds them. Leave spec.md open, because people read it in the pull request.
+.adlc/changes/*/run-record.json linguist-generated
+.adlc/changes/*/ticket.json linguist-generated

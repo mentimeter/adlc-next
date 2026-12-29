@@ -1905,6 +1905,59 @@ fn dirty_submodule_stays_visible_after_a_committed_bump_is_reverted() {
 }
 
 #[test]
+fn repository_attributes_fold_two_run_files() {
+    let top = repo("signals-repository-attributes");
+    let attributes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitattributes");
+    std::fs::write(
+        top.join(".gitattributes"),
+        std::fs::read_to_string(attributes).unwrap(),
+    )
+    .unwrap();
+    let files = [
+        ("src/lib.rs", "pub fn one() {}\n"),
+        (".adlc/changes/run-1/ticket.json", "{\"id\":\"one\"}\n"),
+        (
+            ".adlc/changes/run-1/run-record.json",
+            "{\"schema\":\"one\"}\n",
+        ),
+        (".adlc/changes/run-1/spec.md", "one\n"),
+        (".adlc/changes/run-1/output/spec.md", "one\n"),
+    ];
+    for (path, text) in files {
+        std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(top.join(path), text).unwrap();
+    }
+    commit(&top);
+    let base = oid(&top);
+    for (path, _) in files {
+        std::fs::write(top.join(path), "changed\n").unwrap();
+    }
+    let mut diff = read_diff(&top, Some(&base)).unwrap();
+    assert_eq!(diff.files.len(), files.len());
+    mark_generated(&top, &base, &mut diff);
+    let mut generated: Vec<_> = diff
+        .files
+        .iter()
+        .filter(|f| f.generated)
+        .map(|f| f.path.clone())
+        .collect();
+    generated.sort();
+    assert_eq!(
+        generated,
+        [
+            ".adlc/changes/run-1/run-record.json",
+            ".adlc/changes/run-1/ticket.json",
+        ]
+    );
+    let marked = diff_rules(&diff, &RepoRules::default()).raised;
+    for file in &mut diff.files {
+        file.generated = false;
+    }
+    let unmarked = diff_rules(&diff, &RepoRules::default()).raised;
+    assert_eq!(marked, unmarked);
+}
+
+#[test]
 fn generated_marks_come_from_the_base_only() {
     let top = repo("signals-generated-marks");
     std::fs::write(
