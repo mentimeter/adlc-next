@@ -6,6 +6,7 @@ use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
     () => {
+        // adlc-lint-ignore run-data-reference -- The review instruction names the answer file folder.
         "Write each answer file under `.adlc/changes/{folder}/` without committing it; `done` takes it from the working tree. Call done again, and repeat until the review passes. Commit only a mayWrite path of code or tests that changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
     };
 }

@@ -43,6 +43,7 @@ const HARNESS_BRIEF: &str = "Start in fresh context. Read only `{packet}`. It ho
 pub fn step() -> Step {
     Step {
         id: "premortem",
+        // adlc-lint-ignore run-data-reference -- The premortem instruction names the answer file path.
         instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{folder}/premortem.json. Write that file without committing it, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
         may_write: &[".adlc/changes/{folder}/premortem.json"],
         why: "A cheap check names the few ways the approved spec could still fail, so the first test can cover them.",

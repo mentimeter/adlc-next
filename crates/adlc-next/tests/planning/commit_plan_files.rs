@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_conformance::model_stub::Stub;

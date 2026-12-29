@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! `adlc-next stats --records`: the run stats of the committed run records (contract §7.1).
 use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};

@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! The `premortem` step: one packet-only spec check through a harness subagent, at most three
 //! items, never blocked on a missing capability.
 use adlc::premortem_step::{self, ITEMS_FILE, PACKET_FILE};

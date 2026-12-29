@@ -117,6 +117,7 @@ fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
 /// The paths under the run folder that `done` takes from the working tree, so the clean check
 /// allows them while the step check reads them.
 fn ignore_step_files(folder: &str) -> impl Fn(&str) -> bool + 'static {
+    // adlc-lint-ignore run-data-reference -- The clean check exempts the run's own step files.
     let prefix = format!(".adlc/changes/{folder}/");
     move |path: &str| {
         path.strip_prefix(&prefix)
@@ -163,6 +164,7 @@ fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Re
         return Ok(());
     }
     let folder = st.folder().to_string();
+    // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
     let root = repo.top.join(".adlc/changes").join(&folder);
     let entries = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
@@ -185,6 +187,7 @@ fn take_step_files(repo: &Repo, dir: &Path, st: &mut RunState, step: &str) -> Re
             Ok(meta) if meta.is_file() => {}
             _ => continue,
         }
+        // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
         let relative = format!(".adlc/changes/{folder}/{name}");
         if path_in_head(&repo.top, &relative) {
             continue;
@@ -1744,6 +1747,7 @@ impl Engine {
         // The clean checks allow them while the step check reads them. Plan files that wait for
         // the first work commit are allowed too.
         let ignore_step_files = ignore_step_files(st.folder());
+        // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
         let plan_prefix = format!(".adlc/changes/{}/", st.folder());
         let ignore_step_files = move |path: &str| {
             ignore_step_files(path)
@@ -2778,6 +2782,7 @@ impl Engine {
                         })
                 };
                 let is_planning = matches!(open.id, "plan" | "questions" | "plan-approval");
+                // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
                 let plan_prefix = is_planning.then(|| format!(".adlc/changes/{}", st.folder()));
                 // Label only a refusal caused by ADLC's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
@@ -2808,6 +2813,7 @@ impl Engine {
                         crate::planning::commit_plan_files(repo, &dir, open.id, st);
                     }
                     if locked || needed {
+                        // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
                         let prefix = format!(".adlc/changes/{}", st.folder());
                         let run_id = st.folder().to_string();
                         if let Err(refusal) = crate::statements::require_clean_under_with(

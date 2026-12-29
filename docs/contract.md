@@ -1,5 +1,7 @@
 # adlc-next: the contract
 
+<!-- adlc-lint-ignore-file run-data-reference -- The contract documents the run data paths. -->
+
 This document is the specification of `adlc-next`. The code and the conformance tests in `conformance/` are written
 against it. It is for engineers who want the exact rules. For a plain overview, read [how it works](how-it-works.md).
 

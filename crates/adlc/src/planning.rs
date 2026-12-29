@@ -521,6 +521,7 @@ pub(crate) fn save_approved_spec(
     dir: &std::path::Path,
     folder: &str,
 ) -> Result<(), crate::refusal::Refusal> {
+    // adlc-lint-ignore run-data-reference -- The approved spec lives in the run folder.
     let path = top.join(format!(".adlc/changes/{folder}/spec.md"));
     let bytes = std::fs::read(&path).map_err(|e| {
         crate::refusal::Refusal::new(
@@ -648,6 +649,7 @@ fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option
             id,
         ],
     )?;
+    // adlc-lint-ignore run-data-reference -- The planner reads the run folder's changed paths.
     let prefix = format!(".adlc/changes/{folder}/");
     let paths: Vec<&str> = raw
         .split(|b| *b == 0)
@@ -837,6 +839,7 @@ pub(crate) fn commit_plan_files(
     step: &str,
     st: &crate::state::RunState,
 ) -> bool {
+    // adlc-lint-ignore run-data-reference -- The plan commit check reads the run's changed paths.
     let prefix = format!(".adlc/changes/{}", st.folder());
     let Some(paths) = plan_changed_paths(repo, step, &prefix) else {
         return false;
@@ -897,6 +900,7 @@ pub(crate) fn amend_plan_files_into_head(
     dir: &std::path::Path,
     st: &crate::state::RunState,
 ) -> bool {
+    // adlc-lint-ignore run-data-reference -- The plan commit check reads the run's changed paths.
     let prefix = format!(".adlc/changes/{}", st.folder());
     let Some(paths) = plan_status_paths(repo, &prefix) else {
         return false;
@@ -1097,8 +1101,10 @@ pub(crate) const QUESTIONS_INSTRUCTION: &str = concat!(
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
+        // adlc-lint-ignore run-data-reference -- The planning instruction names the run's plan paths.
         Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: call done. ADLC adds the plan files to the first work commit. After a refusal, fix the plan files and call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{folder}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
+        // adlc-lint-ignore run-data-reference -- The approval instruction names the run's plan paths.
         Step { id: "plan-approval", instruction: concat!("Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using ADLC's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, and call done for a new approval request. After the owner approves, call done. ADLC adds the plan files to the first work commit. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }

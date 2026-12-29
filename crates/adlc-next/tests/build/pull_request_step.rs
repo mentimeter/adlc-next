@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 use crate::fixture;
 use crate::pull_request_checks::checks_since;
 use adlc::{

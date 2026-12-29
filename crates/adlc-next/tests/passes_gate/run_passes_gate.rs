@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 // Several helpers serve only the Unix tests in this file.
 #![cfg_attr(not(unix), allow(dead_code))]
 use crate::existing_steps;

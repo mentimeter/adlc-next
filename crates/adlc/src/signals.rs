@@ -584,6 +584,7 @@ pub(crate) fn retroactive_removals(
                 "test-removal-record",
                 message,
                 format!(
+                    // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
                     "Write `.adlc/changes/{}/{}` with the fields of the schema without committing it, then call done.",
                     st.folder(),
                     test_removal::FILE
@@ -667,6 +668,7 @@ pub(crate) fn retroactive_removals(
                 problems.join("\n- ")
             ),
             format!(
+                // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
                 "Fix `.adlc/changes/{}/{}` so each record meets the rule, write it without committing it, then call done. To keep a test instead, restore it from its blob at the recorded head.",
                 st.folder(),
                 test_removal::FILE

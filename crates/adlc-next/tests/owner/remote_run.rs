@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! Contract §7.2, "Remote run actions": a chat that does not hold a run stops it,
 //! retries it or answers its planner question, only through ADLC's page.
 use crate::support;

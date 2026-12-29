@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! A person can stop an open run without advancing or certifying it.
 use crate::support;
 
