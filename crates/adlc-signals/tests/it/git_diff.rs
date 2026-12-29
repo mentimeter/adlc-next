@@ -1915,12 +1915,16 @@ fn repository_attributes_fold_two_run_files() {
     .unwrap();
     let files = [
         ("src/lib.rs", "pub fn one() {}\n"),
+        // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
         (".adlc/changes/run-1/ticket.json", "{\"id\":\"one\"}\n"),
         (
+            // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
             ".adlc/changes/run-1/run-record.json",
             "{\"schema\":\"one\"}\n",
         ),
+        // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
         (".adlc/changes/run-1/spec.md", "one\n"),
+        // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
         (".adlc/changes/run-1/output/spec.md", "one\n"),
     ];
     for (path, text) in files {
@@ -1945,7 +1949,9 @@ fn repository_attributes_fold_two_run_files() {
     assert_eq!(
         generated,
         [
+            // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
             ".adlc/changes/run-1/run-record.json",
+            // adlc-lint-ignore run-data-reference -- This fixture builds a synthetic run folder and reads no run data.
             ".adlc/changes/run-1/ticket.json",
         ]
     );
