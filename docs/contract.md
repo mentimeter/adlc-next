@@ -9382,16 +9382,26 @@ the plan does not cover goes to the owner:
   in the run folder: `{"notFixed":[{"id":"<finding id>","reason":"needs-owner","detail":"<what the fix needs>"}]}`.
   The same holds for a fix that needs `.adlc/config.json`, `spec.md` or `ticket.json`.
 - The file is run data (§9.2). ADLC reads it only when the fix wrote or changed it.
-- Each entry names one confirmed finding of the round, once. `needs-owner` is the only reason, and the detail is not
-  empty. Any other reply refuses, names the entry by its position and keeps the fixer open.
-- Each finding in the reply becomes not fixed, with the reason `needs-owner: <detail>` (see "Review: findings the run
-  does not fix"). The pull request lists it in the not-fixed section.
+- Each entry names one confirmed finding of the round, once. The reason is `needs-owner`, or `fails-checks` after a
+  failed test rerun in this fix round, and the detail is not empty. Any other reason refuses, names the entry by its
+  position and keeps the fixer open. A `fails-checks` entry without a failed test rerun refuses the same way.
+- A reply that gives up every confirmed finding with `fails-checks` while code changes remain refuses and keeps the
+  fixer open.
+- Each finding in the reply becomes not fixed, with the reason `needs-owner: <detail>` or `fails-checks: <detail>`
+  (see "Review: findings the run does not fix"). The pull request lists it in the not-fixed section. A given-up
+  finding never becomes a follow-up.
+- A given-up finding is saved with the failed rerun it belongs to. ADLC marks it not fixed and reruns the tests on
+  what is left. Each new try replaces the saved list. A full revert applies the saved list first, keeps each
+  given-up finding's `fails-checks` reason and leaves it out of the reverted ids.
 - A reply that leaves every confirmed finding, with no other change, passes the step with no fix and no `fix-review`
   mark. A reply that leaves only some findings, with no other change, refuses as a fix with no change.
+- The fixer brief names the `fails-checks` option in a dispatch after a failed test rerun.
 - A revert of a fix makes only the findings of the fix not fixed. A finding that the fixer left keeps its reason.
 
 The cases are the vectors in [`fixer-replies.jsonl`](../conformance/vectors/review/fixer-replies.jsonl), run by
-`fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+`fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs). The other pinning tests are
+`a_fixer_gives_up_a_fix_that_fails_its_checks` and `a_full_revert_keeps_the_given_up_reason` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: the fix review
 
@@ -9522,12 +9532,15 @@ The revert:
 2. ADLC restores each path that differs between the reviewed tree and the working tree, outside run data. It
    stages a path that only the working tree holds, then restores the index and the working tree from the snapshot.
    It never touches run data.
-3. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
-   action is the exact commit: `git commit -m "chore(adlc): revert the review fix that failed its checks" -- <paths>`, then
-   `done`.
-4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
+3. ADLC saves a pending-revert record before the restore: the HEAD before the restore, the snapshot, the paths
+   and the findings. It commits only the paths of the restore that need a commit, with hooks turned off and the
+   message `chore(adlc): revert the review fix that failed its checks`. Signing follows the repository's Git
+   settings. It makes no commit when the restore needs none. It records the commit id.
+4. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
+   action is `Call done.`.
+5. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
    the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
-5. The step passes on the restored tree. A review step that passed with the fix passes once more, before the run
+6. The step passes on the restored tree. A review step that passed with the fix passes once more, before the run
    goes on, so its statement records `fix-reverted` (§9.2). The `fix-paths` entry, the `FixRecord` and the paths of
    the reverted fix go, and the `fix-review` mark goes when the reverted fix had it.
 
@@ -9538,11 +9551,14 @@ ADLC cannot restore in these cases:
 - The paths do not fit in one restore line (§8, "Restores that a review refusal asks for").
 - Git fails, or a restored path still differs from the reviewed tree.
 
-Then the run hands over to the owner with `handover-<step>`, as before. The question names the reason, and its fix is
-the exact restore line: `git add`, `git restore --source=<snapshot>` and `git commit`, with the message above.
+When the restore or the commit fails, the run hands over to the owner with `handover-<step>`. The question names the
+reason, says whether the restore or the commit failed, and gives the exact command. The next `done` finds the
+owner's commit and completes the revert. The owner recovery commit counts as ADLC's own commit only when it has the
+message above, one parent at the recorded HEAD and the recorded paths at the snapshot's content.
 
-The pinning tests are `a_fix_that_fails_its_checks_is_reverted` in
-[`review.rs`](../crates/adlc-next/tests/review/review.rs), `review_fix_reruns_the_checks_on_the_final_head` in
+The pinning tests are `a_fix_that_fails_its_checks_is_reverted` and `a_revert_commit_that_fails_asks_the_owner` in
+[`review.rs`](../crates/adlc-next/tests/review/review.rs), `a_revert_commits_only_the_paths_of_the_fix` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs), `review_fix_reruns_the_checks_on_the_final_head` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs), and
 `autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up` in
 [`round.rs`](../crates/adlc-review/tests/it/round.rs) for each autofix level.
@@ -20055,6 +20071,19 @@ refusal at this step named since the last `retry`. It has no limit of 3. A hint 
 before counts as usual, so a planner that ignores the hint still reaches the handover. The pinning test is
 `affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/src/affected_tests_contract.rs).
 
+A rerun that fails only in tests that no earlier rerun at this step failed can add no try. ADLC reads the failed test
+names, with test target, from the failed-test record of the current rerun on the current HEAD.
+
+- The refusal adds no try when an earlier readable rerun failed at this step since its tries were cleared, no
+  current test failed before, and at most 3 such refusals occurred for the step.
+- The first failure, a repeated test, and a 4th such refusal count as usual.
+- Every readable failure adds its test names. A refusal with no names, a timeout, a setup error, a cut list or
+  unreadable output counts as usual and prevents later free reruns at the step until its tries are cleared.
+- `retry`, a passed step and every other reset that clears the step's tries clear the saved names and the free count.
+
+The pinning tests are `a_rerun_that_fails_only_in_new_tests_adds_no_try` and
+`a_rerun_failure_without_a_complete_test_list_counts` in [`engine.rs`](../crates/adlc/src/engine.rs).
+
 #### Rules for `done`: the handover text
 
 Every message that ADLC writes for the owner uses one shape, [`OwnerNote`](../crates/adlc/src/owner_message.rs),
@@ -27730,10 +27759,17 @@ branch is the run's branch.
   says that origin's branch was rewritten, for example by "Update with rebase".
 - A rebase changes the certified change. So the owner either replaces origin's branch by hand, or starts a new run on a
   new branch.
+- A refusal that pushes nothing takes back the certificate that the same `done` wrote. The run's local `cert`,
+  `reviewed` and `evidence` refs go back to their values before that `done`, and the log event is
+  `certificate-withdrawn`. So when the owner adds a commit to the run's branch before the retry, the open step checks
+  the new HEAD and the retry certifies it. A failed push keeps the certificate, because the retry pushes the same
+  refs.
 - The `pull-request` step accepts a pull request head that is an update merge over the certified commit.
 
 The pinning tests are `close_merges_the_certified_commit_with_an_update_merge_and_never_a_conflict` in
-[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs) and
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs),
+`diverged_remote_branch_refuses_and_pushes_nothing` in
+[`certificate.rs`](../crates/adlc-next/tests/review/certificate.rs) and
 `an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-next/tests/passes_gate/run_passes_gate.rs).
 
@@ -34571,7 +34607,9 @@ request title (§6, "`pull-request`: the title and commit subjects").
 - one line of 1 to 200 characters, in the syntax of the Rust `regex` crate;
 - ADLC reads it from the config of the run base only;
 - when it is set, `done` refuses a run commit whose subject it does not match, before the commit leaves the machine
-  (§6, "`pull-request`: the title and commit subjects"), except ADLC's own commits;
+  (§6, "`pull-request`: the title and commit subjects"), except ADLC's own commits. ADLC's revert commits and the
+  recorded revert commit id are exempt. An owner recovery commit is exempt only when it has the revert message and
+  changes exactly the recorded paths to the snapshot's content;
 - it wins over the owner's personal `commit.subjectRule`;
 - a value that is not text, too long, on more than one line or not a valid expression, or a key under `commit` other
   than `subjectPattern`, refuses `config` with its fix.

@@ -173,6 +173,7 @@ pub(crate) fn reopen(repo: &Repo, st: &mut RunState, table: &StepTable) -> Resul
     st.questions.clear();
     st.counted_refusal = None;
     st.flail.remove("pull-request");
+    st.rerun_failures.remove("pull-request");
     st.setup_refusals.remove("pull-request");
     st.waits.remove("pull-request");
     // The log line is a record only; the reopened state is what counts.

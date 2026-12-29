@@ -3659,6 +3659,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             opt("fix", Ty::NonEmptyStr),
             opt("reply", Ty::Obj),
+            opt("rerun", Ty::OneOf(&["failed"])),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -3669,10 +3670,12 @@ pub const SPECS: &[Spec] = &[
                     opt("notFixed", Ty::StrList),
                     opt("marked", Ty::Bool),
                     opt("error", Ty::NonEmptyStr),
+                    opt("stepError", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
-            let error = v["expect"].get("error").is_some();
+            let error =
+                v["expect"].get("error").is_some() || v["expect"].get("stepError").is_some();
             let pass = ["pass", "notFixed", "marked"]
                 .iter()
                 .all(|key| v["expect"].get(*key).is_some());

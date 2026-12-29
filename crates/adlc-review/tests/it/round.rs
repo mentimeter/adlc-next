@@ -1027,9 +1027,10 @@ fn fixer_reply_vectors_pass() {
             tag: None,
             merged: vec![],
         }];
+        let rerun_failed = v["rerun"] == "failed";
         if let Some(reply) = v.get("reply") {
             let bytes = reply.to_string().replace("{finding}", finding);
-            let parsed = adlc_review::fix::parse_reply(bytes.as_bytes(), &confirmed);
+            let parsed = adlc_review::fix::parse_reply(bytes.as_bytes(), &confirmed, rerun_failed);
             match v["expect"]["error"].as_str() {
                 Some(error) if id != "fixer-replies.empty-reply-without-fix" => {
                     let message = parsed.unwrap_err();
@@ -1049,6 +1050,8 @@ fn fixer_reply_vectors_pass() {
             "fixer-replies.owner-reason-no-fix"
                 | "fixer-replies.empty-reply-without-fix"
                 | "fixer-replies.no-reply-fixes"
+                | "fixer-replies.fails-checks-after-rerun"
+                | "fixer-replies.fails-checks-all-with-code"
         ) {
             continue;
         }
@@ -1102,9 +1105,19 @@ fn fixer_reply_vectors_pass() {
                 &reply.to_string().replace("{finding}", &finding),
             );
         }
+        if rerun_failed {
+            std::fs::write(
+                repo.dir.join("review-test-rerun.json"),
+                serde_json::to_string("Synthetic test failure").unwrap(),
+            )
+            .unwrap();
+        }
         let result = advance();
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-        if let Some(error) = v["expect"]["error"].as_str() {
+        let error = v["expect"]["error"]
+            .as_str()
+            .or_else(|| v["expect"]["stepError"].as_str());
+        if let Some(error) = error {
             let message = result.unwrap_err();
             assert!(message.contains(error), "{id}: {message}");
             assert_eq!(
@@ -1855,6 +1868,434 @@ fn large_file_vectors_pass() {
     );
 }
 
+/// Contract §6, "Review: a fix that fails its checks": the revert commit holds only the paths
+/// of the fix, including a file that the fix added or deleted, and leaves an unrelated staged
+/// file staged.
+#[test]
+fn a_revert_commits_only_the_paths_of_the_fix() {
+    let repo = Repo::default();
+    repo.write("src/b.rs", "old file\n");
+    support::git(&repo.top, &["add", "src/b.rs"]);
+    support::git(
+        &repo.top,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "Add b"],
+    );
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let advance = || {
+        step::advance_with_tests(
+            &Context {
+                top: &repo.top,
+                run_dir: &repo.dir,
+                run: RUN,
+                folder: RUN,
+                base: &repo.base,
+                reviewers: vec!["correctness".into()],
+                may_write: vec!["src/**".into()],
+                frozen: vec![],
+                changed_checks: vec![],
+                plan_warnings: vec![],
+                deferred_checks: vec![],
+                fix_size: Some(&minimal_fix_size),
+                eval: false,
+                signals: vec!["behavior-change".into()],
+                config: &ModelsConfig::builtin(),
+                provider: Some(&provider),
+                autofix: Default::default(),
+                covered: None,
+                production: None,
+            },
+            step::Kind::Review,
+            true,
+            &|_, _| Ok(()),
+        )
+        .unwrap()
+    };
+    assert_eq!(advance(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "fixed change\n");
+    repo.write("src/new.rs", "new file\n");
+    std::fs::remove_file(repo.top.join("src/b.rs")).unwrap();
+    support::git(&repo.top, &["add", "-A"]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fix the finding",
+        ],
+    );
+    assert_eq!(advance(), Action::Pass);
+    let fixed_head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    // An unrelated change is staged, while its working tree stays at the reviewed content.
+    repo.write("REVIEW.md", "staged unrelated change\n");
+    support::git(&repo.top, &["add", "REVIEW.md"]);
+    repo.write("REVIEW.md", "Base rules only.\n");
+    let reverted = adlc_review::revert::revert(
+        &repo.top,
+        &repo.dir,
+        RUN,
+        RUN,
+        step::Kind::Review,
+        "build",
+        adlc_review::revert::Check::TestCommand,
+        adlc_review::revert::At::Proof,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(
+            &reverted,
+            adlc_review::revert::Revert::Restored {
+                ids,
+                commit: Some(_),
+                ..
+            } if ids == &["R1".to_string()]
+        ),
+        "{reverted:?}"
+    );
+    assert_eq!(
+        support::git(&repo.top, &["rev-parse", "HEAD^"]),
+        fixed_head,
+        "the revert is one commit on top of the fix"
+    );
+    let mut changed: Vec<String> = support::git(
+        &repo.top,
+        &["show", "--pretty=format:", "--name-only", "HEAD"],
+    )
+    .lines()
+    .filter(|line| !line.is_empty())
+    .map(str::to_owned)
+    .collect();
+    changed.sort();
+    assert_eq!(changed, ["src/a.rs", "src/b.rs", "src/new.rs"]);
+    assert_eq!(
+        support::git(&repo.top, &["status", "--porcelain"]),
+        "MM REVIEW.md",
+        "the unrelated staged file stays staged and out of the commit"
+    );
+    assert_eq!(
+        support::git(&repo.top, &["diff", "--cached", "--name-only"]),
+        "REVIEW.md",
+        "the unrelated staged file is still in the index"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/a.rs")).unwrap(),
+        "first change\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/b.rs")).unwrap(),
+        "old file\n"
+    );
+    assert!(!repo.top.join("src/new.rs").exists());
+}
+
+fn fixing_state(
+    repo: &Repo,
+    kind: step::Kind,
+    confirmed: serde_json::Value,
+    final_fix: bool,
+    to: &str,
+    snapshot: Option<String>,
+) {
+    let state = json!({
+        "schema": "adlc.review/1",
+        "round": 1,
+        "phase": "fixing",
+        "from": repo.base,
+        "to": to,
+        "documents_from": repo.base,
+        "snapshot_commit": snapshot,
+        "reviewers": [],
+        "may_write": ["src/**"],
+        "frozen": [],
+        "results": [],
+        "history": [],
+        "verdicts": [],
+        "follow_ups": [],
+        "confirmed": confirmed,
+        "evidence": [],
+        "owner_reason": null,
+        "final_fix": final_fix,
+    });
+    let state: adlc_review::state::State = serde_json::from_value(state).unwrap();
+    adlc_review::state::save_kind(&repo.dir, &state, kind).unwrap();
+}
+fn fixing_context<'a>(repo: &'a Repo) -> Context<'a> {
+    Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        folder: RUN,
+        base: &repo.base,
+        reviewers: vec![],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        changed_checks: vec![],
+        plan_warnings: vec![],
+        deferred_checks: vec![],
+        fix_size: Some(&minimal_fix_size),
+        eval: false,
+        signals: vec![],
+        config: &MODELS,
+        provider: None,
+        autofix: Default::default(),
+        covered: None,
+        production: None,
+    }
+}
+static MODELS: std::sync::LazyLock<ModelsConfig> = std::sync::LazyLock::new(ModelsConfig::builtin);
+
+/// Contract §6, "Review: fixes": after a failed rerun, the fixer can give up one finding with
+/// `fails-checks`. When the rerun then passes, only that finding is not fixed, with its reason,
+/// at the review step, at the other model's review and in the final round of Low findings.
+#[test]
+fn a_fixer_gives_up_a_fix_that_fails_its_checks() {
+    let finding = |id: &str, path: &str, severity: &str| {
+        json!({
+            "id": id,
+            "reviewer": "correctness",
+            "severity": severity,
+            "path": path,
+            "line": 1,
+            "text": format!("Synthetic bug {id}"),
+        })
+    };
+    let reply = json!({"notFixed":[{"id":"R1-correctness-1","reason":"fails-checks","detail":"The test keeps failing."}]})
+        .to_string();
+    for kind in [step::Kind::Review, step::Kind::SecondOpinion] {
+        let name = kind.id();
+        let repo = Repo::default();
+        repo.write("src/b.rs", "reviewed b\n");
+        let reviewed = adlc_review::snapshot::tree(&repo.top).unwrap();
+        fixing_state(
+            &repo,
+            kind,
+            json!([
+                finding("R1-correctness-1", "src/a.rs", "high"),
+                finding("R1-correctness-2", "src/b.rs", "high")
+            ]),
+            false,
+            &reviewed,
+            None,
+        );
+        std::fs::write(
+            repo.dir.join(kind.file("-test-rerun.json")),
+            serde_json::to_string("Synthetic test failure").unwrap(),
+        )
+        .unwrap();
+        repo.write(
+            // adlc-lint-ignore run-data-reference -- test fixture writes the fake fixer reply file.
+            &format!(".adlc/changes/{RUN}/{}", kind.file("-fixes.json")),
+            &reply,
+        );
+        repo.write("src/b.rs", "fixed b\n");
+        let action =
+            step::advance_with_tests(&fixing_context(&repo), kind, true, &|_, _| Ok(())).unwrap();
+        assert_eq!(action, Action::Pass, "{name}");
+        let state = adlc_review::state::load_kind(&repo.dir, kind)
+            .unwrap()
+            .unwrap();
+        let not_fixed: Vec<_> = state
+            .unfixed
+            .iter()
+            .filter(|entry| entry.group == adlc_review::state::Group::NotFixed)
+            .collect();
+        assert_eq!(not_fixed.len(), 1, "{name}: {:?}", state.unfixed);
+        assert_eq!(not_fixed[0].finding.id, "R1-correctness-1", "{name}");
+        assert_eq!(
+            not_fixed[0].reason.as_deref(),
+            Some("fails-checks: The test keeps failing."),
+            "{name}"
+        );
+        assert!(
+            state
+                .unfixed
+                .iter()
+                .all(|entry| entry.finding.id != "R1-correctness-2"),
+            "{name}: the fixed finding is not listed"
+        );
+        assert!(state.follow_ups.is_empty(), "{name}");
+    }
+    // Final round of Low findings: the given-up finding stays not fixed and never becomes a
+    // follow-up, while an unchanged Low finding still becomes a follow-up.
+    let repo = Repo::default();
+    repo.write("src/b.rs", "reviewed b\n");
+    repo.write("src/c.rs", "reviewed c\n");
+    let reviewed = adlc_review::snapshot::tree(&repo.top).unwrap();
+    fixing_state(
+        &repo,
+        step::Kind::Review,
+        json!([
+            finding("R1-correctness-1", "src/a.rs", "low"),
+            finding("R1-correctness-2", "src/b.rs", "low"),
+            finding("R1-correctness-3", "src/c.rs", "low")
+        ]),
+        true,
+        &reviewed,
+        None,
+    );
+    std::fs::write(
+        repo.dir.join("review-test-rerun.json"),
+        serde_json::to_string("Synthetic test failure").unwrap(),
+    )
+    .unwrap();
+    // adlc-lint-ignore run-data-reference -- test fixture writes the fake fixer reply file.
+    repo.write(&format!(".adlc/changes/{RUN}/review-fixes.json"), &reply);
+    repo.write("src/b.rs", "fixed b\n");
+    let action =
+        step::advance_with_tests(&fixing_context(&repo), step::Kind::Review, true, &|_, _| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(action, Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let entry = |id: &str| state.unfixed.iter().find(|entry| entry.finding.id == id);
+    let given_up = entry("R1-correctness-1").expect("the given-up Low finding");
+    assert_eq!(given_up.group, adlc_review::state::Group::NotFixed);
+    assert_eq!(
+        given_up.reason.as_deref(),
+        Some("fails-checks: The test keeps failing.")
+    );
+    let untouched = entry("R1-correctness-3").expect("the unchanged Low finding");
+    assert_eq!(untouched.group, adlc_review::state::Group::FollowUp);
+    assert!(
+        entry("R1-correctness-2").is_none(),
+        "the fixed Low finding is not listed"
+    );
+}
+
+/// Contract §6, "Review: a fix that fails its checks": a full revert keeps the saved
+/// `fails-checks` reason of a given-up finding and leaves it out of the reverted ids.
+#[test]
+fn a_full_revert_keeps_the_given_up_reason() {
+    let repo = Repo::default();
+    let reviewed = adlc_review::snapshot::tree(&repo.top).unwrap();
+    let finding = |id: &str| {
+        json!({
+            "id": id,
+            "reviewer": "correctness",
+            "severity": "high",
+            "path": "src/a.rs",
+            "line": 1,
+            "text": format!("Synthetic bug {id}"),
+        })
+    };
+    fixing_state(
+        &repo,
+        step::Kind::Review,
+        json!([finding("R1-correctness-1"), finding("R1-correctness-2")]),
+        false,
+        &reviewed,
+        Some(repo.base.clone()),
+    );
+    std::fs::write(
+        repo.dir.join("review-test-rerun.json"),
+        serde_json::to_string("Synthetic test failure").unwrap(),
+    )
+    .unwrap();
+    repo.write(
+        // adlc-lint-ignore run-data-reference -- test fixture writes the fake fixer reply file.
+        &format!(".adlc/changes/{RUN}/review-fixes.json"),
+        &json!({"notFixed":[{"id":"R1-correctness-1","reason":"fails-checks","detail":"The test keeps failing."}]})
+            .to_string(),
+    );
+    repo.write("src/a.rs", "fixed\n");
+    support::git(&repo.top, &["add", "-A"]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fix the finding",
+        ],
+    );
+    let refused =
+        step::advance_with_tests(&fixing_context(&repo), step::Kind::Review, true, &|_, _| {
+            Err("Synthetic test failure".into())
+        });
+    assert!(refused.is_err());
+    let saved = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(
+        saved.given_up,
+        vec![adlc_review::fix::Left {
+            id: "R1-correctness-1".into(),
+            reason: "fails-checks: The test keeps failing.".into(),
+        }]
+    );
+    let reverted = adlc_review::revert::revert(
+        &repo.top,
+        &repo.dir,
+        RUN,
+        RUN,
+        step::Kind::Review,
+        "review",
+        adlc_review::revert::Check::TestCommand,
+        adlc_review::revert::At::Rerun {
+            message: "Synthetic test failure",
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(
+            &reverted,
+            adlc_review::revert::Revert::Restored {
+                commit: Some(_),
+                ..
+            }
+        ),
+        "{reverted:?}"
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(state.given_up.is_empty());
+    let entry = |id: &str| {
+        state
+            .unfixed
+            .iter()
+            .find(|entry| entry.finding.id == id)
+            .unwrap()
+    };
+    let given_up = entry("R1-correctness-1");
+    assert_eq!(given_up.group, adlc_review::state::Group::NotFixed);
+    assert_eq!(
+        given_up.reason.as_deref(),
+        Some("fails-checks: The test keeps failing.")
+    );
+    let reverted_finding = entry("R1-correctness-2");
+    assert!(
+        reverted_finding
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("the test command")),
+        "{:?}",
+        reverted_finding.reason
+    );
+    assert_eq!(state.reverted.len(), 1);
+    assert_eq!(
+        state.reverted[0].ids,
+        std::slice::from_ref(&reverted_finding.id)
+    );
+    assert_eq!(
+        state.reverted[0].paths,
+        ["src/a.rs"],
+        "the full revert restores the given-up finding's code too"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/a.rs")).unwrap(),
+        "original\n"
+    );
+}
+
 /// Contract §6, "Review: rounds": the run's `review.autofix` level decides which findings
 /// the verifier checks and the fixer fixes. Findings below it become follow-ups.
 #[test]
@@ -1991,20 +2432,42 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             // No fix ran, so there is nothing to revert.
             continue;
         }
-        // The fix then fails a later check, and ADLC reverts it.
+        // The fix then fails a later check, and ADLC reverts it with a commit.
         let reverted = adlc_review::revert::revert(
             &repo.top,
             &repo.dir,
             RUN,
             RUN,
             step::Kind::Review,
+            "build",
             adlc_review::revert::Check::TestCommand,
             adlc_review::revert::At::Proof,
         )
         .unwrap();
         assert!(
-            matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+            matches!(
+                &reverted,
+                Some(adlc_review::revert::Revert::Restored {
+                    commit: Some(_),
+                    ..
+                })
+            ),
             "{name}: {reverted:?}"
+        );
+        assert_eq!(
+            support::git(
+                &repo.top,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--",
+                    ".",
+                    // adlc-lint-ignore run-data-reference -- the pathspec excludes run data from the clean-tree check.
+                    ":(exclude).adlc/changes"
+                ]
+            ),
+            "",
+            "{name}: the revert is committed and the tree is clean"
         );
         // The fix changed the follow-ups' line, but the revert undid it: they are open again.
         assert!(
@@ -2119,13 +2582,35 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                 RUN,
                 RUN,
                 step::Kind::Review,
+                "build",
                 adlc_review::revert::Check::TestCommand,
                 adlc_review::revert::At::Proof,
             )
             .unwrap();
             assert!(
-                matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+                matches!(
+                    &reverted,
+                    Some(adlc_review::revert::Revert::Restored {
+                        commit: Some(_),
+                        ..
+                    })
+                ),
                 "{name}: {reverted:?}"
+            );
+            assert_eq!(
+                support::git(
+                    &repo.top,
+                    &[
+                        "status",
+                        "--porcelain",
+                        "--",
+                        ".",
+                        // adlc-lint-ignore run-data-reference -- the pathspec excludes run data from the clean-tree check.
+                        ":(exclude).adlc/changes"
+                    ]
+                ),
+                "",
+                "{name}: the revert is committed and the tree is clean"
             );
         }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();

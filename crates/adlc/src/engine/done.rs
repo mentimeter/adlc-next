@@ -687,6 +687,7 @@ impl Engine {
         certificate["ts"] = json!(now_millis());
         state::append_log(dir, &certificate).map_err(|e| state_io(dir, &e))?;
         if (self.table.signal_driven() && report.event == "certificate-failed")
+            || report.event == "certificate-withdrawn"
             || (report.commit.is_some() && !report.pushed && crate::publication::has_origin(repo)?)
         {
             return Err(Refusal::new("evidence", report.message, report.next));
@@ -1076,6 +1077,29 @@ impl Engine {
             }
             RunStatus::Stopped => return Err(crate::resume::stopped_refusal(st)),
             RunStatus::Open => {}
+        }
+        // A pending revert that cannot finish stops `done` before its gates, also while the
+        // owner handover is open: a wrong recovery commit must show its own refusal.
+        if let Some(crate::review_revert::DonePending::Blocked {
+            review,
+            step,
+            check,
+            reason,
+            action,
+        }) = crate::review_revert::complete_pending_on_done(repo, st)?
+        {
+            let reverted = crate::review_revert::Reverted {
+                review,
+                check,
+                revert: adlc_review::revert::Revert::Blocked { reason, action },
+            };
+            return Err(Self::reverted(
+                st,
+                &step,
+                "not-ready",
+                "The review fix failed its checks and ADLC could not revert it.".into(),
+                reverted,
+            ));
         }
         match st.waiting_for {
             WaitingFor::Agent => {}
@@ -2728,6 +2752,7 @@ impl Engine {
                     None
                 };
                 st.flail.remove(open.id);
+                st.rerun_failures.remove(open.id);
                 let mut packet = self.packet(st, repo)?;
                 if let Some(refusal) = publication {
                     packet["notice"] = json!(format!(
@@ -2920,6 +2945,7 @@ impl Engine {
                 }
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
+                    st.rerun_failures.remove(open.id);
                     st.status = RunStatus::Finished;
                     st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
                     // The pull request the step recorded, for the run record and the dashboard.
@@ -2967,6 +2993,7 @@ impl Engine {
                         ));
                     }
                     st.flail.remove(open.id);
+                    st.rerun_failures.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);
                     return Ok(packet);
@@ -3211,6 +3238,7 @@ impl Engine {
                     ));
                 }
                 st.flail.remove(open.id);
+                st.rerun_failures.remove(open.id);
                 let mut closed = None;
                 let mut learn_notice = None;
                 if last {

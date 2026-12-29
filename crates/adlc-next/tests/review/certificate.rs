@@ -537,10 +537,24 @@ fn diverged_remote_branch_refuses_and_pushes_nothing() {
     assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
     assert!(git(&remote, &["for-each-ref", &format!("refs/adlc/cert/{run}")]).is_empty());
     assert_eq!(ask(&engine, "status")["finished"], false);
+    // The refusal takes the certificate back, so a commit before the retry is certified.
+    assert!(git(&repo.0, &["for-each-ref", &format!("refs/adlc/cert/{run}")]).is_empty());
+    assert_eq!(
+        events(&repo, run).last().unwrap()["event"],
+        "certificate-withdrawn"
+    );
     git(&remote, &["update-ref", "-d", "refs/heads/feature"]);
+    let fixed = repo.commit("fix.txt", "synthetic fix\n");
+    assert_ne!(fixed, head);
     let reply = ask(&engine, "done");
     assert_eq!(reply["step"], "pull-request", "{reply}");
-    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), head);
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), fixed);
+    let st: Value = serde_json::from_str(&git(
+        &remote,
+        &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+    ))
+    .unwrap();
+    assert_eq!(st["subject"][0]["digest"]["gitCommit"], fixed);
 }
 
 #[test]

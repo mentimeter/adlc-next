@@ -1,0 +1,100 @@
+{
+  "decisions": [
+    {
+      "answer": "ADLC commits the restored files itself inside done (\"im down with this\"). The earlier idea, a narrow permission that lets the agent run that one commit, is dropped.",
+      "by": "context",
+      "id": "D1",
+      "question": "Who commits the revert of a failed review fix?",
+      "specSection": null
+    },
+    {
+      "answer": "No. \"if we fixed 11 issues but 1 is funky, the other 10 should not suffer!!!\"",
+      "by": "context",
+      "id": "D2",
+      "question": "Should one bad fix cost the other fixes?",
+      "specSection": null
+    },
+    {
+      "answer": "Fixer names it. The fixer backs out its change for the finding and lists it as not fixed; ADLC reruns the tests on what is left. The alternative, one commit per finding with ADLC searching by commit, is rejected.",
+      "by": "context",
+      "id": "D3",
+      "question": "How does ADLC find the bad fix?",
+      "specSection": null
+    },
+    {
+      "answer": "include the change that such a failure adds no try (first chosen as \"File as a third issue\", then folded into this pull request).",
+      "by": "context",
+      "id": "D4",
+      "question": "Should a rerun that fails only in new tests use a try?",
+      "specSection": null
+    },
+    {
+      "answer": "\"i want to do these 3 as 3 commits in one pr.\" One issue, one pull request, three commits in this order: (1) ADLC commits the revert itself, (2) the fixer can give up one fix with the reason fails-checks, (3) a rerun that fails only in new tests adds no try. Each commit passes its tests alone. Pull request title: fix(review): keep good fixes when a review fix fails its checks.",
+      "by": "context",
+      "id": "D5",
+      "question": "How is the work packaged?",
+      "specSection": null
+    },
+    {
+      "answer": "\"execute plan from a branch with fresh main!\" The branch starts from origin/main.",
+      "by": "context",
+      "id": "D6",
+      "question": "Where does the work start?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB1HHYQSMH9D62049863CBEJ",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3128",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(review): keep good fixes when a review fix fails its checks 🩹",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "execute plan from a branch with fresh main!"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-review/src/revert.rs",
+    "crates/adlc-review/src/fix.rs",
+    "crates/adlc-review/src/step.rs",
+    "crates/adlc-review/src/state.rs",
+    "crates/adlc/src/review_revert.rs",
+    "crates/adlc/src/engine.rs",
+    "crates/adlc/src/state.rs",
+    "crates/adlc/src/commit_subjects.rs",
+    "docs/contract.md",
+    "conformance/vectors/review/fixer-replies.jsonl",
+    "crates/adlc-next/tests/review/review.rs",
+    "crates/adlc-next/tests/passes_gate/run_passes_gate.rs",
+    "crates/adlc-review/tests/it/round.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The plan changes runtime behavior for failed review fixes, revert commits, and rerun try counting."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep good fixes when a review fix fails its checks"
+}

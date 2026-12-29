@@ -1,0 +1,1 @@
+{"checks":[{"id":"R1-correctness-1","upheld":true,"reason":"Both callers reach commit_action only after prepare_restore accepts the paths through restore_for's plain-path allowlist. commit_paths is a subset of those accepted paths, so the names in the finding take the blocked-restore branch instead."}]}

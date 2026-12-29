@@ -1262,6 +1262,7 @@ pub(crate) fn finish(
     st.counted_refusal = None;
     for step in &queued {
         st.flail.remove(step);
+        st.rerun_failures.remove(step);
         st.setup_refusals.remove(step);
         st.auto_retried.remove(step);
         st.rounds

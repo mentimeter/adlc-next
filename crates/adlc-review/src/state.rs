@@ -105,6 +105,13 @@ pub struct State {
     /// it may still fail. A new round clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_fix: Option<PendingFix>,
+    /// A revert whose restore or commit has not finished yet. The next `done` resumes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_revert: Option<PendingRevert>,
+    /// The findings that the last fix gave up with `fails-checks`, saved with its failed
+    /// test rerun. Each new try replaces the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_up: Vec<crate::fix::Left>,
     /// Each fix that failed its checks after the last try, and that ADLC reverted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<RevertedFix>,
@@ -253,6 +260,25 @@ pub struct PendingFix {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<FixRecord>,
 }
+/// A revert of a fix that has started but not finished yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingRevert {
+    /// HEAD before the restore.
+    pub head: String,
+    /// ADLC's snapshot commit of the reviewed tree.
+    pub snapshot: String,
+    /// The paths that ADLC restores.
+    pub paths: Vec<String>,
+    /// The confirmed findings that the fix was for.
+    pub findings: Vec<Finding>,
+    /// The check that the fix failed: `test-command`, `static-checks` or `mutation`.
+    pub check: String,
+    /// The reviewed tree before the fix.
+    pub reviewed: String,
+    /// The step whose refusal started the revert.
+    pub step: String,
+}
 /// A fix that ADLC reverted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +289,9 @@ pub struct RevertedFix {
     pub paths: Vec<String>,
     /// The stable ids of the findings that the fix was for. They are now not fixed.
     pub ids: Vec<String>,
+    /// The commit that made the revert, when the restore had a path to commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 fn is_false(value: &bool) -> bool {
     !*value

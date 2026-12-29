@@ -349,6 +349,7 @@ fn reopen(dir: &Path, st: &mut RunState, step: Option<String>) {
     if let Some(step) = &step {
         // The owner's resumption is a retry of the step.
         st.flail.remove(step);
+        st.rerun_failures.remove(step);
         st.nudges.remove(step);
         st.setup_refusals.remove(step);
         st.plan_problems.remove(step);
