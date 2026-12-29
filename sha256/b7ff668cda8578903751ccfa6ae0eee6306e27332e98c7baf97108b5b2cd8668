@@ -1,0 +1,1 @@
+{"checks":[{"check":1,"command":"cargo nextest run -p adlc-next --test review a_fix_that_fails_its_checks_is_reverted","reason":"slow"},{"check":5,"command":"cargo nextest run -p adlc-review --test it fixer_reply_vectors_pass","reason":"slow"}],"schema":"adlc.deferred-checks/1","step":"build","tree":"63e9e174d9290bc7ceb46731e3ca5412e43dc172"}
