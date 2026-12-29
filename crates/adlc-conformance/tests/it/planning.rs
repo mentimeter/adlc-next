@@ -159,7 +159,7 @@ fn planning_dirty_handover_contract() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true}}"#,
     );
     let mut serve =
         Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
@@ -187,7 +187,7 @@ fn planning_dirty_handover_contract() {
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
-    // ADLC commits the plan files itself, so Git must refuse its commit for `done` to keep the
+    // Team review keeps one plan commit, so Git must refuse its commit for `done` to keep the
     // dirty refusal.
     fixture::git(&repo.0, &["config", "commit.gpgsign", "true"]);
     fixture::git(&repo.0, &["config", "gpg.program", "false"]);
@@ -257,7 +257,7 @@ fn ask_as(serve: &mut Serve, id: &mut u32, session: &str, op: &str, mut extra: V
 }
 
 /// Contract 7.2, "The commit flow for a new plan" and "Running planners and builders": the
-/// planner calls `done` itself, and ADLC commits the plan files. A refusal goes to the planner, which fixes the
+/// planner calls `done` itself. A refusal goes to the planner, which fixes the
 /// plan in its own session and gets no nudge at its turn end. After a passing `done` the
 /// planner is told to return, and the main agent takes the run back with `next`.
 #[test]
@@ -463,7 +463,7 @@ fn planning_dirty_turn_handover_contract() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true}}"#,
     );
     let mut serve =
         Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
@@ -491,7 +491,7 @@ fn planning_dirty_turn_handover_contract() {
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
-    // ADLC commits the plan files itself, so Git must refuse its commit for `done` to keep the
+    // Team review keeps one plan commit, so Git must refuse its commit for `done` to keep the
     // dirty refusal.
     fixture::git(&repo.0, &["config", "commit.gpgsign", "true"]);
     fixture::git(&repo.0, &["config", "gpg.program", "false"]);

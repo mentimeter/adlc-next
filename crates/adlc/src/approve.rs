@@ -293,7 +293,7 @@ pub(crate) fn prompt_args(question: &str) -> Value {
         id: "approval-fixture".into(),
         ..Default::default()
     };
-    let ask = crate::engine::owner_ask::approval(&q, question, "", Vec::new());
+    let ask = crate::engine::owner_ask::approval_with(&q, question, "", Vec::new(), false);
     crate::engine::owner_ask::approval_prompt(&ask)
 }
 
@@ -660,8 +660,10 @@ fn approve_person(
         leader_approvable(repo, &st)?;
     }
     let signer = signing::for_person(repo, &st)?.signer;
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let mut statement = planning::approval_statement(&repo.top, run, &covered)?;
     if let Source::Remote {
         checks,
@@ -1864,8 +1866,10 @@ pub(crate) fn approve_eval(
         return Err(eval_refusal());
     }
     check_plan_and_answers(repo, st)?;
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, Some(mode))?.signer;
     let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
@@ -1919,6 +1923,11 @@ fn express_eligible(
     {
         return Ok(None);
     }
+    // Only a person signs a revised plan in a feedback round.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if crate::reopen::round_has_plan_revision(&dir) {
+        return Ok(None);
+    }
     let Ok(plan) = check_plan_and_answers(repo, st) else {
         return Ok(None);
     };
@@ -1959,6 +1968,11 @@ fn leader_approvable(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
         ));
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    if crate::reopen::round_has_plan_revision(&dir) {
+        return Err(crate::leader_answer::not_allowed(
+            "approve this plan: a feedback round plan revision needs a person to sign it",
+        ));
+    }
     let table = crate::cli_support::engine_for(repo.top.clone())?.table;
     let mut signals = crate::signals::signal_ids(&dir, &table)?;
     let plan = planning::checked_plan(&repo.top, &st.run)?;
@@ -2039,8 +2053,10 @@ pub(crate) fn approve_express(
     if question.id != id {
         return Ok(false);
     }
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
     let commit = adlc_evidence::append_express(&repo.top, run, statement, &signer)
@@ -2205,6 +2221,11 @@ fn approvable_plan(
         return Ok(None);
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    // Only a person signs a revised plan in a feedback round: the policy and GitHub
+    // approval paths never settle it.
+    if crate::reopen::round_has_plan_revision(&dir) {
+        return Ok(None);
+    }
     if crate::team_review::stored(&dir).is_some_and(|review| review.open_for(st)) {
         return Ok(None);
     }
@@ -2297,8 +2318,10 @@ pub(crate) fn sign_for_policy(
     let dir = state::run_dir(&repo.common_dir, run);
     let digest = covered.hash();
     let id = format!("approval-{}", &digest[7..19]);
-    // `build` reads the Appendix checks at this commit (contract §4).
-    let plan_commit = crate::statements::head(repo)?;
+    // The approval names the run base (contract §4, "Appendix checks at build").
+    let plan_commit =
+        adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    planning::save_approved_spec(&repo.top, &dir, st.folder())?;
     let statement = planning::approval_statement(&repo.top, run, covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
     intent(st, gates)?;
@@ -2732,6 +2755,60 @@ mod express_tests {
             express_eligible(&repo, &st, &settings, &[])
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    /// The human gate policy, express approval and a leader chat never sign a revised plan
+    /// in a feedback round. Only a person signs it.
+    #[test]
+    fn only_a_person_signs_a_round_plan_revision() {
+        let (_scratch, repo, mut st, settings) = fixture(|_, _| {});
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "build": 3,
+                "items": [{"id":"review-comment-61","text":"Change the total."}],
+                "planRevision": {
+                    "cause": "round-signals",
+                    "needs": ["The round change raised signal `sensitive-code`, which needs plan approval."],
+                    "at": "build",
+                    "by": "core",
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        let id = format!("approval-{}", &covered.hash()[7..19]);
+        st.questions = vec![state::Question {
+            id,
+            text: "Approve the revised plan?".into(),
+            options: vec!["approve".into(), "change".into(), "keep the plan".into()],
+            ..Default::default()
+        }];
+        // Express approval refuses the round revision.
+        st.eval = false;
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none(),
+            "express approval must not settle a round plan revision"
+        );
+        // The human gate policy (rules) refuses it.
+        let dir_refusal = approvable_plan(&repo, &st, &steps::stubs());
+        assert!(
+            matches!(dir_refusal, Ok(None)),
+            "the rules approval must not settle a round plan revision: {dir_refusal:?}"
+        );
+        // A leader chat refuses it.
+        let refusal = leader_approvable(&repo, &st).unwrap_err();
+        assert_eq!(refusal.code, "leader-answer-not-allowed", "{refusal:?}");
+        assert!(
+            refusal.message.contains("person"),
+            "the refusal names a person: {refusal:?}"
         );
     }
 }

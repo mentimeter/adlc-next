@@ -157,10 +157,10 @@ impl Marker {
     }
 }
 
-/// The tip commit of the run's checked certificate chain: `Some("")` for an empty chain,
-/// `None` when the chain cannot be read.
-pub(crate) fn chain_tip(top: &Path, run: &str) -> Option<String> {
-    adlc_evidence::read_chain(top, run).ok().map(|entries| {
+/// The tip commit of the run's checked certificate chain: an empty string for an empty
+/// chain. The caller refuses when the chain cannot be read.
+pub(crate) fn chain_tip(top: &Path, run: &str) -> Result<String, adlc_evidence::Error> {
+    adlc_evidence::read_chain(top, run).map(|entries| {
         entries
             .last()
             .map(|(commit, _)| commit.clone())

@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 use crate::fixture as signing_fixture;
 use crate::gate_server;
 use crate::support;
@@ -7016,7 +7017,15 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
     let edited = ticket.to_string();
     std::fs::write(&ticket_path, &edited).unwrap();
-    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ticket.json"),
+        "{refused}"
+    );
     r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
@@ -7062,14 +7071,26 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
-    // No plan: the run folder holds only the run record, with the stats of the finish.
+    // No plan: the branch gets no run folder, and the record sits on its ref.
     let folder = r.repo.join(format!(".adlc/changes/{id_folder}"));
-    let mut names: Vec<_> = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["run-record.json"]);
+    assert!(!folder.exists());
+    assert_eq!(
+        support::git(
+            &r.repo,
+            &["ls-tree", "-r", "--name-only", "HEAD", ".adlc/changes/"]
+        ),
+        ""
+    );
+    assert!(
+        support::git(
+            &r.repo,
+            &[
+                "show",
+                &format!("refs/adlc/record/{id}:.adlc/changes/{id_folder}/run-record.json")
+            ]
+        )
+        .contains("\"schema\"")
+    );
     assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
     assert_eq!(r.judge.borrow().signal_packets(), 1);
 }
@@ -7191,17 +7212,22 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
         "{}",
         chain[1]
     );
-    // A minimal run has no decision, but its branch still gets a record with the run's stats.
-    let folder = signing_fixture::git(
-        &r.repo,
-        &["ls-tree", "-r", "--name-only", "HEAD", ".adlc/changes/"],
+    // A minimal run has no decision and no run folder on the branch, but its record ref holds
+    // the run's stats.
+    let id_folder = adlc_evidence::run_folder::name(id, None);
+    assert_eq!(
+        signing_fixture::git(
+            &r.repo,
+            &["ls-tree", "-r", "--name-only", "HEAD", ".adlc/changes/"],
+        ),
+        ""
     );
-    let files: Vec<_> = folder.lines().collect();
-    assert_eq!(files.len(), 1, "{folder}");
-    assert!(files[0].ends_with("/run-record.json"), "{folder}");
     let record: Value = serde_json::from_str(&signing_fixture::git(
         &r.repo,
-        &["show", &format!("HEAD:{}", files[0])],
+        &[
+            "show",
+            &format!("refs/adlc/record/{id}:.adlc/changes/{id_folder}/run-record.json"),
+        ],
     ))
     .unwrap();
     assert_eq!(record["decisions"], json!([]), "{record}");

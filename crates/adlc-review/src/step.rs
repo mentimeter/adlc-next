@@ -1396,7 +1396,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         variant.add_unproven_tests(ctx.top, ctx.run);
         variant.add_build_only_tests(ctx.top, ctx.run);
         variant.add_pass_on_base_files(ctx.top, ctx.run);
-        variant.add_branch_test_removals(ctx.top)?;
+        variant.add_branch_test_removals(ctx.top, ctx.run_dir)?;
         (variant.has_new_tests()
             || variant.has_changed_tests()
             || variant.has_flaky_tests()
@@ -1875,10 +1875,10 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             );
         }
         [id] => format!(
-            "{} changed, commit it",
+            "{} changed, call done to take it",
             answer_path(ctx.folder, state.round, id)
         ),
-        _ => "the reviewer answers changed, commit them".to_string(),
+        _ => "the reviewer answers changed, call done to take them".to_string(),
     };
     let allowed = state
         .reviewers
@@ -1898,7 +1898,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let tests_packet = if waiting.iter().any(|id| id == "tests") {
         let mut variant = packet.clone();
         variant.add_pass_on_base_files(ctx.top, ctx.run);
-        variant.add_branch_test_removals(ctx.top)?;
+        variant.add_branch_test_removals(ctx.top, ctx.run_dir)?;
         Some(variant)
     } else {
         None
@@ -1943,7 +1943,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 missing: false,
                 reason: format!("ADLC saw no subagent call for reviewer.{id}, which writes {path}"),
                 error: format!(
-                    "{path} changed, but ADLC saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
+                    "{path} changed, but ADLC saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, then call done."
                 ),
                 id,
             });
@@ -2095,7 +2095,7 @@ fn incomplete_answers(problems: &[Problem]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{} reviewer answers cannot be taken: {reasons}. Dispatch only {roles} as given, commit their answers, then call done.",
+        "{} reviewer answers cannot be taken: {reasons}. Dispatch only {roles} as given, then call done.",
         problems.len()
     )
 }
@@ -2117,7 +2117,7 @@ fn read_answer_full(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> 
     let path = answer_path(ctx.folder, round, id);
     let cannot_read = || {
         format!(
-            "reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
+            "reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, then call done."
         )
     };
     let bytes = read_answer_file(ctx.top, &path).map_err(|_| cannot_read())?;
@@ -2137,36 +2137,44 @@ fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<V
 fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Answer> {
     if bytes.len() > MAX_ANSWER_BYTES {
         return Err(format!(
-            "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, commit it, then call done."
+            "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, then call done."
         ));
     }
     let invalid = || {
         format!(
-            "reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, commit it, then call done."
+            "reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, then call done."
         )
     };
     let raw = std::str::from_utf8(bytes).map_err(|_| invalid())?;
     let copied = || {
         format!(
-            "reviewer.{id} copied a secret or diff into its answer. Dispatch reviewer.{id} again to rewrite {path} without them, commit it, then call done."
+            "reviewer.{id} copied a secret or diff into its answer. Dispatch reviewer.{id} again to rewrite {path} without them, then call done."
         )
     };
     if crate::scrub::evidence_text(raw) != raw {
         return Err(copied());
     }
     let mut value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    let finished = crate::findings::validate_harness_reply_bytes(bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let finished = crate::findings::validate_harness_reply_bytes(bytes).map_err(|error| {
+        format!(
+            "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, then call done."
+        )
+    })?;
     // A subagent that the harness stopped at its step limit can still leave a valid findings
     // list, often an empty one. Only an answer that states it finished counts as a review.
     if !finished {
         return Err(format!(
-            "reviewer.{id} did not state that its review finished, so its subagent may have stopped at its step limit. Dispatch reviewer.{id} again to finish the review and rewrite {path} with \"complete\": true, commit it, then call done."
+            "reviewer.{id} did not state that its review finished, so its subagent may have stopped at its step limit. Dispatch reviewer.{id} again to finish the review and rewrite {path} with \"complete\": true, then call done."
         ));
     }
     if let Some(object) = value.as_object_mut() {
         object.remove("complete");
     }
-    let findings = crate::findings::parse_reply(&value, packet, id).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let findings = crate::findings::parse_reply(&value, packet, id).map_err(|error| {
+        format!(
+            "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, then call done."
+        )
+    })?;
     // parse_reply validates the schema and scrubs decoded text. Refuse rather
     // than silently blessing a different copy from the file in the branch.
     if findings
@@ -2177,15 +2185,17 @@ fn check_answer_full(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Res
         return Err(copied());
     }
     let confirmations = crate::findings::parse_confirmations(&value, packet, id)
-        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, then call done."))?;
     let pass_on_base_classes = crate::findings::parse_pass_classes(&value, packet, id)
-        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
-    let (preserved_behaviours, test_weakened) =
-        crate::findings::parse_preserved(&value, packet, id).map_err(|error| {
-            format!(
-                "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
-            )
-        })?;
+        .map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, then call done."))?;
+    let (preserved_behaviours, test_weakened) = crate::findings::parse_preserved(
+        &value, packet, id,
+    )
+    .map_err(|error| {
+        format!(
+            "reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, then call done."
+        )
+    })?;
     Ok(Answer {
         findings,
         confirmations,
@@ -2352,12 +2362,12 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             message: format!(
                 "{filename} still holds the earlier round's verdicts. The verifier has not written this round's verdicts yet."
             ),
-            next: "If you cannot dispatch, return to the main agent. If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing the file, call next to see its dispatch again.".into(),
+            next: "If you cannot dispatch, return to the main agent. If the verifier is still running, wait for it to return, then call done. If it ended without writing the file, call next to see its dispatch again.".into(),
         });
     }
     if !dispatch_issued(ctx, state.round, "verifier") {
         return Err(format!(
-            "{filename} changed, but ADLC saw no subagent call for the verifier. Dispatch the verifier as given so that it writes {filename}, commit it, then call done."
+            "{filename} changed, but ADLC saw no subagent call for the verifier. Dispatch the verifier as given so that it writes {filename}, then call done."
         ));
     }
     let bytes = std::fs::read(verdict_file(ctx)).map_err(|_| unreadable())?;
@@ -3053,7 +3063,7 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     };
     let bytes = read_answer_file(ctx.top, &path).map_err(|_| {
         format!(
-            "reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, commit it, then call done."
+            "reviewer.fix answer cannot be read. Dispatch reviewer.fix again to rewrite {path}, then call done."
         )
     })?;
     let parsed = check_answer_full(&path, &the_packet, crate::fix_review::ROLE, &bytes)?;

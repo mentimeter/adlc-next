@@ -49,8 +49,15 @@ pub(crate) fn question(q: &Question) -> Value {
         "multiple":q.multiple, "reason":q.reason, "dataNotice":DATA_NOTICE})
 }
 
-/// The approval decision is the source for its question form.
-pub(crate) fn approval(q: &Question, text: &str, run: &str, additional: Vec<Value>) -> Value {
+/// The approval decision is the source for its question form. `keep_plan` adds `Keep the
+/// plan` as a third choice on an automatic revision that started at `build`.
+pub(crate) fn approval_with(
+    q: &Question,
+    text: &str,
+    run: &str,
+    additional: Vec<Value>,
+    keep_plan: bool,
+) -> Value {
     let mut shown = q.clone();
     shown.text = text.to_owned();
     shown.options = vec!["Approve".into(), "Change".into()];
@@ -58,6 +65,13 @@ pub(crate) fn approval(q: &Question, text: &str, run: &str, additional: Vec<Valu
         "Sign the plan with your git signing key and go on to the build.".into(),
         "Say what to change. The planner edits the plan, then you approve again.".into(),
     ];
+    if keep_plan {
+        shown.options.push(crate::plan_route::KEEP_PLAN.into());
+        shown.effects.push(
+            "Restore the plan files to the last approved plan, sign nothing, and open build again."
+                .into(),
+        );
+    }
     let mut ask = question(&shown);
     leader_routes(&mut ask, run);
     if !additional.is_empty() {

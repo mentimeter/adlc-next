@@ -532,10 +532,25 @@ fn git_ancestor(top: &Path, older: &str, newer: &str) -> Result<bool, String> {
     Ok(out.status.success())
 }
 
-/// The removal record of a run, from the run folder or the finished run record.
-pub(crate) fn removal_records(top: &Path, folder: &str) -> Result<Option<Records>, String> {
+/// The removal record of a run, from the run folder, the finished run record or the copy
+/// that a `done` took into run state.
+pub(crate) fn removal_records(
+    top: &Path,
+    folder: &str,
+    run: Option<&str>,
+) -> Result<Option<Records>, String> {
     let dir = top.join(".adlc").join("changes").join(folder);
-    match adlc_evidence::run_data::read_run_file(&dir, test_removal::FILE) {
+    let bytes = adlc_evidence::run_data::read_run_file(&dir, test_removal::FILE).or_else(|| {
+        let run = run?;
+        let repo = crate::git::discover(top).ok()?;
+        std::fs::read(
+            crate::state::run_dir(&repo.common_dir, run)
+                .join("run-files")
+                .join(test_removal::FILE),
+        )
+        .ok()
+    });
+    match bytes {
         Some(bytes) => test_removal::parse_records(&bytes).map(Some),
         None => Ok(None),
     }
@@ -563,13 +578,14 @@ pub(crate) fn retroactive_removals(
     }
     let diff = adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
     let removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
-    let records = removal_records(top, st.folder())
+    let records = removal_records(top, st.folder(), Some(&st.run))
         .map_err(|message| {
             Refusal::new(
                 "test-removal-record",
                 message,
                 format!(
-                    "Write `.adlc/changes/{}/{}` with the fields of the schema, commit it, then call done.",
+                    // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
+                    "Write `.adlc/changes/{}/{}` with the fields of the schema without committing it, then call done.",
                     st.folder(),
                     test_removal::FILE
                 ),
@@ -652,7 +668,8 @@ pub(crate) fn retroactive_removals(
                 problems.join("\n- ")
             ),
             format!(
-                "Fix `.adlc/changes/{}/{}` so each record meets the rule, commit it after the removal, then call done. To keep a test instead, restore it from its blob at the recorded head.",
+                // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
+                "Fix `.adlc/changes/{}/{}` so each record meets the rule, write it without committing it, then call done. To keep a test instead, restore it from its blob at the recorded head.",
                 st.folder(),
                 test_removal::FILE
             ),
@@ -3599,6 +3616,56 @@ pub(crate) fn reopen_plan_before_build(
     st: &mut RunState,
     table: &StepTable,
 ) -> Result<(), Refusal> {
+    reopen_plan_before_build_with(
+        repo,
+        st,
+        table,
+        crate::round_scope::PLAN_CAUSE,
+        &[],
+        None,
+        "owner",
+    )
+}
+
+/// [`reopen_plan_before_build`] for a plan need that the feedback round raised. The round
+/// record names the cause, the needs, that the revision started at `build` and the source.
+pub(crate) fn reopen_plan_before_build_round(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: &str,
+) -> Result<(), Refusal> {
+    reopen_plan_before_build_round_by(repo, st, table, cause, needs, row, "core")
+}
+
+/// [`reopen_plan_before_build_round`] with `by` as the source: `core` for the automatic
+/// route or `owner` for the owner's answer on the handover.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reopen_plan_before_build_round_by(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: &str,
+    by: &str,
+) -> Result<(), Refusal> {
+    reopen_plan_before_build_with(repo, st, table, cause, needs, Some(row), by)
+}
+
+/// The shared body of the two plan revisions before a round's build. `by` is `core` for the
+/// route that ADLC chose, and `owner` for the owner-only `revise plan` of proof files.
+pub(crate) fn reopen_plan_before_build_with(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    cause: &str,
+    needs: &[String],
+    row: Option<&str>,
+    by: &str,
+) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if table.index_of("plan-approval").is_none() {
         return Err(failure("the step table has no `plan-approval` step"));
@@ -3616,18 +3683,56 @@ pub(crate) fn reopen_plan_before_build(
     // A plan revision inside a feedback round moves the round's build one step later, so the
     // round stays open at the new plan approval and the gate sees the approval before the
     // round's first build (contract §6, "Plan revision in a feedback round").
-    if let Some(mut round) = crate::reopen::latest_round(&dir)
-        && round["build"].as_u64() == Some(st.open as u64)
+    crate::reopen::mark_plan_revision_at_build(&dir, st.open, cause, needs, row, by)?;
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    st.questions.clear();
+    st.waiting_for = state::WaitingFor::Agent;
+    // A revision gives the round's build new tries. The counted rounds stay: the plan route's
+    // automatic round and revision count against the run's limits.
+    st.flail.remove("build");
+    Ok(())
+}
+
+/// The owner chose `Keep the plan` on an automatic revision that started at `build`. ADLC
+/// removes the queued `plan-approval`, signs nothing and opens `build` again with new tries
+/// (contract §6, "Plan revision in a feedback round").
+pub(crate) fn reopen_build_after_keep_plan(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let run = if table.signal_driven() {
+        Some(verified(&repo.top, &dir, st, &table.ids())?)
+    } else {
+        load_for_table(&dir, table)?
+    };
+    if let Some(mut run) = run
+        && run.derived.steps.get(st.open).map(String::as_str) == Some("plan-approval")
+        && run.derived.steps.get(st.open + 1).map(String::as_str) == Some("build")
     {
-        round["build"] = json!(st.open as u64 + 1);
-        if round.get("planRevision").is_none() {
-            round["planRevision"] = json!({"cause": crate::round_scope::PLAN_CAUSE});
+        run.derived.steps.remove(st.open);
+        save(&dir, &run, st)?;
+    }
+    if let Some(mut round) = crate::reopen::latest_round(&dir) {
+        if round["build"].as_u64() == Some(st.open as u64 + 1) {
+            round["build"] = json!(st.open as u64);
         }
+        if let Some(object) = round.as_object_mut() {
+            object.remove("planRevision");
+        }
+        if !round["planRoute"].is_object() {
+            round["planRoute"] = json!({});
+        }
+        round["planRoute"]["retries"] = json!(1);
+        round["planRoute"]["revisions"] = json!(1);
         state::save_json_atomic(&dir, crate::reopen::ROUND_FILE, &round).map_err(failure)?;
     }
     crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;
+    st.flail.remove("build");
+    st.counted_refusal = None;
     Ok(())
 }
 
@@ -4934,6 +5039,7 @@ pub(crate) fn after_with_eval(
         added.extend(found);
     }
     let questions: Value = adlc_evidence::run_data::read_run_file(&changes, "questions.json")
+        .or_else(|| std::fs::read(dir.join("run-files").join("questions.json")).ok())
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(json!([]));
     let question_ids: Vec<String> = questions

@@ -1,11 +1,12 @@
 //! The `done` verb: the step check, the advance and the finish of a run.
 
 use super::{
-    DISPATCH_DESCRIPTION, DONE_REPLY_MARGIN, Engine, HOST_REPLY_LIMIT, ReplyBudget,
-    WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request, clean_before_check,
-    done_reply_budget, handover, now_millis, state_io,
+    DISPATCH_DESCRIPTION, DONE_PROGRESS_LIMIT, DONE_REPLY_MARGIN, Engine, HOST_REPLY_LIMIT,
+    ReplyBudget, WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request,
+    clean_before_check, done_reply_budget, handover, now_millis, state_io,
 };
 use crate::git::Repo;
+use crate::plan_route::Route;
 use crate::pull_request_step::footer_summary;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
@@ -96,6 +97,119 @@ fn restore_run_record(top: &Path, dir: &Path, st: &mut RunState, step: &str) {
         }
     }
     let _ = state::append_log(dir, &event);
+}
+
+/// The paths under the run folder that `done` takes from the working tree, so the clean check
+/// allows them while the step check reads them.
+fn ignore_step_files(folder: &str) -> impl Fn(&str) -> bool + 'static {
+    // adlc-lint-ignore run-data-reference -- The clean check exempts the run's own step files.
+    let prefix = format!(".adlc/changes/{folder}/");
+    move |path: &str| {
+        path.strip_prefix(&prefix)
+            .is_some_and(|rest| !rest.contains('/') && adlc_evidence::run_data::folds(rest))
+    }
+}
+
+fn path_in_head(top: &Path, path: &str) -> bool {
+    adlc_evidence::git_read_command(top)
+        .ok()
+        .and_then(|mut command| {
+            command.args(["cat-file", "-e", &format!("HEAD:{path}")]);
+            adlc_evidence::git_output(&mut command, &[]).ok()
+        })
+        .is_some_and(|out| out.status.success())
+}
+
+fn path_in_index(top: &Path, path: &str) -> bool {
+    adlc_evidence::git_read_command(top)
+        .ok()
+        .and_then(|mut command| {
+            command.args(["--literal-pathspecs", "ls-files", "--cached", "--", path]);
+            adlc_evidence::git_output(&mut command, &[]).ok()
+        })
+        .is_some_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+fn drop_from_index(top: &Path, path: &str) {
+    if !path_in_index(top, path) {
+        return;
+    }
+    if let Ok(mut command) = adlc_evidence::git_publish_command(top) {
+        command.args(["update-index", "--force-remove", "--", path]);
+        let _refs = adlc_evidence::git_runs(&command);
+        let _ = command.output();
+    }
+}
+
+/// Takes the folded step files of the run from the working tree: checks each through the
+/// empty-file rule, stores its content in run state and on the evidence ref, and removes the
+/// working copy. A file that the branch already committed by an older run stays as it is.
+/// Returns whether it removed a working copy, so the caller saves run state only then.
+pub(crate) fn take_step_files(
+    repo: &Repo,
+    dir: &Path,
+    st: &mut RunState,
+    step: &str,
+) -> Result<bool, Refusal> {
+    if matches!(step, "plan" | "questions") {
+        return Ok(false);
+    }
+    let folder = st.folder().to_string();
+    // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
+    let root = repo.top.join(".adlc/changes").join(&folder);
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(state_io(dir, &error));
+        }
+    };
+    let mut took = false;
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    for name in names {
+        if !adlc_evidence::run_data::folds(&name) {
+            continue;
+        }
+        let path = root.join(&name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            _ => continue,
+        }
+        // adlc-lint-ignore run-data-reference -- The done check takes the run's own step files.
+        let relative = format!(".adlc/changes/{folder}/{name}");
+        if path_in_head(&repo.top, &relative) {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|error| state_io(dir, &error))?;
+        if let Some(value) = adlc_evidence::run_data::folded_value(&bytes) {
+            let kind = if name.starts_with("review") || name.starts_with("second-opinion") {
+                adlc_evidence::EvidenceKind::ReviewerAnswer
+            } else {
+                adlc_evidence::EvidenceKind::TestOutput
+            };
+            let entry = adlc_evidence::put_evidence(&repo.top, &st.run, kind, &bytes)
+                .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+            let copies = dir.join("run-files");
+            std::fs::create_dir_all(&copies).map_err(|error| state_io(dir, &error))?;
+            std::fs::write(copies.join(&name), &bytes).map_err(|error| state_io(dir, &error))?;
+            if !adlc_evidence::run_data::clean_reviewer_answer(&name, &bytes) {
+                st.run_files.insert(name.clone(), value);
+            }
+            st.run_file_digests.insert(name.clone(), entry.digest);
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(state_io(dir, &error)),
+        }
+        drop_from_index(&repo.top, &relative);
+        took = true;
+    }
+    Ok(took)
 }
 
 fn closes_before_tail(steps: &[String], open: usize) -> bool {
@@ -355,6 +469,40 @@ fn record_tests_outside_change(
     Ok(())
 }
 
+/// The picked item ids that the builder lists as left for the owner on `done` at a round's
+/// `build`, from the `items` field.
+fn done_items(obj: &Map<String, Value>) -> Result<Option<Vec<String>>, Refusal> {
+    let next = "Send the picked item ids in `items` as a list of strings, or leave `items` out.";
+    match obj.get("items") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => {
+            let ids: Vec<String> = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if ids.len() != list.len() {
+                return Err(bad_request(
+                    "`items` must hold only nonempty strings.",
+                    next,
+                ));
+            }
+            Ok(Some(ids))
+        }
+        Some(Value::String(text)) => Ok(Some(
+            text.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
+        Some(_) => Err(bad_request(
+            "`items` must be a list of strings or space-separated text.",
+            next,
+        )),
+    }
+}
+
 /// The description on `done` at `pull-request`, from the `text` field.
 fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
@@ -380,6 +528,13 @@ struct SortedBlocker {
     verdict: Option<crate::decision_judge::Verdict>,
     /// Whether the cheap fallback judge gave a usable answer, when ADLC asked it.
     fallback: Option<bool>,
+}
+
+/// The per-call options of a `done` request.
+#[derive(Clone, Copy)]
+pub(super) struct DoneCall {
+    pub may_settle_express: bool,
+    pub progress: bool,
 }
 
 impl Engine {
@@ -453,8 +608,12 @@ impl Engine {
         announced: &mut bool,
         announce: &mut dyn FnMut(ReplyBudget),
     ) -> Result<(Option<state::CloseResult>, Option<String>), Refusal> {
-        // The schedule can change during the check and make this the closing step.
+        // The schedule can change during the check and make this the closing step. A run that
+        // closes during planning has no work commit, so its plan files get one plan commit.
         st.close = None;
+        if matches!(open_id, "plan" | "questions" | "plan-approval") {
+            crate::planning::commit_plan_files(repo, dir, open_id, st);
+        }
         if self.table.signal_driven() {
             crate::statements::require_clean_or_head(repo, open_id, clean)?;
         }
@@ -799,9 +958,9 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
     ) -> Result<Value, Refusal> {
-        self.done_inner(st, repo, obj, announce, may_settle_express, None)
+        self.done_inner(st, repo, obj, announce, call, None)
     }
 
     /// A retry retains its old marker until the check is ready to start. The guard then lives
@@ -812,10 +971,10 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         marker: &mut Option<crate::done_running::Marker>,
     ) -> Result<Value, Refusal> {
-        self.done_inner(st, repo, obj, announce, may_settle_express, Some(marker))
+        self.done_inner(st, repo, obj, announce, call, Some(marker))
     }
 
     fn done_inner(
@@ -824,7 +983,7 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         marker: Option<&mut Option<crate::done_running::Marker>>,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -843,7 +1002,7 @@ impl Engine {
         );
         adlc_packs::command::slots::using(slots, || {
             adlc_packs::command::recording_groups_in(&dir, || {
-                self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+                self.done_recorded(st, repo, obj, announce, call, marker)
             })
         })
     }
@@ -854,9 +1013,13 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         mut marker: Option<&mut Option<crate::done_running::Marker>>,
     ) -> Result<Value, Refusal> {
+        let DoneCall {
+            may_settle_express,
+            progress,
+        } = call;
         // The wait count of a step lasts until the step passes or the owner
         // answers. A done that returns early keeps it, so early returns cannot
         // reset the cap.
@@ -985,6 +1148,20 @@ impl Engine {
                 "Restore signals.json and use the original step table.",
             )
         })?;
+        // Whether this `done` repeats the last counted refusal on an unchanged checkout.
+        let repeated_checkout = last_refusal
+            .as_ref()
+            .filter(|saved| saved.step == open.id)
+            .and_then(|saved| saved.facts.as_ref())
+            .is_some_and(|facts| {
+                let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&dir));
+                let ignored = handover::ignored_digest(&repo.top, &dir);
+                current.is_some()
+                    && facts.tree.as_deref() == current.as_deref()
+                    && facts.ignored.is_some()
+                    && facts.ignored == ignored
+            });
+        let left_items = done_items(obj)?;
         let named = match obj.get("step") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.as_str()),
@@ -1161,10 +1338,179 @@ impl Engine {
             } else {
                 let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
                 let saved = saved_refusal.map(|saved| saved.message.clone());
-                if let Err((message, next)) =
-                    crate::blocker_report::check_after(saved.as_deref(), report)
+                let plan_need_saved = saved_refusal.filter(|saved| {
+                    open.id == "build"
+                        && matches!(
+                            saved
+                                .facts
+                                .as_ref()
+                                .and_then(|facts| facts.cause.as_deref()),
+                            Some(
+                                crate::round_scope::PLAN_CAUSE
+                                    | crate::round_scope::PLAN_EDITED_CAUSE
+                            )
+                        )
+                });
+                if plan_need_saved.is_none()
+                    && let Err((message, next)) =
+                        crate::blocker_report::check_after(saved.as_deref(), report)
                 {
                     return Err(bad_request(&message, next));
+                }
+                // The builder reported a plan need inside a feedback round: route it from
+                // its records. A report naming a picked item goes to the judge; the owner
+                // signs any revised plan.
+                if let Some(saved) = plan_need_saved
+                    && let Some((needs, picked)) = self.round_plan_facts(
+                        st,
+                        repo,
+                        saved
+                            .facts
+                            .as_ref()
+                            .and_then(|facts| facts.cause.as_deref()),
+                    )
+                {
+                    let cause = saved
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.cause.clone())
+                        .unwrap_or_default();
+                    let named = crate::plan_route::named_item(report, &picked);
+                    let sorted = if named.is_some() {
+                        self.sort_blocker(
+                            st,
+                            repo,
+                            obj,
+                            open.id,
+                            Some(saved.message.as_str()),
+                            report,
+                        )?
+                    } else {
+                        None
+                    };
+                    blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
+                    let verdict = sorted.and_then(|sorted| sorted.verdict);
+                    let verdict_str = verdict.as_ref().map(|verdict| verdict.verdict);
+                    let (retries, revisions) = Self::round_plan_counts(&dir);
+                    let facts = crate::plan_route::Facts {
+                        needs: &needs,
+                        picked: &picked,
+                        report_item: named,
+                        verdict: verdict_str,
+                        retries,
+                        revisions,
+                        repeated: repeated_checkout,
+                    };
+                    let decision = crate::plan_route::route(&facts);
+                    // The automatic round fallback waits until the new tries end. A reached
+                    // run limit asks the owner before any other automatic revision starts.
+                    let decision = if decision.route == Route::Revise
+                        && decision.row == "auto-round-fallback"
+                    {
+                        crate::plan_route::Decision {
+                            route: Route::Retry,
+                            row: decision.row,
+                        }
+                    } else if decision.route == Route::Revise {
+                        match self.plan_route_bound(st, repo, &dir, &cause) {
+                            Some(bound) if bound.route == Route::Ask => bound,
+                            _ => decision,
+                        }
+                    } else {
+                        decision
+                    };
+                    let message = saved.message.clone();
+                    match decision.route {
+                        Route::Revise => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Revise,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "revise",
+                                    "reason": "ADLC routed the plan need to the planner.",
+                                }),
+                            );
+                            self.start_round_revision(
+                                st,
+                                repo,
+                                &needs,
+                                Some(report),
+                                &decision.row,
+                            )?;
+                            return Err(Refusal::new(
+                                "not-ready",
+                                message,
+                                "ADLC queued a plan approval for the round's plan revision. Call next to show the plan approval and dispatch the planner.",
+                            ));
+                        }
+                        Route::Ask => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Ask,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            st.counted_refusal = Some(saved.clone());
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "owner-needed",
+                                    "reason": if decision.row.starts_with("bounds-") {
+                                        "ADLC asks the owner because a limit is reached."
+                                    } else {
+                                        "ADLC asks the owner because no route rule decided."
+                                    },
+                                }),
+                            );
+                            return Err(self.ask_plan_route_owner(
+                                st,
+                                repo,
+                                &dir,
+                                &cause,
+                                &message,
+                                saved.facts.as_ref(),
+                                Some(report),
+                            )?);
+                        }
+                        Route::Retry | Route::Restore => {
+                            let reason = verdict.as_ref().map_or_else(
+                                || {
+                                    "The judge found that the agent can remove this blocker without the owner."
+                                        .to_string()
+                                },
+                                |verdict| verdict.reason.clone(),
+                            );
+                            let mut event = json!({
+                                "ts": super::now_millis(),
+                                "event": "blocker-report",
+                                "step": open.id,
+                                "outcome": "agent-fix",
+                                "reason": reason,
+                            });
+                            if let Some(fallback) = blocker_fallback {
+                                event["fallback"] = json!(fallback);
+                            }
+                            let _ = state::append_log(&dir, &event);
+                            return Err(self.retry_plan_need_after_report(
+                                st, repo, &dir, &cause, &message, report, &decision, &needs,
+                            )?);
+                        }
+                    }
                 }
                 // A saved refusal from a failed check settles through the check rule.
                 // ADLC does not dispatch the triage judge for it. On an unchanged checkout it
@@ -1365,11 +1711,6 @@ impl Engine {
         // repository's commit.subjectPattern before the check and the push (contract §6,
         // "`pull-request`: the title and commit subjects").
         crate::commit_subjects::check(&repo.top, &dir, st, open.id)?;
-        // Fold consecutive unpushed, unstated `chore(adlc): record review answers` commits into
-        // one commit with the same tree before recording checks or statements.
-        if crate::second_opinion_step::review_like(open.id) {
-            crate::review_step::fold_answer_commits(&repo.top, &dir, st);
-        }
         // At `complex` and `most`, the judge answers whether the change wants an architecture
         // tour when the rules cannot decide. It goes through the harness at the done before the
         // first review step, so the tour can be written while review runs, and again at
@@ -1419,6 +1760,7 @@ impl Engine {
             }
         }
         let mut recovered_pass = false;
+        let mut recovered_tip: Option<String> = None;
         if marker.is_some() && open.id == "advisory-check" {
             // A verdict or not-run record can be durable before progress is saved, and the
             // marker does not bind that record to this attempt. Re-querying can overwrite it.
@@ -1431,32 +1773,35 @@ impl Engine {
         if marker.is_some() {
             // A pass can reach the certificate ref before the run state advances. The marker
             // records the chain tip at the start of the attempt, so ADLC can tell a pass that
-            // this attempt wrote from an older one. A pass from this attempt finishes the
-            // step without rerunning its check or appending another statement. Any other
-            // passing statement refuses, so ADLC neither reruns nor appends evidence.
+            // this attempt wrote from an older one. Statements at or before the tip belong to
+            // earlier visits, so the check runs as usual. A pass after the tip for this tree
+            // finishes the step without rerunning its check or appending another statement.
+            // Without a known tip, any passing statement for the step refuses, so ADLC
+            // neither reruns nor appends evidence.
             let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
                 .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
             let last = entries.len().saturating_sub(1);
             // The first statement that the interrupted attempt appended. An unrecorded tip,
             // or a tip no longer in the chain, proves nothing.
-            let first_new = crate::done_running::interrupted(&dir)
+            let marker_tip = crate::done_running::interrupted(&dir)
                 .map_err(|error| state_io(&dir, &error))?
                 .and_then(|marker| {
                     marker
                         .get("chainTip")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
-                })
-                .and_then(|tip| {
-                    if tip.is_empty() {
-                        Some(0)
-                    } else {
-                        entries
-                            .iter()
-                            .position(|(commit, _)| commit == &tip)
-                            .map(|index| index + 1)
-                    }
                 });
+            let first_new = marker_tip.as_deref().and_then(|tip| {
+                if tip.is_empty() {
+                    Some(0)
+                } else {
+                    entries
+                        .iter()
+                        .position(|(commit, _)| commit == tip)
+                        .map(|index| index + 1)
+                }
+            });
+            let mut current_tree: Option<String> = None;
             for (index, (_, bytes)) in entries.into_iter().enumerate() {
                 let statement: adlc_evidence::Statement =
                     serde_json::from_slice(&bytes).map_err(|error| {
@@ -1488,17 +1833,41 @@ impl Engine {
                     && (statement.predicate.step == open.id
                         || (index == last && adlc_evidence::closing(&statement.predicate.step)))
                 {
-                    if first_new.is_some_and(|first| index >= first) {
-                        recovered_pass = true;
-                    } else {
-                        return Err(Refusal::new(
-                            "interrupted-evidence",
-                            format!(
-                                "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
-                                open.id
-                            ),
-                            "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
-                        ));
+                    match first_new {
+                        Some(first) if index < first => {
+                            // The statement belongs to an earlier visit, not to this attempt.
+                        }
+                        Some(_) => {
+                            let tree = match &current_tree {
+                                Some(tree) => tree.clone(),
+                                None => {
+                                    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+                                        .map_err(|error| {
+                                            Refusal::new("evidence", error.message, error.next)
+                                        })?
+                                        .git_tree;
+                                    current_tree = Some(tree.clone());
+                                    tree
+                                }
+                            };
+                            let same_tree = statement.subject.iter().any(|subject| {
+                                subject.name == "change" && subject.digest.git_tree == tree
+                            });
+                            if same_tree {
+                                recovered_pass = true;
+                                recovered_tip = marker_tip.clone();
+                            }
+                        }
+                        None => {
+                            return Err(Refusal::new(
+                                "interrupted-evidence",
+                                format!(
+                                    "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
+                                    open.id
+                                ),
+                                "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
+                            ));
+                        }
                     }
                 }
             }
@@ -1587,21 +1956,29 @@ impl Engine {
         }
         if open.id == "plan"
             && crate::retroactive::planning_read::first_done(repo, st, || {
-                announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
+                if progress {
+                    announce(ReplyBudget::Progress(DONE_PROGRESS_LIMIT));
+                } else {
+                    announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
+                }
             })?
         {
             return self.packet(st, repo);
         }
-        if open.id == "premortem" {
-            crate::premortem_step::require_committed_answer(repo, &dir, st.folder())?;
-        }
-        // The limit is announced before the clean-tree and test checks, so the adapter knows at once
-        // that this done may run long (contract §7, "Reply limits").
+        // The limit or the progress frame is announced before the clean-tree and test checks,
+        // so the adapter knows at once that this done may run long (contract §7, "Reply limits").
         // The run's step budget comes from the config at the run base.
         let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
-        let limit = done_reply_budget(open.id, commands, closing && self.table.signal_driven());
+        let heartbeat = progress;
+        let limit = done_reply_budget(
+            open.id,
+            commands,
+            closing && self.table.signal_driven(),
+            progress,
+        );
         // A fix can run commands and then start another reviewer round on this done.
-        let limit = if crate::second_opinion_step::review_like(open.id)
+        let limit = if !heartbeat
+            && crate::second_opinion_step::review_like(open.id)
             && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
                 state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
             }) {
@@ -1610,21 +1987,46 @@ impl Engine {
             limit
         };
         if let Some(limit) = limit {
-            announce(ReplyBudget::Work(limit));
+            if heartbeat {
+                announce(ReplyBudget::Progress(limit));
+            } else {
+                announce(ReplyBudget::Work(limit));
+            }
         }
-        // Commit the pre-review answers that the review takes before ADLC records the
-        // checked HEAD. Otherwise ADLC's own commit inside the check moves HEAD and the
-        // clean-after guard refuses it.
-        if open.id == "review" {
-            crate::review_step::commit_pre_review_answers(&repo.top, &dir, st.folder());
+        // The plan files ride in the first work commit: amend that commit before the clean
+        // check when the plan files are still in the working tree.
+        let planning = matches!(open.id, "plan" | "questions" | "plan-approval");
+        let mut ignore_pending_plan =
+            !planning && crate::planning::amend_plan_files_into_head(repo, &dir, st);
+        // With test-first off, no work commit precedes its passing done, so the plan files
+        // need their own commit to bind the statement to the change.
+        if ignore_pending_plan
+            && open.id == "test-first"
+            && st.test_first_off().is_some()
+            && crate::planning::commit_plan_files(repo, &dir, "plan-approval", st)
+        {
+            ignore_pending_plan = false;
         }
+        // A done takes the run's step files from the working tree after the step's check passes.
+        // The clean checks allow them while the step check reads them. Plan files that wait for
+        // the first work commit are allowed too.
+        let ignore_step_files = ignore_step_files(st.folder());
+        // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
+        let plan_prefix = format!(".adlc/changes/{}/", st.folder());
+        let ignore_step_files = move |path: &str| {
+            ignore_step_files(path)
+                || (ignore_pending_plan
+                    && path.strip_prefix(&plan_prefix).is_some_and(|name| {
+                        !name.contains('/') && adlc_evidence::run_data::KEPT.contains(&name)
+                    }))
+        };
         // Only ADLC writes the run record, so ADLC puts back a changed copy before it
         // records the checked HEAD (contract §7.2, "The run record").
         restore_run_record(&repo.top, &dir, st, open.id);
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
                 if matches!(open.id, "test-first" | "mutation") {
-                    crate::statements::require_clean_in_scope(
+                    crate::statements::require_clean_in_scope_ignoring(
                         repo,
                         open.id,
                         &crate::steps::test_step_may_write(
@@ -1635,12 +2037,14 @@ impl Engine {
                             st.folder(),
                         ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
+                        &ignore_step_files,
                     )?;
                 } else {
-                    crate::statements::require_clean(
+                    crate::statements::require_clean_with_baseline_ignoring(
                         repo,
                         open.id,
                         crate::statements::DONE_CLEAN_NEXT,
+                        &ignore_step_files,
                     )?;
                 }
                 crate::statements::head(repo)
@@ -1845,16 +2249,7 @@ impl Engine {
             if let Some(marker) = marker {
                 // Keep the interrupted attempt's tip, so a second crash during this
                 // recovery still proves that the pass came from this step's attempt.
-                let tip = crate::done_running::interrupted(&dir)
-                    .map_err(|error| state_io(&dir, &error))?
-                    .and_then(|marker| {
-                        marker
-                            .get("chainTip")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .or_else(|| crate::done_running::chain_tip(&repo.top, &st.run))
-                    .unwrap_or_default();
+                let tip = recovered_tip.as_deref().unwrap_or_default();
                 *marker = Some(
                     crate::done_running::Marker::retry_call_with_tip(
                         &dir,
@@ -1862,7 +2257,7 @@ impl Engine {
                         Some(open.id),
                         crate::done_running::call_id(obj.get("checkCallId")),
                         Some(st.open),
-                        Some(&tip),
+                        Some(tip),
                     )
                     .map_err(|error| state_io(&dir, &error))?,
                 );
@@ -1892,7 +2287,8 @@ impl Engine {
                         deferred_learn_notice = learned;
                     }
                     if let Some(marker) = marker {
-                        let tip = crate::done_running::chain_tip(&repo.top, &st.run);
+                        let tip = crate::done_running::chain_tip(&repo.top, &st.run)
+                            .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                         *marker = Some(
                             crate::done_running::Marker::retry_call_with_tip(
                                 &dir,
@@ -1900,7 +2296,7 @@ impl Engine {
                                 Some(open.id),
                                 crate::done_running::call_id(obj.get("checkCallId")),
                                 Some(st.open),
-                                tip.as_deref(),
+                                Some(&tip),
                             )
                             .map_err(|error| state_io(&dir, &error))?,
                         );
@@ -2064,10 +2460,30 @@ impl Engine {
                 ));
             }
         }
+        let pass_like = matches!(
+            outcome,
+            Outcome::Pass
+                | Outcome::PullRequestHeld
+                | Outcome::MutationPassed { .. }
+                | Outcome::MutationToolError(_)
+                | Outcome::FailedOnBase { .. }
+                | Outcome::ContinuedFailure { .. }
+        );
+        if pass_like {
+            let took = take_step_files(repo, &dir, st, open.id)?;
+            if crate::second_opinion_step::review_like(open.id) {
+                crate::review_step::refresh_taken_tree(&repo.top, &dir, open.id)?;
+            }
+            // A later refusal leaves the taken files only in run state, so save it. A done
+            // that took nothing leaves the saved state as it was.
+            if took {
+                state::save_atomic(&dir, st).map_err(|error| state_io(&dir, &error))?;
+            }
+        }
         let clean = if let Some(head) = checked_head {
             let result = timing::phase("clean-after", || {
                 if matches!(open.id, "test-first" | "mutation") {
-                    crate::statements::clean_head_in_scope(
+                    crate::statements::clean_head_in_scope_ignoring(
                         repo,
                         open.id,
                         &crate::steps::test_step_may_write(
@@ -2078,9 +2494,10 @@ impl Engine {
                             st.folder(),
                         ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
+                        &ignore_step_files,
                     )
                 } else {
-                    crate::statements::clean_head(repo, open.id)
+                    crate::statements::clean_head_ignoring(repo, open.id, &ignore_step_files)
                 }
             });
             let clean = if matches!(open.id, "test-first" | "mutation") {
@@ -2089,27 +2506,11 @@ impl Engine {
                 self.tool_ignore_result(st, repo, open.id, result)?
             };
             if clean.head() != head {
-                // The review check commits the pre-review answers that it adopts. A single
-                // commit on top of the checked HEAD with ADLC's own subject is allowed.
-                let git_field = |args: &[&str]| -> Option<String> {
-                    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
-                    command.args(args);
-                    let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
-                    out.status
-                        .success()
-                        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-                };
-                let core_answers = open.id == "review"
-                    && git_field(&["rev-parse", "HEAD^"]).as_deref() == Some(head.as_str())
-                    && git_field(&["log", "-1", "--format=%s"]).as_deref()
-                        == Some(crate::review_step::ANSWERS_SUBJECT);
-                if !core_answers {
-                    return Err(Refusal::new(
-                        "uncommitted-changes",
-                        "The check changed HEAD, so its result does not certify the original commit.",
-                        "Review the check's commit, restore the intended HEAD, then retry done.",
-                    ));
-                }
+                return Err(Refusal::new(
+                    "uncommitted-changes",
+                    "The check changed HEAD, so its result does not certify the original commit.",
+                    "Review the check's commit, restore the intended HEAD, then retry done.",
+                ));
             }
             Some(clean)
         } else {
@@ -2255,9 +2656,9 @@ impl Engine {
                 {
                     crate::build_steps::HAND_BACK
                 } else if reviewers {
-                    "If reviewers are still running, wait for them to return, commit their answers, then call done. If one ended without writing, call next to see its dispatch again."
+                    "If reviewers are still running, wait for them to return, then call done. If one ended without writing, call next to see its dispatch again."
                 } else {
-                    "If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing, call next to see its dispatch again."
+                    "If the verifier is still running, wait for it to return, then call done. If it ended without writing, call next to see its dispatch again."
                 };
                 let message = if reviewers {
                     "The reviewers have not written all their answers after many checks."
@@ -2293,20 +2694,29 @@ impl Engine {
                 {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    )
                 };
-                Err(refuse(
-                    self,
-                    st,
-                    repo,
-                    open.id,
-                    refusal.code,
-                    refusal.message,
-                    refusal.next,
-                ))
+                Err(refusal)
             }
             Outcome::Continue => {
                 // A failed push must not hide the review's next dispatch.
@@ -2373,13 +2783,24 @@ impl Engine {
                 self.apply_questions(st, repo, questions);
                 // A new approval request covers the planner's change, so the plan is
                 // committed before team review reads it from HEAD.
-                if open.id == "plan-approval" && !crate::planning::locked_at_approval(open.id, &dir)
+                if open.id == "plan-approval"
+                    && !crate::planning::locked_at_approval(open.id, &dir)
+                    && crate::planning::plan_commit_needed(repo, st, &dir, open.id)
                 {
-                    crate::planning::commit_run_folder(repo, open.id, st.folder(), false);
+                    crate::planning::commit_plan_files(repo, &dir, open.id, st);
                 }
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 let mut packet = self.packet(st, repo)?;
                 if let Some(notice) = review_notice {
@@ -2421,12 +2842,21 @@ impl Engine {
                 {
                     return Err(Refusal::new("not-ready", message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        "not-ready",
+                        message,
+                        next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(self, st, repo, open.id, "not-ready", message, next)
                 };
-                Err(refuse(self, st, repo, open.id, "not-ready", message, next))
+                Err(refusal)
             }
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
@@ -2455,6 +2885,11 @@ impl Engine {
                 if open.id == "build" {
                     st.build_fix_scope = None;
                     st.build_failure_ms = 0;
+                    if let Some(items) = left_items.as_ref()
+                        && crate::reopen::round_at(&dir, st.open).is_some()
+                    {
+                        crate::reopen::set_round_plan_left(&dir, items.clone())?;
+                    }
                 }
                 if open.id == "build"
                     && matches!(pass, Outcome::Pass | Outcome::FailedOnBase { .. })
@@ -2656,12 +3091,17 @@ impl Engine {
                             })
                         })
                 };
-                let plan_prefix = crate::planning::commits_plan_files_at_done(open.id)
-                    .then(|| format!(".adlc/changes/{}", st.folder()));
+                let is_planning = matches!(open.id, "plan" | "questions" | "plan-approval");
+                // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
+                let plan_prefix = is_planning.then(|| format!(".adlc/changes/{}", st.folder()));
                 // Label only a refusal caused by ADLC's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
                     crate::statements::require_clean_under(repo, open.id, prefix, "").is_ok()
                 });
+                // A lock that signals create while opening the next step does not make this
+                // planning done owner-committed.
+                let planning_locked =
+                    is_planning && crate::planning::locked_at_approval(open.id, &dir);
                 let late_practice = timing::phase("signals", || {
                     crate::signals::after_with_eval(
                         repo,
@@ -2673,60 +3113,57 @@ impl Engine {
                         self.eval.as_ref(),
                     )
                 })?;
-                if crate::planning::commits_plan_files_at_done(open.id) {
-                    let prefix = format!(".adlc/changes/{}", st.folder());
-                    // The planner's edits and ADLC's own run-field write go into one commit,
-                    // so a plan needs no commit of the agent and no second `done`. A change
-                    // outside the run folder is no concern of this step.
-                    // A locked ticket at `plan-approval` is the exception: only the owner
-                    // commits there.
-                    let locked = crate::planning::locked_at_approval(open.id, &dir);
-                    if !locked {
-                        crate::planning::commit_run_folder(
+                if is_planning {
+                    // A planning `done` makes no commit in a normal run. Team review,
+                    // retroactive runs and feedback-round plan revisions keep one plan commit.
+                    // A ticket already locked at `plan-approval` is owned by the owner.
+                    let locked = planning_locked;
+                    let needed = crate::planning::plan_commit_needed(repo, st, &dir, open.id);
+                    if !locked && needed {
+                        crate::planning::commit_plan_files(repo, &dir, open.id, st);
+                    }
+                    if locked || needed {
+                        // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
+                        let prefix = format!(".adlc/changes/{}", st.folder());
+                        let run_id = st.folder().to_string();
+                        if let Err(refusal) = crate::statements::require_clean_under_with(
                             repo,
                             open.id,
-                            st.folder(),
-                            plan_clean_before,
-                        );
-                    }
-                    let run_id = st.folder().to_string();
-                    if let Err(refusal) = crate::statements::require_clean_under_with(
-                        repo,
-                        open.id,
-                        &prefix,
-                        |paths| {
-                            if locked {
-                                crate::planning::locked_commit_next(&run_id, paths)
-                            } else {
-                                crate::planning::commit_failed_next()
+                            &prefix,
+                            |paths| {
+                                if locked {
+                                    crate::planning::locked_commit_next(&run_id, paths)
+                                } else {
+                                    crate::planning::commit_failed_next()
+                                }
+                            },
+                        ) {
+                            if refusal.code == "uncommitted-changes" {
+                                if plan_clean_before {
+                                    adlc_packs::trace::cause("run-fields-updated");
+                                }
+                                let marker = state::PlanningDirty {
+                                    step: open.id.into(),
+                                    message: refusal.message.clone(),
+                                };
+                                let repeated = st.planning_dirty.as_ref() == Some(&marker);
+                                let refusal = if repeated {
+                                    self.flail(
+                                        st,
+                                        repo,
+                                        open.id,
+                                        refusal.code,
+                                        refusal.message,
+                                        refusal.next,
+                                    )
+                                } else {
+                                    refusal
+                                };
+                                st.planning_dirty = Some(marker);
+                                return Err(refusal);
                             }
-                        },
-                    ) {
-                        if refusal.code == "uncommitted-changes" {
-                            if plan_clean_before {
-                                adlc_packs::trace::cause("run-fields-updated");
-                            }
-                            let marker = state::PlanningDirty {
-                                step: open.id.into(),
-                                message: refusal.message.clone(),
-                            };
-                            let repeated = st.planning_dirty.as_ref() == Some(&marker);
-                            let refusal = if repeated {
-                                self.flail(
-                                    st,
-                                    repo,
-                                    open.id,
-                                    refusal.code,
-                                    refusal.message,
-                                    refusal.next,
-                                )
-                            } else {
-                                refusal
-                            };
-                            st.planning_dirty = Some(marker);
                             return Err(refusal);
                         }
-                        return Err(refusal);
                     }
                     if st
                         .planning_dirty
@@ -2841,7 +3278,16 @@ impl Engine {
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 // The premortem check makes no model call, so it runs in the done that opened
                 // it: it passes or names its subagent (contract 6, "`premortem`").
@@ -2851,7 +3297,16 @@ impl Engine {
                         .open_step(st, repo)
                         .is_some_and(|step| step.id == "premortem");
                 if opens_premortem {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 let mut reply = packet(st)?;
                 if let Some(text) = restored {

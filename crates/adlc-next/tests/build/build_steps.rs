@@ -964,8 +964,14 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
 #[test]
 fn hook_order_text_names_each_steps_commit() {
     for (step, commit) in [
-        ("plan", "commit nothing: ADLC commits the plan files"),
-        ("questions", "commit nothing: ADLC commits the plan files"),
+        (
+            "plan",
+            "commit nothing: ADLC adds the plan files to the first work commit",
+        ),
+        (
+            "questions",
+            "commit nothing: ADLC adds the plan files to the first work commit",
+        ),
         (
             "plan-approval",
             "unless the packet says the ticket is locked",

@@ -159,10 +159,10 @@ pub use program::{
 pub use refs::{GitRun, batched_rev, git_runs, reuse_ref};
 pub use remote::{
     DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,
-    fetch_origin_branch, fetch_origin_chain, fetch_remote_decisions, list_remote_decisions,
-    list_remote_learn_refs, origin_default_branch, publish_countersignature, push_remote_decision,
-    read_remote_decision, remote_decision_ref, resolve_ref,
-    valid_name as valid_remote_decision_name, write_remote_decision,
+    fetch_origin_branch, fetch_origin_chain, fetch_record_refs, fetch_remote_decisions,
+    list_remote_decisions, list_remote_learn_refs, origin_default_branch, publish_countersignature,
+    push_ref, push_remote_decision, read_remote_decision, record_ref, remote_decision_ref,
+    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};

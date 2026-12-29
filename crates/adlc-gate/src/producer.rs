@@ -28,6 +28,8 @@ impl Notice {
 pub(crate) struct ProducerCheck {
     /// Lines that warn without changing the verdict.
     pub warnings: Vec<Notice>,
+    /// Lines about a listed builder's local build, shown only in the folded disclosures.
+    pub disclosures: Vec<Notice>,
     /// Lines that fail the gate in every mode.
     pub violations: Vec<Notice>,
 }
@@ -35,6 +37,66 @@ pub(crate) struct ProducerCheck {
 struct BuildParts<'a> {
     version: &'a str,
     commit: &'a str,
+}
+
+fn valid_builder_login(login: &str) -> bool {
+    crate::comment::valid_login(login)
+}
+
+/// Parses `ADLC_BUILDERS`: a JSON array with single or double quotes, or a comma list.
+/// An empty value lists no builder and is not an error. `None` when the value is invalid.
+pub(crate) fn parse_builders(raw: &str) -> Option<Vec<String>> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let content = if text.starts_with('[') || text.ends_with(']') {
+        if !(text.starts_with('[') && text.ends_with(']')) {
+            return None;
+        }
+        text[1..text.len() - 1].trim()
+    } else {
+        text
+    };
+    if content.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut logins: Vec<String> = Vec::new();
+    for part in content.split(',') {
+        let part = part.trim();
+        let login = if let Some(rest) = part.strip_prefix('\'') {
+            rest.strip_suffix('\'')?
+        } else if let Some(rest) = part.strip_prefix('"') {
+            rest.strip_suffix('"')?
+        } else {
+            part
+        };
+        if !valid_builder_login(login) {
+            return None;
+        }
+        if !logins.iter().any(|known| known.eq_ignore_ascii_case(login)) {
+            logins.push(login.to_owned());
+        }
+    }
+    Some(logins)
+}
+
+fn build_issue(out: &mut ProducerCheck, require_official: bool, listed: bool, message: Notice) {
+    if listed {
+        out.disclosures.push(message);
+    } else if require_official {
+        out.violations.push(message);
+    } else {
+        out.warnings.push(message);
+    }
+}
+
+fn report_issue(out: &mut ProducerCheck, require_official: bool, message: Notice) {
+    if require_official {
+        out.violations.push(message);
+    } else {
+        out.warnings.push(message);
+    }
 }
 
 /// Parses `<version>+commit.<sha>` with the build identity rule.
@@ -118,38 +180,76 @@ pub(crate) fn release_tag_commit(github: &GitHub, version: &str) -> Result<Optio
 }
 
 /// Checks producer disclosure and the version floor for the statements of a chain.
+///
+/// A build counts as a listed builder's only when each of its statements has a certified,
+/// non-delegated signature and its commit is verified by a listed GitHub login. An absent or
+/// unofficial build of a listed builder goes to the folded disclosures, also under
+/// `gate.requireOfficialBuild`. The version floor keeps its rule.
 pub(crate) fn check(
     statements: &[Statement],
+    commits: &[String],
+    signatures: &[(adlc_evidence::Outcome, Option<String>)],
     policy: &BasePolicy,
     comments: &dyn Comments,
     redactor: &Secret,
+    builders: Option<&str>,
 ) -> ProducerCheck {
     let mut out = ProducerCheck {
         warnings: Vec::new(),
+        disclosures: Vec::new(),
         violations: Vec::new(),
     };
     let require_official = policy.require_official_build;
+    let (builder_logins, invalid_builders) = match builders {
+        Some(raw) => match parse_builders(raw) {
+            Some(logins) => (logins, false),
+            None => (Vec::new(), true),
+        },
+        None => (Vec::new(), false),
+    };
+    if invalid_builders {
+        out.warnings.push(Notice::same(
+            "ADLC_BUILDERS is not a list of GitHub logins; set it to a JSON array or comma list of logins, such as ['bot-builder']. Every local build stays a visible warning."
+                .into(),
+        ));
+    }
     let mut seen_tools: Vec<(String, Option<String>)> = Vec::new();
     let mut seen_versions: Vec<String> = Vec::new();
     let mut lookups: BTreeMap<String, Result<Option<String>, Error>> = BTreeMap::new();
     let name = |value: &str| report::name(&redactor.scrub(value));
-    let report_issue = |out: &mut ProducerCheck, message: Notice| {
-        if require_official {
-            out.violations.push(message);
-        } else {
-            out.warnings.push(message);
-        }
-    };
     for statement in statements {
         let tool = &statement.predicate.tool;
         let key = (tool.version.clone(), tool.build.clone());
         if seen_tools.contains(&key) {
             continue;
         }
-        seen_tools.push(key);
+        seen_tools.push(key.clone());
+        let listed = !builder_logins.is_empty()
+            && statements
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| {
+                    candidate.predicate.tool.version == key.0
+                        && candidate.predicate.tool.build == key.1
+                })
+                .all(|(index, _)| {
+                    signatures.get(index).is_some_and(|(outcome, delegation)| {
+                        *outcome == adlc_evidence::Outcome::Certified && delegation.is_none()
+                    }) && commits.get(index).is_some_and(|commit| {
+                        comments
+                            .verified_committer(commit)
+                            .ok()
+                            .is_some_and(|login| {
+                                builder_logins
+                                    .iter()
+                                    .any(|builder| builder.eq_ignore_ascii_case(&login))
+                            })
+                    })
+                });
+        let required = require_official && !listed;
         match &tool.build {
             None => {
-                let message = if require_official {
+                let message = if required {
                     format!(
                         "Producer disclosure: adlc-next {} wrote statements without tool.build (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
                         name(&tool.version)
@@ -160,12 +260,12 @@ pub(crate) fn check(
                         name(&tool.version)
                     )
                 };
-                report_issue(&mut out, Notice::same(message));
+                build_issue(&mut out, require_official, listed, Notice::same(message));
             }
             Some(build) => match parse_build(build).filter(|parsed| parsed.version == tool.version)
             {
                 None => {
-                    let message = if require_official {
+                    let message = if required {
                         format!(
                             "Producer disclosure: build {} is not an official adlc-next {} release build (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
                             name(build),
@@ -178,7 +278,7 @@ pub(crate) fn check(
                             name(&tool.version)
                         )
                     };
-                    report_issue(&mut out, Notice::same(message));
+                    build_issue(&mut out, require_official, listed, Notice::same(message));
                 }
                 Some(parsed) => {
                     let lookup = lookups
@@ -198,12 +298,12 @@ pub(crate) fn check(
                                     name(build)
                                 )
                             };
-                            report_issue(&mut out, Notice::same(message));
+                            report_issue(&mut out, require_official, Notice::same(message));
                         }
                         Ok(Some(commit)) if commit == parsed.commit => {}
                         Ok(Some(commit)) => {
                             let tag = name(&format!("v{}", redactor.scrub(&tool.version)));
-                            let message = if require_official {
+                            let message = if required {
                                 Notice {
                                     report: format!(
                                         "Producer disclosure: build {} is not the commit of release tag {} ({}) (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
@@ -228,10 +328,10 @@ pub(crate) fn check(
                                     ),
                                 }
                             };
-                            report_issue(&mut out, message);
+                            build_issue(&mut out, require_official, listed, message);
                         }
                         Ok(None) => {
-                            let message = if require_official {
+                            let message = if required {
                                 format!(
                                     "Producer disclosure: build {} is not an official adlc-next {} release (gate.requireOfficialBuild). Update adlc-next to a published release, then certify in a new run.",
                                     name(build),
@@ -244,7 +344,7 @@ pub(crate) fn check(
                                     name(&tool.version)
                                 )
                             };
-                            report_issue(&mut out, Notice::same(message));
+                            build_issue(&mut out, require_official, listed, Notice::same(message));
                         }
                     }
                 }
@@ -269,7 +369,7 @@ pub(crate) fn check(
                     name(&tool.version),
                     name(min)
                 );
-                report_issue(&mut out, Notice::same(message));
+                report_issue(&mut out, require_official, Notice::same(message));
             }
         }
     }
@@ -305,6 +405,16 @@ mod tests {
             "1.0.0+commit.abc".to_owned(),
         ] {
             assert!(parse_build(&bad).is_none(), "{bad}");
+        }
+        for (login, valid) in [
+            ("builder-login", true),
+            ("builder-login[bot]", true),
+            ("-builder", false),
+            ("builder-", false),
+            ("-", false),
+            ("--", false),
+        ] {
+            assert_eq!(valid_builder_login(login), valid, "{login}");
         }
     }
 }

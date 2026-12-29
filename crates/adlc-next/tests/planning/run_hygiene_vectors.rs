@@ -274,23 +274,14 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         let retry = ask(&mut serve, "done");
         assert_eq!(retry["ok"], true, "{}: {retry}", case.at());
         assert_ne!(retry["step"], case.str("stage"), "{}: {retry}", case.at());
-        // At `plan` the passing `done` is the first commit, and ADLC makes it. At `questions`
-        // the plan is committed and the retry rewrites `questions.json` to what it was.
-        let committed = case.str("stage") == "plan";
+        // A passing planning `done` makes no commit: the plan files stay in the working tree
+        // for the first work commit (contract §7.2, "Plan files commit").
         assert_eq!(
-            repo.git(&["rev-parse", if committed { "HEAD~" } else { "HEAD" }]),
+            repo.git(&["rev-parse", "HEAD"]),
             head,
             "{}: {retry}",
             case.at()
         );
-        if committed {
-            assert_eq!(
-                repo.git(&["log", "-1", "--format=%s"]).trim(),
-                "chore(plan): update plan files",
-                "{}: {retry}",
-                case.at()
-            );
-        }
         drop(serve);
     }
 }

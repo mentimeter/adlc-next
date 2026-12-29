@@ -185,6 +185,7 @@ struct Read {
 
 /// The newest committed record with a `stats` section of each run, in the history of every ref.
 fn read_records(top: &Path) -> Result<Read, Refusal> {
+    let _ = adlc_evidence::fetch_record_refs(top);
     let listing = crate::git::git_read(
         top,
         &[
@@ -192,6 +193,7 @@ fn read_records(top: &Path) -> Result<Read, Refusal> {
             "--no-literal-pathspecs",
             "log",
             "--all",
+            "--root",
             "--no-renames",
             "--no-ext-diff",
             "--diff-filter=AM",

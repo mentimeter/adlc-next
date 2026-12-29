@@ -478,11 +478,513 @@ pub(crate) const PLAN_FILES_SUBJECT: &str = "chore(plan): update plan files";
 /// the only change.
 pub(crate) const RUN_FIELDS_SUBJECT: &str = "chore(plan): update run fields";
 
-/// Whether a passing `done` at `step` commits the changes in the run folder (contract §7.2,
-/// "Rules for `done`: planning steps"). The other steps leave run data uncommitted for the
-/// agent's own commits, and the finish or a stop folds it into the record.
-pub fn commits_plan_files_at_done(step: &str) -> bool {
-    matches!(step, "plan" | "questions" | "plan-approval")
+/// Whether a passing `done` at `step` commits the changes in the run folder. A planning `done`
+/// makes no commit of its own: the plan files ride in the first work commit (contract §7.2,
+/// "Plan files commit").
+pub fn commits_plan_files_at_done(_step: &str) -> bool {
+    false
+}
+
+/// The run files that a plan commit holds.
+const PLAN_COMMIT_FILES: &[&str] = &["ticket.json", "spec.md", "questions.json", "practices.json"];
+
+/// Whether a planning `done` at `step` commits the plan files as one plan commit: a team review,
+/// a retroactive run, or a plan revision in a feedback round. The other planning steps leave
+/// the plan files in the working tree for the first work commit.
+pub(crate) fn plan_commit_needed(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    dir: &std::path::Path,
+    step: &str,
+) -> bool {
+    if !matches!(step, "plan" | "questions" | "plan-approval") || locked_at_approval(step, dir) {
+        return false;
+    }
+    if st.retroactive.is_some() {
+        return true;
+    }
+    if covered_plan(&repo.top, &st.run)
+        .ok()
+        .is_some_and(|covered| crate::team_review::applies(repo, st, &covered).unwrap_or(false))
+    {
+        return true;
+    }
+    crate::reopen::latest_round(dir).is_some_and(|round| {
+        round.get("planRevision").is_some() && round.get("resolution").is_none()
+    })
+}
+
+/// Saves the approved spec in run state, so the Appendix-checks comparison reads the approved
+/// spec from run state after the plan files move into a commit.
+pub(crate) fn save_approved_spec(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    folder: &str,
+) -> Result<(), crate::refusal::Refusal> {
+    // adlc-lint-ignore run-data-reference -- The approved spec lives in the run folder.
+    let path = top.join(format!(".adlc/changes/{folder}/spec.md"));
+    let bytes = std::fs::read(&path).map_err(|e| {
+        crate::refusal::Refusal::new(
+            "state-io",
+            format!("Cannot read spec.md ({e})."),
+            "Restore spec.md, then approve the plan again.",
+        )
+    })?;
+    adlc_evidence::write_atomic(&dir.join("approved-spec.md"), &bytes).map_err(|e| {
+        crate::refusal::Refusal::new(
+            "state-io",
+            format!("Cannot save the approved spec in run state: {e}."),
+            "Make the run state writable, then approve the plan again.",
+        )
+    })
+}
+
+fn plan_git(
+    top: &std::path::Path,
+    args: &[&str],
+    input: &[u8],
+    index: Option<&std::path::Path>,
+) -> Option<Vec<u8>> {
+    let mut command = adlc_evidence::git_write_command(top).ok()?;
+    command.env_remove("GIT_INDEX_FILE");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    command.args(args);
+    let out = adlc_evidence::git_output(&mut command, input).ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn plan_git_read(top: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = adlc_evidence::git_read_command(top).ok()?;
+    command.args(args);
+    let out = adlc_evidence::git_output(&mut command, &[]).ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn plan_text(top: &std::path::Path, args: &[&str]) -> Option<String> {
+    plan_git_read(top, args).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
+/// The commits that ADLC must never fold or amend: the run base, the pushed branch, the early
+/// draft and the subject of each statement.
+fn plan_protected(
+    top: &std::path::Path,
+    dir: &std::path::Path,
+    st: &crate::state::RunState,
+) -> std::collections::BTreeSet<String> {
+    let mut protected = std::collections::BTreeSet::new();
+    if let Ok(base) = adlc_packs::changes::base(dir) {
+        protected.insert(base);
+    }
+    if let Some(pushed) = &st.branch_pushed {
+        protected.insert(pushed.clone());
+    }
+    if let Some(draft) =
+        crate::pull_request_step::early_draft::stored(dir).and_then(|record| record.commit)
+    {
+        protected.insert(draft);
+    }
+    if let Ok(chain) = adlc_evidence::read_chain(top, &st.run) {
+        for (_, bytes) in chain {
+            if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) {
+                for subject in statement.subject {
+                    protected.insert(subject.digest.git_commit);
+                }
+            }
+        }
+    }
+    protected
+}
+
+fn plan_commit_pushed(top: &std::path::Path, commit: &str) -> bool {
+    plan_git_read(
+        top,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--contains",
+            commit,
+            "refs/remotes/origin/",
+        ],
+    )
+    .is_none_or(|out| !out.is_empty())
+}
+
+/// Whether `commit` has the shape of an ADLC plan-only commit: one parent, and only plan files
+/// of the run folder changed.
+fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option<String> {
+    let subject = plan_text(
+        top,
+        &["log", "-1", "--format=%s", "--end-of-options", commit],
+    )?;
+    if subject != PLAN_FILES_SUBJECT && subject != RUN_FIELDS_SUBJECT {
+        return None;
+    }
+    let parents = plan_text(
+        top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            commit,
+        ],
+    )?;
+    let [id, parent] = parents.split(' ').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let raw = plan_git_read(
+        top,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "--end-of-options",
+            parent,
+            id,
+        ],
+    )?;
+    // adlc-lint-ignore run-data-reference -- The planner reads the run folder's changed paths.
+    let prefix = format!(".adlc/changes/{folder}/");
+    let paths: Vec<&str> = raw
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .collect();
+    (!paths.is_empty()
+        && paths.iter().all(|path| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|name| PLAN_COMMIT_FILES.contains(&name))
+        }))
+    .then(|| parent.to_owned())
+}
+
+/// The plan files in the working tree that differ from `HEAD`, through one `git status`.
+fn plan_status_paths(repo: &crate::git::Repo, prefix: &str) -> Option<Vec<String>> {
+    let files: Vec<String> = ["ticket.json", "spec.md", "questions.json", "practices.json"]
+        .into_iter()
+        .map(|name| format!("{prefix}/{name}"))
+        .collect();
+    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
+    command.args([
+        "ls-files",
+        "--modified",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ]);
+    command.args(&files);
+    let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .filter_map(|entry| std::str::from_utf8(entry).ok())
+            .map(str::to_owned)
+            .filter(|path| files.contains(path))
+            .collect(),
+    )
+}
+
+fn plan_changed_paths(repo: &crate::git::Repo, step: &str, prefix: &str) -> Option<Vec<String>> {
+    let (_, hidden, changed) = crate::statements::dirty_under(repo, step, prefix).ok()?;
+    if !hidden.is_empty() {
+        return None;
+    }
+    Some(
+        changed
+            .into_iter()
+            .filter(|path| {
+                path.strip_prefix(&format!("{prefix}/"))
+                    .is_some_and(|name| PLAN_COMMIT_FILES.contains(&name))
+            })
+            .collect(),
+    )
+}
+
+/// Writes `plan_paths` from the working tree into a fresh tree for `head`, returning the tree
+/// and each path's new blob id.
+#[allow(clippy::type_complexity)]
+fn plan_tree_with_working_files(
+    top: &std::path::Path,
+    head: &str,
+    paths: &[String],
+    index: &std::path::Path,
+) -> Option<(String, Vec<(String, String)>)> {
+    let _ = std::fs::remove_file(index);
+    let result = (|| {
+        plan_git(top, &["read-tree", head], &[], Some(index))?;
+        let mut blobs = Vec::new();
+        for path in paths {
+            let full = top.join(path);
+            match std::fs::symlink_metadata(&full) {
+                Ok(meta) if meta.is_file() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    plan_git(
+                        top,
+                        &["update-index", "--force-remove", "--", path],
+                        &[],
+                        Some(index),
+                    )?;
+                    continue;
+                }
+                _ => return None,
+            }
+            let bytes = std::fs::read(&full).ok()?;
+            let blob = String::from_utf8_lossy(&plan_git(
+                top,
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                &bytes,
+                None,
+            )?)
+            .trim()
+            .to_owned();
+            plan_git(
+                top,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{blob},{path}"),
+                ],
+                &[],
+                Some(index),
+            )?;
+            blobs.push((path.clone(), blob));
+        }
+        let tree = String::from_utf8_lossy(&plan_git(top, &["write-tree"], &[], Some(index))?)
+            .trim()
+            .to_owned();
+        Some((tree, blobs))
+    })();
+    let _ = std::fs::remove_file(index);
+    result
+}
+
+fn plan_index(top: &std::path::Path, run: &str) -> std::path::PathBuf {
+    let common = plan_text(
+        top,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map(std::path::PathBuf::from)
+    .unwrap_or_else(|| top.join(".git"));
+    common.join(format!("adlc-next-plan-{run}.index"))
+}
+
+fn plan_commit_tree(
+    top: &std::path::Path,
+    tree: &str,
+    parent: &str,
+    message: &str,
+) -> Option<String> {
+    let sign = plan_text(top, &["config", "--bool", "commit.gpgSign"]).as_deref() == Some("true");
+    if sign && adlc_evidence::signing_programs(top).is_err() {
+        return None;
+    }
+    let out = plan_git(
+        top,
+        &[
+            "commit-tree",
+            if sign { "-S" } else { "--no-gpg-sign" },
+            tree,
+            "-p",
+            parent,
+            "-m",
+            message,
+        ],
+        &[],
+        None,
+    )?;
+    Some(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+fn plan_update_index(top: &std::path::Path, blobs: &[(String, String)]) -> bool {
+    let update = |args: &[&str]| -> bool {
+        let Some(mut command) = adlc_evidence::git_publish_command(top).ok() else {
+            return false;
+        };
+        command.args(args);
+        let _refs = adlc_evidence::git_runs(&command);
+        adlc_evidence::git_output(&mut command, &[]).is_ok_and(|out| out.status.success())
+    };
+    for (path, blob) in blobs {
+        if !update(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},{path}"),
+        ]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Commits the plan files in the working tree in one `chore(plan): update plan files` commit.
+/// An unpushed, unrecorded plan commit at the branch tip folds into the new one. Returns
+/// whether the run folder has no uncommitted plan files afterwards.
+pub(crate) fn commit_plan_files(
+    repo: &crate::git::Repo,
+    dir: &std::path::Path,
+    step: &str,
+    st: &crate::state::RunState,
+) -> bool {
+    // adlc-lint-ignore run-data-reference -- The plan commit check reads the run's changed paths.
+    let prefix = format!(".adlc/changes/{}", st.folder());
+    let Some(paths) = plan_changed_paths(repo, step, &prefix) else {
+        return false;
+    };
+    if paths.is_empty() {
+        return true;
+    }
+    let Some(branch) = st.branch.as_deref() else {
+        return false;
+    };
+    let reference = format!("refs/heads/{branch}");
+    if plan_text(&repo.top, &["symbolic-ref", "-q", "HEAD"]).as_deref() != Some(reference.as_str())
+    {
+        return false;
+    }
+    let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
+        return false;
+    };
+    let protected = plan_protected(&repo.top, dir, st);
+    let mut parent = head.clone();
+    while !protected.contains(&parent) && !plan_commit_pushed(&repo.top, &parent) {
+        let Some(up) = plan_only_commit(&repo.top, st.folder(), &parent) else {
+            break;
+        };
+        parent = up;
+    }
+    let index = plan_index(&repo.top, &st.run);
+    let Some((tree, blobs)) = plan_tree_with_working_files(&repo.top, &head, &paths, &index) else {
+        return false;
+    };
+    let Some(commit) = plan_commit_tree(&repo.top, &tree, &parent, PLAN_FILES_SUBJECT) else {
+        return false;
+    };
+    let Some(mut command) = adlc_evidence::git_publish_command(&repo.top).ok() else {
+        return false;
+    };
+    command.args([
+        "update-ref",
+        "-m",
+        PLAN_FILES_SUBJECT,
+        &reference,
+        &commit,
+        &head,
+    ]);
+    let _refs = adlc_evidence::git_runs(&command);
+    if !adlc_evidence::git_output(&mut command, &[]).is_ok_and(|out| out.status.success()) {
+        return false;
+    }
+    plan_update_index(&repo.top, &blobs)
+}
+
+/// Amends the first work commit with the plan files that are still uncommitted, before the
+/// clean-tree check (contract §7.2, "Plan files commit"). Returns whether dirty plan files are
+/// left in the working tree because `HEAD` is the run base or a commit that ADLC must not amend,
+/// such as a plan commit named by an approval statement.
+pub(crate) fn amend_plan_files_into_head(
+    repo: &crate::git::Repo,
+    dir: &std::path::Path,
+    st: &crate::state::RunState,
+) -> bool {
+    // adlc-lint-ignore run-data-reference -- The plan commit check reads the run's changed paths.
+    let prefix = format!(".adlc/changes/{}", st.folder());
+    let Some(paths) = plan_status_paths(repo, &prefix) else {
+        return false;
+    };
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(branch) = st.branch.as_deref() else {
+        return false;
+    };
+    let reference = format!("refs/heads/{branch}");
+    if plan_text(&repo.top, &["symbolic-ref", "-q", "HEAD"]).as_deref() != Some(reference.as_str())
+    {
+        return false;
+    }
+    let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
+        return false;
+    };
+    let protected = plan_protected(&repo.top, dir, st);
+    if protected.contains(&head) || plan_commit_pushed(&repo.top, &head) {
+        return true;
+    }
+    let Some(commit) = plan_text(&repo.top, &["cat-file", "commit", &head]) else {
+        return false;
+    };
+    let subject = plan_text(
+        &repo.top,
+        &["log", "-1", "--format=%s", "--end-of-options", &head],
+    )
+    .unwrap_or_default();
+    if subject == PLAN_FILES_SUBJECT
+        || subject == RUN_FIELDS_SUBJECT
+        || subject == crate::run_record::COMMIT_MESSAGE
+    {
+        return true;
+    }
+    let Some(line) = plan_text(
+        &repo.top,
+        &[
+            "rev-list",
+            "--parents",
+            "--max-count=1",
+            "--end-of-options",
+            &head,
+        ],
+    ) else {
+        return false;
+    };
+    let [_, parent] = line.split(' ').collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let message = commit
+        .split_once("\n\n")
+        .map(|(_, body)| body.trim_end_matches('\n'))
+        .unwrap_or_default();
+    let message = if message.is_empty() {
+        &subject
+    } else {
+        message
+    };
+    let index = plan_index(&repo.top, &st.run);
+    let Some((tree, blobs)) = plan_tree_with_working_files(&repo.top, &head, &paths, &index) else {
+        return false;
+    };
+    let Some(new) = plan_commit_tree(&repo.top, &tree, parent, message) else {
+        return false;
+    };
+    let Some(mut command) = adlc_evidence::git_publish_command(&repo.top).ok() else {
+        return false;
+    };
+    command.args([
+        "update-ref",
+        "-m",
+        "adlc: add the plan files to the first work commit",
+        &reference,
+        &new,
+        &head,
+    ]);
+    let _refs = adlc_evidence::git_runs(&command);
+    if !adlc_evidence::git_output(&mut command, &[]).is_ok_and(|out| out.status.success()) {
+        return false;
+    }
+    let _ = plan_update_index(&repo.top, &blobs);
+    false
 }
 
 /// Whether the ticket is locked, so that only the owner commits plan files at `plan-approval`.
@@ -496,6 +998,7 @@ pub(crate) fn locked_at_approval(step: &str, state_dir: &std::path::Path) -> boo
 /// [`PLAN_FILES_SUBJECT`]. It commits with the repository's own Git config, so signing follows
 /// the person's settings, and it skips hooks. It commits nothing outside the run folder, and any
 /// Git failure leaves the files as they are. It returns whether the folder is now committed.
+#[allow(dead_code)]
 pub(crate) fn commit_run_folder(
     repo: &crate::git::Repo,
     step: &str,
@@ -592,15 +1095,17 @@ pub(crate) const APPROVAL_NOTICES_INSTRUCTION: &str = "Show ADLC's approval requ
 
 /// The `questions` step instruction, which relays planner questions to the owner.
 pub(crate) const QUESTIONS_INSTRUCTION: &str = concat!(
-    "Relay ADLC's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. The planner calls done itself; when it returns, call next. Without a dispatch, or if the step is still questions after the planner returns, call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again. ",
+    "Relay ADLC's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. The planner calls done itself; when it returns, call next. Without a dispatch, or if the step is still questions after the planner returns, call done. ADLC adds the plan files to the first work commit. After a refusal, fix the plan files and call done again. ",
     asked_route!()
 );
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: call done. ADLC commits the plan files when done passes. After a refusal, fix the plan files and call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        // adlc-lint-ignore run-data-reference -- The planning instruction names the run's plan paths.
+        Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: call done. ADLC adds the plan files to the first work commit. After a refusal, fix the plan files and call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{folder}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
-        Step { id: "plan-approval", instruction: concat!("Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using ADLC's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, and call done for a new approval request. After the owner approves, call done. ADLC commits the plan files when done passes. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        // adlc-lint-ignore run-data-reference -- The approval instruction names the run's plan paths.
+        Step { id: "plan-approval", instruction: concat!("Show ADLC's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using ADLC's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, and call done for a new approval request. After the owner approves, call done. ADLC adds the plan files to the first work commit. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -1009,25 +1514,32 @@ fn check_with_ticket_write(
         Ok(Progress::Ask(questions)) => Outcome::Ask {
             questions: questions
                 .into_iter()
-                .map(|q| Question {
-                    text: if q.id.starts_with("approval-") {
-                        approval_reply_text(ctx, &q.text, &late)
-                    } else {
-                        q.text
-                    },
-                    id: q.id,
-                    options: q.options,
-                    effects: q.effects,
-                    recommended: q.recommended,
-                    reason: q.reason,
-                    scope_only: q.scope_only,
-                    asked_by_agent: q.asked_by_agent,
-                    earlier_answer: q.earlier_answer,
-                    multiple: q.multiple,
-                    in_chat: q.in_chat,
-                    owner_required: false,
-                    blocker_builder: None,
-                    need: None,
+                .map(|q| {
+                    let approval = q.id.starts_with("approval-");
+                    let mut options = q.options;
+                    if approval && crate::reopen::round_plan_revision_at_build(ctx.state_dir) {
+                        options.push("keep the plan".into());
+                    }
+                    Question {
+                        text: if approval {
+                            approval_reply_text(ctx, &q.text, &late)
+                        } else {
+                            q.text
+                        },
+                        id: q.id,
+                        options,
+                        effects: q.effects,
+                        recommended: q.recommended,
+                        reason: q.reason,
+                        scope_only: q.scope_only,
+                        asked_by_agent: q.asked_by_agent,
+                        earlier_answer: q.earlier_answer,
+                        multiple: q.multiple,
+                        in_chat: q.in_chat,
+                        owner_required: false,
+                        blocker_builder: None,
+                        need: None,
+                    }
                 })
                 .chain(link_questions)
                 .collect(),

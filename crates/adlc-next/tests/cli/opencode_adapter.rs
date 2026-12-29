@@ -1856,6 +1856,17 @@ fn opencode_honors_a_valid_budget_announced_after_timeout() {
     assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
     assert!(r[1].as_array().unwrap().contains(&json!(600000)), "{r:?}");
     assert_eq!(r[2], 1, "{r:?}");
+    // A done whose check sends progress frames stays alive past its 60 s limit, and the
+    // repeated frames each restart the timer.
+    let Some(r) = fake_scaled_with(
+        "progress-done",
+        0.01,
+        json!({"realTimeouts":[10000]}),
+        &[json!({"args":{"action":"done"},"deadline":4000})],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
 }
 
 #[test]
@@ -1948,20 +1959,26 @@ fn opencode_command_and_turn_requests_time_out() {
 }
 #[test]
 fn opencode_rejects_invalid_or_repeated_reply_budget_lines() {
-    for mode in [
-        "double-budget",
-        "double-publication-budget",
-        "work-after-publication",
-        "unknown-budget-phase",
-        "budget-zero",
-        "budget-fraction",
-        "budget-overflow",
-        "budget-string",
+    for (mode, action) in [
+        ("double-budget", "start"),
+        ("double-publication-budget", "start"),
+        ("work-after-publication", "start"),
+        ("unknown-budget-phase", "start"),
+        ("budget-zero", "start"),
+        ("budget-fraction", "start"),
+        ("budget-overflow", "start"),
+        ("budget-string", "start"),
+        ("progress-for-start", "start"),
+        ("unknown-progress", "done"),
+        ("progress-after-publication", "done"),
+        ("progress-and-stage", "done"),
     ] {
-        let Some(r) = fake(
-            mode,
-            &[json!({"args":{"action":"start","request":"Edit README.md"}})],
-        ) else {
+        let args = if action == "start" {
+            json!({"action":"start","request":"Edit README.md"})
+        } else {
+            json!({"action":"done"})
+        };
+        let Some(r) = fake(mode, &[json!({"args": args})]) else {
             return;
         };
         assert_recovery_message(&r[0]);

@@ -132,7 +132,7 @@ impl GateOutcome {
 pub fn gate_outcome(facts: &ParentFacts) -> GateOutcome {
     if facts.run && !facts.ticket_on_base {
         GateOutcome::ParentOpen
-    } else if facts.tip_on_head && !facts.tip_on_base {
+    } else if facts.tip_on_head && !facts.tip_on_base && !facts.changes_on_base {
         GateOutcome::Restack
     } else {
         GateOutcome::Pass
@@ -177,23 +177,70 @@ pub fn restack_outcome(facts: &ParentFacts) -> RestackOutcome {
     }
 }
 
-/// The finding for a run that started on a parent branch, or `None` when the gate judges it as
-/// any other run. A ticket without `links.stack.base` started on the default branch.
+/// What the gate does with a run that started on a parent branch besides its finding:
+/// the base of the range the gate judges for signals, patch ids and subjects.
+pub(crate) struct ParentJudgment {
+    /// The finding, or `None` when the gate judges the run as any other run.
+    pub finding: Option<String>,
+    /// The base of the head diff and its signals: the parent tip to judge `..head`, when the
+    /// branch still carries the parent's commits, the tip is not on the base, and the base
+    /// holds their changes. When the branch has also merged a main commit that already holds
+    /// the parent's changes, that commit is the base so main's own changes stay out.
+    pub judged_base: Option<String>,
+    /// The parent tip the run's own commits start from, for the statement subjects the run
+    /// certified against it.
+    pub subject_base: Option<String>,
+}
+
+/// Whether the tree of `base` already holds the parent's change: a merge of `tip` into
+/// `base` leaves the tree of `base` as it is, as `restack` checks.
+fn changes_on_base(
+    top: &std::path::Path,
+    base: &str,
+    tip: &str,
+) -> Result<bool, adlc_evidence::Error> {
+    let merged = match crate::git::run(top, &["merge-tree", "--write-tree", base, tip], &[]) {
+        Ok(output) => output,
+        Err(_) => return Ok(false),
+    };
+    let tree = String::from_utf8_lossy(&merged)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if tree.is_empty() {
+        return Ok(false);
+    }
+    let own = crate::git::text(top, &["rev-parse", &format!("{base}^{{tree}}")])?;
+    Ok(own == tree)
+}
+
+/// The finding and judged base for a run that started on a parent branch. A ticket without
+/// `links.stack.base` started on the default branch.
 pub(crate) fn parent_finding(
     top: &std::path::Path,
     base: &str,
     head: &str,
     ticket: &serde_json::Value,
-) -> Result<Option<String>, adlc_evidence::Error> {
+) -> Result<ParentJudgment, adlc_evidence::Error> {
     let stack = &ticket["links"]["stack"];
-    let Some(tip) = stack["base"].as_str() else {
-        return Ok(None);
+    let Some(original_tip) = stack["base"].as_str() else {
+        return Ok(ParentJudgment {
+            finding: None,
+            judged_base: None,
+            subject_base: None,
+        });
     };
     let branch = stack["branch"].as_str().unwrap_or("the parent branch");
     let parent = stack["parent"].as_str();
     // A tip that this clone does not hold cannot be on the base or the head.
-    let Ok(tip) = crate::git::resolve(top, tip) else {
-        return Ok(None);
+    let Ok(tip) = crate::git::resolve(top, original_tip) else {
+        return Ok(ParentJudgment {
+            finding: None,
+            judged_base: None,
+            subject_base: None,
+        });
     };
     let ticket_on_base = match parent {
         Some(parent) => {
@@ -209,22 +256,51 @@ pub(crate) fn parent_finding(
         }
         None => false,
     };
+    let tip_on_base = crate::git::is_ancestor(top, &tip, base)?;
+    let changes = if tip_on_base {
+        true
+    } else {
+        changes_on_base(top, base, &tip)?
+    };
+    let tip_on_head = crate::git::is_ancestor(top, &tip, head)?;
     let facts = ParentFacts {
         run: parent.is_some(),
         ticket_on_base,
-        tip_on_base: crate::git::is_ancestor(top, &tip, base)?,
-        changes_on_base: false,
-        tip_on_head: crate::git::is_ancestor(top, &tip, head)?,
+        tip_on_base,
+        changes_on_base: changes,
+        tip_on_head,
         conflict: false,
     };
-    Ok(match gate_outcome(&facts) {
-        GateOutcome::Pass => None,
-        GateOutcome::ParentOpen => Some(format!(
-            "The run started on the parent run {} of branch `{branch}`, and that run's ticket is not on the base; merge the parent pull request first, then run adlc-next restack on this branch.",
-            crate::report::name(parent.unwrap_or_default())
-        )),
-        GateOutcome::Restack => Some(format!(
-            "The pull request still carries the commits of its parent branch `{branch}`; merge the parent pull request first, then run adlc-next restack on this branch."
-        )),
-    })
+    match gate_outcome(&facts) {
+        GateOutcome::Pass => {
+            let carried = tip_on_head && !tip_on_base && changes;
+            let judged_base = if carried {
+                let merge = crate::git::merge_base(top, base, head)?;
+                let holds_parent = merge != tip && changes_on_base(top, &merge, &tip)?;
+                Some(if holds_parent { merge } else { tip.clone() })
+            } else {
+                None
+            };
+            Ok(ParentJudgment {
+                finding: None,
+                judged_base,
+                subject_base: carried.then_some(tip),
+            })
+        }
+        GateOutcome::ParentOpen => Ok(ParentJudgment {
+            finding: Some(format!(
+                "The run started on the parent run {} of branch `{branch}`, and that run's ticket is not on the base; merge the parent pull request first, then run adlc-next restack on this branch.",
+                crate::report::name(parent.unwrap_or_default())
+            )),
+            judged_base: None,
+            subject_base: None,
+        }),
+        GateOutcome::Restack => Ok(ParentJudgment {
+            finding: Some(format!(
+                "The pull request still carries the commits of its parent branch `{branch}`; merge the parent pull request first, then run adlc-next restack on this branch."
+            )),
+            judged_base: None,
+            subject_base: None,
+        }),
+    }
 }

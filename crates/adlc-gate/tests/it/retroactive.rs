@@ -8,7 +8,7 @@ use support::{
     subject,
 };
 
-const STEPS: &[&str] = &[
+pub(crate) const STEPS: &[&str] = &[
     "plan-approval",
     "base-proof",
     "build",
@@ -63,18 +63,18 @@ impl Comments for AuthorHost {
     }
 }
 
-struct Fixture {
-    repo: Repo,
-    base: String,
-    recorded: String,
-    proof: String,
-    head: String,
-    ticket: Value,
+pub(crate) struct Fixture {
+    pub(crate) repo: Repo,
+    pub(crate) base: String,
+    pub(crate) recorded: String,
+    pub(crate) proof: String,
+    pub(crate) head: String,
+    pub(crate) ticket: Value,
     /// The approver of a policy plan approval; `None` signs a person's approval.
-    approver: Option<Approver>,
+    pub(crate) approver: Option<Approver>,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_config(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
     }
     fn with_config(config: &str) -> Self {
@@ -111,14 +111,14 @@ impl Fixture {
             approver: None,
         }
     }
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         self.head = self.repo.commit(
             &format!(".adlc/changes/{ID}/ticket.json"),
             &self.ticket.to_string(),
         );
         self.proof = self.head.clone();
     }
-    fn chain(&self, steps: &[&str], edit: impl Fn(&mut Statement)) {
+    pub(crate) fn chain(&self, steps: &[&str], edit: impl Fn(&mut Statement)) {
         let spec = adlc_ticket::spec::parse(SPEC).unwrap();
         let approval = adlc_ticket::approval::covered_ticket(&spec, &self.ticket).hash();
         let mut resigner = support::Resigner::new(&self.repo.0);
@@ -202,7 +202,7 @@ impl Fixture {
             resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
         }
     }
-    fn report(&self) -> Report {
+    pub(crate) fn report(&self) -> Report {
         self.report_with(&NoComments)
     }
     fn report_with(&self, comments: &dyn Comments) -> Report {

@@ -1,0 +1,15 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "crates/adlc-gate/tests/it/stack.rs main_change_after_squash_merge_asks_for_restack: changes_on_base uses git merge-tree against the current base tree, so a later main edit or revert makes it false and the gate asks for a restack"
+    },
+    {
+      "item": 2,
+      "status": "covered",
+      "by": "crates/adlc-gate/src/comment.rs comment::tests::verified_committer_requires_a_valid_verified_signature_and_login and crates/adlc-gate/tests/it/producer.rs local_builds_of_listed_builders_go_to_disclosures: the host must report a valid GitHub-verified commit and its committer login; unsigned, delegated and unverified statements never count"
+    }
+  ]
+}

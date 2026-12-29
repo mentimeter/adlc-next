@@ -58,6 +58,9 @@ impl Comments for Client {
     fn release_tag_commit(&self, version: &str) -> Result<Option<String>, Error> {
         crate::producer::release_tag_commit(&self.github()?, version)
     }
+    fn verified_committer(&self, commit: &str) -> Result<String, Error> {
+        GitHubComments(self.github()?).verified_committer(commit)
+    }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut base = None;
@@ -117,6 +120,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let pr = pr.ok_or(usage)?;
     let token = std::env::var("GITHUB_TOKEN").ok();
     let redactor = Secret::new(token.clone().unwrap_or_default());
+    let builders = std::env::var("ADLC_BUILDERS").ok();
     let client = Client {
         api: std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
         repo,
@@ -130,7 +134,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
     };
     let git = FetchingGit { top, remote, token };
-    let report = crate::verify_with_eval(
+    let report = crate::verify_with_eval_builders(
         Input {
             base,
             head,
@@ -142,6 +146,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         &client,
         &client,
         allow_eval,
+        builders.as_deref(),
     );
     println!("{}", redactor.scrub(&report.text));
     Ok(report.exit_code())

@@ -581,13 +581,12 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
         )["decision"],
         "deny"
     );
-    // Answers arrive in any order. A partial set names only the missing reviewer.
+    // Answers arrive in any order. `done` takes them from the working tree, and a partial set
+    // names only the missing reviewer.
     for path in [&paths[3], &paths[2], &paths[0]] {
         run.repo
             .write(path, &json!({"findings":[],"complete":true}).to_string());
     }
-    assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
-    run.commit();
     let partial = run.call("done");
     assert_eq!(partial["refusal"]["code"], "not-ready", "{partial}");
     let message = partial["refusal"]["message"].as_str().unwrap();
@@ -602,7 +601,6 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
         &paths[1],
         &json!({"findings":[],"complete":true}).to_string(),
     );
-    run.commit();
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
@@ -1330,10 +1328,12 @@ fn assert_gate_passes(run: &Run) {
     );
 }
 
-fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirmed: u32) {
+fn assert_pending_review_finishes_without_commit(run: &mut Run, expected_confirmed: u32) {
     let before = run.reviews();
-    assert!(before.is_empty(), "dirty checks must not create statements");
-    let saved = std::fs::read(run.dir().join("review.json")).unwrap();
+    assert!(
+        before.is_empty(),
+        "pending checks must not create statements"
+    );
     let evidence = adlc_review::state::load(&run.dir())
         .unwrap()
         .unwrap()
@@ -1342,42 +1342,11 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
         .unwrap()
         .run
         .calls;
-    for _ in 0..4 {
-        let retry = run.call("done");
-        assert_eq!(retry["refusal"]["code"], "uncommitted-changes", "{retry}");
-        assert!(
-            retry["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .contains("Commit"),
-            "{retry}"
-        );
-        assert_eq!(run.call("next")["step"], "review");
-        assert_eq!(run.call("next")["waitingFor"], "agent");
-        assert_eq!(run.reviews(), before);
-        assert_eq!(
-            std::fs::read(run.dir().join("review.json")).unwrap(),
-            saved,
-            "dirty done must not advance the review state"
-        );
-        assert_eq!(
-            adlc_models::summary(&run.dir().join("spend.jsonl"))
-                .unwrap()
-                .run
-                .calls,
-            calls
-        );
-    }
-    run.commit();
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "minimal", "{reply}");
     let reviews = run.reviews();
-    assert_eq!(
-        reviews.len(),
-        1,
-        "only the committed check creates a statement"
-    );
+    assert_eq!(reviews.len(), 1, "the passing check creates one statement");
     run.assert_statement_rich(&reviews[0].1, StepResult::Pass);
     assert_eq!(
         reviews[0]
@@ -1419,9 +1388,9 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
 }
 
 #[test]
-fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
+fn verified_pass_takes_verdict_without_commit_then_records_pass_and_passes_gate() {
     if signing_fixture::isolated(
-        "review_statements::verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate",
+        "review_statements::verified_pass_takes_verdict_without_commit_then_records_pass_and_passes_gate",
     ) {
         return;
     }
@@ -1438,16 +1407,14 @@ fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
         "{verifying}"
     );
     run.write_verdicts("dismissed");
-    let reply = run.call("done");
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
     assert!(run.reviews().is_empty());
-    assert_pending_review_can_finish_after_commit(&mut run, 0);
+    assert_pending_review_finishes_without_commit(&mut run, 0);
 }
 
 #[test]
-fn review_fix_waits_for_commit_then_records_pass_and_passes_gate() {
+fn review_fix_takes_confirmed_verdict_without_commit_then_records_pass_and_passes_gate() {
     if signing_fixture::isolated(
-        "review_statements::review_fix_waits_for_commit_then_records_pass_and_passes_gate",
+        "review_statements::review_fix_takes_confirmed_verdict_without_commit_then_records_pass_and_passes_gate",
     ) {
         return;
     }
@@ -1456,11 +1423,9 @@ fn review_fix_waits_for_commit_then_records_pass_and_passes_gate() {
     run.keep_minimal_after_review(medium_finding_then_clean);
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
     run.write_verdicts("confirmed");
-    assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
-    assert!(run.reviews().is_empty());
-    run.commit();
     let fixing = run.call("done");
     assert_eq!(fixing["dispatch"]["role"], "fixer", "{fixing}");
+    assert!(run.reviews().is_empty());
     assert!(
         fixing["dispatch"]["brief"]
             .as_str()
@@ -1482,7 +1447,8 @@ fn review_fix_waits_for_commit_then_records_pass_and_passes_gate() {
         adlc_review::state::load(&run.dir()).unwrap().unwrap().round,
         1
     );
-    assert_pending_review_can_finish_after_commit(&mut run, 4);
+    run.commit();
+    assert_pending_review_finishes_without_commit(&mut run, 4);
 }
 
 #[test]

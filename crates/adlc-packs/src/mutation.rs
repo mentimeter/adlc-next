@@ -2056,6 +2056,7 @@ fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
     let folded = notes_path(ctx)
         .parent()
         .and_then(|dir| adlc_evidence::run_data::folded(dir, "mutation.json"))
+        .or_else(|| fs::read(ctx.run_dir.join("run-files").join("mutation.json")).ok())
         .map(|text| notes(&text, &invalid))
         .transpose()?
         .unwrap_or_default();

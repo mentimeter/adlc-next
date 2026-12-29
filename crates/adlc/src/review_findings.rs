@@ -230,6 +230,7 @@ pub(crate) fn groups_or_record(top: &Path, dir: &Path, run: &str) -> Option<Valu
     if adlc_review::state::unfixed(dir).is_empty() {
         return groups_from_record(&crate::run_record::committed_follow_ups(
             top,
+            run,
             &crate::state::folder_in_dir(dir, run),
         ));
     }

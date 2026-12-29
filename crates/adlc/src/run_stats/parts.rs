@@ -207,7 +207,7 @@ fn removed_repairs(top: Option<&Path>, st: &RunState) -> u64 {
     let Some(top) = top else {
         return 0;
     };
-    crate::signals::removal_records(top, st.folder())
+    crate::signals::removal_records(top, st.folder(), Some(&st.run))
         .ok()
         .flatten()
         .map_or(0, |records| records.removals.len() as u64)

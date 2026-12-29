@@ -637,7 +637,7 @@ impl Report {
             .into_iter()
             .map(|(_, entry)| row(entry))
             .collect();
-        if let Some(mut stats) = crate::run_record::committed_stats(top, &folder) {
+        if let Some(mut stats) = crate::run_record::committed_stats(top, run, &folder) {
             report.version = super::version_line::VersionLine::read(&stats);
             let tour = super::tour::render_for_run(top, dir, run, commit).is_some();
             keep_settings_that_added_work(&mut stats, tour);
