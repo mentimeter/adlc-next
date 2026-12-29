@@ -671,6 +671,11 @@ impl Engine {
             };
         }
         if op == "next"
+            && let Some(reply) = crate::worktree::choice::peek(&repo, &session)
+        {
+            return Ok(reply);
+        }
+        if op == "next"
             && let Some(reply) = crate::start_goal::peek(&repo, &session)
         {
             return Ok(reply);

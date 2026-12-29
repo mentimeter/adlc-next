@@ -97,21 +97,43 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
-/// The reply that asks the question with id `id`.
-fn reply(id: &str) -> Value {
-    json!({
+/// The reply that asks the question of `pending`.
+fn reply(pending: &Pending) -> Value {
+    let id = &pending.id;
+    let question = crate::state::Question {
+        id: id.clone(),
+        text: QUESTION.into(),
+        options: vec![STOP.into()],
+        ..Default::default()
+    };
+    let prompt = crate::engine::pre_run_question_prompt(
+        crate::engine::start_reports_questions(&pending.start),
+        &question,
+    );
+    let text = if prompt.is_some() {
+        format!(
+            "Do not call start yet. Call the question tool with questionPrompt.args exactly. The owner answers in their own words, or picks the option {STOP}. Do not answer for the owner. Then call adlc_next with action answer, question {id}, with the option they pick in text and the owner's words in reply, word for word. If the owner dismisses the form or replies in chat instead, ask the question in chat and submit that same answer."
+        )
+    } else {
+        format!(
+            "Do not call start yet. Ask the owner this one question word for word. They answer in their own words, or pick the option {STOP}. Do not answer for the owner. After asking, end your turn. Then call adlc_next with action answer, question {id}, and the owner's words in reply, word for word."
+        )
+    };
+    let mut reply = json!({
         "ok": true,
         "waitingFor": "owner",
-        "text": format!(
-            "Do not call start yet. Ask the owner this one question word for word. They answer in their own words, or pick the option {STOP}. Do not answer for the owner. After asking, end your turn. Then call adlc_next with action answer, question {id}, and the owner's words in reply, word for word."
-        ),
+        "text": text,
         "questions": [{
             "id": id,
             "text": QUESTION,
             "options": [STOP],
             "freeText": true,
         }],
-    })
+    });
+    if let Some(prompt) = prompt {
+        reply["questionPrompt"] = prompt;
+    }
+    reply
 }
 
 /// Saves the question for this session, replacing an older one, and returns the reply.
@@ -130,14 +152,14 @@ pub fn ask(repo: &Repo, session: &str, start: &Map<String, Value>) -> Result<Val
     std::fs::create_dir_all(path.parent().expect("a folder")).map_err(io_error)?;
     adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
         .map_err(io_error)?;
-    Ok(reply(&id))
+    Ok(reply(&pending))
 }
 
 /// The question again, for `next` while it waits.
 pub fn peek(repo: &Repo, session: &str) -> Option<Value> {
     let pending: Pending =
         serde_json::from_slice(&std::fs::read(file(repo, session)).ok()?).ok()?;
-    (pending.session == session).then(|| reply(&pending.id))
+    (pending.session == session).then(|| reply(&pending))
 }
 
 /// Removes this session's question, if any.

@@ -925,7 +925,13 @@ impl Engine {
                 worktree::PrRoute::SameBranch(head) => pr_head = Some(head),
                 worktree::PrRoute::Refusal(refusal) => return Err(refusal),
                 worktree::PrRoute::Decision(worktree::Decision::Ask(choice)) => {
-                    return worktree::choice::ask(repo, session, choice, text);
+                    return worktree::choice::ask_with_prompt(
+                        repo,
+                        session,
+                        choice,
+                        text,
+                        capabilities.get("questions") == Some(&true),
+                    );
                 }
                 worktree::PrRoute::Decision(decision) => {
                     return Ok(Self::decision_reply(decision, text));
