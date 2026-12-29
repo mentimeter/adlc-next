@@ -1052,9 +1052,10 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             state.open,
             ctx.eval,
         ) {
+            adlc_packs::trace::cause(crate::round_scope::PLAN_EDITED_CAUSE);
             return Outcome::NotReady {
                 message: "The feedback round changed the approved plan: spec.md above the line or a covered ticket field differs from the latest approved plan. A feedback round never changes the approved plan.".into(),
-                next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the plan, the owner starts a new run.".into(),
+                next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the approved plan, call done again and report the need as part 1 of the plan route, with a blocker report that names the picked item and the commitment.".into(),
             };
         }
         let needs =
@@ -1068,7 +1069,7 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
                 .join("\n");
             return Outcome::NotReady {
                 message: format!("This feedback round needs a plan change:\n{lines}"),
-                next: "Call done with a blocker report in `reason` that names the commitment. ADLC asks the owner whether to revise the plan.".into(),
+                next: "Fix the need inside the approved plan, or call done with a blocker report in `reason` that names the picked item of the round that causes it.".into(),
             };
         }
     }
@@ -1089,6 +1090,21 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             None => steps::build_full(pack),
         },
     );
+    // A passing round build clears an Appendix failure need of the round.
+    if outcome == Outcome::Pass
+        && ctx.on_done
+        && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        && let Some(round) = crate::reopen::round_number(ctx.state_dir, state.open)
+    {
+        let _ = crate::state::append_log(
+            ctx.state_dir,
+            &serde_json::json!({
+                "ts": crate::engine::now_millis(),
+                "event": crate::round_scope::BUILD_PASSED_EVENT,
+                "round": round,
+            }),
+        );
+    }
     // A build after review comes here too, so a fixer's change to a proof file is reconciled.
     if outcome == Outcome::Pass && ctx.on_done {
         return match crate::file_reconcile::check(ctx) {

@@ -6,6 +6,7 @@ use super::{
     done_reply_budget, handover, now_millis, state_io,
 };
 use crate::git::Repo;
+use crate::plan_route::Route;
 use crate::pull_request_step::footer_summary;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
@@ -369,6 +370,40 @@ fn record_tests_outside_change(
         map.insert(open, entries);
     }
     Ok(())
+}
+
+/// The picked item ids that the builder lists as left for the owner on `done` at a round's
+/// `build`, from the `items` field.
+fn done_items(obj: &Map<String, Value>) -> Result<Option<Vec<String>>, Refusal> {
+    let next = "Send the picked item ids in `items` as a list of strings, or leave `items` out.";
+    match obj.get("items") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => {
+            let ids: Vec<String> = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if ids.len() != list.len() {
+                return Err(bad_request(
+                    "`items` must hold only nonempty strings.",
+                    next,
+                ));
+            }
+            Ok(Some(ids))
+        }
+        Some(Value::String(text)) => Ok(Some(
+            text.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
+        Some(_) => Err(bad_request(
+            "`items` must be a list of strings or space-separated text.",
+            next,
+        )),
+    }
 }
 
 /// The description on `done` at `pull-request`, from the `text` field.
@@ -1001,6 +1036,7 @@ impl Engine {
                 "Restore signals.json and use the original step table.",
             )
         })?;
+        let left_items = done_items(obj)?;
         let named = match obj.get("step") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.as_str()),
@@ -1177,10 +1213,158 @@ impl Engine {
             } else {
                 let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
                 let saved = saved_refusal.map(|saved| saved.message.clone());
-                if let Err((message, next)) =
-                    crate::blocker_report::check_after(saved.as_deref(), report)
+                let plan_need_saved = saved_refusal.filter(|saved| {
+                    open.id == "build"
+                        && matches!(
+                            saved
+                                .facts
+                                .as_ref()
+                                .and_then(|facts| facts.cause.as_deref()),
+                            Some(
+                                crate::round_scope::PLAN_CAUSE
+                                    | crate::round_scope::PLAN_EDITED_CAUSE
+                            )
+                        )
+                });
+                if plan_need_saved.is_none()
+                    && let Err((message, next)) =
+                        crate::blocker_report::check_after(saved.as_deref(), report)
                 {
                     return Err(bad_request(&message, next));
+                }
+                // The builder reported a plan need inside a feedback round: route it from
+                // its records. A report naming a picked item goes to the judge; the owner
+                // signs any revised plan.
+                if let Some(saved) = plan_need_saved
+                    && let Some((needs, picked)) = self.round_plan_facts(
+                        st,
+                        repo,
+                        saved
+                            .facts
+                            .as_ref()
+                            .and_then(|facts| facts.cause.as_deref()),
+                    )
+                {
+                    let cause = saved
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.cause.clone())
+                        .unwrap_or_default();
+                    let named = crate::plan_route::named_item(report, &picked);
+                    let sorted = if named.is_some() {
+                        self.sort_blocker(
+                            st,
+                            repo,
+                            obj,
+                            open.id,
+                            Some(saved.message.as_str()),
+                            report,
+                        )?
+                    } else {
+                        None
+                    };
+                    blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
+                    let verdict = sorted.and_then(|sorted| sorted.verdict);
+                    let verdict_str = verdict.as_ref().map(|verdict| verdict.verdict);
+                    let (retries, revisions) = Self::round_plan_counts(&dir);
+                    let facts = crate::plan_route::Facts {
+                        needs: &needs,
+                        picked: &picked,
+                        report_item: named,
+                        verdict: verdict_str,
+                        retries,
+                        revisions,
+                        repeated: false,
+                    };
+                    let decision = crate::plan_route::route(&facts);
+                    let message = saved.message.clone();
+                    match decision.route {
+                        Route::Revise => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Revise,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "revise",
+                                    "reason": "ADLC routed the plan need to the planner.",
+                                }),
+                            );
+                            self.start_round_revision(
+                                st,
+                                repo,
+                                &needs,
+                                Some(report),
+                                &decision.row,
+                            )?;
+                            return Err(Refusal::new(
+                                "not-ready",
+                                message,
+                                "ADLC queued a plan approval for the round's plan revision. Call next to show the plan approval and dispatch the planner.",
+                            ));
+                        }
+                        Route::Ask => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Ask,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            st.counted_refusal = Some(saved.clone());
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "owner-needed",
+                                    "reason": "ADLC asks the owner because no route rule decided.",
+                                }),
+                            );
+                            return Err(self.ask_plan_route_owner(
+                                st,
+                                repo,
+                                &dir,
+                                &cause,
+                                &message,
+                                saved.facts.as_ref(),
+                                Some(report),
+                            )?);
+                        }
+                        Route::Retry | Route::Restore => {
+                            let reason = verdict.as_ref().map_or_else(
+                                || {
+                                    "The judge found that the agent can remove this blocker without the owner."
+                                        .to_string()
+                                },
+                                |verdict| verdict.reason.clone(),
+                            );
+                            let mut event = json!({
+                                "ts": super::now_millis(),
+                                "event": "blocker-report",
+                                "step": open.id,
+                                "outcome": "agent-fix",
+                                "reason": reason,
+                            });
+                            if let Some(fallback) = blocker_fallback {
+                                event["fallback"] = json!(fallback);
+                            }
+                            let _ = state::append_log(&dir, &event);
+                            return Err(self.retry_plan_need_after_report(
+                                st, repo, &dir, &cause, &message, report, &decision, &needs,
+                            )?);
+                        }
+                    }
                 }
                 // A saved refusal from a failed check settles through the check rule.
                 // ADLC does not dispatch the triage judge for it. On an unchanged checkout it
@@ -2459,6 +2643,11 @@ impl Engine {
                 if open.id == "build" {
                     st.build_fix_scope = None;
                     st.build_failure_ms = 0;
+                    if let Some(items) = left_items.as_ref()
+                        && crate::reopen::round_at(&dir, st.open).is_some()
+                    {
+                        crate::reopen::set_round_plan_left(&dir, items.clone())?;
+                    }
                 }
                 if open.id == "build"
                     && matches!(pass, Outcome::Pass | Outcome::FailedOnBase { .. })

@@ -1512,6 +1512,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
                 let field = match flag.as_str() {
                     "--step" if request.get("step").is_none() => "step",
+                    "--items" if request.get("items").is_none() => "items",
                     flag if (flag == "--test-report"
                         || flag == "--description"
                         || flag == crate::verbs::OLD_TEST_REPORT_FLAG)
@@ -1526,7 +1527,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes `--step ID`, repeatable `--triage-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
+                    "done takes `--step ID`, `--items IDS`, repeatable `--triage-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
                 ));
             }
         }
