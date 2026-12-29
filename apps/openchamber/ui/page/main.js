@@ -386,7 +386,10 @@ input, textarea { font: inherit; color: inherit; }
 .ct-card-top { display: flex; gap: 0.428571rem; align-items: flex-start; }
 .ct-card-ico { flex: none; display: inline-flex; padding-top: 0.071429rem; }
 /* Unread: a dot centred on the first title line. */
-.ct-unread-dot { flex: none; width: 0.5rem; height: 0.5rem; margin-top: 0.352679rem; border-radius: 50%; background: var(--ct-warn); }
+.ct-unread-dot { flex: none; width: 0.5rem; height: 0.5rem; margin-top: 0.352679rem; border-radius: 50%; background: var(--ct-warn); animation: ct-unread-pulse 3.2s ease-in-out infinite; }
+/* A slow, quiet fade, so the dot draws the eye without flashing. */
+@keyframes ct-unread-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .ct-unread-dot { animation: none; } }
 .ct-card-title { font-size: 0.892857rem; font-weight: 600; line-height: 1.35; min-height: 1.35em; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .ct-card-zz { flex: none; display: inline-flex; color: var(--ct-muted); padding: 0; border: 0; background: transparent; cursor: pointer; }
 .ct-zzbtn { opacity: 0; border-radius: 0.357143rem; padding: 0.071429rem 0.142857rem; }
