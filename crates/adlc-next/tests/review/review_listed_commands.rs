@@ -122,6 +122,7 @@ impl Fixture {
                     review_eval: None,
                     autofix: Default::default(),
                     pending_fix: None,
+                    pending_revert: None,
                     reverted: vec![],
                     restate: false,
                     harness_model: None,

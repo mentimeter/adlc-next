@@ -949,6 +949,30 @@ impl Engine {
             RunStatus::Stopped => return Err(crate::resume::stopped_refusal(st)),
             RunStatus::Open => {}
         }
+        if let Some(pending) = crate::review_revert::complete_pending_on_done(repo, st) {
+            if let crate::review_revert::DonePending::Blocked {
+                review,
+                step,
+                check,
+                reason,
+                action,
+            } = pending
+                && st.waiting_for != WaitingFor::Owner
+            {
+                let reverted = crate::review_revert::Reverted {
+                    review,
+                    check,
+                    revert: adlc_review::revert::Revert::Blocked { reason, action },
+                };
+                return Err(Self::reverted(
+                    st,
+                    &step,
+                    "not-ready",
+                    "The review fix failed its checks and ADLC could not revert it.".into(),
+                    reverted,
+                ));
+            }
+        }
         match st.waiting_for {
             WaitingFor::Agent => {}
             WaitingFor::Owner if build_handover_runs_on(&dir, st) => {}

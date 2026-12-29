@@ -1855,6 +1855,135 @@ fn large_file_vectors_pass() {
     );
 }
 
+/// Contract §6, "Review: a fix that fails its checks": the revert commit holds only the paths
+/// of the fix, including a file that the fix added or deleted, and leaves an unrelated staged
+/// file staged.
+#[test]
+fn a_revert_commits_only_the_paths_of_the_fix() {
+    let repo = Repo::default();
+    repo.write("src/b.rs", "old file\n");
+    support::git(&repo.top, &["add", "src/b.rs"]);
+    support::git(
+        &repo.top,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "Add b"],
+    );
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let advance = || {
+        step::advance_with_tests(
+            &Context {
+                top: &repo.top,
+                run_dir: &repo.dir,
+                run: RUN,
+                folder: RUN,
+                base: &repo.base,
+                reviewers: vec!["correctness".into()],
+                may_write: vec!["src/**".into()],
+                frozen: vec![],
+                changed_checks: vec![],
+                plan_warnings: vec![],
+                deferred_checks: vec![],
+                fix_size: Some(&minimal_fix_size),
+                eval: false,
+                signals: vec!["behavior-change".into()],
+                config: &ModelsConfig::builtin(),
+                provider: Some(&provider),
+                autofix: Default::default(),
+                covered: None,
+                production: None,
+            },
+            step::Kind::Review,
+            true,
+            &|_, _| Ok(()),
+        )
+        .unwrap()
+    };
+    assert_eq!(advance(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    repo.write("src/a.rs", "fixed change\n");
+    repo.write("src/new.rs", "new file\n");
+    std::fs::remove_file(repo.top.join("src/b.rs")).unwrap();
+    support::git(&repo.top, &["add", "-A"]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fix the finding",
+        ],
+    );
+    assert_eq!(advance(), Action::Pass);
+    let fixed_head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    // An unrelated change is staged, while its working tree stays at the reviewed content.
+    repo.write("REVIEW.md", "staged unrelated change\n");
+    support::git(&repo.top, &["add", "REVIEW.md"]);
+    repo.write("REVIEW.md", "Base rules only.\n");
+    let reverted = adlc_review::revert::revert(
+        &repo.top,
+        &repo.dir,
+        RUN,
+        RUN,
+        step::Kind::Review,
+        "build",
+        adlc_review::revert::Check::TestCommand,
+        adlc_review::revert::At::Proof,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        matches!(
+            &reverted,
+            adlc_review::revert::Revert::Restored {
+                ids,
+                commit: Some(_),
+                ..
+            } if ids == &["R1".to_string()]
+        ),
+        "{reverted:?}"
+    );
+    assert_eq!(
+        support::git(&repo.top, &["rev-parse", "HEAD^"]),
+        fixed_head,
+        "the revert is one commit on top of the fix"
+    );
+    let mut changed: Vec<String> = support::git(
+        &repo.top,
+        &["show", "--pretty=format:", "--name-only", "HEAD"],
+    )
+    .lines()
+    .filter(|line| !line.is_empty())
+    .map(str::to_owned)
+    .collect();
+    changed.sort();
+    assert_eq!(changed, ["src/a.rs", "src/b.rs", "src/new.rs"]);
+    assert_eq!(
+        support::git(&repo.top, &["status", "--porcelain"]),
+        "MM REVIEW.md",
+        "the unrelated staged file stays staged and out of the commit"
+    );
+    assert_eq!(
+        support::git(&repo.top, &["diff", "--cached", "--name-only"]),
+        "REVIEW.md",
+        "the unrelated staged file is still in the index"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/a.rs")).unwrap(),
+        "first change\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/b.rs")).unwrap(),
+        "old file\n"
+    );
+    assert!(!repo.top.join("src/new.rs").exists());
+}
+
 /// Contract §6, "Review: rounds": the run's `review.autofix` level decides which findings
 /// the verifier checks and the fixer fixes. Findings below it become follow-ups.
 #[test]
@@ -1991,20 +2120,41 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             // No fix ran, so there is nothing to revert.
             continue;
         }
-        // The fix then fails a later check, and ADLC reverts it.
+        // The fix then fails a later check, and ADLC reverts it with a commit.
         let reverted = adlc_review::revert::revert(
             &repo.top,
             &repo.dir,
             RUN,
             RUN,
             step::Kind::Review,
+            "build",
             adlc_review::revert::Check::TestCommand,
             adlc_review::revert::At::Proof,
         )
         .unwrap();
         assert!(
-            matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+            matches!(
+                &reverted,
+                Some(adlc_review::revert::Revert::Restored {
+                    commit: Some(_),
+                    ..
+                })
+            ),
             "{name}: {reverted:?}"
+        );
+        assert_eq!(
+            support::git(
+                &repo.top,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--",
+                    ".",
+                    ":(exclude).adlc/changes"
+                ]
+            ),
+            "",
+            "{name}: the revert is committed and the tree is clean"
         );
         // The fix changed the follow-ups' line, but the revert undid it: they are open again.
         assert!(
@@ -2119,13 +2269,34 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                 RUN,
                 RUN,
                 step::Kind::Review,
+                "build",
                 adlc_review::revert::Check::TestCommand,
                 adlc_review::revert::At::Proof,
             )
             .unwrap();
             assert!(
-                matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+                matches!(
+                    &reverted,
+                    Some(adlc_review::revert::Revert::Restored {
+                        commit: Some(_),
+                        ..
+                    })
+                ),
                 "{name}: {reverted:?}"
+            );
+            assert_eq!(
+                support::git(
+                    &repo.top,
+                    &[
+                        "status",
+                        "--porcelain",
+                        "--",
+                        ".",
+                        ":(exclude).adlc/changes"
+                    ]
+                ),
+                "",
+                "{name}: the revert is committed and the tree is clean"
             );
         }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();

@@ -2510,8 +2510,9 @@ impl Engine {
         } = reverted;
         st.nudges.remove(step);
         match revert {
-            Revert::Restored { ids, paths, commit } => {
+            Revert::Restored { ids, paths, .. } => {
                 st.flail.remove(step);
+                st.nudges.remove(step);
                 st.counted_refusal = None;
                 let findings = if ids.is_empty() {
                     String::new()
@@ -2525,10 +2526,7 @@ impl Engine {
                         check.name(),
                         paths.join(", ")
                     ),
-                    match commit {
-                        Some(commit) => format!("Run `{commit}`, then call done."),
-                        None => "Call done.".into(),
-                    },
+                    "Call done.",
                 )
             }
             Revert::Blocked { reason, action } => {

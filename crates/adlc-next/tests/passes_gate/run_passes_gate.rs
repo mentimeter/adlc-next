@@ -6726,22 +6726,16 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     }
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
     let message = "chore(adlc): revert the review fix that failed its checks";
+    assert_eq!(packet["refusal"]["next"], "Call done.", "{packet}");
     assert_eq!(
-        packet["refusal"]["next"],
-        format!("Run `git commit -m \"{message}\" -- src/lib.rs`, then call done."),
-        "{packet}"
+        git(&run.repo.0, &["status", "--porcelain"]),
+        "",
+        "ADLC committed the revert and the tree is clean"
     );
-    git(
-        &run.repo.0,
-        &[
-            "commit",
-            "--quiet",
-            "--no-gpg-sign",
-            "-m",
-            message,
-            "--",
-            "src/lib.rs",
-        ],
+    assert_eq!(
+        git(&run.repo.0, &["log", "-1", "--format=%s"]),
+        message,
+        "the revert commit has its message"
     );
     // The revert restores each path outside run data (contract §6, "Review: a fix that fails
     // its checks"). The run folder differs: ADLC folded the accepted review files into the

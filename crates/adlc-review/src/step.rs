@@ -1170,6 +1170,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         review_eval: None,
         autofix: ctx.autofix,
         pending_fix: None,
+        pending_revert: None,
         reverted: vec![],
         restate: false,
         harness_model: None,
