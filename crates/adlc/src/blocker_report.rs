@@ -3,7 +3,35 @@
 //! decision and uses plain words.
 
 /// What a blocker report holds, in order. The builder briefs and the refusal both say it.
-pub(crate) const PARTS: &str = "Report a blocker only when the owner must run a command or make a decision; when the work is done, call done without `reason`, and adlc-next runs the checks. Write the blocker report for the owner in plain words, in this order: what stopped the run, in one sentence; what you tried; one command for the owner in a ```bash block, with the folder to run it in, or a line that starts with `Decide:` and names the choice; what the command changes and how to undo it; and which reply to send next, `retry` or `stop`. Then call done again.";
+pub(crate) const PARTS: &str = "Report a blocker only when the owner must run a command or make a decision; when the work is done, call done without `reason`, and adlc-next runs the checks. Write the blocker report for the owner in plain words, in this order: what stopped the run, in one sentence of at most 50 words; what you tried; one command for the owner in a ```bash block, with the folder to run it in, or a line that starts with `Decide:` and names the choice; what the command changes and how to undo it; and which reply to send next, `retry` or `stop`. Then call done again.";
+
+/// The headline of the blocker question, in the owner note.
+pub(crate) const HEADLINE: &str = "ADLC needs your decision: the agent is blocked.";
+/// The lead of the blocker line in the chat part of the blocker question.
+pub(crate) const LINE_LEAD: &str = "The agent found a blocker: ";
+/// The most words of the report that the blocker line shows after the lead.
+pub(crate) const SENTENCE_WORDS_MAX: usize = 50;
+
+/// The part of the report's first sentence that the blocker chat line shows, without its final
+/// full stop. It keeps the part before a colon when at least three words come before it, so
+/// "X: why" shows only X. `None` when the report has no prose.
+pub(crate) fn shown_sentence(report: &str) -> Option<String> {
+    let first = report
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?
+        .replace('`', "");
+    let sentence = first
+        .split_once(". ")
+        .map_or(first.as_str(), |(head, _)| head);
+    let clause = match sentence.split_once(": ") {
+        Some((head, _)) if head.split_whitespace().count() >= 3 => head,
+        Some((_, tail)) => tail,
+        None => sentence,
+    };
+    let clause = clause.trim().trim_end_matches(['.', ':', ';', ',']).trim();
+    (!clause.is_empty()).then(|| clause.to_owned())
+}
 
 /// Whether a line opens or closes a code fence, and its info string.
 fn fence(line: &str) -> Option<&str> {
@@ -89,6 +117,19 @@ pub(crate) fn check(report: &str) -> Result<(), (String, String)> {
                 pairs.join("; ")
             ),
         ));
+    }
+    if let Some(sentence) = shown_sentence(report) {
+        let count = sentence.split_whitespace().count();
+        if count > SENTENCE_WORDS_MAX {
+            return Err((
+                format!(
+                    "The blocker report's first sentence has {count} words, and the owner chat line holds at most {SENTENCE_WORDS_MAX} words."
+                ),
+                format!(
+                    "Shorten the first sentence to {SENTENCE_WORDS_MAX} words or fewer, then call done again."
+                ),
+            ));
+        }
     }
     Ok(())
 }

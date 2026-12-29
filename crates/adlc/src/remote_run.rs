@@ -1047,6 +1047,18 @@ pub(crate) fn leader_act(repo: &Repo, params: &Value, mark: &LeaderMark) -> Resu
         ));
     }
     let st = state::load(&repo.common_dir, parsed.run)?;
+    // Only a person signs a revised plan in a feedback round.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if crate::reopen::round_has_plan_revision(&dir)
+        && (parsed.action == Action::Approve
+            || parsed
+                .question
+                .is_some_and(|id| id.starts_with("approval-")))
+    {
+        return Err(crate::leader_answer::not_allowed(
+            "sign a feedback round plan revision: only a person signs it",
+        ));
+    }
     if parsed.action == Action::Answer
         && let Some(id) = parsed.question
         && st

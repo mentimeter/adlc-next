@@ -404,6 +404,12 @@ impl Engine {
                 .collect();
             may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
         }
+        if step == "base-proof" {
+            // The step writes the same tests as test-first: test files, test data and inline
+            // test modules (contract §6, "`base-proof`").
+            may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
+            test_modules = adlc_packs::steps::test_module_files(&repo.top);
+        }
         if step == "test-first" {
             // List only the test globs of the packs this repository uses, and its test data.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
@@ -1354,6 +1360,27 @@ impl Engine {
         }
         if let Some(round) = &feedback_round {
             packet["feedback"] = crate::reopen::packet_field(round);
+            if let Some(request) = round.get("ownerRequest") {
+                packet["ownerRequest"] = request.clone();
+            }
+        }
+        if step == "pull-request"
+            && st.status == RunStatus::Open
+            && crate::reopen::round_tail(&state_dir, st.open)
+        {
+            let left = crate::reopen::round_plan_left(&state_dir);
+            if !left.is_empty() {
+                packet["leftItems"] = json!(left);
+                let note = format!(
+                    "The builder left these picked items for you: {}.",
+                    left.join(", ")
+                );
+                let combined = match packet["notice"].as_str() {
+                    Some(earlier) if !earlier.is_empty() => format!("{earlier} {note}"),
+                    _ => note,
+                };
+                packet["notice"] = json!(combined);
+            }
         }
         if finished {
             if let Some(error) = mutation_error {

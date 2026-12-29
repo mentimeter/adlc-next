@@ -1042,6 +1042,7 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
     if let Some(refused) = tests_at_build_guard(ctx) {
         return refused;
     }
+    let mut appendix_need = None;
     if ctx.on_done
         && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
     {
@@ -1052,14 +1053,18 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             state.open,
             ctx.eval,
         ) {
+            adlc_packs::trace::cause(crate::round_scope::PLAN_EDITED_CAUSE);
             return Outcome::NotReady {
                 message: "The feedback round changed the approved plan: spec.md above the line or a covered ticket field differs from the latest approved plan. A feedback round never changes the approved plan.".into(),
-                next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the plan, the owner starts a new run.".into(),
+                next: "Restore the plan files with `git checkout <the certified commit> -- <paths>`, commit them, then call done again. To change the approved plan, call done again and report the need as part 1 of the plan route, with a blocker report that names the picked item and the commitment.".into(),
             };
         }
         let needs =
             crate::round_scope::plan_needs(ctx.top, ctx.state_dir, ctx.run, state.open, ctx.eval);
-        if !needs.is_empty() {
+        let other_need = needs
+            .iter()
+            .any(|need| !matches!(need, crate::round_scope::PlanNeed::AppendixFailed));
+        if other_need {
             adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
             let lines = needs
                 .iter()
@@ -1068,8 +1073,18 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
                 .join("\n");
             return Outcome::NotReady {
                 message: format!("This feedback round needs a plan change:\n{lines}"),
-                next: "Call done with a blocker report in `reason` that names the commitment. ADLC asks the owner whether to revise the plan.".into(),
+                next: "Fix the need inside the approved plan, or call done with a blocker report in `reason` that names the picked item of the round that causes it.".into(),
             };
+        }
+        if !needs.is_empty() {
+            // The check can clear an Appendix need by passing, so let the build run first.
+            appendix_need = Some(
+                needs
+                    .iter()
+                    .map(|need| format!("- {}", need.line()))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
     }
     if ctx.on_done
@@ -1089,6 +1104,31 @@ fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::
             None => steps::build_full(pack),
         },
     );
+    // A failed Appendix check stays a plan need after the build runs; a passing build clears it.
+    if let Some(lines) = appendix_need
+        && outcome != Outcome::Pass
+    {
+        adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+        return Outcome::NotReady {
+            message: format!("This feedback round needs a plan change:\n{lines}"),
+            next: "Fix the need inside the approved plan, or call done with a blocker report in `reason` that names the picked item of the round that causes it.".into(),
+        };
+    }
+    // A passing round build clears an Appendix failure need of the round.
+    if outcome == Outcome::Pass
+        && ctx.on_done
+        && let Ok(state) = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        && let Some(round) = crate::reopen::round_number(ctx.state_dir, state.open)
+    {
+        let _ = crate::state::append_log(
+            ctx.state_dir,
+            &serde_json::json!({
+                "ts": crate::engine::now_millis(),
+                "event": crate::round_scope::BUILD_PASSED_EVENT,
+                "round": round,
+            }),
+        );
+    }
     // A build after review comes here too, so a fixer's change to a proof file is reconciled.
     if outcome == Outcome::Pass && ctx.on_done {
         return match crate::file_reconcile::check(ctx) {
@@ -3160,6 +3200,106 @@ mod tests {
                 "{outcome:?}"
             );
         }
+    }
+
+    /// A passing round build clears an Appendix plan need before the guard refuses it.
+    #[test]
+    fn a_passing_round_build_clears_an_appendix_plan_need() {
+        let top = crate::testutil::temp_repo("appendix-build-clears-need");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        let started = engine
+            .handle(&json!({"session":"appendix-build","op":"start","request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let signals = json!({
+            "base":null,"startHead":null,"signals":[],
+            "steps":["build"],
+            "notRun":[],"reviewers":[],"size":"full"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(
+            signals.as_bytes(),
+        )));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        let folder = state.folder().to_owned();
+        // adlc-lint-ignore run-data-reference -- test fixture that builds a fake run folder
+        let changes = top.join(format!(".adlc/changes/{folder}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"git diff --no-index --quiet -- .git/red-a .git/red-b"},
+                "staticChecks":{"rust/check":"git --version"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-a"), "red").unwrap();
+        std::fs::write(top.join(".git/red-b"), "red").unwrap();
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&top, &folder, &dir).unwrap();
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "build": state.open,
+                "items": [],
+                "planRoute": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::state::append_log(
+            &dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "feedback-round", "round": 1}),
+        )
+        .unwrap();
+        crate::state::append_log(
+            &dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "check-failed", "cause": "check-failed"}),
+        )
+        .unwrap();
+        assert!(crate::round_scope::appendix_failed_this_round(&dir, 1));
+        let ctx = CheckCtx {
+            eval: None,
+            top: &top,
+            run,
+            folder: &folder,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        let outcome = build(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        assert!(!crate::round_scope::appendix_failed_this_round(&dir, 1));
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(
+            log.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                    event["event"] == crate::round_scope::BUILD_PASSED_EVENT && event["round"] == 1
+                })
+            }),
+            "{log}"
+        );
     }
 
     #[test]

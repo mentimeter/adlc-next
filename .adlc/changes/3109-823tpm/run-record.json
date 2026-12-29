@@ -1,0 +1,646 @@
+{
+  "decisions": [
+    {
+      "answer": "Yes. If retry would fix it, go to retry; otherwise go to revise plan. If retry then fails in a way that revise plan solves, fall back to revise plan automatically.",
+      "answeredAt": 1798560883972,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Should ADLC choose the route itself when a plan need appears in a feedback round?",
+      "source": "context"
+    },
+    {
+      "answer": "The builder names a picked item and the triage judge sorts it (owner-needed → revise, agent-fix → retry); ask the owner when there is no judge or no clear verdict.",
+      "answeredAt": 1798560883972,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Who decides retry vs revise when the picked items do not settle it?",
+      "source": "context"
+    },
+    {
+      "answer": "A third choice \"Keep the plan\" on the approval; it restores the plan files, signs nothing and gives the builder tries.",
+      "answeredAt": 1798560883972,
+      "id": "D3",
+      "kind": "planning",
+      "question": "How does the owner decline an automatic revision?",
+      "source": "context"
+    },
+    {
+      "answer": "One automatic retry round and one automatic revision, both counted in rounds.perRun and the cost limit, then ask the owner.",
+      "answeredAt": 1798560883972,
+      "id": "D4",
+      "kind": "planning",
+      "question": "Bounds per feedback round?",
+      "source": "context"
+    },
+    {
+      "answer": "Always on, no setting.",
+      "answeredAt": 1798560883972,
+      "id": "D5",
+      "kind": "planning",
+      "question": "Always on or a setting?",
+      "source": "context"
+    },
+    {
+      "answer": "Derived lines only (needs, changed test-first tests, picked items, plan diff). The planner writes no summary.",
+      "answeredAt": 1798560883972,
+      "id": "D6",
+      "kind": "planning",
+      "question": "Approval prompt text?",
+      "source": "context"
+    },
+    {
+      "answer": "Yes, it gets the same bound and then asks with retry and stop; it never offers revise plan.",
+      "answeredAt": 1798560883972,
+      "id": "D7",
+      "kind": "planning",
+      "question": "Does this issue also cover the builder-edited-plan refusal no longer ending the run?",
+      "source": "context"
+    },
+    {
+      "answer": "Not in this issue; a separate change.",
+      "answeredAt": 1798560883972,
+      "id": "D8",
+      "kind": "planning",
+      "question": "Start the revision at reopen for a picked design-change item?",
+      "source": "context"
+    },
+    {
+      "answer": "Start a new run on this branch, reusing the committed plan and code.",
+      "answeredAt": 1798560883972,
+      "id": "D9",
+      "kind": "planning",
+      "question": "Restart after the lost run state?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798561140134,
+      "id": "approval-89eed96ea006",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Keep only ids that match the round's picked items and limit how many are stored.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A steered builder could put misleading text into a notice that looks like it comes from ADLC.",
+      "line": 1332,
+      "path": "crates/adlc/src/engine/packet.rs",
+      "problem": "Item ids the builder lists are shown to the owner without checking they are real picked items.",
+      "reviewer": "security",
+      "risk": "unvalidated-agent-text",
+      "severity": "low",
+      "step": "review",
+      "text": "`done` at a round build stores the agent-supplied `items` strings in the round file with only a nonempty check (`done_items` in engine/done.rs, `set_round_plan_left`). The pull-request packet then writes them unchanged into `leftItems` and into the ADLC-authored `notice` (\"The builder left these picked items for you: ...\"). The ids are not checked against the round's picked item ids, and their number and length have no limit. A builder that a hostile PR comment has steered can place free text in a notice that the owner reads as ADLC's own words. Keep only ids that match a picked item of the round, and cap how many are stored."
+    },
+    {
+      "fix": "Refuse the answer unless the round holds an automatic plan revision at build; check how answers map to options.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "If the answer is accepted outside that case, a plan approval could be skipped.",
+      "line": 3853,
+      "path": "crates/adlc/src/engine.rs",
+      "problem": "The Keep the plan answer is not re-checked against the case that offers it.",
+      "reviewer": "security",
+      "risk": "approval-skip",
+      "severity": "low",
+      "step": "review",
+      "text": "The new `Keep the plan` branch runs for any `approval-` question whose chosen text is `keep the plan`, and calls `restore_approved_plan` and `reopen_build_after_keep_plan`. It checks that the answer came from the owner, but it does not check that the round's `planRevision` is an automatic revision at `build` (`round_plan_revision_at_build`), which is the only case where the choice is offered (approval_request.rs, planning.rs). Whether an earlier step rejects a choice that is not in the question's options is outside the diff, so I did not verify it. If it does not, the owner could skip a plan approval on a path that never offered this choice, for example with a typed reply. Add the `round_plan_revision_at_build` check in this branch."
+    },
+    {
+      "fix": "Show the changed lines of every plan section in the approval prompt, or confirm the full diff is shown.",
+      "group": "followUps",
+      "id": "R3",
+      "impact": "A planner steered by PR comment text could change a commitment that the owner signs without seeing its words.",
+      "line": 811,
+      "path": "crates/adlc/src/approval_request.rs",
+      "problem": "The round approval prompt shows only line counts for most plan sections the planner may have edited.",
+      "reviewer": "security",
+      "risk": "approval-transparency",
+      "severity": "low",
+      "step": "review",
+      "text": "In a feedback round, `Reopen::question` now returns early with only the record bullets. The `Done when` changes are shown in full, but changes to Intent, Behavior choices, Out of scope, Known gaps, Quality repairs, Changed tests and Outside states appear only as `+N −M` counts. In the diff, the plan diff reaches the owner only through `file()`, which I could not confirm is shown at the prompt. The planner now runs from picked PR comment text with no owner route choice. The owner signs the whole plan hash, so a rewritten commitment in a non-Done-when section could be signed from a count alone. Check that the owner sees the plan diff at the prompt, or list the changed lines of those sections."
+    },
+    {
+      "fix": "Log the route that actually happens on each try, or ask the owner right away when the route says to ask.",
+      "group": "followUps",
+      "id": "R4",
+      "impact": "Anyone reading the log gets a wrong account of when the owner was asked.",
+      "line": 314,
+      "path": "crates/adlc/src/engine/plan_route.rs",
+      "problem": "The run log records an owner question on each try even though no question was asked.",
+      "reviewer": "spec-diff",
+      "risk": "wrong-record",
+      "severity": "low",
+      "step": "review",
+      "text": "When route() returns `ask` (for example `bounds-revision-spent` for a second need after the automatic revision), route_build_plan_need does not ask. It counts a try, logs a plan-route event with route `ask`, and returns the plain refusal. The owner question comes only after FLAIL_LIMIT tries. The run log therefore records `ask` decisions that did not ask anyone. Done when 6 is met only after the tries end."
+    },
+    {
+      "fix": "Make the runtime use the tested function, or point the vectors at the function the runtime uses.",
+      "group": "followUps",
+      "id": "R5",
+      "impact": "The tests can pass while the real limit behaviour differs, so they give weak assurance.",
+      "line": 93,
+      "path": "crates/adlc/src/stop_point.rs",
+      "problem": "The new stop-decision rows test code that the running tool never uses.",
+      "reviewer": "spec-diff",
+      "risk": "ineffective-test",
+      "severity": "low",
+      "step": "review",
+      "text": "decide_with_route with plan_route=true is called only from the stop-decision vector test. The production decide() always passes false, and the runtime plan-route path uses plan_route::bound instead. The new stop-decision vector rows (Done when 7 and 13) therefore test code that no runtime path reaches."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 22,
+      "lightLines": 150,
+      "lines": 1754,
+      "modules": 3
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3121,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3121"
+  },
+  "run": "T-01MB19A8515EE7CEW8D1823TPM",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc/src/plan_route.rs applies the route rows across all needs in order, so PlanEdited wins with restore and a picked TestFirstChanged or Signal need wins over AppendixFailed; plan-route.jsonl rows plan-route.row1-edited-plan-wins-over-other-needs and plan-route.row2-picked-need-wins-over-appendix pin it, proof mismatches keep the owner-only revise plan, and docs/contract.md §6 states the order.",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "by": "crates/adlc/src/reopen.rs restore_approved_plan restores the latest passing plan-approval commit (else the round base), so a signed round revision is kept; crates/adlc/src/engine.rs keep_the_plan_restores_the_plan_and_the_gate_passes_the_round covers the restore and equal base/head digests, and docs/contract.md §6 states the snapshot.",
+          "item": 2,
+          "status": "covered"
+        },
+        {
+          "by": "crates/adlc/src/plan_route.rs row 6 returns ask when a report names a picked item with no usable verdict, before fallback; crates/adlc/src/plan_route/tests.rs the_plan_route_asks_without_a_usable_verdict covers a spent automatic round on a changed checkout, plan-route.row6-no-verdict-after-auto-round pins it, and docs/contract.md §6 states row 6.",
+          "item": 3,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "A round can have several needs at once, with conflicting routes: a changed test calls for revision, an agent-edited plan never offers revision, and a proof mismatch is owner-only. Which route takes precedence, and must the decision account for all needs together?"
+        },
+        {
+          "kind": "ambiguity",
+          "text": "After a signed round revision, a later need can lead to Keep the plan. Should restoration use the original round base or the most recently signed plan? The choice changes which approved work survives and how the pull request gate treats the result."
+        },
+        {
+          "kind": "ambiguity",
+          "text": "The spec says an open need starts revision after one automatic round, but also limits the fallback to a repeat done on an unchanged checkout and asks when there is no usable verdict. What happens when the agent changes other files, leaves the need open, and produces no usable verdict?"
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the saved refusal retains its plan need before accepting a report.",
+          "impact": "The report can bypass the new route and go to the owner instead of the judge or planner.",
+          "line": 298,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "A reported plan need can lose the reason for the refusal.",
+          "risk": "lost-refusal-cause",
+          "severity": "high",
+          "tag": "contract",
+          "text": "The routed refusal builds fresh facts with `facts_now` but never copies the supplied `cause` into them. The report handler in `engine/done.rs` selects this path only when `saved.facts.cause` is `PLAN_CAUSE` or `PLAN_EDITED_CAUSE`; unlike `ask_plan_route_owner`, this code does not assign it. Consequently a builder reporting a picked item after a retry-route refusal does not enter the new judge/route handling. Check that the refusal cause is persisted and that both judge verdicts reach the intended route."
+        },
+        {
+          "fix": "Check that a fixed check can run and clear its earlier failure before the build is refused.",
+          "impact": "The agent cannot finish the round without an unnecessary plan revision or owner intervention.",
+          "line": 1094,
+          "path": "crates/adlc/src/build_steps.rs",
+          "problem": "A fixed check can remain marked as failed and block the next build.",
+          "risk": "appendix-retry-blocked",
+          "severity": "high",
+          "tag": "contract",
+          "text": "The new `build-passed` event is written only after a passing round build, but the earlier round plan-need guard refuses the build while `appendix_failed_this_round` still sees the previous check failure. Thus after the agent fixes an Appendix check, the next `done` cannot reach the passing-build event that would clear that same need. The new unit test inserts that event directly and does not exercise the build guard."
+        },
+        {
+          "fix": "Check the run limits before starting any automatic revision.",
+          "impact": "The run can do more work or spend more money instead of asking the owner.",
+          "line": 288,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "An automatic revision can start after the run has reached its limit.",
+          "risk": "limits-bypassed",
+          "severity": "high",
+          "tag": "contract",
+          "text": "`route_build_plan_need` starts `Route::Revise` immediately, before it calls `plan_route_bound` below. A picked item naming a changed test therefore queues a planner even when `rounds.perRun` or the cost limit is already reached. The direct `Route::Revise` branch in `engine/done.rs` likewise starts a revision without checking the bound."
+        },
+        {
+          "fix": "Check that the automatic round uses its allowed tries before starting a revision.",
+          "impact": "The owner can be asked to approve a plan change before the agent has used its remaining tries.",
+          "line": 288,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "The automatic retry round can end after its first failed attempt.",
+          "risk": "automatic-tries-skipped",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "Once `give_plan_route_round` sets `retries` to 1, the next unchanged need causes `retry_or_revise` to return `Revise`. The unconditional early revise branch then queues a revision on the first failure of the new automatic round, rather than waiting until its tries end as required. This is independent of the explicit repeated-checkout fallback."
+        },
+        {
+          "fix": "Check whether the checkout is unchanged when selecting the route.",
+          "impact": "The agent can spend extra tries and an automatic round on an unchanged checkout.",
+          "line": 285,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "Repeating the same unsuccessful request does not trigger the promised fallback.",
+          "risk": "repeat-fallback-disabled",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The route table implements `repeat-fallback`, but both production `Facts` constructors pass `repeated: false`. A repeated `done` with an open retry-route need therefore cannot use this fallback, even though the contract requires revision on an unchanged checkout. The vector test passes `true` directly and does not cover the integration."
+        },
+        {
+          "fix": "Check that each automatic revision updates the run-wide round count.",
+          "impact": "Later automatic work can exceed the limit the owner set.",
+          "line": 150,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "An automatic revision is not counted against the run's round limit.",
+          "risk": "revision-not-counted",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "`start_round_revision` records `planRoute.revisions` in the feedback-round file, but does not call `stop_point::take_round` or otherwise update the run-wide count used by `plan_route_bound`. By contrast, `give_plan_route_round` explicitly calls `take_round`. A run can therefore spend revisions in feedback rounds without those revisions consuming `rounds.perRun`, contrary to the specified bound."
+        },
+        {
+          "fix": "Check the report and judge result for every kind of plan need.",
+          "impact": "The agent can retry when the owner needs a plan change, or when no judge gave a usable answer.",
+          "line": 136,
+          "path": "crates/adlc/src/plan_route.rs",
+          "problem": "A report about a failed check can ignore the judge's decision.",
+          "risk": "report-verdict-ignored",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "Rows 3 and 6 are nested under `has_plan_change_need`, which excludes `AppendixFailed`. With only an Appendix failure, a report naming a picked item and an `owner-needed` verdict falls through to row 5 and returns retry; an unavailable or unusable verdict is also ignored. The documented first-match table puts the report verdict rules ahead of the Appendix retry rule."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-correctness-1",
+          "reason": "The diff saves the facts returned by facts_now without setting cause. The dismissal depends on facts_now recovering the cause from the active trace, but neither that lookup nor the trace setup is shown, and the cited tests do not cover report admission.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Record the supplied cause on every routed refusal and test that both judge verdicts take their routes.",
+          "impact": "A picked item with a judge verdict gets an ordinary retry instead of the intended route.",
+          "line": 347,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "A follow-up report after a retry still loses its cause, so the special report handling is skipped.",
+          "risk": "wrong-route",
+          "severity": "high",
+          "text": "The fix still leaves the routed refusal facts built from `facts_now` without copying the supplied `cause`, so the report path in `engine/done.rs` that checks `saved.facts.cause` still skips the judge handling after a retry-route refusal. Set the cause on those facts for both judge verdicts and add a test that exercises a picked-item report after a retry."
+        },
+        {
+          "fix": "Add a test that exercises the build guard with a passing check and confirms the need clears.",
+          "impact": "A regression could again block a fixed Appendix check from clearing its plan need.",
+          "line": 1108,
+          "path": "crates/adlc/src/build_steps.rs",
+          "problem": "The new post-build check has no test that runs a real build and shows a passing check clears the need.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The fix moves the Appendix guard after the build and lets a passing build clear the need, but no test exercises that build guard. The existing unit test still inserts the passing-build event directly, so the regression the finding named remains uncovered. Add a test that runs the guard with a passing build."
+        },
+        {
+          "fix": "Add a test that runs done twice on an unchanged checkout and expects the repeat fallback.",
+          "impact": "A wrong fingerprint comparison could silently disable the repeat fallback in real runs.",
+          "line": 1039,
+          "path": "crates/adlc/src/engine/done.rs",
+          "problem": "The unchanged-checkout repeat check is new production logic with no test through the real done flow.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "text": "The fix computes `repeated_checkout` here and passes it into both production paths, but no test covers a repeated `done` on an unchanged checkout through this integration. The vector still supplies `repeated: true` directly. Add a test that runs `done` twice on an unchanged checkout and checks the repeat fallback fires."
+        }
+      ]
+    },
+    "review-r1-review-fix2.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Keep only ids that match the round's picked items and limit how many are stored.",
+          "impact": "A steered builder could put misleading text into a notice that looks like it comes from ADLC.",
+          "line": 1332,
+          "path": "crates/adlc/src/engine/packet.rs",
+          "problem": "Item ids the builder lists are shown to the owner without checking they are real picked items.",
+          "risk": "unvalidated-agent-text",
+          "severity": "low",
+          "tag": null,
+          "text": "`done` at a round build stores the agent-supplied `items` strings in the round file with only a nonempty check (`done_items` in engine/done.rs, `set_round_plan_left`). The pull-request packet then writes them unchanged into `leftItems` and into the ADLC-authored `notice` (\"The builder left these picked items for you: ...\"). The ids are not checked against the round's picked item ids, and their number and length have no limit. A builder that a hostile PR comment has steered can place free text in a notice that the owner reads as ADLC's own words. Keep only ids that match a picked item of the round, and cap how many are stored."
+        },
+        {
+          "fix": "Refuse the answer unless the round holds an automatic plan revision at build; check how answers map to options.",
+          "impact": "If the answer is accepted outside that case, a plan approval could be skipped.",
+          "line": 3853,
+          "path": "crates/adlc/src/engine.rs",
+          "problem": "The Keep the plan answer is not re-checked against the case that offers it.",
+          "risk": "approval-skip",
+          "severity": "low",
+          "tag": "sensitive",
+          "text": "The new `Keep the plan` branch runs for any `approval-` question whose chosen text is `keep the plan`, and calls `restore_approved_plan` and `reopen_build_after_keep_plan`. It checks that the answer came from the owner, but it does not check that the round's `planRevision` is an automatic revision at `build` (`round_plan_revision_at_build`), which is the only case where the choice is offered (approval_request.rs, planning.rs). Whether an earlier step rejects a choice that is not in the question's options is outside the diff, so I did not verify it. If it does not, the owner could skip a plan approval on a path that never offered this choice, for example with a typed reply. Add the `round_plan_revision_at_build` check in this branch."
+        },
+        {
+          "fix": "Show the changed lines of every plan section in the approval prompt, or confirm the full diff is shown.",
+          "impact": "A planner steered by PR comment text could change a commitment that the owner signs without seeing its words.",
+          "line": 811,
+          "path": "crates/adlc/src/approval_request.rs",
+          "problem": "The round approval prompt shows only line counts for most plan sections the planner may have edited.",
+          "risk": "approval-transparency",
+          "severity": "low",
+          "tag": "sensitive",
+          "text": "In a feedback round, `Reopen::question` now returns early with only the record bullets. The `Done when` changes are shown in full, but changes to Intent, Behavior choices, Out of scope, Known gaps, Quality repairs, Changed tests and Outside states appear only as `+N −M` counts. In the diff, the plan diff reaches the owner only through `file()`, which I could not confirm is shown at the prompt. The planner now runs from picked PR comment text with no owner route choice. The owner signs the whole plan hash, so a rewritten commitment in a non-Done-when section could be signed from a count alone. Check that the owner sees the plan diff at the prompt, or list the changed lines of those sections."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the run round total keeps the automatic round, and count the revision as one round.",
+          "impact": "The owner's run round limit is not applied to automatic retries and revisions as the plan promised.",
+          "line": 3660,
+          "path": "crates/adlc/src/signals.rs",
+          "problem": "Starting a plan revision erases the counted automatic round, and the revision itself is never counted.",
+          "risk": "limit-bypass",
+          "severity": "medium",
+          "tag": null,
+          "text": "The spec's behavior choice says the automatic retry round and the automatic revision both count against rounds.perRun and the cost limit (D4), and the contract repeats it. But reopen_plan_before_build_with, which every round revision runs, removes every `build:*` entry from st.rounds, and reopen_build_after_keep_plan does the same. This drops the round that give_plan_route_round took with take_round, so the automatic round no longer counts toward run_rounds. start_round_revision also takes no round for the revision itself. As a result, rounds.perRun can never be reached on this path through the automatic round and revision. Check how stop_point::run_rounds reads st.rounds. If it sums those entries, keep the counted rounds and take one for the revision."
+        },
+        {
+          "fix": "Check the run's limits before any automatic revision starts, and ask the owner when a limit is reached.",
+          "impact": "The run can spend past the owner's cost or round limit without asking them.",
+          "line": 289,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "An automatic plan revision can start even when the run already reached its round or cost limit.",
+          "risk": "limit-bypass",
+          "severity": "medium",
+          "tag": null,
+          "text": "Done when 7 says a reached run round limit or cost limit asks the owner. In route_build_plan_need, a row-2 `revise` (a picked item names the need) starts start_round_revision at once and never calls plan_route_bound. The report path in engine/done.rs does the same for `judge-owner-needed`. plan_route_bound, which holds the rounds.perRun and maxCostUsd checks, runs only after the builder's tries end. So a run that has already reached its round or cost limit still gets an automatic revision (planner dispatch and cost) with no owner question."
+        },
+        {
+          "fix": "Work out whether the checkout is unchanged since the last refusal and pass that into the route decision.",
+          "impact": "A builder that repeats the same finish uses up its tries instead of getting the promised revision.",
+          "line": 286,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "The rule that a repeated finish on an unchanged checkout starts a revision is never used.",
+          "risk": "missing-requirement",
+          "severity": "medium",
+          "tag": null,
+          "text": "The Implementation choices say a repeat `done` on an unchanged checkout with an open need falls back to `revise` once, and the contract says the same. The route table has a `repeat-fallback` row, but both production callers hard-code `repeated: false`: route_build_plan_need here and the report path in engine/done.rs (line 1277). Nothing computes whether the checkout is unchanged, so the repeat fallback can never fire at runtime. Only the vector exercises it."
+        },
+        {
+          "fix": "Record the owner as the source for this answer and check that the extra choice is offered only on automatic revisions.",
+          "impact": "The run records misstate who decided, and the owner can see an option meant only for automatic revisions.",
+          "line": 4320,
+          "path": "crates/adlc/src/engine.rs",
+          "problem": "A revision that the owner chose is recorded as one that ADLC chose by itself.",
+          "risk": "wrong-record",
+          "severity": "medium",
+          "tag": null,
+          "text": "When the owner answers `revise plan` on the handover question, this path now calls start_round_revision with row `owner-revise`. That records planRevision with `by: \"core\"` and writes a change request that says `ADLC routed a plan change`. It also sets the revision count to 1 and, when the cause is not round-plan-revision, makes the approval offer `Keep the plan`, which the spec and D3 limit to an automatic revision. Done when 12 asks the round file and log to name ADLC as the source of the route. Here the owner chose the route, so the record names the wrong source."
+        },
+        {
+          "fix": "Log the route that actually happens on each try, or ask the owner right away when the route says to ask.",
+          "impact": "Anyone reading the log gets a wrong account of when the owner was asked.",
+          "line": 314,
+          "path": "crates/adlc/src/engine/plan_route.rs",
+          "problem": "The run log records an owner question on each try even though no question was asked.",
+          "risk": "wrong-record",
+          "severity": "low",
+          "tag": null,
+          "text": "When route() returns `ask` (for example `bounds-revision-spent` for a second need after the automatic revision), route_build_plan_need does not ask. It counts a try, logs a plan-route event with route `ask`, and returns the plain refusal. The owner question comes only after FLAIL_LIMIT tries. The run log therefore records `ask` decisions that did not ask anyone. Done when 6 is met only after the tries end."
+        },
+        {
+          "fix": "Make the runtime use the tested function, or point the vectors at the function the runtime uses.",
+          "impact": "The tests can pass while the real limit behaviour differs, so they give weak assurance.",
+          "line": 93,
+          "path": "crates/adlc/src/stop_point.rs",
+          "problem": "The new stop-decision rows test code that the running tool never uses.",
+          "risk": "ineffective-test",
+          "severity": "low",
+          "tag": null,
+          "text": "decide_with_route with plan_route=true is called only from the stop-decision vector test. The production decide() always passes false, and the runtime plan-route path uses plan_route::bound instead. The new stop-decision vector rows (Done when 7 and 13) therefore test code that no runtime path reaches."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc --lib plan_route",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3109-823tpm/spec.md",
+              "crates/adlc/src/build_steps.rs",
+              "crates/adlc/src/engine.rs",
+              "crates/adlc/src/engine/plan_route.rs",
+              "crates/adlc/src/engine/handover.rs",
+              "crates/adlc/src/engine/done.rs",
+              "crates/adlc-packs/src/trace.rs",
+              "crates/adlc/src/plan_route.rs",
+              "crates/adlc/src/plan_route/tests.rs",
+              "conformance/vectors/run-state/plan-route.jsonl"
+            ]
+          },
+          "id": "R1-fix1-1",
+          "reason": "The initial build refusal at the cited site gets its cause from the active check trace: flail_with_source and facts_now call the same refusal_cause lookup. The loss occurs one call later, in retry_plan_need_after_report. That helper receives the previous cause but saves fresh facts from the report request, before any build check records that cause in this request. The next done takes that refusal and skips the feedback-round judge route because saved.facts.cause is missing. The ordinary blocker flow may still judge the report, but it does not apply the feedback-round routes. The five focused route tests passed; they supply the verdicts directly and do not check this sequence. Assigning the cause before saving the report retry refusal can fix it; assigning it only at the cited initial-refusal site cannot. A test can keep the need open but change the checkout before the follow-up report so the agent-fix case counts a try rather than taking the unchanged-repeat fallback.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc --lib plan_route",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test passes_gate feedback_round_test_first_change_goes_to_the_planner_without_a_question",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3109-823tpm/spec.md",
+              "crates/adlc/src/build_steps.rs",
+              "crates/adlc/src/round_scope.rs",
+              "crates/adlc/src/plan_route/tests.rs",
+              "crates/adlc-next/tests/passes_gate/run_passes_gate.rs"
+            ]
+          },
+          "id": "R1-fix1-2",
+          "reason": "The named Appendix test passed, but writes BUILD_PASSED_EVENT itself and only checks the log reader. The focused gate test also passed, but its round build follows a changed-test revision and does not start with an open Appendix failure. Neither test would catch an early return before check_build_mode in build_with_selection. The proposed test can seed a failed Appendix record in an active round, run the actual build with a passing check and no other plan needs, then assert that the build passes and its emitted event clears the need.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc --lib plan_route",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc --lib an_unchanged_repeat_of_a_deterministic_failure_runs_no_check",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test passes_gate feedback_round_test_first_change_goes_to_the_planner_without_a_question",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3109-823tpm/spec.md",
+              "crates/adlc/src/engine/done.rs",
+              "crates/adlc/src/engine/handover.rs",
+              "crates/adlc/src/engine.rs",
+              "crates/adlc/src/engine/plan_route.rs",
+              "crates/adlc/src/plan_route.rs",
+              "crates/adlc/src/plan_route/tests.rs",
+              "conformance/vectors/run-state/plan-route.jsonl",
+              "crates/adlc-next/tests/passes_gate/run_passes_gate.rs"
+            ]
+          },
+          "id": "R1-fix1-3",
+          "reason": "done computes repeated_checkout from the saved refusal's checkout and ignored-file fingerprints and forwards it to plan routing. The focused route tests passed, but the repeat vector supplies repeated=true directly. The existing unchanged deterministic failure test passed but checks generic check reuse, not a feedback-round plan revision. The focused gate test passed but routes its first refusal from a picked item that matches the changed test. Two real done calls on a fresh feedback round can cover the gap: leave a retryable need open, avoid a matching picked item or reached limit, and assert a retry on the first call and a revision logged as repeat-fallback on the second, with no intervening checkout change.",
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc/src/engine/plan_route.rs adds a comment that turns off a check.",
+        "signal": "lint-ignore"
+      },
+      {
+        "reason": "crates/adlc/src/engine/owner_ask.rs no longer defines 'approval'.",
+        "signal": "removal"
+      },
+      {
+        "reason": "The change has 1524 changed lines (limit 500), 22 files (limit 20)",
+        "signal": "wide-change"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.224d74104a3959f02040628ea5fc510b855c056a",
+        "commitTime": 1798559904,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 7,
+            "id": "correctness",
+            "raised": 7
+          },
+          {
+            "confirmed": 3,
+            "id": "fix",
+            "raised": 3
+          },
+          {
+            "followUps": 3,
+            "id": "security",
+            "raised": 3
+          },
+          {
+            "confirmed": 4,
+            "followUps": 2,
+            "id": "spec-diff",
+            "raised": 6
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 28
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":24114,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":1}},"phase":1,"refusals":{"existing-tests-hint":2,"plan-rules":2},"startedAt":1798560890404,"step":"plan","testMs":0,"usage":[{"costUsd":0.9457440000000001,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":19,"ms":173696,"tokens":18193},"tokens":{"cacheRead":1052180,"cacheWrite":74256,"input":42,"output":16346,"reasoning":1847}}],"wallMs":170733},
+      {"adlcMs":4256,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.5,"otherActive":1,"otherChecks":1}},"ownerWaitMs":83316,"phase":1,"startedAt":1798561061137,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.25574359999999996,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":3,"ms":75483,"tokens":3303},"tokens":{"cacheRead":502928,"cacheWrite":17418,"input":12,"output":3401}}],"wallMs":83316},
+      {"adlcMs":6451,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.4,"otherActive":1,"otherChecks":1}},"phase":1,"startedAt":1798561144453,"step":"premortem","testMs":0,"usage":[{"costUsd":0.13754680000000002,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":2,"ms":5272,"tokens":483},"tokens":{"cacheRead":584754,"cacheWrite":1752,"input":14,"output":573,"reasoning":16}},{"costUsd":0.026385899999999997,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":12979,"tokens":529},"tokens":{"cacheRead":30263,"cacheWrite":17695,"input":9,"output":549}}],"wallMs":26972},
+      {"adlcMs":12737,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":1}},"phase":3,"startedAt":1798561171425,"step":"test-first","testMs":0,"usage":[{"costUsd":0.058998,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":1,"ms":18468,"tokens":75},"tokens":{"cacheRead":117725,"cacheWrite":6789,"input":2,"output":75}}],"wallMs":18476},
+      {"adlcMs":561406,"buildMs":6174,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":1}},"phase":4,"refusals":{"premortem-cover":1},"rounds":[{"startedAt":1798561189901,"wallMs":550788},{"startedAt":1798564269378,"wallMs":160267},{"startedAt":1798564533566,"wallMs":217160}],"step":"build","testMs":209681,"usage":[{"costUsd":0.23500241000000002,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":3732133,"cacheWrite":5904,"input":84353,"output":21760,"reasoning":92}}],"wallMs":928215},
+      {"adlcMs":134077,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.8,"otherActive":2,"otherChecks":1}},"phase":4,"refusals":{"lint-failed":1},"rounds":[{"startedAt":1798561740689,"wallMs":43424},{"startedAt":1798564429645,"wallMs":103921},{"startedAt":1798564750726,"wallMs":12309}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.30846851000000003,"role":"main","tokens":{"cacheRead":1295514,"cacheWrite":7729,"input":909,"output":1334,"reasoning":332}}],"wallMs":159654},
+      {"adlcMs":7572,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":2,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798561784113,"wallMs":9140},{"startedAt":1798564763035,"wallMs":3800}],"step":"removal-check","testMs":0,"usage":[{"costUsd":0.1025906,"role":"main","tokens":{"cacheRead":543932,"cacheWrite":2498,"input":964,"output":215}}],"wallMs":12940},
+      {"adlcMs":32505,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":2,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798561793253,"wallMs":30099},{"startedAt":1798564766835,"wallMs":23742}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.2649206,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":4,"ms":49890,"tokens":1892},"tokens":{"cacheRead":1017283,"cacheWrite":4448,"input":16,"output":1958}},{"costUsd":0.00211617,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3462,"tokens":320},"tokens":{"cacheRead":13007,"cacheWrite":14604,"input":6,"output":320}}],"wallMs":53841},
+      {"adlcMs":766567,"buildMs":130590,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":2,"otherChecks":0}},"phase":5,"refusals":{"interrupted-evidence":3,"reviewer-not-answered":2,"unclassified":1},"rounds":[{"startedAt":1798561823352,"wallMs":2446026},{"startedAt":1798564790577,"wallMs":763340}],"step":"review","testMs":559501,"usage":[{"costUsd":4.44277316,"role":"main","tokens":{"cacheRead":38003806,"cacheWrite":202085,"input":218506,"output":125797,"reasoning":2544}},{"costUsd":0.34074125000000005,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":36,"ms":217492,"tokens":9078},"tokens":{"cacheRead":1455620,"cacheWrite":177781,"input":114,"output":9124}},{"costUsd":0.026092,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"reviewer.dismissal","speed":{"messages":2,"ms":6641,"tokens":338},"tokens":{"cacheRead":45790,"cacheWrite":7158,"input":9,"output":360}},{"costUsd":0.06625753,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":4,"ms":254018,"tokens":60184},"tokens":{"cacheRead":166656,"input":20777,"output":60230}},{"costUsd":0.8105892000000001,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":23,"ms":198174,"tokens":21914},"tokens":{"cacheRead":918852,"cacheWrite":199784,"input":52,"output":7653,"reasoning":14261}},{"costUsd":1.6065072,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":26,"ms":204393,"tokens":19522},"tokens":{"cacheRead":1430966,"cacheWrite":185930,"input":56,"output":8897,"reasoning":10625}},{"costUsd":0.6677320000000001,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":14,"ms":96214,"tokens":2145},"tokens":{"cacheRead":602060,"input":125975,"output":2171}},{"costUsd":0.15816369000000005,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":79,"ms":363263,"tokens":45728},"tokens":{"cacheRead":12415488,"input":201433,"output":45728}}],"wallMs":3209366}
+    ]
+  }
+}

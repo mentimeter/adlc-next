@@ -507,6 +507,7 @@ impl Engine {
         req: &Value,
         announce: &mut dyn FnMut(ReplyBudget),
         phased: bool,
+        progress: bool,
     ) -> Result<Value, Refusal> {
         let Some(obj) = req.as_object() else {
             return Err(bad_request(
@@ -666,7 +667,7 @@ impl Engine {
                     start.insert("op".into(), json!("start"));
                     start.insert("session".into(), json!(session));
                     start.insert("request".into(), json!(words));
-                    self.dispatch(&Value::Object(start), announce, phased)
+                    self.dispatch(&Value::Object(start), announce, phased, progress)
                 }
             };
         }
@@ -1553,7 +1554,8 @@ impl Engine {
         // those checks and still before any step check can run.
         if op == "done" && interrupted.is_none() {
             let step = self.open_step(&st, &repo).map(|step| step.id);
-            let tip = crate::done_running::chain_tip(&repo.top, &st.run);
+            let tip = crate::done_running::chain_tip(&repo.top, &st.run)
+                .map_err(|error| logged(Refusal::new("evidence", error.message, error.next)))?;
             done_running = Some(
                 crate::done_running::Marker::begin_call_with_tip(
                     &dir,
@@ -1561,7 +1563,7 @@ impl Engine {
                     step,
                     crate::done_running::call_id(obj.get("checkCallId")),
                     step.map(|_| st.open),
-                    tip.as_deref(),
+                    Some(&tip),
                 )
                 .map_err(|error| logged(state_io(&dir, &error)))?,
             );
@@ -1610,7 +1612,16 @@ impl Engine {
                 ))
             }
             "next" if closes_approval => self
-                .done(&mut st, &repo, &Map::new(), announce, true)
+                .done(
+                    &mut st,
+                    &repo,
+                    &Map::new(),
+                    announce,
+                    super::done::DoneCall {
+                        may_settle_express: true,
+                        progress,
+                    },
+                )
                 .map(|mut reply| {
                     if let Some(instruction) = reply["instruction"].as_str() {
                         reply["instruction"] =
@@ -1674,11 +1685,23 @@ impl Engine {
                                     &repo,
                                     &retry,
                                     announce,
-                                    false,
+                                    super::done::DoneCall {
+                                        may_settle_express: false,
+                                        progress,
+                                    },
                                     &mut done_running,
                                 )
                             } else {
-                                self.done(&mut st, &repo, &Map::new(), announce, false)
+                                self.done(
+                                    &mut st,
+                                    &repo,
+                                    &Map::new(),
+                                    announce,
+                                    super::done::DoneCall {
+                                        may_settle_express: false,
+                                        progress,
+                                    },
+                                )
                             }
                         } else {
                             self.packet(&st, &repo)
@@ -1688,10 +1711,27 @@ impl Engine {
                     self.packet(&st, &repo)
                 }
             }
-            "done" if interrupted.is_some() => {
-                self.done_retry(&mut st, &repo, obj, announce, true, &mut done_running)
-            }
-            "done" => self.done(&mut st, &repo, obj, announce, true),
+            "done" if interrupted.is_some() => self.done_retry(
+                &mut st,
+                &repo,
+                obj,
+                announce,
+                super::done::DoneCall {
+                    may_settle_express: true,
+                    progress,
+                },
+                &mut done_running,
+            ),
+            "done" => self.done(
+                &mut st,
+                &repo,
+                obj,
+                announce,
+                super::done::DoneCall {
+                    may_settle_express: true,
+                    progress,
+                },
+            ),
             "answer"
                 if recovered
                     && obj.get("question").and_then(Value::as_str)

@@ -99,6 +99,7 @@ mod plan_diagram;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;
+mod plan_route;
 pub mod planning;
 mod practice_records;
 pub mod premortem_step;

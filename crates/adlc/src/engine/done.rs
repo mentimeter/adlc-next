@@ -1,11 +1,12 @@
 //! The `done` verb: the step check, the advance and the finish of a run.
 
 use super::{
-    DISPATCH_DESCRIPTION, DONE_REPLY_MARGIN, Engine, HOST_REPLY_LIMIT, ReplyBudget,
-    WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request, clean_before_check,
-    done_reply_budget, handover, now_millis, state_io,
+    DISPATCH_DESCRIPTION, DONE_PROGRESS_LIMIT, DONE_REPLY_MARGIN, Engine, HOST_REPLY_LIMIT,
+    ReplyBudget, WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request,
+    clean_before_check, done_reply_budget, handover, now_millis, state_io,
 };
 use crate::git::Repo;
+use crate::plan_route::Route;
 use crate::pull_request_step::footer_summary;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
@@ -31,53 +32,37 @@ pub(super) fn blocker_text(
         crate::resume::stop_effect(run)
     );
     let note = |line: String| {
-        crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
+        crate::owner_message::OwnerNote::new(crate::blocker_report::HEADLINE)
             .line(line)
             .line(crate::owner_message::safe_line())
             .reply("retry")
             .detail(details.clone())
     };
-    // The chat line names the blocker. A report whose first clause cannot fit the note keeps
-    // the general line; the whole report stays in the details.
+    // The chat line names the whole shown first sentence of the blocker report. A longer first
+    // sentence is refused before the owner sees the question; if the line still cannot fit the
+    // note, the note keeps the general line. The whole report stays in the details.
     blocker_summary(report)
-        .map(|summary| note(format!("The agent found a blocker: {summary}")))
+        .map(|summary| {
+            note(format!("{}{summary}", crate::blocker_report::LINE_LEAD)).allow_blocker_line()
+        })
         .filter(crate::owner_message::OwnerNote::is_valid)
         .unwrap_or_else(|| note("The agent reported a blocker it cannot fix alone.".into()))
         .finish("done.blocker")
         .render()
 }
 
-/// The most words of the blocker clause in the chat line.
-const BLOCKER_SUMMARY_WORDS: usize = 10;
-
-/// The first clause of the agent's report, in at most [`BLOCKER_SUMMARY_WORDS`] words, for
-/// the line "The agent found a blocker: …". It ends with a full stop, or with "…" when it is
-/// cut. `None` when the report has no text.
+/// The shown first sentence of the agent's report, in at most
+/// [`crate::blocker_report::SENTENCE_WORDS_MAX`] words, for the blocker line. It ends with a
+/// full stop. `None` when the report has no text or the shown sentence is too long.
 fn blocker_summary(report: &str) -> Option<String> {
-    let first = report
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?
-        .replace('`', "");
-    let sentence = first
-        .split_once(". ")
-        .map_or(first.as_str(), |(head, _)| head);
-    // "X: why" names the blocker in X. When X is only a label such as "Blocker", the blocker
-    // follows the colon.
-    let clause = match sentence.split_once(": ") {
-        Some((head, _)) if head.split_whitespace().count() >= 3 => head,
-        Some((_, tail)) => tail,
-        None => sentence,
-    };
-    let clause = clause.trim().trim_end_matches(['.', ':', ';', ',']).trim();
-    let words: Vec<&str> = clause.split_whitespace().collect();
+    let sentence = crate::blocker_report::shown_sentence(report)?;
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    if words.len() > crate::blocker_report::SENTENCE_WORDS_MAX {
+        return None;
+    }
     let first_word = *words.first()?;
-    let mut text = if words.len() > BLOCKER_SUMMARY_WORDS {
-        format!("{}…", words[..BLOCKER_SUMMARY_WORDS].join(" "))
-    } else {
-        format!("{}.", words.join(" "))
-    };
-    // Lower the first letter of an ordinary word, so the clause reads on after the colon.
+    let mut text = format!("{}.", words.join(" "));
+    // Lower the first letter of an ordinary word, so the sentence reads on after the lead.
     let mut chars = first_word.chars();
     if let (Some(head), Some(next)) = (chars.next(), chars.next())
         && head.is_uppercase()
@@ -371,6 +356,40 @@ fn record_tests_outside_change(
     Ok(())
 }
 
+/// The picked item ids that the builder lists as left for the owner on `done` at a round's
+/// `build`, from the `items` field.
+fn done_items(obj: &Map<String, Value>) -> Result<Option<Vec<String>>, Refusal> {
+    let next = "Send the picked item ids in `items` as a list of strings, or leave `items` out.";
+    match obj.get("items") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) => {
+            let ids: Vec<String> = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if ids.len() != list.len() {
+                return Err(bad_request(
+                    "`items` must hold only nonempty strings.",
+                    next,
+                ));
+            }
+            Ok(Some(ids))
+        }
+        Some(Value::String(text)) => Ok(Some(
+            text.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
+        Some(_) => Err(bad_request(
+            "`items` must be a list of strings or space-separated text.",
+            next,
+        )),
+    }
+}
+
 /// The description on `done` at `pull-request`, from the `text` field.
 fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
@@ -396,6 +415,13 @@ struct SortedBlocker {
     verdict: Option<crate::decision_judge::Verdict>,
     /// Whether the cheap fallback judge gave a usable answer, when ADLC asked it.
     fallback: Option<bool>,
+}
+
+/// The per-call options of a `done` request.
+#[derive(Clone, Copy)]
+pub(super) struct DoneCall {
+    pub may_settle_express: bool,
+    pub progress: bool,
 }
 
 impl Engine {
@@ -815,9 +841,9 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
     ) -> Result<Value, Refusal> {
-        self.done_inner(st, repo, obj, announce, may_settle_express, None)
+        self.done_inner(st, repo, obj, announce, call, None)
     }
 
     /// A retry retains its old marker until the check is ready to start. The guard then lives
@@ -828,10 +854,10 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         marker: &mut Option<crate::done_running::Marker>,
     ) -> Result<Value, Refusal> {
-        self.done_inner(st, repo, obj, announce, may_settle_express, Some(marker))
+        self.done_inner(st, repo, obj, announce, call, Some(marker))
     }
 
     fn done_inner(
@@ -840,7 +866,7 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         marker: Option<&mut Option<crate::done_running::Marker>>,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -859,7 +885,7 @@ impl Engine {
         );
         adlc_packs::command::slots::using(slots, || {
             adlc_packs::command::recording_groups_in(&dir, || {
-                self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
+                self.done_recorded(st, repo, obj, announce, call, marker)
             })
         })
     }
@@ -870,9 +896,13 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
-        may_settle_express: bool,
+        call: DoneCall,
         mut marker: Option<&mut Option<crate::done_running::Marker>>,
     ) -> Result<Value, Refusal> {
+        let DoneCall {
+            may_settle_express,
+            progress,
+        } = call;
         // The wait count of a step lasts until the step passes or the owner
         // answers. A done that returns early keeps it, so early returns cannot
         // reset the cap.
@@ -1001,6 +1031,20 @@ impl Engine {
                 "Restore signals.json and use the original step table.",
             )
         })?;
+        // Whether this `done` repeats the last counted refusal on an unchanged checkout.
+        let repeated_checkout = last_refusal
+            .as_ref()
+            .filter(|saved| saved.step == open.id)
+            .and_then(|saved| saved.facts.as_ref())
+            .is_some_and(|facts| {
+                let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&dir));
+                let ignored = handover::ignored_digest(&repo.top, &dir);
+                current.is_some()
+                    && facts.tree.as_deref() == current.as_deref()
+                    && facts.ignored.is_some()
+                    && facts.ignored == ignored
+            });
+        let left_items = done_items(obj)?;
         let named = match obj.get("step") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.as_str()),
@@ -1177,10 +1221,179 @@ impl Engine {
             } else {
                 let saved_refusal = last_refusal.as_ref().filter(|saved| saved.step == open.id);
                 let saved = saved_refusal.map(|saved| saved.message.clone());
-                if let Err((message, next)) =
-                    crate::blocker_report::check_after(saved.as_deref(), report)
+                let plan_need_saved = saved_refusal.filter(|saved| {
+                    open.id == "build"
+                        && matches!(
+                            saved
+                                .facts
+                                .as_ref()
+                                .and_then(|facts| facts.cause.as_deref()),
+                            Some(
+                                crate::round_scope::PLAN_CAUSE
+                                    | crate::round_scope::PLAN_EDITED_CAUSE
+                            )
+                        )
+                });
+                if plan_need_saved.is_none()
+                    && let Err((message, next)) =
+                        crate::blocker_report::check_after(saved.as_deref(), report)
                 {
                     return Err(bad_request(&message, next));
+                }
+                // The builder reported a plan need inside a feedback round: route it from
+                // its records. A report naming a picked item goes to the judge; the owner
+                // signs any revised plan.
+                if let Some(saved) = plan_need_saved
+                    && let Some((needs, picked)) = self.round_plan_facts(
+                        st,
+                        repo,
+                        saved
+                            .facts
+                            .as_ref()
+                            .and_then(|facts| facts.cause.as_deref()),
+                    )
+                {
+                    let cause = saved
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| facts.cause.clone())
+                        .unwrap_or_default();
+                    let named = crate::plan_route::named_item(report, &picked);
+                    let sorted = if named.is_some() {
+                        self.sort_blocker(
+                            st,
+                            repo,
+                            obj,
+                            open.id,
+                            Some(saved.message.as_str()),
+                            report,
+                        )?
+                    } else {
+                        None
+                    };
+                    blocker_fallback = sorted.as_ref().and_then(|sorted| sorted.fallback);
+                    let verdict = sorted.and_then(|sorted| sorted.verdict);
+                    let verdict_str = verdict.as_ref().map(|verdict| verdict.verdict);
+                    let (retries, revisions) = Self::round_plan_counts(&dir);
+                    let facts = crate::plan_route::Facts {
+                        needs: &needs,
+                        picked: &picked,
+                        report_item: named,
+                        verdict: verdict_str,
+                        retries,
+                        revisions,
+                        repeated: repeated_checkout,
+                    };
+                    let decision = crate::plan_route::route(&facts);
+                    // The automatic round fallback waits until the new tries end. A reached
+                    // run limit asks the owner before any other automatic revision starts.
+                    let decision = if decision.route == Route::Revise
+                        && decision.row == "auto-round-fallback"
+                    {
+                        crate::plan_route::Decision {
+                            route: Route::Retry,
+                            row: decision.row,
+                        }
+                    } else if decision.route == Route::Revise {
+                        match self.plan_route_bound(st, repo, &dir, &cause) {
+                            Some(bound) if bound.route == Route::Ask => bound,
+                            _ => decision,
+                        }
+                    } else {
+                        decision
+                    };
+                    let message = saved.message.clone();
+                    match decision.route {
+                        Route::Revise => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Revise,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "revise",
+                                    "reason": "ADLC routed the plan need to the planner.",
+                                }),
+                            );
+                            self.start_round_revision(
+                                st,
+                                repo,
+                                &needs,
+                                Some(report),
+                                &decision.row,
+                            )?;
+                            return Err(Refusal::new(
+                                "not-ready",
+                                message,
+                                "ADLC queued a plan approval for the round's plan revision. Call next to show the plan approval and dispatch the planner.",
+                            ));
+                        }
+                        Route::Ask => {
+                            self.log_plan_route(
+                                &dir,
+                                Route::Ask,
+                                &decision.row,
+                                &needs,
+                                named,
+                                verdict_str,
+                            )?;
+                            st.counted_refusal = Some(saved.clone());
+                            let _ = state::append_log(
+                                &dir,
+                                &json!({
+                                    "ts": super::now_millis(),
+                                    "event": "blocker-report",
+                                    "step": open.id,
+                                    "outcome": "owner-needed",
+                                    "reason": if decision.row.starts_with("bounds-") {
+                                        "ADLC asks the owner because a limit is reached."
+                                    } else {
+                                        "ADLC asks the owner because no route rule decided."
+                                    },
+                                }),
+                            );
+                            return Err(self.ask_plan_route_owner(
+                                st,
+                                repo,
+                                &dir,
+                                &cause,
+                                &message,
+                                saved.facts.as_ref(),
+                                Some(report),
+                            )?);
+                        }
+                        Route::Retry | Route::Restore => {
+                            let reason = verdict.as_ref().map_or_else(
+                                || {
+                                    "The judge found that the agent can remove this blocker without the owner."
+                                        .to_string()
+                                },
+                                |verdict| verdict.reason.clone(),
+                            );
+                            let mut event = json!({
+                                "ts": super::now_millis(),
+                                "event": "blocker-report",
+                                "step": open.id,
+                                "outcome": "agent-fix",
+                                "reason": reason,
+                            });
+                            if let Some(fallback) = blocker_fallback {
+                                event["fallback"] = json!(fallback);
+                            }
+                            let _ = state::append_log(&dir, &event);
+                            return Err(self.retry_plan_need_after_report(
+                                st, repo, &dir, &cause, &message, report, &decision, &needs,
+                            )?);
+                        }
+                    }
                 }
                 // A saved refusal from a failed check settles through the check rule.
                 // ADLC does not dispatch the triage judge for it. On an unchanged checkout it
@@ -1435,6 +1648,7 @@ impl Engine {
             }
         }
         let mut recovered_pass = false;
+        let mut recovered_tip: Option<String> = None;
         if marker.is_some() && open.id == "advisory-check" {
             // A verdict or not-run record can be durable before progress is saved, and the
             // marker does not bind that record to this attempt. Re-querying can overwrite it.
@@ -1447,32 +1661,35 @@ impl Engine {
         if marker.is_some() {
             // A pass can reach the certificate ref before the run state advances. The marker
             // records the chain tip at the start of the attempt, so ADLC can tell a pass that
-            // this attempt wrote from an older one. A pass from this attempt finishes the
-            // step without rerunning its check or appending another statement. Any other
-            // passing statement refuses, so ADLC neither reruns nor appends evidence.
+            // this attempt wrote from an older one. Statements at or before the tip belong to
+            // earlier visits, so the check runs as usual. A pass after the tip for this tree
+            // finishes the step without rerunning its check or appending another statement.
+            // Without a known tip, any passing statement for the step refuses, so ADLC
+            // neither reruns nor appends evidence.
             let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
                 .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
             let last = entries.len().saturating_sub(1);
             // The first statement that the interrupted attempt appended. An unrecorded tip,
             // or a tip no longer in the chain, proves nothing.
-            let first_new = crate::done_running::interrupted(&dir)
+            let marker_tip = crate::done_running::interrupted(&dir)
                 .map_err(|error| state_io(&dir, &error))?
                 .and_then(|marker| {
                     marker
                         .get("chainTip")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
-                })
-                .and_then(|tip| {
-                    if tip.is_empty() {
-                        Some(0)
-                    } else {
-                        entries
-                            .iter()
-                            .position(|(commit, _)| commit == &tip)
-                            .map(|index| index + 1)
-                    }
                 });
+            let first_new = marker_tip.as_deref().and_then(|tip| {
+                if tip.is_empty() {
+                    Some(0)
+                } else {
+                    entries
+                        .iter()
+                        .position(|(commit, _)| commit == tip)
+                        .map(|index| index + 1)
+                }
+            });
+            let mut current_tree: Option<String> = None;
             for (index, (_, bytes)) in entries.into_iter().enumerate() {
                 let statement: adlc_evidence::Statement =
                     serde_json::from_slice(&bytes).map_err(|error| {
@@ -1504,17 +1721,41 @@ impl Engine {
                     && (statement.predicate.step == open.id
                         || (index == last && adlc_evidence::closing(&statement.predicate.step)))
                 {
-                    if first_new.is_some_and(|first| index >= first) {
-                        recovered_pass = true;
-                    } else {
-                        return Err(Refusal::new(
-                            "interrupted-evidence",
-                            format!(
-                                "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
-                                open.id
-                            ),
-                            "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
-                        ));
+                    match first_new {
+                        Some(first) if index < first => {
+                            // The statement belongs to an earlier visit, not to this attempt.
+                        }
+                        Some(_) => {
+                            let tree = match &current_tree {
+                                Some(tree) => tree.clone(),
+                                None => {
+                                    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+                                        .map_err(|error| {
+                                            Refusal::new("evidence", error.message, error.next)
+                                        })?
+                                        .git_tree;
+                                    current_tree = Some(tree.clone());
+                                    tree
+                                }
+                            };
+                            let same_tree = statement.subject.iter().any(|subject| {
+                                subject.name == "change" && subject.digest.git_tree == tree
+                            });
+                            if same_tree {
+                                recovered_pass = true;
+                                recovered_tip = marker_tip.clone();
+                            }
+                        }
+                        None => {
+                            return Err(Refusal::new(
+                                "interrupted-evidence",
+                                format!(
+                                    "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
+                                    open.id
+                                ),
+                                "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
+                            ));
+                        }
                     }
                 }
             }
@@ -1603,7 +1844,11 @@ impl Engine {
         }
         if open.id == "plan"
             && crate::retroactive::planning_read::first_done(repo, st, || {
-                announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
+                if progress {
+                    announce(ReplyBudget::Progress(DONE_PROGRESS_LIMIT));
+                } else {
+                    announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
+                }
             })?
         {
             return self.packet(st, repo);
@@ -1611,13 +1856,20 @@ impl Engine {
         if open.id == "premortem" {
             crate::premortem_step::require_committed_answer(repo, &dir, st.folder())?;
         }
-        // The limit is announced before the clean-tree and test checks, so the adapter knows at once
-        // that this done may run long (contract §7, "Reply limits").
+        // The limit or the progress frame is announced before the clean-tree and test checks,
+        // so the adapter knows at once that this done may run long (contract §7, "Reply limits").
         // The run's step budget comes from the config at the run base.
         let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
-        let limit = done_reply_budget(open.id, commands, closing && self.table.signal_driven());
+        let heartbeat = progress;
+        let limit = done_reply_budget(
+            open.id,
+            commands,
+            closing && self.table.signal_driven(),
+            progress,
+        );
         // A fix can run commands and then start another reviewer round on this done.
-        let limit = if crate::second_opinion_step::review_like(open.id)
+        let limit = if !heartbeat
+            && crate::second_opinion_step::review_like(open.id)
             && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
                 state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
             }) {
@@ -1626,7 +1878,11 @@ impl Engine {
             limit
         };
         if let Some(limit) = limit {
-            announce(ReplyBudget::Work(limit));
+            if heartbeat {
+                announce(ReplyBudget::Progress(limit));
+            } else {
+                announce(ReplyBudget::Work(limit));
+            }
         }
         // Commit the pre-review answers that the review takes before ADLC records the
         // checked HEAD. Otherwise ADLC's own commit inside the check moves HEAD and the
@@ -1855,16 +2111,7 @@ impl Engine {
             if let Some(marker) = marker {
                 // Keep the interrupted attempt's tip, so a second crash during this
                 // recovery still proves that the pass came from this step's attempt.
-                let tip = crate::done_running::interrupted(&dir)
-                    .map_err(|error| state_io(&dir, &error))?
-                    .and_then(|marker| {
-                        marker
-                            .get("chainTip")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .or_else(|| crate::done_running::chain_tip(&repo.top, &st.run))
-                    .unwrap_or_default();
+                let tip = recovered_tip.as_deref().unwrap_or_default();
                 *marker = Some(
                     crate::done_running::Marker::retry_call_with_tip(
                         &dir,
@@ -1872,7 +2119,7 @@ impl Engine {
                         Some(open.id),
                         crate::done_running::call_id(obj.get("checkCallId")),
                         Some(st.open),
-                        Some(&tip),
+                        Some(tip),
                     )
                     .map_err(|error| state_io(&dir, &error))?,
                 );
@@ -1902,7 +2149,8 @@ impl Engine {
                         deferred_learn_notice = learned;
                     }
                     if let Some(marker) = marker {
-                        let tip = crate::done_running::chain_tip(&repo.top, &st.run);
+                        let tip = crate::done_running::chain_tip(&repo.top, &st.run)
+                            .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
                         *marker = Some(
                             crate::done_running::Marker::retry_call_with_tip(
                                 &dir,
@@ -1910,7 +2158,7 @@ impl Engine {
                                 Some(open.id),
                                 crate::done_running::call_id(obj.get("checkCallId")),
                                 Some(st.open),
-                                tip.as_deref(),
+                                Some(&tip),
                             )
                             .map_err(|error| state_io(&dir, &error))?,
                         );
@@ -2298,20 +2546,29 @@ impl Engine {
                 {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    )
                 };
-                Err(refuse(
-                    self,
-                    st,
-                    repo,
-                    open.id,
-                    refusal.code,
-                    refusal.message,
-                    refusal.next,
-                ))
+                Err(refusal)
             }
             Outcome::Continue => {
                 // A failed push must not hide the review's next dispatch.
@@ -2384,7 +2641,16 @@ impl Engine {
                 }
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 let mut packet = self.packet(st, repo)?;
                 if let Some(notice) = review_notice {
@@ -2426,12 +2692,21 @@ impl Engine {
                 {
                     return Err(Refusal::new("not-ready", message, next));
                 }
-                let refuse = if check_executed {
-                    Self::flail_from_check
+                let refusal = if check_executed {
+                    Self::flail_from_check_repeated(
+                        self,
+                        st,
+                        repo,
+                        open.id,
+                        "not-ready",
+                        message,
+                        next,
+                        repeated_checkout,
+                    )
                 } else {
-                    Self::flail
+                    Self::flail(self, st, repo, open.id, "not-ready", message, next)
                 };
-                Err(refuse(self, st, repo, open.id, "not-ready", message, next))
+                Err(refusal)
             }
             pass @ (Outcome::Pass
             | Outcome::PullRequestHeld
@@ -2459,6 +2734,11 @@ impl Engine {
                 if open.id == "build" {
                     st.build_fix_scope = None;
                     st.build_failure_ms = 0;
+                    if let Some(items) = left_items.as_ref()
+                        && crate::reopen::round_at(&dir, st.open).is_some()
+                    {
+                        crate::reopen::set_round_plan_left(&dir, items.clone())?;
+                    }
                 }
                 if open.id == "build"
                     && matches!(pass, Outcome::Pass | Outcome::FailedOnBase { .. })
@@ -2839,7 +3119,16 @@ impl Engine {
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 // The premortem check makes no model call, so it runs in the done that opened
                 // it: it passes or names its subagent (contract 6, "`premortem`").
@@ -2849,7 +3138,16 @@ impl Engine {
                         .open_step(st, repo)
                         .is_some_and(|step| step.id == "premortem");
                 if opens_premortem {
-                    return self.done(st, repo, &Map::new(), announce, false);
+                    return self.done(
+                        st,
+                        repo,
+                        &Map::new(),
+                        announce,
+                        DoneCall {
+                            may_settle_express: false,
+                            progress,
+                        },
+                    );
                 }
                 let mut reply = packet(st)?;
                 if let Some(text) = restored {
@@ -2900,9 +3198,29 @@ mod tests {
                 "The agent found a blocker: the database is read-only.",
             ),
             (
-                "a long clause is cut",
+                "a long sentence stays whole",
                 "```text\nThe owner must choose which of the three payment providers the new checkout page should call first.\n```",
-                "The agent found a blocker: the owner must choose which of the three payment providers…",
+                "The agent found a blocker: the owner must choose which of the three payment providers the new checkout page should call first.",
+            ),
+            (
+                "a reason after the main clause stays",
+                "```text\nThe build checks cannot start because the fix changed an unrelated file.\n```",
+                "The agent found a blocker: the build checks cannot start because the fix changed an unrelated file.",
+            ),
+            (
+                "a joining word after a comma stays",
+                "```text\nThe staging key is missing, and the build checks cannot start until the owner adds it.\n```",
+                "The agent found a blocker: the staging key is missing, and the build checks cannot start until the owner adds it.",
+            ),
+            (
+                "a 50-word sentence fits whole",
+                "```text\nThe owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today.\n```",
+                "The agent found a blocker: the owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today.",
+            ),
+            (
+                "a sentence over 50 words keeps the general line",
+                "```text\nThe owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today still.\n```",
+                "The agent reported a blocker it cannot fix alone.",
             ),
             (
                 "a name keeps its capitals",

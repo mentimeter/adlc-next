@@ -560,6 +560,10 @@ impl Run {
             json!({"question": question, "text": text}),
         )
     }
+    /// Sends op `op` with the fields of `extra`, such as a `tool-before` tool call.
+    pub fn call_with(&self, op: &str, extra: Value) -> Value {
+        self.call_packet(&[op], None, extra)
+    }
     fn call_request(&self, args: &[&str], request: Option<&str>) -> Value {
         self.call_packet(args, request, json!({}))
     }

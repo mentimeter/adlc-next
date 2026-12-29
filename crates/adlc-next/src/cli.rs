@@ -371,7 +371,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(adlc::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
-                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for ADLC's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
+                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address or asks for another change, relay their words with the approve action and reopen.question from adlc-next feedback, with items only for the items they name, or ask for ADLC's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
             let table = adlc::cli_support::select_table(
@@ -1527,6 +1527,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 }
                 let field = match flag.as_str() {
                     "--step" if request.get("step").is_none() => "step",
+                    "--items" if request.get("items").is_none() => "items",
                     flag if (flag == "--test-report"
                         || flag == "--description"
                         || flag == crate::verbs::OLD_TEST_REPORT_FLAG)
@@ -1541,7 +1542,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes `--step ID`, repeatable `--triage-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
+                    "done takes `--step ID`, `--items IDS`, repeatable `--triage-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
                 ));
             }
         }
@@ -2777,7 +2778,7 @@ fn serve_stdio(eval: Option<adlc::eval::EvalMode>, grant: Option<adlc::grant::La
     match serve_watched(
         &engine,
         stdin.lock(),
-        stdout.lock(),
+        stdout,
         ParentWatch::start(),
         exe.as_ref(),
     ) {

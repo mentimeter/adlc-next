@@ -5,8 +5,8 @@ use crate::refusal::Refusal;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
 
 /// How often serve checks that the process that started it still runs.
@@ -208,7 +208,7 @@ fn replaced_reply(id: Value, why: Replaced) -> Value {
 /// Reads requests until the end of `input` and writes each reply, with the
 /// request's `id`, to `out`. A line that is not JSON gets a refusal with a
 /// null `id`, and serving goes on. Blank lines are skipped.
-pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Result<()> {
+pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write + Send) -> io::Result<()> {
     serve_watched(engine, input, out, None, None)
 }
 
@@ -218,10 +218,11 @@ pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Resul
 pub fn serve_watched(
     engine: &Engine,
     mut input: impl BufRead,
-    mut out: impl Write,
+    out: impl Write + Send,
     watch: Option<&ParentWatch>,
     exe: Option<&ExeIdentity>,
 ) -> io::Result<()> {
+    let out = Mutex::new(out);
     let folder = FolderIdentity::record(engine.cwd());
     let mut line = Vec::new();
     loop {
@@ -245,8 +246,7 @@ pub fn serve_watched(
                 .ok()
                 .and_then(|request| request.get("id").cloned())
                 .unwrap_or(Value::Null);
-            writeln!(out, "{}", replaced_reply(id, why))?;
-            out.flush()?;
+            emit(&out, &replaced_reply(id, why).to_string())?;
             return Ok(());
         }
         let busy = watch.map(|watch| watch.busy.lock().unwrap_or_else(|e| e.into_inner()));
@@ -264,11 +264,10 @@ pub fn serve_watched(
                 if value.is_object() && value.get("replyTimeoutMs").is_none() {
                     value["keptBuild"] = forward.reply_field();
                     gave_reply = true;
-                    writeln!(out, "{value}")?;
+                    emit(&out, &value.to_string())
                 } else {
-                    writeln!(out, "{line}")?;
+                    emit(&out, line)
                 }
-                out.flush()
             });
             match result {
                 Ok(()) => {
@@ -280,8 +279,10 @@ pub fn serve_watched(
                 }
                 Err(crate::kept_forward::Failed::NoReply(why)) => {
                     if !gave_reply {
-                        writeln!(out, "{}", with_id(forward.no_reply_refusal(&why), id))?;
-                        out.flush()?;
+                        emit(
+                            &out,
+                            &with_id(forward.no_reply_refusal(&why), id).to_string(),
+                        )?;
                     }
                     drop(busy);
                     if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
@@ -296,17 +297,59 @@ pub fn serve_watched(
         let reply = match parsed {
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
+                let progress = Progress::default();
                 let mut written = Ok(());
-                let mut reply = engine.handle_with_budget(&request, &mut |budget| {
-                    if written.is_ok() && request["replyBudget"] == true {
-                        let frame = match budget {
-                            ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
-                            ReplyBudget::Staged(limit, stage) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
-                            ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
-                        };
-                        written = writeln!(out, "{frame}").and_then(|()| out.flush());
+                let mut announce = |budget: ReplyBudget| {
+                    if written.is_err() || request["replyBudget"] != true {
+                        return;
                     }
-                });
+                    let (frame, publication) = match budget {
+                        ReplyBudget::Work(limit) => (
+                            json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
+                            false,
+                        ),
+                        ReplyBudget::Staged(limit, stage) => (
+                            json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
+                            false,
+                        ),
+                        ReplyBudget::Publication(limit) => (
+                            json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
+                            true,
+                        ),
+                        ReplyBudget::Progress(limit) => {
+                            let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+                            let line = json!({"id": id, "replyTimeoutMs": ms, "progress": true});
+                            let mut writer = out.lock().unwrap_or_else(|e| e.into_inner());
+                            progress.activate(ms);
+                            written = write_line(&mut *writer, &line.to_string());
+                            return;
+                        }
+                    };
+                    if publication {
+                        // No progress frame may follow a publication frame.
+                        let mut writer = out.lock().unwrap_or_else(|e| e.into_inner());
+                        progress.stop();
+                        written = write_line(&mut *writer, &frame.to_string());
+                        return;
+                    }
+                    written = emit(&out, &frame.to_string());
+                };
+                let live_progress = request["op"] == "done"
+                    && request["replyBudget"] == true
+                    && request["replyProgress"] == true;
+                let mut reply = if live_progress {
+                    std::thread::scope(|scope| {
+                        let ticker = scope.spawn(|| progress_frames(&out, &id, &progress));
+                        let _stop = StopProgress(&progress);
+                        let reply = engine.handle_with_budget(&request, &mut announce);
+                        progress.stop();
+                        drop(_stop);
+                        let _ = ticker.join();
+                        reply
+                    })
+                } else {
+                    engine.handle_with_budget(&request, &mut announce)
+                };
                 written?;
                 let leader_form = reply.get("leaderWait").is_some()
                     && reply.get("questionPrompt").is_some();
@@ -365,13 +408,112 @@ pub fn serve_watched(
             ),
         };
         // Compact JSON has no raw newline, so a reply is always one line.
-        writeln!(out, "{reply}")?;
-        out.flush()?;
+        emit(&out, &reply.to_string())?;
         drop(busy);
         if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
             return Ok(());
         }
     }
+}
+
+fn write_line<W: Write>(writer: &mut W, line: &str) -> io::Result<()> {
+    writer.write_all(line.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+fn emit<W: Write>(out: &Mutex<W>, line: &str) -> io::Result<()> {
+    let mut writer = out.lock().unwrap_or_else(|e| e.into_inner());
+    write_line(&mut *writer, line)
+}
+
+/// The keep-alive state of one `done` request that may send progress frames.
+#[derive(Default)]
+struct Progress {
+    state: Mutex<ProgressState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ProgressState {
+    limit: Option<u64>,
+    stopped: bool,
+}
+
+impl Progress {
+    fn activate(&self, ms: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.limit = Some(ms);
+        self.changed.notify_all();
+    }
+
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
+        self.changed.notify_all();
+    }
+}
+
+struct StopProgress<'a>(&'a Progress);
+
+impl Drop for StopProgress<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Writes a progress frame every [`crate::engine::DONE_PROGRESS_INTERVAL`] while a `done`
+/// check runs, until the request stops or a publication frame ends the work.
+fn progress_frames<W: Write>(out: &Mutex<W>, id: &Value, progress: &Progress) {
+    let mut state = progress.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if state.stopped {
+            return;
+        }
+        let Some(limit) = state.limit else {
+            state = progress
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let (next, outcome) = progress
+            .changed
+            .wait_timeout(state, crate::engine::DONE_PROGRESS_INTERVAL)
+            .unwrap_or_else(|e| e.into_inner());
+        state = next;
+        if state.stopped {
+            return;
+        }
+        if !outcome.timed_out() || state.limit != Some(limit) {
+            continue;
+        }
+        drop(state);
+        match write_progress(out, id, progress, limit) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => return,
+        }
+        state = progress.state.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+fn write_progress<W: Write>(
+    out: &Mutex<W>,
+    id: &Value,
+    progress: &Progress,
+    limit: u64,
+) -> io::Result<bool> {
+    let mut writer = out.lock().unwrap_or_else(|e| e.into_inner());
+    let current = {
+        let state = progress.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
+            return Ok(false);
+        }
+        state.limit.unwrap_or(limit)
+    };
+    let line = json!({"id": id, "replyTimeoutMs": current, "progress": true});
+    write_line(&mut *writer, &line.to_string())?;
+    Ok(true)
 }
 
 /// Whether `reply` belongs to a run whose adapter reports `nativeQuestion`, or to a run whose

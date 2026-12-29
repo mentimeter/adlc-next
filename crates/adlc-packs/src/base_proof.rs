@@ -2116,6 +2116,15 @@ fn check_once(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         head_failure_log: None,
         base_results: None,
     };
+    // base-proof may write a file with an inline test module, but only inside its modules.
+    if let Some(work) = ctx
+        .retroactive
+        .as_ref()
+        .filter(|work| !work.head.is_empty())
+    {
+        let files = crate::changes::changed_files_in(ctx.top, ctx.run_dir, &work.head)?;
+        steps::module_tests(ctx, "base-proof", Some(&work.head), &files)?;
+    }
     let head_run = if let Some(work) = &ctx.retroactive {
         if work.intent_source == "request" && work.extra_work {
             let diff = adlc_signals::diff_between(ctx.top, &work.head, &proof.head)
