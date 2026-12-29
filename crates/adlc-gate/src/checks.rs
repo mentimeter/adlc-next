@@ -1205,17 +1205,38 @@ pub(crate) fn check(
     let diff_bounded =
         adlc_signals::steps::bounded_diff(&counted, &policy.rules, &wide_test, manifests.as_ref());
     // adlc-lint-ignore run-data-reference -- the gate reads the committed plan at the head
-    let covered = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
+    let head_spec = git::file(top, head, &format!(".adlc/changes/{folder}/spec.md"))
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
-        .map(|spec| adlc_ticket::approval::covered_ticket(&spec, ticket));
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok());
+    let plan_changes_tests = head_spec
+        .as_ref()
+        .is_some_and(|spec| !spec.changed_test_paths().is_empty());
+    let covered = head_spec.map(|spec| adlc_ticket::approval::covered_ticket(&spec, ticket));
     let plan_read = covered.is_some();
+    // A retroactive plan whose no-new-test line contradicts its changed tests is ignored and
+    // does not need a person's approval for that line.
+    let plan_route_ignored = covered.as_ref().is_some_and(|covered| {
+        covered.retroactive.is_some()
+            && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some()
+            && summary.as_ref().is_some_and(|work| {
+                adlc_packs::existing_test_change::preserved_route_ignored_in_change(
+                    top,
+                    &work.base,
+                    &work.head,
+                    folder,
+                    plan_changes_tests,
+                    packs,
+                    &policy.test_data,
+                )
+                .is_some()
+            })
+    });
     let plan_no_new_test = covered.as_ref().is_some_and(|covered| {
         covered.retroactive.is_some()
             && adlc_ticket::spec::no_new_test_reason_in_section(&covered.behavior_choices).is_some()
-    });
+    }) && !plan_route_ignored;
     let practice_plan = git::file(top, head, &format!(".adlc/changes/{folder}/practices.json"))
         .ok()
         .flatten()
@@ -2432,38 +2453,58 @@ pub(crate) fn check(
         let proof_kind = evidence_blob(reader, top, id, proof_statement, "base-proof")
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|record| record["kind"].as_str().map(str::to_owned));
-        let changed_test_paths = if (head_route || proof_route)
-            && let Some(work) = &summary
-        {
-            match adlc_packs::existing_test_change::preserved_changes(
-                top,
-                &work.base,
-                &work.head,
-                head,
-                packs,
-                &policy.test_data,
-            ) {
-                Ok(paths) => Some(paths),
-                Err(_) => {
-                    findings.push(
-                        "Cannot read the tests of the preserved-behaviour route; fetch the base, recorded head and pull request history, then retry verify."
-                            .into(),
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
         // A plan that changes existing tests cannot keep every behaviour. ADLC ignores its
-        // `- No new test:` line and checks the run on the normal route.
-        let route_ignored = changed_test_paths
+        // `- No new test:` line and checks the run on the normal route. Only the recorded change
+        // `B..H` counts here; an `H..HEAD` edit stays on the preserved-behaviour route.
+        let plan_changes_tests = covered.as_ref().is_some_and(|covered| {
+            covered
+                .changed_tests
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        }) || proof_spec
             .as_ref()
-            .is_some_and(|paths| !paths.is_empty());
+            .is_some_and(|spec| !spec.changed_test_paths().is_empty());
+        let route_ignored = !config_only
+            && (head_route || proof_route)
+            && match &summary {
+                Some(work) => adlc_packs::existing_test_change::preserved_route_ignored_in_change(
+                    top,
+                    &work.base,
+                    &work.head,
+                    folder,
+                    plan_changes_tests,
+                    packs,
+                    &policy.test_data,
+                )
+                .is_some(),
+                None => plan_changes_tests,
+            };
         let requested = ((head_route || proof_route) && !route_ignored)
             || proof_kind.as_deref() == Some(adlc_packs::base_proof::PRESERVED_BEHAVIOUR_KIND);
         if requested && !config_only {
             let mut ok = true;
+            let changed_test_paths = if let Some(work) = &summary {
+                match adlc_packs::existing_test_change::preserved_changes(
+                    top,
+                    &work.base,
+                    &work.head,
+                    head,
+                    packs,
+                    &policy.test_data,
+                ) {
+                    Ok(paths) => Some(paths),
+                    Err(_) => {
+                        ok = false;
+                        findings.push(
+                            "Cannot read the tests of the preserved-behaviour route; fetch the base, recorded head and pull request history, then retry verify."
+                                .into(),
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             if !preserved_proof_evidence(reader, top, id, ticket, proof_statement) {
                 ok = false;
                 findings.push("Missing or invalid base-proof evidence for the preserved-behaviour route; restore and publish the run's original evidence ref, then retry verify.".into());

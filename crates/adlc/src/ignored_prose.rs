@@ -73,23 +73,19 @@ pub(crate) fn preserved_route_ignored_reason(
     let text = std::fs::read_to_string(path).ok()?;
     let spec = adlc_ticket::spec::parse(&text).ok()?;
     spec.no_new_test_route()?;
-    if adlc_signals::config_only_between(top, base, head, folder).unwrap_or(false) {
-        return None;
-    }
+    let packs = adlc_packs::manifest::builtin().ok()?;
+    let data = adlc_packs::test_data::TestData::of_run(top, state_dir);
     let plan_changes_tests = !spec.changed_test_paths().is_empty();
-    let current = adlc_evidence::subject(top, "HEAD", None).ok()?.git_commit;
-    let branch_changes_tests = adlc_packs::manifest::builtin().is_ok_and(|packs| {
-        let data = adlc_packs::test_data::TestData::of_run(top, state_dir);
-        adlc_packs::existing_test_change::preserved_changes(top, base, head, &current, packs, &data)
-            .is_ok_and(|paths| !paths.is_empty())
-    });
-    conflict_reason(plan_changes_tests, branch_changes_tests).map(str::to_owned)
-}
-
-/// The reason for the ignored preserved-behaviour claim when some existing test changes.
-fn conflict_reason(plan_changes_tests: bool, branch_changes_tests: bool) -> Option<&'static str> {
-    (plan_changes_tests || branch_changes_tests)
-        .then_some("the change updates existing tests, so tests are still required")
+    adlc_packs::existing_test_change::preserved_route_ignored_in_change(
+        top,
+        base,
+        head,
+        folder,
+        plan_changes_tests,
+        packs,
+        &data,
+    )
+    .map(str::to_owned)
 }
 
 /// The same reason for a check context.
@@ -146,7 +142,11 @@ mod tests {
             ),
         ];
         for (plan, branch, want) in rows {
-            assert_eq!(conflict_reason(plan, branch), want, "{plan} {branch}");
+            assert_eq!(
+                adlc_packs::existing_test_change::preserved_route_ignored(plan, branch),
+                want,
+                "{plan} {branch}"
+            );
         }
     }
 

@@ -1119,7 +1119,9 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         if let Some(reader) = ctx.covered
             && let Ok(Some(plan)) = reader()
         {
-            crate::choose::include_kept_behaviours(&plan, &mut choices);
+            let ignored =
+                crate::choose::kept_behaviours_ignored(ctx.top, ctx.run_dir, ctx.folder, &plan);
+            crate::choose::include_kept_behaviours(&plan, ignored, &mut choices);
         }
         crate::choose::include_mutation_explanations(ctx.top, ctx.run, &mut choices);
         choices
