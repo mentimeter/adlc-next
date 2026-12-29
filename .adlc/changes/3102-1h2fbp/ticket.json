@@ -15,6 +15,14 @@
       "noChange": true,
       "question": "Is this tied to the larger run-data change (#3103)?",
       "specSection": null
+    },
+    {
+      "answer": "All three items",
+      "by": "owner",
+      "id": "D3",
+      "noChange": true,
+      "question": "The issue plan has three items: mark run-record.json and ticket.json, leave spec.md unmarked, and change this repository only. Which must this run ship?",
+      "specSection": null
     }
   ],
   "id": "T-01MB0W4NSP9D3NCFQRDZ1H2FBP",
