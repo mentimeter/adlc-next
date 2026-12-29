@@ -1,0 +1,1 @@
+{"fixes":[{"review":"ran","size":"full","tier":"mid"}],"paths":["crates/adlc-review/src/revert.rs","crates/adlc/src/engine/done.rs","crates/adlc/src/review_revert.rs"],"schema":"adlc.fix-paths/1"}
