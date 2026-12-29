@@ -546,6 +546,94 @@ describe('ADLC extension service', () => {
     expect(malformed.status).toBe(400);
   });
 
+  const waitOnlyForWork: Array<[string, any, 'quiet' | 'wake' | 'complete']> = [
+    [
+      'settled checks with nothing new stay quiet',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'quiet',
+    ],
+    [
+      'settled checks with a failing check wake',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false },
+        counts: { ci: 1, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [{ id: 'check-31', group: 'ci', kind: 'check', name: 'rust', conclusion: 'failure', excerpt: 'Expected 1, got 2' }],
+        omitted: 0,
+        incomplete: [],
+      },
+      'wake',
+    ],
+    [
+      'a merged pull request ends the wait',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: true, conflict: false, pending: true },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'complete',
+    ],
+    [
+      'a closed pull request ends the wait',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'closed', merged: false, conflict: false, pending: true },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'complete',
+    ],
+  ];
+  test.each(waitOnlyForWork)('the pr-feedback wait wakes only for work: %s', async (_name, nextFeedback, kind) => {
+    feedback = {
+      ok: true,
+      pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: true },
+      counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+      items: [],
+      omitted: 0,
+      incomplete: [],
+    };
+    const start = await api('POST', '/waits/start', {
+      v: 1,
+      requestId: `req-work-start-${kind}-${_name}`,
+      wait: { id: 'w-work', type: 'pr-feedback', args: { run: 'run1' }, session: { id: 'ses_run1', directory: null } },
+    });
+    expect(start.body.ok).toBe(true);
+    expect(start.body.state).toMatchObject({ pending: true, conflict: false, seen: [] });
+    feedback = nextFeedback;
+    const checked = await api('POST', '/waits/check', {
+      v: 1,
+      requestId: `req-work-check-${kind}-${_name}`,
+      waits: [{ id: 'w-work', type: 'pr-feedback', args: { run: 'run1' }, state: start.body.state }],
+    });
+    const result = checked.body.results[0];
+    if (kind === 'quiet') {
+      expect(result).toMatchObject({ id: 'w-work', fired: false, state: { pending: false } });
+      expect(result.summary).toBeUndefined();
+      expect(result.complete).toBeUndefined();
+    } else if (kind === 'wake') {
+      expect(result.fired).toBe(true);
+      expect(result.summary).toContain('checks settled');
+      expect(result.summary).toContain('rust');
+      expect(result.complete).toBeUndefined();
+    } else {
+      expect(result).toEqual({ id: 'w-work', complete: true });
+      expect(result.fired).toBeUndefined();
+    }
+  });
+
   test('the child-run wait wakes when the child run finishes or fails', async () => {
     snapshot = { ...snapshot, version: 11, runs: [run1(), { ...run2(), run: 'child1', state: 'working', label: 'Working' }] };
     await waitFor(async () => {

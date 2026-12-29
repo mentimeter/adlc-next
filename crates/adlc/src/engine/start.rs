@@ -1377,6 +1377,7 @@ impl Engine {
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 shown_questions: Vec::new(),
+                shown_finished: Vec::new(),
                 answers: Vec::new(),
                 refused_replies: Vec::new(),
                 proxy_sources: Default::default(),

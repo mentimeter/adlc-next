@@ -162,7 +162,7 @@
         {
           "id": "pr-feedback",
           "title": "ADLC pull request feedback",
-          "description": "Wakes this chat when the run's pull request has a failing check, conflict, review or comment, or its checks settle",
+          "description": "Wakes this chat when the run's pull request has a failing check, conflict, review or comment. Ends when the pull request is merged or closed",
           "params": {
             "run": {
               "type": "string",
