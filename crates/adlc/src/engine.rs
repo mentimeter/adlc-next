@@ -1426,7 +1426,15 @@ impl Engine {
         // The check settler: under `test.onFailure: "flag"`, a check cause that the agent
         // cannot repair, or that passed the time limit, is recorded as failed and the run
         // goes on. No other path opens a handover for a check under `flag`.
-        let refusal_cause = handover::refusal_cause(step, code);
+        let mut refusal_cause = handover::refusal_cause(step, code);
+        if refusal_cause.is_none()
+            && step == "build"
+            && code == "not-ready"
+            && adlc_packs::base_note::accepted(&run_dir).is_some()
+        {
+            adlc_packs::trace::cause("check-failed");
+            refusal_cause = handover::refusal_cause(step, code);
+        }
         let settle_cause = refusal_cause.filter(|cause| handover::check_cause(cause));
         // A failed base run at `base-proof` never asks the owner and spends no try: ADLC notes
         // it, `build` repairs it, and ADLC runs the base proof once more (contract §6,
@@ -7351,6 +7359,12 @@ mod tests {
         }
     }
 
+    /// A `build` check that runs the real readiness path of `check_outcome` and stubs only the
+    /// pack work.
+    fn build_through_check_outcome(ctx: &CheckCtx) -> Outcome {
+        crate::build_steps::check_outcome(ctx, "build", |_| Outcome::Pass)
+    }
+
     /// With the default setting, a base run that fails at `base-proof` for one of its five
     /// causes asks no owner question, spends no try, dispatches no triage judge and opens the
     /// next step. `build` gets the note. After a `build` that passes, ADLC runs the base proof
@@ -7358,18 +7372,29 @@ mod tests {
     /// that ADLC flags flags `base-proof` too. Each row is one failed base run.
     #[test]
     fn a_failed_base_run_is_noted_repaired_in_build_and_then_flagged() {
-        // (cause, second base proof, `build` check)
+        // (cause, second base proof, `build` check, whether `build` passes)
         type Check = fn(&CheckCtx) -> Outcome;
-        let rows: [(&str, &str, Check); 7] = [
-            ("base-proof-base-red", "fail", passes_any),
-            ("base-proof-command-failed", "fail", passes_any),
-            ("base-proof-no-test-ran", "fail", passes_any),
-            ("base-proof-timeout", "fail", passes_any),
-            ("base-proof-signal", "fail", passes_any),
-            ("base-proof-base-red", "pass", passes_any),
-            ("base-proof-base-red", "fail", build_fails_with_test_failed),
+        let rows: [(&str, &str, Check, bool); 8] = [
+            ("base-proof-base-red", "fail", passes_any, true),
+            ("base-proof-command-failed", "fail", passes_any, true),
+            ("base-proof-no-test-ran", "fail", passes_any, true),
+            ("base-proof-timeout", "fail", passes_any, true),
+            ("base-proof-signal", "fail", passes_any, true),
+            ("base-proof-base-red", "pass", passes_any, true),
+            (
+                "base-proof-base-red",
+                "fail",
+                build_fails_with_test_failed,
+                false,
+            ),
+            (
+                "base-proof-base-red",
+                "fail",
+                build_through_check_outcome,
+                true,
+            ),
         ];
-        for (index, (cause, second, build)) in rows.into_iter().enumerate() {
+        for (index, (cause, second, build, build_passes)) in rows.into_iter().enumerate() {
             let label = format!("base-note-{index}");
             let top = temp_repo(&label);
             std::fs::create_dir_all(top.join(".adlc")).unwrap();
@@ -7517,6 +7542,11 @@ mod tests {
                     break;
                 }
             }
+            assert_eq!(
+                reply["ok"] == true,
+                build_passes,
+                "{label}: build result: {reply}"
+            );
             let st = state::load(&repo.common_dir, &run).unwrap();
             assert_eq!(st.open, 2, "{label}: the run goes on: {reply}");
             // The stub table lacks the other steps, so `not-run` questions can open; no
@@ -7567,8 +7597,10 @@ mod tests {
     #[test]
     fn a_blocker_report_about_a_failed_check_reuses_the_saved_result_and_dispatches_no_triage() {
         let report = "The test command failed in a test outside the change.\n\nRun this in the repository root:\n\n```bash\n./fix-the-check\n```\n\nIt fixes the machine. To undo it, revert it. Then reply `retry`.";
-        for ask_mode in [false, true] {
-            let label = if ask_mode {
+        for (ask_mode, accepted_note) in [(false, false), (true, false), (false, true)] {
+            let label = if accepted_note {
+                "blocker-check-flag-accepted-note"
+            } else if ask_mode {
                 "blocker-check-ask"
             } else {
                 "blocker-check-flag"
@@ -7623,6 +7655,20 @@ mod tests {
             st.questions.clear();
             st.answers.clear();
             state::save_atomic(&dir, &st).unwrap();
+            if accepted_note {
+                std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
+                adlc_packs::base_note::save(
+                    &dir,
+                    &adlc_packs::base_note::Failure {
+                        cause: "base-proof-base-red",
+                        command: "cargo nextest run",
+                        exit: "exit code 100",
+                        log: "output/base-proof/run-a.log",
+                        tests: &["a_failed_test".to_owned()],
+                    },
+                );
+                assert!(adlc_packs::base_note::accept(&dir), "{label}");
+            }
             let first = ask(&engine, "done", json!({}));
             assert_eq!(first["ok"], false, "{label}: {first}");
             assert_eq!(

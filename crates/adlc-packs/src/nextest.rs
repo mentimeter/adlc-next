@@ -308,6 +308,64 @@ pub(crate) fn parse_output(output: &str) -> Option<Report> {
     })
 }
 
+/// Failed tests from a nextest log whose middle ADLC dropped, read from the kept parts without
+/// the coherence rules of [`parse_output`]. A failed test line counts when either part holds
+/// it. Its Cargo target is known only when a suite start line for the same package and binary
+/// is also kept.
+pub(crate) fn lenient_failed(output: &str) -> Vec<FailedTest> {
+    let mut kinds: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for line in output.lines() {
+        let line = line.trim_end_matches('\r').trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match value.get("type").and_then(Value::as_str) {
+            Some("suite") if value.get("event").and_then(Value::as_str) == Some("started") => {
+                let Some(meta) = value.get("nextest") else {
+                    continue;
+                };
+                let (Some(package), Some(binary), Some(kind)) = (
+                    meta.get("crate").and_then(Value::as_str),
+                    meta.get("test_binary").and_then(Value::as_str),
+                    meta.get("kind").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                if valid_name(package) && valid_name(binary) && valid_name(kind) {
+                    kinds.insert((package.to_owned(), binary.to_owned()), kind.to_owned());
+                }
+            }
+            Some("test") if value.get("event").and_then(Value::as_str) == Some("failed") => {
+                let Some(name) = value.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some((package, binary, test)) = split_instance(name) else {
+                    continue;
+                };
+                let target = kinds
+                    .get(&(package.clone(), binary.clone()))
+                    .and_then(|kind| target_of(&package, &binary, kind))
+                    .unwrap_or_default();
+                if !failed
+                    .iter()
+                    .any(|entry| entry == &(target.clone(), test.clone()))
+                {
+                    failed.push((target, test));
+                }
+            }
+            _ => {}
+        }
+    }
+    failed
+        .into_iter()
+        .map(|(target, name)| FailedTest { target, name })
+        .collect()
+}
+
 /// The failed tests of a nextest command, with whether nextest stops at its first failure.
 pub(crate) fn failed_tests(command: &str, output: &str) -> Option<FailedTests> {
     if !is_nextest_run(command) {
@@ -701,5 +759,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_lenient_report_reads_a_failure_from_the_last_kept_part() {
+        let output = [
+            r#"{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"demo","test_binary":"demo","kind":"lib"}}"#,
+            "middle of the log that ADLC dropped",
+            r#"{"type":"test","event":"failed","name":"demo::demo$lib_fail","exec_time":0.2,"stdout":"panic"}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            lenient_failed(&output),
+            [failed("-p demo --lib", "lib_fail")]
+        );
+    }
+
+    #[test]
+    fn a_lenient_report_leaves_the_target_empty_without_the_suite_start() {
+        let output = [
+            "middle of the log that ADLC dropped",
+            r#"{"type":"test","event":"failed","name":"demo::demo$lib_fail","exec_time":0.2,"stdout":"panic"}"#,
+        ]
+        .join("\n");
+        assert_eq!(lenient_failed(&output), [failed("", "lib_fail")]);
     }
 }

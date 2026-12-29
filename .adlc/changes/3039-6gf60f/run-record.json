@@ -1,0 +1,264 @@
+{
+  "decisions": [
+    {
+      "answer": "approve",
+      "answeredAt": 1798512882822,
+      "id": "approval-4184842a5f50",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check which not-ready refusals reach this branch and give the check cause only to the one raised by the build check.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A different blocker could skip the owner question that the base would have asked, so a real problem may go unseen.",
+      "line": 1430,
+      "path": "crates/adlc/src/engine.rs",
+      "problem": "Any unexplained not-ready refusal at build is now labelled a failed check when a base note is accepted.",
+      "reviewer": "security",
+      "risk": "guard-narrowed",
+      "severity": "low",
+      "step": "review",
+      "text": "At step build, any refusal with code not-ready and no cause of its own now gets the cause check-failed while the run holds an accepted base note. The base left such a refusal cause-less, so a blocker report went on to triage or an owner question. The condition does not test that the refusal came from the build check or from the base-proof statement. A not-ready refusal from another source, such as a missing test command or a dirty tree, is now settled by the check rule and may reach the owner less often. The spec names the base-proof case only. Check which cause-less not-ready refusals can reach this branch at build, and limit the new cause to the refusal that the check itself raises."
+    },
+    {
+      "fix": "Check that an accepted note is bound to the current base commit and failure before it lifts the refusal.",
+      "group": "followUps",
+      "id": "R2",
+      "impact": "A stale note could let a run go on without the passing base proof that the check used to require.",
+      "line": 1633,
+      "path": "crates/adlc/src/build_steps.rs",
+      "problem": "The build check skips the missing-proof refusal on any accepted note, and the packet does not show the note is tied to this base.",
+      "reviewer": "security",
+      "risk": "guard-narrowed",
+      "severity": "low",
+      "step": "review",
+      "text": "The build check now skips the refusal for a missing passing base-proof statement whenever adlc_packs::base_note::accepted returns some. The packet does not show that this accepted note is tied to the current base commit and the current failure. If a note from an earlier base or an earlier failure stays in the state directory, build runs without the passing statement that the base demanded. The spec names this skip, so only the binding of the note to the current run needs checking. Confirm that accepted() compares the note with the current base commit and cause."
+    },
+    {
+      "fix": "Check that the saved record caps its size and is shown only where short logs were, or pass only the failed test names.",
+      "group": "followUps",
+      "id": "R3",
+      "impact": "A big or sensitive log could be stored or shown where only short logs went before.",
+      "line": 2073,
+      "path": "crates/adlc-packs/src/base_proof.rs",
+      "problem": "Large logs of up to 2 MiB are now handed to the saved failure record, where the base passed nothing.",
+      "reviewer": "security",
+      "risk": "information-disclosure",
+      "severity": "low",
+      "step": "review",
+      "text": "note_failure used to read only logs shorter than LOG_BYTES and passed an empty output to head_failures::save for a larger log. It now passes the kept text of a log of up to about 2 MiB, with the cut marker inside it. The packet does not show whether head_failures::save caps the size of the text it stores, or where the saved record is later shown or shared. The spec lists the failed-test record as out of scope. Check that save caps its input and that the record keeps the same visibility as for a small log."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "files": 6,
+        "from": "light",
+        "modules": 2,
+        "origin": "plan scope",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 4,
+      "lightLines": 150,
+      "lines": 211,
+      "modules": 2
+    },
+    "final": "full",
+    "gates": {
+      "person": 1,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3068,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3068"
+  },
+  "run": "T-01MAZV86RBVZMVB7YMQM6GF60F",
+  "runFiles": {
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Rejoin the original bytes before decoding a log whose middle was not dropped.",
+          "impact": "The failure note can name the wrong test or omit it, making the failure harder to repair.",
+          "line": 573,
+          "path": "crates/adlc-packs/src/base_proof.rs",
+          "problem": "A test name can be corrupted when a long log is split inside a non-English character.",
+          "risk": "corrupt-test-name",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "`read_log_text` decodes the two sides of the inserted marker with `from_utf8_lossy` before removing the marker. If the 1 MiB boundary falls inside a multibyte character in a nextest failure's name, each partial sequence is replaced before the bytes are rejoined. A complete log between 1 and 2 MiB therefore produces a corrupted or unrecognizable failed-test name, contrary to the requirement to rejoin a split line. Rejoining the original bytes before decoding preserves the character."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-correctness-1",
+          "reason": "The ASCII-only parser limits the effect on reported names, but it does not refute the log corruption. Decoding before removing the marker replaces the split character, so the helper cannot restore the original line even when no bytes were dropped.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check which not-ready refusals reach this branch and give the check cause only to the one raised by the build check.",
+          "impact": "A different blocker could skip the owner question that the base would have asked, so a real problem may go unseen.",
+          "line": 1430,
+          "path": "crates/adlc/src/engine.rs",
+          "problem": "Any unexplained not-ready refusal at build is now labelled a failed check when a base note is accepted.",
+          "risk": "guard-narrowed",
+          "severity": "low",
+          "tag": null,
+          "text": "At step build, any refusal with code not-ready and no cause of its own now gets the cause check-failed while the run holds an accepted base note. The base left such a refusal cause-less, so a blocker report went on to triage or an owner question. The condition does not test that the refusal came from the build check or from the base-proof statement. A not-ready refusal from another source, such as a missing test command or a dirty tree, is now settled by the check rule and may reach the owner less often. The spec names the base-proof case only. Check which cause-less not-ready refusals can reach this branch at build, and limit the new cause to the refusal that the check itself raises."
+        },
+        {
+          "fix": "Check that an accepted note is bound to the current base commit and failure before it lifts the refusal.",
+          "impact": "A stale note could let a run go on without the passing base proof that the check used to require.",
+          "line": 1633,
+          "path": "crates/adlc/src/build_steps.rs",
+          "problem": "The build check skips the missing-proof refusal on any accepted note, and the packet does not show the note is tied to this base.",
+          "risk": "guard-narrowed",
+          "severity": "low",
+          "tag": null,
+          "text": "The build check now skips the refusal for a missing passing base-proof statement whenever adlc_packs::base_note::accepted returns some. The packet does not show that this accepted note is tied to the current base commit and the current failure. If a note from an earlier base or an earlier failure stays in the state directory, build runs without the passing statement that the base demanded. The spec names this skip, so only the binding of the note to the current run needs checking. Confirm that accepted() compares the note with the current base commit and cause."
+        },
+        {
+          "fix": "Check that the saved record caps its size and is shown only where short logs were, or pass only the failed test names.",
+          "impact": "A big or sensitive log could be stored or shown where only short logs went before.",
+          "line": 2073,
+          "path": "crates/adlc-packs/src/base_proof.rs",
+          "problem": "Large logs of up to 2 MiB are now handed to the saved failure record, where the base passed nothing.",
+          "risk": "information-disclosure",
+          "severity": "low",
+          "tag": null,
+          "text": "note_failure used to read only logs shorter than LOG_BYTES and passed an empty output to head_failures::save for a larger log. It now passes the kept text of a log of up to about 2 MiB, with the cut marker inside it. The packet does not show whether head_failures::save caps the size of the text it stores, or where the saved record is later shown or shared. The spec lists the failed-test record as out of scope. Check that save caps its input and that the record keeps the same visibility as for a small log."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-packs --test it base_proof::",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3039-6gf60f/spec.md",
+              "crates/adlc-packs/src/base_proof.rs",
+              "crates/adlc-packs/src/command.rs",
+              "crates/adlc-packs/src/nextest.rs",
+              "crates/adlc-packs/src/test_targets.rs",
+              "crates/adlc-packs/tests/it/base_proof.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The command log cuts at a byte offset, and read_log_text decodes before removing the marker. A file-free byte check with a 1,048,580-byte log split inside é produced test_��; joining bytes before decoding restored test_é. But nextest's split_instance calls test_targets::test_name, which accepts only ASCII letters, digits, underscores and colons. The parser rejects the original name even without a cut, so the split cannot cause the claimed loss of a name the parser would otherwise report. The proposed fix restores the text at this call site but cannot make that name reportable. All 60 base-proof integration tests passed, including the cut-log tests and the conformance vectors.",
+          "tagVerdict": {
+            "reason": "The cited example uses a name outside the parser's existing accepted set, so it does not establish a public contract regression in failed-test naming.",
+            "verdict": "not-confirmed"
+          },
+          "verdict": "dismissed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.9fde64669d252d7fcac3513fac09ab8d830e1569",
+        "commitTime": 1798503406,
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "build": "0.1.0-alpha.7+commit.3a06d5c5f1a196dad82913f53ff4fc08a2500a6e",
+        "commitTime": 1798512488,
+        "step": "build",
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "followUps": 3,
+            "id": "security",
+            "raised": 3
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 2,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 19
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":6806,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":2},"startedAt":1798512588568,"step":"plan","testMs":0,"usage":[{"costUsd":1.5088662,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":31,"ms":238927,"tokens":20912},"tokens":{"cacheRead":2395436,"cacheWrite":122135,"input":66,"output":13073,"reasoning":7869}}],"wallMs":238793},
+      {"adlcMs":896,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"ownerWaitMs":58461,"phase":1,"startedAt":1798512827361,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.18144341,"role":"main","tokens":{"cacheRead":272115,"cacheWrite":11100,"input":39287,"output":2638,"reasoning":622}}],"wallMs":58461},
+      {"adlcMs":3277,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798512885822,"step":"premortem","testMs":0,"usage":[{"costUsd":0.01271792,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":4,"ms":8572,"tokens":1349},"tokens":{"cacheRead":208384,"input":41108,"output":1399}},{"costUsd":0.024011750000000002,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":6191,"tokens":331},"tokens":{"cacheRead":29380,"cacheWrite":16619,"input":9,"output":352}}],"wallMs":17731},
+      {"adlcMs":8829,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798512903553,"step":"test-first","testMs":0,"usage":[{"costUsd":0.0013792,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":12942,"tokens":96},"tokens":{"cacheRead":42240,"input":4288,"output":96}}],"wallMs":12923},
+      {"adlcMs":509036,"buildMs":53170,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798512916476,"wallMs":872089},{"startedAt":1798514233804,"wallMs":93300},{"startedAt":1798514425063,"wallMs":144556}],"step":"build","testMs":155679,"usage":[{"costUsd":0.17117497999999992,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":12970496,"input":198482,"output":56702}}],"wallMs":1109945},
+      {"adlcMs":156571,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"static-check-failed":1},"rounds":[{"startedAt":1798513788565,"wallMs":62675},{"startedAt":1798514327104,"wallMs":97959},{"startedAt":1798514569619,"wallMs":7840}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.01188216,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":536832,"input":32868,"output":981}}],"wallMs":168474},
+      {"adlcMs":23318,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798513851240,"wallMs":24103},{"startedAt":1798514577459,"wallMs":10745}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00506662,"role":"main","tokens":{"cacheRead":737024,"input":3338,"output":547}},{"costUsd":0.00055568,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3326,"tokens":273},"tokens":{"cacheRead":25808,"cacheWrite":1284,"input":6,"output":273}}],"wallMs":34848},
+      {"adlcMs":137565,"buildMs":47658,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"reviewer-not-answered":1},"rounds":[{"startedAt":1798513875343,"wallMs":358461},{"startedAt":1798514588204,"wallMs":130245}],"step":"review","testMs":52797,"usage":[{"costUsd":0.20677268000000013,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":2646437,"cacheWrite":38632,"input":69893,"output":7988}},{"costUsd":0.07337590000000001,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":9,"ms":53093,"tokens":2527},"tokens":{"cacheRead":187183,"cacheWrite":40887,"input":33,"output":2575}},{"costUsd":0.2003918,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":6,"ms":45654,"tokens":5255},"tokens":{"cacheRead":147738,"cacheWrite":53216,"input":14,"output":2088,"reasoning":3167}},{"costUsd":0.399764,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":7,"ms":76602,"tokens":4051},"tokens":{"cacheRead":159180,"input":71417,"output":4113}},{"costUsd":0.043876410000000005,"role":"unknown","tokens":{"cacheRead":1144449,"cacheWrite":3389,"input":40310,"output":11940}}],"wallMs":488706}
+    ]
+  }
+}
