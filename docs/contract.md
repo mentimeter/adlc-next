@@ -19864,7 +19864,7 @@ A **refusal** always names the next action and its audience:
   not. Nor is a change to the machine outside the repository (§6, "`build`: a check that fails for a missing tool").
   The builder briefs and the setup refusals say this.
 - The report holds, in this order:
-  - What stopped the run, in one sentence.
+  - What stopped the run, in one sentence of at most 50 words.
   - What the agent tried.
   - One command for the owner in a `bash` code block, with the folder to run it in. Or a line that starts with
     `Decide:` and names the choice.
@@ -19879,6 +19879,9 @@ A **refusal** always names the next action and its audience:
   folder (§6, "`build`: a check whose program is in a package folder"). The agent can rewrite that check, so the owner
   has nothing to resolve. The refusal quotes the line that names the package, and its next action tells the agent to
   rewrite the check.
+- ADLC refuses a report whose shown first sentence has more than 50 words. The shown part is the part that the chat
+  line below keeps, after the colon rule. The refusal names the word count, and its next action tells the agent to
+  shorten the first sentence to 50 words or fewer.
 - When the saved refusal of the step is a failed check, ADLC settles it with the check rule (§6, "Build failure:
   ADLC goes on") and does not dispatch the triage judge. Under `flag`, the failure is flagged with the report's
   command as one line in the flag, and the run goes on unless the checkout changed. Under `ask`, ADLC opens the
@@ -19915,11 +19918,12 @@ A **refusal** always names the next action and its audience:
   the report that it puts in the question. It opens `handover-<step>` with `retry` and `stop`; no human gate policy
   answers it or stops the run. It runs no step check, advances no step, spends no try, and does not publish the branch
   or open a draft.
-- The question's chat line names the blocker: "The agent found a blocker: <clause>." The clause is the start of the
-  report's first sentence, before a colon when at least three words come before it, and at most ten words. When the
-  clause cannot fit the owner note (§7.2, "Rules for `done`: the handover text"), the line says that the agent
-  reported a blocker. The whole report stays in the details. `the_blocker_note_names_the_blocker` in
-  [`done.rs`](../crates/adlc/src/engine/done.rs) pins this.
+- The question's chat line names the blocker: "The agent found a blocker: <sentence>." The sentence is the report's
+  first sentence, before a colon when at least three words come before it. It shows the sentence whole, reason
+  included, when the shown part has at most 50 words. ADLC refuses a longer shown part, so the line never cuts the
+  sentence. When the line cannot fit the owner note (§7.2, "Rules for `done`: the handover text"), the line says that
+  the agent reported a blocker. The whole report stays in the details.
+  `the_blocker_note_names_the_blocker` in [`done.rs`](../crates/adlc/src/engine/done.rs) pins this.
 - The blocker handover question also shows the old-core notice of §7.1, "A core older than the newest build of its
   source", when ADLC is behind its own source. It adds the changed-module line when a newer commit changes the
   module of the open step or of the saved refusal's code. No other handover shows this notice.
@@ -19983,7 +19987,7 @@ with private fields:
 | Part | Rule |
 | --- | --- |
 | Headline | One line, at most 8 words and 60 characters. No code spans and no paths. |
-| Lines | At most 2 lines, at most 15 words each. They answer what happened, whether the work is safe, and whether anything changes for the owner. |
+| Lines | At most 2 lines, at most 15 words each. In the blocker handover, the line that starts `The agent found a blocker:` may hold up to 50 words of the report after that lead. They answer what happened, whether the work is safe, and whether anything changes for the owner. |
 | Action | Zero or one action: a reply word of the open question, one command, or a plain next step with no reply word and no command. A notice that needs nothing from the owner has no action. Questions keep their clickable options, but the action line repeats only the recommended option. |
 | Details | Failed tests, output, logs, setting keys, limits, mechanics and alternative routes. Details sit in a folded `<details>` block or on the run page. They never enter the chat part. |
 

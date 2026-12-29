@@ -31,53 +31,37 @@ pub(super) fn blocker_text(
         crate::resume::stop_effect(run)
     );
     let note = |line: String| {
-        crate::owner_message::OwnerNote::new("ADLC needs your decision: the agent is blocked.")
+        crate::owner_message::OwnerNote::new(crate::blocker_report::HEADLINE)
             .line(line)
             .line(crate::owner_message::safe_line())
             .reply("retry")
             .detail(details.clone())
     };
-    // The chat line names the blocker. A report whose first clause cannot fit the note keeps
-    // the general line; the whole report stays in the details.
+    // The chat line names the whole shown first sentence of the blocker report. A longer first
+    // sentence is refused before the owner sees the question; if the line still cannot fit the
+    // note, the note keeps the general line. The whole report stays in the details.
     blocker_summary(report)
-        .map(|summary| note(format!("The agent found a blocker: {summary}")))
+        .map(|summary| {
+            note(format!("{}{summary}", crate::blocker_report::LINE_LEAD)).allow_blocker_line()
+        })
         .filter(crate::owner_message::OwnerNote::is_valid)
         .unwrap_or_else(|| note("The agent reported a blocker it cannot fix alone.".into()))
         .finish("done.blocker")
         .render()
 }
 
-/// The most words of the blocker clause in the chat line.
-const BLOCKER_SUMMARY_WORDS: usize = 10;
-
-/// The first clause of the agent's report, in at most [`BLOCKER_SUMMARY_WORDS`] words, for
-/// the line "The agent found a blocker: …". It ends with a full stop, or with "…" when it is
-/// cut. `None` when the report has no text.
+/// The shown first sentence of the agent's report, in at most
+/// [`crate::blocker_report::SENTENCE_WORDS_MAX`] words, for the blocker line. It ends with a
+/// full stop. `None` when the report has no text or the shown sentence is too long.
 fn blocker_summary(report: &str) -> Option<String> {
-    let first = report
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with("~~~"))?
-        .replace('`', "");
-    let sentence = first
-        .split_once(". ")
-        .map_or(first.as_str(), |(head, _)| head);
-    // "X: why" names the blocker in X. When X is only a label such as "Blocker", the blocker
-    // follows the colon.
-    let clause = match sentence.split_once(": ") {
-        Some((head, _)) if head.split_whitespace().count() >= 3 => head,
-        Some((_, tail)) => tail,
-        None => sentence,
-    };
-    let clause = clause.trim().trim_end_matches(['.', ':', ';', ',']).trim();
-    let words: Vec<&str> = clause.split_whitespace().collect();
+    let sentence = crate::blocker_report::shown_sentence(report)?;
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    if words.len() > crate::blocker_report::SENTENCE_WORDS_MAX {
+        return None;
+    }
     let first_word = *words.first()?;
-    let mut text = if words.len() > BLOCKER_SUMMARY_WORDS {
-        format!("{}…", words[..BLOCKER_SUMMARY_WORDS].join(" "))
-    } else {
-        format!("{}.", words.join(" "))
-    };
-    // Lower the first letter of an ordinary word, so the clause reads on after the colon.
+    let mut text = format!("{}.", words.join(" "));
+    // Lower the first letter of an ordinary word, so the sentence reads on after the lead.
     let mut chars = first_word.chars();
     if let (Some(head), Some(next)) = (chars.next(), chars.next())
         && head.is_uppercase()
@@ -2900,9 +2884,29 @@ mod tests {
                 "The agent found a blocker: the database is read-only.",
             ),
             (
-                "a long clause is cut",
+                "a long sentence stays whole",
                 "```text\nThe owner must choose which of the three payment providers the new checkout page should call first.\n```",
-                "The agent found a blocker: the owner must choose which of the three payment providers…",
+                "The agent found a blocker: the owner must choose which of the three payment providers the new checkout page should call first.",
+            ),
+            (
+                "a reason after the main clause stays",
+                "```text\nThe build checks cannot start because the fix changed an unrelated file.\n```",
+                "The agent found a blocker: the build checks cannot start because the fix changed an unrelated file.",
+            ),
+            (
+                "a joining word after a comma stays",
+                "```text\nThe staging key is missing, and the build checks cannot start until the owner adds it.\n```",
+                "The agent found a blocker: the staging key is missing, and the build checks cannot start until the owner adds it.",
+            ),
+            (
+                "a 50-word sentence fits whole",
+                "```text\nThe owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today.\n```",
+                "The agent found a blocker: the owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today.",
+            ),
+            (
+                "a sentence over 50 words keeps the general line",
+                "```text\nThe owner must choose which of the two payment providers the new checkout page should call first when the buyer pays for more than one item and the order has a discount that applies to only one provider and the receipt must name it before the run goes on today still.\n```",
+                "The agent reported a blocker it cannot fix alone.",
             ),
             (
                 "a name keeps its capitals",
