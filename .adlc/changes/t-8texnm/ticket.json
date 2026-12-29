@@ -1,0 +1,60 @@
+{
+  "decisions": [
+    {
+      "answer": "Message last",
+      "by": "owner",
+      "id": "D1",
+      "question": "The contract says other lines, such as review findings, follow the finished message. Should the message move to the end instead?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MB0ECA2A5NF6FAKKJF8TEXNM",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): print the finished message last 🏁",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "When such, this block should be the very last one printed. Currently, the follow ups and other messages are below it.\n\n🎉 The run is finished.\n\n🔗 Pull request: https://github.com/mentimeter/adlc-next/pull/3068"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/engine/packet.rs",
+    "docs/contract.md",
+    "crates/adlc-next/tests/build/pull_request_step.rs",
+    "crates/adlc-next/tests/lifecycle/full_lifecycle.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes the order of output so the completion block is printed last."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Print the finished message last"
+}

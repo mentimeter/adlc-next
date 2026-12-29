@@ -2312,10 +2312,18 @@ fn finished_message_names_the_draft_hold() {
         .as_str()
         .unwrap()
         .to_owned();
-    let today = format!(
-        "Tell the owner the run is finished with this exact message:\n\n🎉 The run is finished.\n\n🔗 Pull request: {url}"
+    let message = format!("🎉 The run is finished.\n\n🔗 Pull request: {url}");
+    let today = format!("Tell the owner the run is finished with this exact message:\n\n{message}");
+    assert!(
+        instruction.starts_with("The pull request stays a draft"),
+        "{instruction}"
     );
-    assert!(instruction.starts_with(&today), "{instruction}");
+    assert!(
+        instruction.ends_with(&format!(
+            "Last, end your reply with this exact message:\n\n{message}"
+        )),
+        "{instruction}"
+    );
     assert!(instruction.contains("draft"), "{instruction}");
     assert!(
         instruction.contains(
