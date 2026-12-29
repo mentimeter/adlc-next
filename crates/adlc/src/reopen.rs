@@ -706,7 +706,7 @@ pub(crate) fn restore_approved_plan(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run)
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
-    let commit = entries
+    let approval = entries
         .iter()
         .rev()
         .filter_map(|(_, bytes)| serde_json::from_slice::<Statement>(bytes).ok())
@@ -720,31 +720,54 @@ pub(crate) fn restore_approved_plan(
                 .iter()
                 .find(|subject| subject.name == "change")
                 .map(|subject| subject.digest.git_commit.clone())
-        })
-        .or_else(|| latest_round(&dir).and_then(|round| round["base"].as_str().map(str::to_owned)))
-        .ok_or_else(|| {
-            Refusal::new(
+        });
+    let round_base = latest_round(&dir).and_then(|round| round["base"].as_str().map(str::to_owned));
+    let read = crate::retroactive::local::read;
+    let folder = st.folder();
+    // A new run's first approval names the run base, which holds no plan files. The round base
+    // holds the approved plan files then.
+    let mut failure = None;
+    let mut texts = None;
+    for commit in approval.into_iter().chain(round_base) {
+        let mut pair = Vec::new();
+        let mut error = None;
+        for file in ["spec.md", "ticket.json"] {
+            // adlc-lint-ignore run-data-reference -- Reads the approved plan file from the approval or round-base commit.
+            let path = format!("{commit}:.adlc/changes/{folder}/{file}");
+            match read(&repo.top, &["show", &path]) {
+                Ok(text) => pair.push(text),
+                Err(reason) => {
+                    error = Some((file, reason));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = error {
+            failure = Some(error);
+        } else {
+            texts = Some(pair);
+            break;
+        }
+    }
+    let Some(texts) = texts else {
+        let Some((file, error)) = failure else {
+            return Err(Refusal::new(
                 "not-ready",
                 "The run has no approved plan to restore.",
                 "Approve a plan, then call next.",
-            )
-        })?;
-    let read = crate::retroactive::local::read;
-    let folder = st.folder();
+            ));
+        };
+        return Err(Refusal::new(
+            "not-ready",
+            format!(
+                "Cannot read the approved plan file `{file}`: {}",
+                error.message
+            ),
+            "Ask the owner to check the run's evidence chain, then call next.",
+        ));
+    };
     let mut changed = false;
-    for file in ["spec.md", "ticket.json"] {
-        // adlc-lint-ignore run-data-reference -- Reads the approved plan file from its commit.
-        let path = format!("{commit}:.adlc/changes/{folder}/{file}");
-        let text = read(&repo.top, &["show", &path]).map_err(|error| {
-            Refusal::new(
-                "not-ready",
-                format!(
-                    "Cannot read the approved plan file `{file}`: {}",
-                    error.message
-                ),
-                "Ask the owner to check the run's evidence chain, then call next.",
-            )
-        })?;
+    for (file, text) in ["spec.md", "ticket.json"].into_iter().zip(texts) {
         // adlc-lint-ignore run-data-reference -- Restores the approved plan file into the working tree.
         let target = repo.top.join(format!(".adlc/changes/{folder}/{file}"));
         if std::fs::read_to_string(&target).ok().as_deref() != Some(text.as_str()) {
@@ -1843,6 +1866,144 @@ pub(crate) fn local_default(top: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restores the approved plan from its approval commit, or from the round base when the
+    /// approval commit has no plan files.
+    #[test]
+    fn restore_reads_the_approved_plan_or_falls_back_to_the_round_base() {
+        for (in_approval, expected) in [(false, "Original"), (true, "Approved")] {
+            let repo = crate::testutil::temp_repo("restore-approved-plan");
+            let top: &Path = &repo;
+            crate::testutil::git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+            let run_base = crate::testutil::git(top, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_owned();
+            let st = state("holder");
+            let run = st.run.clone();
+            // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
+            let spec_path = format!(".adlc/changes/{run}/spec.md");
+            // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
+            let ticket_path = format!(".adlc/changes/{run}/ticket.json");
+            std::fs::create_dir_all(top.join(&spec_path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(&spec_path), "Original").unwrap();
+            std::fs::write(top.join(&ticket_path), "{\"original\":true}").unwrap();
+            crate::testutil::git(top, &["add", "--", &spec_path, &ticket_path]).unwrap();
+            crate::testutil::git(
+                top,
+                &[
+                    "commit",
+                    "-q",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(plan): original",
+                ],
+            )
+            .unwrap();
+            let round_base = crate::testutil::git(top, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_owned();
+            let approval = if in_approval {
+                std::fs::write(top.join(&spec_path), "Approved").unwrap();
+                std::fs::write(top.join(&ticket_path), "{\"approved\":true}").unwrap();
+                crate::testutil::git(top, &["add", "--", &spec_path, &ticket_path]).unwrap();
+                crate::testutil::git(
+                    top,
+                    &[
+                        "commit",
+                        "-q",
+                        "--no-gpg-sign",
+                        "-m",
+                        "chore(plan): approved",
+                    ],
+                )
+                .unwrap();
+                crate::testutil::git(top, &["rev-parse", "HEAD"])
+                    .unwrap()
+                    .trim()
+                    .to_owned()
+            } else {
+                run_base
+            };
+            std::fs::write(top.join(&spec_path), "Revised").unwrap();
+            crate::testutil::git(top, &["add", "--", &spec_path]).unwrap();
+            crate::testutil::git(
+                top,
+                &[
+                    "commit",
+                    "-q",
+                    "--no-gpg-sign",
+                    "-m",
+                    "chore(plan): revised",
+                ],
+            )
+            .unwrap();
+            let common = git::discover(top).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(ROUND_FILE),
+                json!({
+                    "schema": ROUND_SCHEMA,
+                    "round": 1,
+                    "base": round_base,
+                    "items": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let approval = adlc_evidence::Statement {
+                _type: STATEMENT_TYPE.into(),
+                predicate_type: PREDICATE_TYPE.into(),
+                subject: vec![Subject {
+                    name: "change".into(),
+                    digest: adlc_evidence::subject(top, &approval, None).unwrap(),
+                }],
+                predicate: adlc_evidence::Predicate {
+                    ticket: run.clone(),
+                    step: "plan-approval".into(),
+                    eval: false,
+                    result: StepResult::Pass,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: Tool {
+                        version: "test".into(),
+                        policy: None,
+                        build: None,
+                    },
+                    previous: None,
+                    time: "2026-01-01T00:00:00Z".into(),
+                },
+            };
+            adlc_evidence::append_local(top, &run, approval, &adlc_evidence::Signer::Unsigned)
+                .unwrap();
+            let repo_handle = git::discover(top).unwrap();
+            assert!(
+                restore_approved_plan(&repo_handle, &st).unwrap(),
+                "{in_approval}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(top.join(&spec_path)).unwrap(),
+                expected,
+                "{in_approval}"
+            );
+            let ticket = std::fs::read_to_string(top.join(&ticket_path)).unwrap();
+            assert_eq!(
+                ticket,
+                if in_approval {
+                    "{\"approved\":true}"
+                } else {
+                    "{\"original\":true}"
+                },
+                "{in_approval}"
+            );
+            let committed = crate::testutil::git(top, &["log", "-1", "--format=%s"]).unwrap();
+            assert_eq!(committed.trim(), crate::planning::PLAN_FILES_SUBJECT);
+        }
+    }
 
     #[test]
     fn an_owner_revise_does_not_offer_keep_the_plan() {

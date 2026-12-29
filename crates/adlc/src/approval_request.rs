@@ -898,10 +898,11 @@ impl Reopen {
 }
 
 /// The covered plan of the latest passing plan approval of the run, read from the commit
-/// that the approval statement names. `None` when the chain or the plan cannot be read.
+/// that the approval statement names, or from the round base when the plan files are not in
+/// that commit. `None` when the chain or the plan cannot be read.
 fn previous_covered(repo: &Repo, st: &state::RunState, dir: &Path) -> Option<Covered> {
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).ok()?;
-    let commit = entries
+    let approval = entries
         .iter()
         .rev()
         .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok())
@@ -915,33 +916,40 @@ fn previous_covered(repo: &Repo, st: &state::RunState, dir: &Path) -> Option<Cov
                 .iter()
                 .find(|subject| subject.name == "change")
                 .map(|subject| subject.digest.git_commit.clone())
-        })
-        .or_else(|| {
-            crate::reopen::latest_round(dir)
-                .and_then(|round| round["base"].as_str().map(str::to_owned))
-        })?;
+        });
+    let round_base = crate::reopen::latest_round(dir)
+        .and_then(|round| round["base"].as_str().map(str::to_owned));
     let read = crate::retroactive::local::read;
-    let spec_text = read(
-        &repo.top,
-        &[
-            "show",
-            // adlc-lint-ignore run-data-reference -- Reads the approved plan spec from the approval commit.
-            &format!("{commit}:.adlc/changes/{}/spec.md", st.folder()),
-        ],
-    )
-    .ok()?;
-    let ticket_text = read(
-        &repo.top,
-        &[
-            "show",
-            // adlc-lint-ignore run-data-reference -- Reads the approved plan ticket from the approval commit.
-            &format!("{commit}:.adlc/changes/{}/ticket.json", st.folder()),
-        ],
-    )
-    .ok()?;
-    let spec = adlc_ticket::spec::parse(&spec_text).ok()?;
-    let ticket: Value = serde_json::from_str(&ticket_text).ok()?;
-    Some(adlc_ticket::approval::covered_ticket(&spec, &ticket))
+    for commit in approval.into_iter().chain(round_base) {
+        let Ok(spec_text) = read(
+            &repo.top,
+            &[
+                "show",
+                // adlc-lint-ignore run-data-reference -- Reads the approved plan spec from the approval or round-base commit.
+                &format!("{commit}:.adlc/changes/{}/spec.md", st.folder()),
+            ],
+        ) else {
+            continue;
+        };
+        let Ok(ticket_text) = read(
+            &repo.top,
+            &[
+                "show",
+                // adlc-lint-ignore run-data-reference -- Reads the approved plan ticket from the approval or round-base commit.
+                &format!("{commit}:.adlc/changes/{}/ticket.json", st.folder()),
+            ],
+        ) else {
+            continue;
+        };
+        let Ok(spec) = adlc_ticket::spec::parse(&spec_text) else {
+            continue;
+        };
+        let Ok(ticket) = serde_json::from_str::<Value>(&ticket_text) else {
+            continue;
+        };
+        return Some(adlc_ticket::approval::covered_ticket(&spec, &ticket));
+    }
+    None
 }
 
 /// The plan digest that the latest passing plan approval of the run signed.
@@ -1095,6 +1103,7 @@ fn hunks(ops: &[Op]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_line_comparison_counts_only_the_changed_lines() {
@@ -1112,6 +1121,107 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(" line 300\n"), "{text}");
+    }
+
+    /// Compares the previous plan from the round base when the approval commit has no plan files.
+    #[test]
+    fn previous_covered_reads_the_plan_at_the_round_base_when_the_approval_commit_has_none() {
+        let repo = crate::testutil::temp_repo("previous-covered");
+        let top: &Path = &repo;
+        let run = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+        crate::testutil::git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let run_base = crate::testutil::git(top, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
+        let spec_path = format!(".adlc/changes/{run}/spec.md");
+        // adlc-lint-ignore run-data-reference -- The test commits synthetic plan files to its fixture.
+        let ticket_path = format!(".adlc/changes/{run}/ticket.json");
+        std::fs::create_dir_all(top.join(&spec_path).parent().unwrap()).unwrap();
+        let spec = "# Export rows\n\n## Intent\nKeep rows readable.\n\n## Done when\nRows are exported.\n\n## Behavior choices\n- Plain text.\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `true`\n";
+        let ticket = json!({
+            "schema": "adlc.ticket/1",
+            "id": run,
+            "title": "Export",
+            "scope": ["src/**"],
+            "size": "full",
+            "steps": ["plan"],
+            "decisions": [],
+            "tests": {"required": false, "skipReason": "Docs"}
+        });
+        std::fs::write(top.join(&spec_path), spec).unwrap();
+        std::fs::write(top.join(&ticket_path), ticket.to_string()).unwrap();
+        crate::testutil::git(top, &["add", "--", &spec_path, &ticket_path]).unwrap();
+        crate::testutil::git(
+            top,
+            &["commit", "-q", "--no-gpg-sign", "-m", "chore(plan): plan"],
+        )
+        .unwrap();
+        let round_base = crate::testutil::git(top, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        let common = crate::git::discover(top).unwrap().common_dir;
+        let dir = state::run_dir(&common, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "base": round_base,
+                "items": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let st: state::RunState = serde_json::from_value(json!({
+            "run": run,
+            "request": "Add a note",
+            "branch": "change",
+            "session": "holder",
+            "open": 9,
+            "status": "finished",
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+            "flail": {},
+        }))
+        .unwrap();
+        let approval = adlc_evidence::Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            subject: vec![adlc_evidence::Subject {
+                name: "change".into(),
+                digest: adlc_evidence::subject(top, &run_base, None).unwrap(),
+            }],
+            predicate: adlc_evidence::Predicate {
+                ticket: run.into(),
+                step: "plan-approval".into(),
+                eval: false,
+                result: adlc_evidence::StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: adlc_evidence::Tool {
+                    version: "test".into(),
+                    policy: None,
+                    build: None,
+                },
+                previous: None,
+                time: "2026-01-01T00:00:00Z".into(),
+            },
+        };
+        adlc_evidence::append_local(top, run, approval, &adlc_evidence::Signer::Unsigned).unwrap();
+        let repo = crate::git::discover(top).unwrap();
+        let covered = previous_covered(&repo, &st, &dir).expect("the previous plan");
+        let expected = {
+            let spec = adlc_ticket::spec::parse(spec).unwrap();
+            adlc_ticket::approval::covered_ticket(&spec, &ticket)
+        };
+        assert_eq!(covered.hash(), expected.hash());
     }
 
     #[test]
