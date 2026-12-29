@@ -106,13 +106,14 @@ pub fn kept(common_dir: &Path, list: &Path) -> bool {
 /// Adds `common_dir` to the list in the personal state folder. An invalid list is archived
 /// next to it, then replaced.
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
-    add(path, common_dir, true)
+    add(path, common_dir, true, true)
 }
 
 /// Adds `common_dir` to a list that `ADLC_NEXT_REPOS` names. The path can name any file, so
-/// this never archives or replaces a file that is not a regular file with a valid list.
+/// this never archives or replaces a file that is not a regular file with a valid list. It
+/// does not wait for a held lock: a named list is optional and must not block a start.
 pub fn add_named(path: &Path, common_dir: &Path) -> io::Result<()> {
-    add(path, common_dir, false)
+    add(path, common_dir, false, false)
 }
 
 fn not_a_list(path: &Path, why: &str) -> io::Error {
@@ -125,7 +126,7 @@ fn not_a_list(path: &Path, why: &str) -> io::Error {
     )
 }
 
-fn add(path: &Path, common_dir: &Path, repair: bool) -> io::Result<()> {
+fn add(path: &Path, common_dir: &Path, repair: bool, wait: bool) -> io::Result<()> {
     if !repair {
         match fs::symlink_metadata(path) {
             Ok(meta) if !meta.file_type().is_file() => {
@@ -156,7 +157,17 @@ fn add(path: &Path, common_dir: &Path, repair: bool) -> io::Result<()> {
         .read(true)
         .write(true)
         .open(suffixed(path, ".lock"))?;
-    lock_bounded(&lock)?;
+    if wait {
+        lock_bounded(&lock)?;
+    } else {
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::Error(error) => error,
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The repository list is busy. Start another run later to retry registration.",
+            ),
+        })?;
+    }
     let _lock = crate::file_lock::Held::new(lock);
     let mut repos = match read(path) {
         Ok(repos) => repos,
