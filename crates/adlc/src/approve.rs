@@ -1036,10 +1036,15 @@ impl Confirm for ChatConfirm<'_> {
 }
 
 pub(crate) fn relay_words(reply: &str) -> String {
+    chat_quote(&relay_request(reply))
+}
+
+/// The owner's words for a feedback round request: scrubbed and on one line, with no length
+/// cut. The caller checks the round's limit.
+pub(crate) fn relay_request(reply: &str) -> String {
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
-    let cleaned = clean_chat_text(&adlc_evidence::scrub_wrapped(reply, &known), &known);
-    chat_quote(&cleaned)
+    clean_chat_text(&adlc_evidence::scrub_wrapped(reply, &known), &known)
 }
 
 fn clean_chat_text(scrubbed: &str, known: &[&str]) -> String {

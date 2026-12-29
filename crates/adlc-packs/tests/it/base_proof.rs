@@ -623,12 +623,15 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
 
 #[test]
 fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
-    for path in [".gitignore", "src/lib.rs"] {
+    for (path, content) in [
+        (".gitignore", "changed after the recorded head\n"),
+        ("src/lib.rs", "pub fn changed_after_the_recorded_head() {}\n"),
+    ] {
         let s = Scenario::new("git --version", true);
         write(&s.top, ".prettierignore", "dist/\n");
         support::commit(&s.top);
         let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-        write(&s.top, path, "changed after the recorded head\n");
+        write(&s.top, path, content);
         support::commit(&s.top);
         let mut ctx = s.ctx();
         ctx.tests_required = true;
