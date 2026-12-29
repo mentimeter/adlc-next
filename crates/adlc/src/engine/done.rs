@@ -1434,6 +1434,7 @@ impl Engine {
                 return Ok(packet);
             }
         }
+        let mut recovered_pass = false;
         if marker.is_some() && open.id == "advisory-check" {
             // A verdict or not-run record can be durable before progress is saved, and the
             // marker does not bind that record to this attempt. Re-querying can overwrite it.
@@ -1445,11 +1446,33 @@ impl Engine {
         }
         if marker.is_some() {
             // A pass can reach the certificate ref before the run state advances. The marker
-            // does not bind a pre-check chain tip, so even an older pass cannot safely be
-            // distinguished from that crash window. Never rerun or append another statement.
+            // records the chain tip at the start of the attempt, so ADLC can tell a pass that
+            // this attempt wrote from an older one. A pass from this attempt finishes the
+            // step without rerunning its check or appending another statement. Any other
+            // passing statement refuses, so ADLC neither reruns nor appends evidence.
             let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
                 .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
             let last = entries.len().saturating_sub(1);
+            // The first statement that the interrupted attempt appended. An unrecorded tip,
+            // or a tip no longer in the chain, proves nothing.
+            let first_new = crate::done_running::interrupted(&dir)
+                .map_err(|error| state_io(&dir, &error))?
+                .and_then(|marker| {
+                    marker
+                        .get("chainTip")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .and_then(|tip| {
+                    if tip.is_empty() {
+                        Some(0)
+                    } else {
+                        entries
+                            .iter()
+                            .position(|(commit, _)| commit == &tip)
+                            .map(|index| index + 1)
+                    }
+                });
             for (index, (_, bytes)) in entries.into_iter().enumerate() {
                 let statement: adlc_evidence::Statement =
                     serde_json::from_slice(&bytes).map_err(|error| {
@@ -1481,14 +1504,18 @@ impl Engine {
                     && (statement.predicate.step == open.id
                         || (index == last && adlc_evidence::closing(&statement.predicate.step)))
                 {
-                    return Err(Refusal::new(
-                        "interrupted-evidence",
-                        format!(
-                            "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
-                            open.id
-                        ),
-                        "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
-                    ));
+                    if first_new.is_some_and(|first| index >= first) {
+                        recovered_pass = true;
+                    } else {
+                        return Err(Refusal::new(
+                            "interrupted-evidence",
+                            format!(
+                                "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
+                                open.id
+                            ),
+                            "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
+                        ));
+                    }
                 }
             }
         }
@@ -1820,141 +1847,177 @@ impl Engine {
         } else {
             adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
-        let check_executed = verified.is_ok();
+        let check_executed = verified.is_ok() && !recovered_pass;
         let mut deferred_learn_notice: Option<String> = None;
-        let outcome = match verified {
-            Ok(()) => {
-                if open.id == "pull-request" && st.certificate_deferred && st.questions.is_empty() {
-                    let remaining = crate::signals::ids(&dir, &self.table)?;
-                    let (closed, learned) = self.certify_closing(
-                        st,
-                        repo,
-                        &dir,
-                        open.id,
-                        &remaining,
-                        None,
-                        &mut publication_announced,
-                        announce,
-                    )?;
-                    if let Some(closed) = closed {
-                        st.close = Some(closed);
-                    }
-                    deferred_learn_notice = learned;
-                }
-                if let Some(marker) = marker {
-                    *marker = Some(
-                        crate::done_running::Marker::retry_call(
-                            &dir,
-                            &st.session,
-                            Some(open.id),
-                            crate::done_running::call_id(obj.get("checkCallId")),
-                            Some(st.open),
-                        )
-                        .map_err(|error| state_io(&dir, &error))?,
-                    );
-                }
-                // The run base's setup command runs once for this checkout before the first
-                // step that runs the project's commands (contract §12, "Repository
-                // `setup.command`").
-                if let Err(refusal) = crate::trusted_setup::ensure(repo, st, open.id) {
-                    return Err(self.flail(
-                        st,
-                        repo,
-                        open.id,
-                        refusal.code,
-                        refusal.message,
-                        refusal.next,
-                    ));
-                }
-                let check = || {
-                    crate::host_load::before_check(&dir);
-                    timing::phase("check", || {
-                        adlc_evidence::check_boundary(|| {
-                            if skip_preflight {
-                                crate::build_steps::mutation_skip_preflight(&ctx)
-                            } else if open.id == "mutation" {
-                                adlc_packs::mutation::with_runaway_validation(
-                                    self.table.signal_driven(),
-                                    || (open.check)(&ctx),
-                                )
-                            } else {
-                                (open.check)(&ctx)
-                            }
-                        })
+        let outcome = if recovered_pass {
+            // The interrupted attempt already recorded the pass. Acknowledge its marker and
+            // finish the step from the recorded statement without rerunning the check.
+            if let Some(marker) = marker {
+                // Keep the interrupted attempt's tip, so a second crash during this
+                // recovery still proves that the pass came from this step's attempt.
+                let tip = crate::done_running::interrupted(&dir)
+                    .map_err(|error| state_io(&dir, &error))?
+                    .and_then(|marker| {
+                        marker
+                            .get("chainTip")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
                     })
-                };
-                let checked_at = adlc_base::clock::now();
-                // A footer that may fit with a summary: settle it once, then check once more,
-                // so the check gives its usual body-file guidance.
-                let outcome = match check() {
-                    Outcome::Refused(refusal)
-                        if matches!(open.id, "build" | "static-checks")
-                            && matches!(
-                                refusal.code,
-                                "related-tests-needed" | "related-tests-invalid"
-                            ) =>
+                    .or_else(|| crate::done_running::chain_tip(&repo.top, &st.run))
+                    .unwrap_or_default();
+                *marker = Some(
+                    crate::done_running::Marker::retry_call_with_tip(
+                        &dir,
+                        &st.session,
+                        Some(open.id),
+                        crate::done_running::call_id(obj.get("checkCallId")),
+                        Some(st.open),
+                        Some(&tip),
+                    )
+                    .map_err(|error| state_io(&dir, &error))?,
+                );
+            }
+            Outcome::Pass
+        } else {
+            match verified {
+                Ok(()) => {
+                    if open.id == "pull-request"
+                        && st.certificate_deferred
+                        && st.questions.is_empty()
                     {
-                        let invalid = (refusal.code == "related-tests-invalid")
-                            .then_some(refusal.message.as_str());
-                        self.select_related(st, repo, &ctx, open.id, obj, invalid)?
-                    }
-                    Outcome::Refused(refusal)
-                        if refusal.code == crate::measure_step::JUDGMENT_NEEDED =>
-                    {
-                        self.settle_measure_judgment(st, repo, &dir, open.id, obj)?;
-                        match check() {
-                            Outcome::Refused(again)
-                                if again.code == crate::measure_step::JUDGMENT_NEEDED =>
-                            {
-                                Outcome::Refused(crate::refusal::Refusal::new(
-                                    "measure",
-                                    "The measurement's judgment could not be settled.",
-                                    "Call done again.",
-                                ))
-                            }
-                            other => other,
+                        let remaining = crate::signals::ids(&dir, &self.table)?;
+                        let (closed, learned) = self.certify_closing(
+                            st,
+                            repo,
+                            &dir,
+                            open.id,
+                            &remaining,
+                            None,
+                            &mut publication_announced,
+                            announce,
+                        )?;
+                        if let Some(closed) = closed {
+                            st.close = Some(closed);
                         }
+                        deferred_learn_notice = learned;
                     }
-                    Outcome::Refused(refusal) if refusal.code == footer_summary::NEEDED => {
-                        if self.settle_footer_summary(st, repo, &dir, obj)? {
+                    if let Some(marker) = marker {
+                        let tip = crate::done_running::chain_tip(&repo.top, &st.run);
+                        *marker = Some(
+                            crate::done_running::Marker::retry_call_with_tip(
+                                &dir,
+                                &st.session,
+                                Some(open.id),
+                                crate::done_running::call_id(obj.get("checkCallId")),
+                                Some(st.open),
+                                tip.as_deref(),
+                            )
+                            .map_err(|error| state_io(&dir, &error))?,
+                        );
+                    }
+                    // The run base's setup command runs once for this checkout before the first
+                    // step that runs the project's commands (contract §12, "Repository
+                    // `setup.command`").
+                    if let Err(refusal) = crate::trusted_setup::ensure(repo, st, open.id) {
+                        return Err(self.flail(
+                            st,
+                            repo,
+                            open.id,
+                            refusal.code,
+                            refusal.message,
+                            refusal.next,
+                        ));
+                    }
+                    let check = || {
+                        crate::host_load::before_check(&dir);
+                        timing::phase("check", || {
+                            adlc_evidence::check_boundary(|| {
+                                if skip_preflight {
+                                    crate::build_steps::mutation_skip_preflight(&ctx)
+                                } else if open.id == "mutation" {
+                                    adlc_packs::mutation::with_runaway_validation(
+                                        self.table.signal_driven(),
+                                        || (open.check)(&ctx),
+                                    )
+                                } else {
+                                    (open.check)(&ctx)
+                                }
+                            })
+                        })
+                    };
+                    let checked_at = adlc_base::clock::now();
+                    // A footer that may fit with a summary: settle it once, then check once more,
+                    // so the check gives its usual body-file guidance.
+                    let outcome = match check() {
+                        Outcome::Refused(refusal)
+                            if matches!(open.id, "build" | "static-checks")
+                                && matches!(
+                                    refusal.code,
+                                    "related-tests-needed" | "related-tests-invalid"
+                                ) =>
+                        {
+                            let invalid = (refusal.code == "related-tests-invalid")
+                                .then_some(refusal.message.as_str());
+                            self.select_related(st, repo, &ctx, open.id, obj, invalid)?
+                        }
+                        Outcome::Refused(refusal)
+                            if refusal.code == crate::measure_step::JUDGMENT_NEEDED =>
+                        {
+                            self.settle_measure_judgment(st, repo, &dir, open.id, obj)?;
                             match check() {
-                                Outcome::Refused(again) => {
-                                    Outcome::Refused(footer_summary::unsettled(again))
+                                Outcome::Refused(again)
+                                    if again.code == crate::measure_step::JUDGMENT_NEEDED =>
+                                {
+                                    Outcome::Refused(crate::refusal::Refusal::new(
+                                        "measure",
+                                        "The measurement's judgment could not be settled.",
+                                        "Call done again.",
+                                    ))
                                 }
                                 other => other,
                             }
-                        } else {
-                            Outcome::Refused(footer_summary::unsettled(refusal))
                         }
+                        Outcome::Refused(refusal) if refusal.code == footer_summary::NEEDED => {
+                            if self.settle_footer_summary(st, repo, &dir, obj)? {
+                                match check() {
+                                    Outcome::Refused(again) => {
+                                        Outcome::Refused(footer_summary::unsettled(again))
+                                    }
+                                    other => other,
+                                }
+                            } else {
+                                Outcome::Refused(footer_summary::unsettled(refusal))
+                            }
+                        }
+                        other => other,
+                    };
+                    check_ms = u64::try_from(adlc_base::clock::since(checked_at).as_millis())
+                        .unwrap_or(u64::MAX);
+                    // A passing check's time is the reference for the estimate in `status`.
+                    if !skip_preflight
+                        && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
+                    {
+                        let ms = adlc_base::clock::since(checked_at).as_millis();
+                        crate::check_times::record_time(
+                            &dir,
+                            open.id,
+                            &crate::check_times::Time {
+                                ms: u64::try_from(ms).unwrap_or(u64::MAX),
+                                busy: crate::host_load::busy_before_check(),
+                                commands: adlc_packs::trace::command_keys(),
+                            },
+                        );
                     }
-                    other => other,
-                };
-                check_ms = u64::try_from(adlc_base::clock::since(checked_at).as_millis())
-                    .unwrap_or(u64::MAX);
-                // A passing check's time is the reference for the estimate in `status`.
-                if !skip_preflight
-                    && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
-                {
-                    let ms = adlc_base::clock::since(checked_at).as_millis();
-                    crate::check_times::record_time(
-                        &dir,
-                        open.id,
-                        &crate::check_times::Time {
-                            ms: u64::try_from(ms).unwrap_or(u64::MAX),
-                            busy: crate::host_load::busy_before_check(),
-                            commands: adlc_packs::trace::command_keys(),
-                        },
-                    );
+                    outcome
                 }
-                outcome
-            }
-            Err(error) => {
-                if let Some(cause) = error.cause {
-                    adlc_packs::trace::cause(cause);
-                }
-                Outcome::NotReady {
-                    message: error.message,
-                    next: error.next,
+                Err(error) => {
+                    if let Some(cause) = error.cause {
+                        adlc_packs::trace::cause(cause);
+                    }
+                    Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    }
                 }
             }
         };
