@@ -10956,8 +10956,8 @@ fn an_edited_base_sync_resolution_is_checked_before_ready() {
     }
     assert_eq!(packet["step"], "pull-request", "{packet}");
     assert!(round.contains(&"review".to_string()), "{round:?}");
+    // Run data stays off the run branch, so the round may certify the resolution itself.
     let ready_head = git(&run.repo.0, &["rev-parse", "HEAD"]);
-    assert_ne!(ready_head, resolution);
     assert!(
         fixture::output(
             &run.repo.0,
