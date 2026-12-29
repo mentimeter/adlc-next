@@ -461,18 +461,19 @@ fn personal_session_title_is_scrubbed_and_bounded_on_start_and_next() {
         r#"{"session":{"titleRule":"{title} · {id} · {repo}"}}"#,
     )]);
     let secret = ["Bearer", &"a".repeat(32)].join(" ");
-    let request = format!("`Export` {secret}\nDo not include this line");
+    let words = "Export rows for the weekly report ";
+    let request = format!("`{words}` {secret}\nDo not include this line");
     let packet = model.one(Call::send_with("start", json!({"request":request})));
     let title = packet["sessionTitle"].as_str().unwrap();
     // Only the title part is shortened to fit 80 characters; the run id and the repository stay.
-    assert!(title.starts_with("Export Bear"), "{title}");
+    // The scratch folder name sets the room that is left, so the expected title is built from it.
+    let folder = model.repo.file_name().unwrap().to_str().unwrap();
+    let suffix = format!(" · {} · {folder}", packet["run"].as_str().unwrap());
+    let room = 80 - suffix.chars().count();
+    assert!((2..words.len()).contains(&room), "room {room}: {title}");
+    let head: String = words.chars().take(room - 1).collect();
+    assert_eq!(title, format!("{}…{suffix}", head.trim_end()), "{title}");
     assert!(!title.contains(&"a".repeat(32)), "{title}");
-    assert!(
-        title.contains(&format!(" · {} · title-", packet["run"].as_str().unwrap())),
-        "{title}"
-    );
-    assert!(title.chars().count() <= 80, "{title}");
-    assert!(title.contains('…'), "{title}");
     assert_eq!(model.one(Call::send("next"))["sessionTitle"], title);
 }
 
