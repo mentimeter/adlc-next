@@ -852,7 +852,12 @@ fn test_first_check(
     // Implementation files are writable here only for their inline test modules. After
     // `minimal` or `build`, the recorded commit is the base, so its code changes do not count.
     // The proof still runs against the run's starting tree.
-    let module_tests = module_tests(ctx, boundary.or(base.map(|(base, _)| base)), &files)?;
+    let module_tests = module_tests(
+        ctx,
+        "test-first",
+        boundary.or(base.map(|(base, _)| base)),
+        &files,
+    )?;
     let data = test_data_at_run_base(ctx)?;
     let packs = data.with_tests(manifest::builtin()?);
     let packs = packs.as_ref();
@@ -1023,8 +1028,20 @@ pub fn refuse_unsafe_test_data(
 ///
 /// ADLC compares each file that has a test module at `base` (the run base by default) or on
 /// disk. It refuses a change outside the modules, and a file that it cannot parse, because then it
-/// cannot find the module.
-fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<String>, PackError> {
+/// cannot find the module. `step` is `test-first` or `base-proof`, the steps that write only tests.
+pub(crate) fn module_tests(
+    ctx: &Ctx,
+    step: &str,
+    base: Option<&str>,
+    files: &[String],
+) -> Result<Vec<String>, PackError> {
+    // Code that a test needs comes at build: test-first lets the test fail on it until then,
+    // and a retroactive run's commits already hold their code.
+    let after_restore = if step == "test-first" {
+        format!(" {WAITS_FOR_BUILD}")
+    } else {
+        String::new()
+    };
     let candidates: Vec<&str> = files
         .iter()
         .map(String::as_str)
@@ -1066,7 +1083,7 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
     if !unparsed.is_empty() {
         return Err(PackError::new(
             format!(
-                "ADLC cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as code, and test-first may not change code.",
+                "ADLC cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as code, and {step} may not change code.",
                 unparsed.join(", ")
             ),
             "Fix the syntax error, or restore the file and put the test in a file that matches testFiles, then call done.",
@@ -1076,11 +1093,11 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
     if !code.is_empty() {
         return Err(PackError::new(
             format!(
-                "test-first changed code outside the #[cfg(test)] modules of {}.",
+                "{step} changed code outside the #[cfg(test)] modules of {}.",
                 code.join(", ")
             ),
             format!(
-                "Restore the code outside the test modules (see git diff) and change only tests, then call done. {WAITS_FOR_BUILD}"
+                "Restore the code outside the test modules (see git diff) and change only tests, then call done.{after_restore}"
             ),
         )
         .with_cause("code-changed"));

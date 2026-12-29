@@ -238,9 +238,9 @@ impl Step {
     }
 }
 
-/// The globs that `test-first` or `mutation` may write: the step's globs, the base
-/// config's test data globs (contract §6, "Test data files"), and at `test-first` each
-/// file that holds an inline test module, which may change inside that module.
+/// The globs that `test-first`, `base-proof` or `mutation` may write: the step's globs, the
+/// base config's test data globs (contract §6, "Test data files"), and at `test-first` and
+/// `base-proof` each file that holds an inline test module, which may change inside that module.
 pub fn test_step_may_write(
     step: &Step,
     top: &std::path::Path,
@@ -250,7 +250,7 @@ pub fn test_step_may_write(
 ) -> Vec<String> {
     let mut paths = step.may_write_for(run, folder);
     paths.extend(adlc_packs::steps::test_data_globs(top, run_dir));
-    if step.id == "test-first" {
+    if matches!(step.id, "test-first" | "base-proof") {
         paths.extend(adlc_packs::steps::test_module_files(top));
     }
     paths

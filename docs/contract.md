@@ -3651,8 +3651,10 @@ Before any export, ADLC refuses a changed test file that no selected command col
 command, the file, the file globs that the runner form collects and the log `output/base-proof/collect.log`, which
 records them. The next action is to move the test into a file that the command collects, such as the existing test
 file of that runner, or to name a Check that runs it. The `base-proof` packet names the selected command, its collected
-file globs and the log folder for every retroactive run with repairs. The step allows writes only to test files:
-`testFiles` and `test.dataFiles` globs.
+file globs and the log folder for every retroactive run with repairs. The step writes the same tests as `test-first`:
+`testFiles`, `test.files` and `test.dataFiles` globs, and the inline test modules of the files in
+`mayWriteTestModules` (§11.1, "Inline test modules"). `done` refuses a change outside those modules since the recorded
+head `H`.
 
 Before any export, ADLC also checks the repair tests that the approved plan names. Each planned ``Test: `<path>` ``
 exists at HEAD as a regular test file and changed in `B..HEAD`; each planned addition to an existing test file
@@ -18941,7 +18943,7 @@ signals and steps. The agent does not show it to the owner.
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. ADLC does not save this
 value in run state.
 
-`mayWrite` lists the paths that the agent may write whole. At `test-first`, a packet can also hold
+`mayWrite` lists the paths that the agent may write whole. At `test-first` and `base-proof`, a packet can also hold
 `mayWriteTestModules`. It lists each file that holds an [inline test module](#inline-test-modules). In such a file only
 the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
 empty, and its instruction then says the same.
@@ -30034,6 +30036,7 @@ At `test-first`:
   first test module at `test-first`; put that test in a file that `testFiles` match.
 - The step packet lists these files in `mayWriteTestModules`, not in `mayWrite` (§7.2, "Step packet"). So the write
   list offers no file that `done` then refuses as a whole.
+- `base-proof` follows the same rules, with the recorded head `H` as the comparison base (§6, "`base-proof`").
 - ADLC compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
