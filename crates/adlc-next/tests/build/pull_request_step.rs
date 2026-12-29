@@ -2400,6 +2400,7 @@ fn finished_message_reaches_each_session_once() {
     let mut st = state::load(&repo.common_dir, &run).unwrap();
     st.status = state::RunStatus::Finished;
     st.waiting_for = state::WaitingFor::Owner;
+    st.pull_request = state::PullRequestRef::read(&dir);
     state::save_atomic(&dir, &st).unwrap();
     let message = format!("🎉 The run is finished.\n\n🔗 Pull request: {url}");
     let openchamber = adlc::worktree::Host::detect() == adlc::worktree::Host::OpenChamber;
