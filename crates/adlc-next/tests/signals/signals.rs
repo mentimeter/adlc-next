@@ -7016,7 +7016,15 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
     let edited = ticket.to_string();
     std::fs::write(&ticket_path, &edited).unwrap();
-    assert_eq!(r.call(&["done"])["refusal"]["code"], "uncommitted-changes");
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ticket.json"),
+        "{refused}"
+    );
     r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");

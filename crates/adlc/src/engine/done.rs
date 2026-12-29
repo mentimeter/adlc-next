@@ -571,8 +571,12 @@ impl Engine {
         announced: &mut bool,
         announce: &mut dyn FnMut(ReplyBudget),
     ) -> Result<(Option<state::CloseResult>, Option<String>), Refusal> {
-        // The schedule can change during the check and make this the closing step.
+        // The schedule can change during the check and make this the closing step. A run that
+        // closes during planning has no work commit, so its plan files get one plan commit.
         st.close = None;
+        if matches!(open_id, "plan" | "questions" | "plan-approval") {
+            crate::planning::commit_plan_files(repo, dir, open_id, st);
+        }
         if self.table.signal_driven() {
             crate::statements::require_clean_or_head(repo, open_id, clean)?;
         }
@@ -1724,8 +1728,9 @@ impl Engine {
         }
         // The plan files ride in the first work commit: amend that commit before the clean
         // check when the plan files are still in the working tree.
-        let mut ignore_pending_plan = !matches!(open.id, "plan" | "questions" | "plan-approval")
-            && crate::planning::amend_plan_files_into_head(repo, &dir, st);
+        let planning = matches!(open.id, "plan" | "questions" | "plan-approval");
+        let mut ignore_pending_plan =
+            !planning && crate::planning::amend_plan_files_into_head(repo, &dir, st);
         // With test-first off, no work commit precedes its passing done, so the plan files
         // need their own commit to bind the statement to the change.
         if ignore_pending_plan

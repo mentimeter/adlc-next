@@ -4949,6 +4949,7 @@ pub(crate) fn after_with_eval(
         added.extend(found);
     }
     let questions: Value = adlc_evidence::run_data::read_run_file(&changes, "questions.json")
+        .or_else(|| std::fs::read(dir.join("run-files").join("questions.json")).ok())
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(json!([]));
     let question_ids: Vec<String> = questions
