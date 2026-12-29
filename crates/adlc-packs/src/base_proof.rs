@@ -570,25 +570,27 @@ struct LogText {
 /// `LOG_BYTES`, nothing was dropped: the helper removes the marker line, which also rejoins
 /// the line it split. Otherwise the two kept parts stay apart.
 fn read_log_text(bytes: &[u8]) -> LogText {
-    let text = String::from_utf8_lossy(bytes).into_owned();
     let marker = format!("\n{}\n", command::LOG_CUT_MARKER);
-    let Some(at) = text.find(&marker) else {
+    let marker = marker.as_bytes();
+    if let Some(at) = bytes.windows(marker.len()).position(|window| window == marker) {
+        let rest = &bytes[at + marker.len()..];
+        if rest.len() < command::LOG_BYTES {
+            let mut joined = Vec::with_capacity(at + rest.len());
+            joined.extend_from_slice(&bytes[..at]);
+            joined.extend_from_slice(rest);
+            return LogText {
+                text: String::from_utf8_lossy(&joined).into_owned(),
+                dropped: false,
+            };
+        }
         return LogText {
-            text,
-            dropped: false,
-        };
-    };
-    let rest = &text[at + marker.len()..];
-    if rest.len() < command::LOG_BYTES {
-        LogText {
-            text: format!("{}{}", &text[..at], rest),
-            dropped: false,
-        }
-    } else {
-        LogText {
-            text,
+            text: String::from_utf8_lossy(bytes).into_owned(),
             dropped: true,
-        }
+        };
+    }
+    LogText {
+        text: String::from_utf8_lossy(bytes).into_owned(),
+        dropped: false,
     }
 }
 
