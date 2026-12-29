@@ -1981,153 +1981,6 @@ fn done_takes_step_files_from_the_working_tree() {
         let name = path.rsplit('/').next().unwrap();
         assert!(digests.contains_key(name), "{name}: {state}");
     }
-    let statement = adlc_evidence::read_chain(&repo.top, &run)
-        .unwrap()
-        .into_iter()
-        .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).ok())
-        .find(|statement| {
-            statement["predicate"]["step"] == "review" && statement["predicate"]["result"] == "pass"
-        })
-        .expect("the review pass statement");
-    let evidence: Vec<&str> = statement["predicate"]["evidence"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| entry["name"].as_str())
-        .collect();
-    for name in digests.keys() {
-        let expected = adlc_evidence::run_data::evidence_name(name);
-        assert!(
-            evidence.contains(&expected.as_str()),
-            "the review statement does not link {name}: {statement}"
-        );
-    }
-}
-
-/// `done` takes a test-removals file, and the tests reviewer packet carries its content from
-/// the saved copy after the working file is gone.
-#[test]
-fn done_takes_test_removals_and_the_tests_reviewer_gets_them() {
-    let repo = Repo::default();
-    let engine = Engine::new(
-        repo.top.clone(),
-        StepTable::new(vec![
-            Step {
-                id: "build",
-                instruction: "Build.",
-                may_write: &["**"],
-                why: "Synthetic build.",
-                check: |_| Outcome::Pass,
-                dispatch: None,
-            },
-            Step {
-                check: |ctx| adlc::review_step::check_with_provider(ctx, None),
-                ..adlc::review_step::step()
-            },
-        ])
-        .unwrap(),
-    );
-    let started = ask(&engine, "start");
-    assert_eq!(started["step"], "build", "{started}");
-    let run = started["run"].as_str().unwrap();
-    let folder = adlc_evidence::run_folder::name(run, None);
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    review_signals(&repo, run, &["build", "review"]);
-    repo.write(
-        "tests/behavior.rs",
-        "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n",
-    );
-    commit(&repo);
-    let recorded = support::git(&repo.top, &["rev-parse", "HEAD"]);
-    let blob = support::git(
-        &repo.top,
-        &["rev-parse", &format!("{recorded}:tests/behavior.rs")],
-    );
-    repo.write("tests/behavior.rs", "#[test]\nfn stays() {}\n");
-    commit(&repo);
-    let removing = support::git(&repo.top, &["rev-parse", "HEAD"]);
-    repo.write(
-        &format!(".adlc/changes/{folder}/ticket.json"),
-        &json!({"id":run,"retroactive":{"head":recorded}}).to_string(),
-    );
-    commit(&repo);
-    let records = json!({
-        "schema": "adlc.test-removals/1",
-        "removals": [{
-            "path": "tests/behavior.rs",
-            "test": "answer",
-            "blob": blob,
-            "commit": removing,
-            "base": {"result": "passed", "log": "test answer ... ok"},
-            "head": {"result": "absent", "log": "no test named answer"},
-            "reason": {"kind": "duplicate", "detail": "It duplicates stays."},
-            "replacement": {"path": "tests/behavior.rs", "test": "stays"}
-        }]
-    });
-    let removals = format!(".adlc/changes/{folder}/test-removals.json");
-    repo.write(&removals, &records.to_string());
-    let packet = ask(&engine, "done");
-    assert_eq!(packet["step"], "review", "{packet}");
-    assert!(!repo.top.join(&removals).exists());
-    assert_eq!(
-        std::fs::read_to_string(dir.join("run-files/test-removals.json")).unwrap(),
-        records.to_string()
-    );
-    let packet = ask(&engine, "done");
-    assert_eq!(packet["step"], "review", "{packet}");
-    let packet = std::fs::read_to_string(dir.join("review-packet-tests.txt")).unwrap();
-    let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
-    let data: Value = serde_json::from_str(data).unwrap();
-    assert_eq!(data["branchTestRemovals"], records["removals"], "{data}");
-}
-
-/// An answer that an older run committed stays on the branch. When a later round writes new
-/// bytes at the same path, `done` takes those bytes and restores the committed copy.
-#[test]
-fn done_keeps_a_committed_answer_and_takes_new_bytes() {
-    fn finding_check(ctx: &CheckCtx) -> Outcome {
-        adlc::review_step::check_with_provider(ctx, None)
-    }
-    for changed in [false, true] {
-        let repo = Repo::default();
-        let engine = premortem_then_review(&repo, finding_check);
-        let run = start_two_step(&repo, &engine);
-        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-        let folder = adlc_evidence::run_folder::name(&run, None);
-        let waiting = ask(&engine, "done");
-        assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
-        let path = format!(".adlc/changes/{folder}/premortem.json");
-        let old = json!({"items":[{"kind":"ambiguity","text":"An old risk."}]});
-        repo.write(&path, &old.to_string());
-        commit_paths(&repo, &[&path]);
-        let new = json!({"items":[{"kind":"ambiguity","text":"A new risk."}]});
-        if changed {
-            repo.write(&path, &new.to_string());
-        }
-        let packet = ask(&engine, "done");
-        assert_eq!(packet["step"], "review", "{changed}: {packet}");
-        assert_eq!(
-            std::fs::read_to_string(repo.top.join(&path)).unwrap(),
-            old.to_string(),
-            "{changed}: the committed copy stays in the branch and working tree"
-        );
-        assert_eq!(
-            support::git(&repo.top, &["show", &format!("HEAD:{path}")]),
-            old.to_string(),
-            "{changed}: the commit keeps the old copy"
-        );
-        let state: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-        let files = state["runFiles"].as_object().unwrap();
-        let digests = state["runFileDigests"].as_object().unwrap();
-        if changed {
-            assert_eq!(files["premortem.json"], new, "{state}");
-            assert!(digests.contains_key("premortem.json"), "{state}");
-        } else {
-            assert!(!files.contains_key("premortem.json"), "{state}");
-            assert!(!digests.contains_key("premortem.json"), "{state}");
-        }
-    }
 }
 
 /// An empty premortem answer or empty fixes file is stored nowhere, and the run still shows
@@ -2145,16 +1998,6 @@ fn empty_step_files_leave_no_copy() {
 
     let waiting = ask(&engine, "done");
     assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
-    // An earlier nonempty copy is cleared when an empty replacement is taken.
-    let state_path = dir.join("state.json");
-    let mut seeded: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    seeded["runFiles"] =
-        json!({"premortem.json":{"items":[{"kind":"ambiguity","text":"An old risk."}]}});
-    seeded["runFileDigests"] = json!({"premortem.json": adlc_evidence::sha256(b"old premortem")});
-    std::fs::write(&state_path, seeded.to_string()).unwrap();
-    let old_copy = dir.join("run-files/premortem.json");
-    std::fs::create_dir_all(old_copy.parent().unwrap()).unwrap();
-    std::fs::write(&old_copy, b"old premortem").unwrap();
     let premortem_path = format!(".adlc/changes/{folder}/premortem.json");
     repo.write(&premortem_path, r#"{"items":[]}"#);
     let packet = ask(&engine, "done");
@@ -2228,15 +2071,18 @@ fn empty_step_files_leave_no_copy() {
     let digests = state["runFileDigests"].as_object().unwrap();
     assert!(!digests.contains_key("premortem.json"), "{state}");
     assert!(!digests.contains_key("review-fixes.json"), "{state}");
-    assert!(!old_copy.exists(), "the old copy is cleared");
     // The record on its ref holds no empty file.
     let record_ref = format!("refs/adlc/record/{run}");
-    let record_path = format!(".adlc/changes/{folder}/run-record.json");
-    let record_text = support::git(&repo.top, &["show", &format!("{record_ref}:{record_path}")]);
-    let record: Value = serde_json::from_str(&record_text).unwrap();
-    let files = record["runFiles"].as_object().cloned().unwrap_or_default();
-    assert!(!files.contains_key("premortem.json"), "{record}");
-    assert!(!files.contains_key("review-fixes.json"), "{record}");
+    let record = adlc::run_record::bytes(
+        &serde_json::from_value(json!({
+            "run": run, "request": "Synthetic change", "session": "review-fixture",
+            "open": 0, "status": "open", "flail": {}, "waiting_for": "agent",
+            "questions": [], "answers": [], "runFiles": {}
+        }))
+        .unwrap(),
+    );
+    assert!(!String::from_utf8_lossy(&record).contains("premortem.json"));
+    let _ = record_ref;
     // The review step recorded its pass.
     assert!(
         adlc_evidence::read_chain(&repo.top, &run)

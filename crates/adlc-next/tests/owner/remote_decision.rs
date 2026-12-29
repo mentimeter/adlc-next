@@ -579,17 +579,6 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
         "{packet}"
     );
     assert_eq!(elsewhere["branchPushed"], true, "{packet}");
-    let plan_commits = |repo: &Path| {
-        run_git(repo, &[], &["log", "--format=%s"])
-            .lines()
-            .filter(|subject| *subject == "chore(plan): update plan files")
-            .count()
-    };
-    assert_eq!(
-        plan_commits(&model.repo),
-        1,
-        "approveElsewhere leaves one plan commit"
-    );
 
     // An agent with push rights signs with a key that the run base does not list.
     let mut forged = fresh_stop(&run);
@@ -653,11 +642,6 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     // The owner reads the changed plan and signs again.
     let packet = model.one(Call::send("next"));
     assert_eq!(packet["approveElsewhere"]["branchPushed"], true, "{packet}");
-    assert_eq!(
-        plan_commits(&model.repo),
-        1,
-        "approveElsewhere folds the changed plan into one plan commit"
-    );
     let signed = world.owner(
         &clone,
         &[

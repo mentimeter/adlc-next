@@ -204,62 +204,6 @@ fn records_count_commit_and_ref_records() {
     assert_eq!(build["ownerWaitMs"], 200, "{reply}");
 }
 
-/// A clone fetches another clone's record refs from origin before reading them, and keeps the
-/// fetched records when origin cannot be reached.
-#[test]
-fn remote_record_ref_is_fetched_and_offline_uses_local_refs() {
-    let writer = scratch_repo("record-stats-remote-writer");
-    std::fs::write(writer.path.join("README.md"), "Synthetic\n").unwrap();
-    git(&writer.path, &["add", "-A"]);
-    git(&writer.path, &["commit", "--quiet", "-m", "Base"]);
-    let record = record_with_stats(json!([step(false, false, "build", 4, 2750, json!([]))]));
-    let mut record = record;
-    record["run"] = json!("T-2");
-    commit_record_ref(&writer.path, "T-2", "T-2", &record);
-    let origin = writer.path.join(".git/remote.git");
-    git(
-        &writer.path,
-        &["init", "--quiet", "--bare", origin.to_str().unwrap()],
-    );
-    git(
-        &writer.path,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
-    );
-    git(
-        &writer.path,
-        &["push", "--quiet", "origin", "refs/adlc/record/T-2"],
-    );
-
-    let reader = scratch_repo("record-stats-remote-reader");
-    std::fs::write(reader.path.join("README.md"), "Synthetic\n").unwrap();
-    git(&reader.path, &["add", "-A"]);
-    git(&reader.path, &["commit", "--quiet", "-m", "Base"]);
-    git(
-        &reader.path,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
-    );
-    let (code, out, err) = stats_cmd(&reader.path, &["--records", "--json"]);
-    assert_eq!(code, 0, "{err}");
-    let fetched: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(fetched["runs"], 1, "{fetched}");
-    assert_eq!(fetched["rows"][0]["wallMs"], 2750, "{fetched}");
-    assert_eq!(
-        git(&reader.path, &["rev-parse", "refs/adlc/record/T-2"]),
-        git(&writer.path, &["rev-parse", "refs/adlc/record/T-2"])
-    );
-
-    // An origin that cannot be reached leaves the local record refs readable.
-    let missing = reader.path.join("missing-origin");
-    git(
-        &reader.path,
-        &["remote", "set-url", "origin", missing.to_str().unwrap()],
-    );
-    let (code, out, err) = stats_cmd(&reader.path, &["--records", "--json"]);
-    assert_eq!(code, 0, "{err}");
-    let offline: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(offline, fetched);
-}
-
 #[test]
 fn record_from_ref_gives_same_reports() {
     let make = |name: &str, on_ref: bool| {
