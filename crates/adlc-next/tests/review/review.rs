@@ -1207,22 +1207,16 @@ fn a_fix_that_fails_its_checks_is_reverted() {
             status["questions"].as_array().is_none_or(Vec::is_empty),
             "{name}: {status}"
         );
+        assert_eq!(reply["refusal"]["next"], "Call done.", "{name}: {reply}");
         assert_eq!(
-            reply["refusal"]["next"],
-            format!("Run `git commit -m \"{MESSAGE}\" -- src/a.rs`, then call done."),
-            "{name}: {reply}"
+            support::git(&repo.top, &["status", "--porcelain"]),
+            "",
+            "{name}: ADLC committed the revert and the tree is clean"
         );
-        support::git(
-            &repo.top,
-            &[
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                MESSAGE,
-                "--",
-                "src/a.rs",
-            ],
+        assert_eq!(
+            support::git(&repo.top, &["log", "-1", "--format=%s"]),
+            MESSAGE,
+            "{name}: the revert commit has its message"
         );
         // The restore covers each path outside run data; ADLC folds the run files into the
         // run record when a step accepts them (contract §7.2, "Folded run files").
@@ -1261,6 +1255,10 @@ fn a_fix_that_fails_its_checks_is_reverted() {
         assert_eq!(state.reverted.len(), 1, "{name}");
         assert_eq!(state.reverted[0].ids, ["R1"], "{name}");
         assert_eq!(state.reverted[0].paths, ["src/a.rs"], "{name}");
+        assert!(
+            state.reverted[0].commit.is_some(),
+            "{name}: the revert commit id is recorded"
+        );
         assert!(!state.unreviewed_fix, "{name}");
         let terminal = adlc_review::step::terminal(&dir).unwrap().unwrap();
         assert!(
@@ -1277,6 +1275,88 @@ fn a_fix_that_fails_its_checks_is_reverted() {
             "{name}"
         );
     }
+}
+
+/// A revert commit that ADLC cannot make opens the owner handover with the exact commit
+/// line and says that the commit failed. After the owner makes the commit, `done` finds it
+/// and completes the revert.
+#[test]
+fn a_revert_commit_that_fails_asks_the_owner() {
+    const MESSAGE: &str = "chore(adlc): revert the review fix that failed its checks";
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let fixed_head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    // The repository signs commits, and the signing program is missing, so ADLC's own
+    // revert commit fails after the restore.
+    support::git(&repo.top, &["config", "commit.gpgsign", "true"]);
+    support::git(&repo.top, &["config", "gpg.program", "false"]);
+    let mut reply = Value::Null;
+    for _ in 0..3 {
+        reply = ask(&engine, "done");
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    }
+    let status = ask(&engine, "status");
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("handover-review"),
+        "{reply}"
+    );
+    let text = status["handover"].as_str().unwrap();
+    assert!(
+        text.contains("could not commit the restored tree"),
+        "{text}"
+    );
+    assert!(!text.contains("could not restore"), "{text}");
+    assert!(
+        text.contains(&format!("git commit -m \"{MESSAGE}\" -- src/a.rs")),
+        "{text}"
+    );
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let pending = state.pending_revert.as_ref().expect("a pending revert");
+    assert_eq!(pending.head, fixed_head);
+    assert_eq!(pending.paths, ["src/a.rs"]);
+    // The owner fixes the signing setup and runs the exact command.
+    support::git(&repo.top, &["config", "commit.gpgsign", "false"]);
+    support::git(&repo.top, &["config", "--unset", "gpg.program"]);
+    support::git(
+        &repo.top,
+        &["commit", "-q", "-m", MESSAGE, "--", "src/a.rs"],
+    );
+    let owner_commit = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    assert_ne!(owner_commit, fixed_head);
+    // The next done finds the owner's commit, completes the revert and passes the step.
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(
+        support::git(&repo.top, &["status", "--porcelain"]),
+        "",
+        "the tree is clean after the owner's commit"
+    );
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert!(state.pending_revert.is_none());
+    assert_eq!(state.reverted.len(), 1);
+    assert_eq!(state.reverted[0].ids, ["R1"]);
+    assert_eq!(
+        state.reverted[0].commit.as_deref(),
+        Some(owner_commit.as_str())
+    );
+    assert_eq!(state.unfixed.len(), 1);
+    assert_eq!(state.unfixed[0].group, adlc_review::state::Group::NotFixed);
+    assert!(
+        state.unfixed[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("the test command")),
+        "{:?}",
+        state.unfixed[0].reason
+    );
 }
 
 /// The files of the run folder whose names say that they hold a rerun for build to reuse.

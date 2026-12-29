@@ -211,6 +211,7 @@ impl Engine {
         let key = crate::stop_point::cause_key("build", Some(cause));
         crate::stop_point::take_round(st, &key);
         st.flail.remove("build");
+        st.rerun_failures.remove("build");
         st.waits.remove("build");
         st.plan_problems.remove("build");
         Self::log_auto_retry(

@@ -1626,6 +1626,7 @@ fn finish(
         st.builder_step = None;
         st.planner = None;
         st.flail.clear();
+        st.rerun_failures.clear();
         st.setup_refusals.clear();
         st.auto_retried.clear();
         st.rounds.clear();

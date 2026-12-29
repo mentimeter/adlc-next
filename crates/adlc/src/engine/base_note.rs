@@ -59,6 +59,7 @@ impl Engine {
         .ok()?;
         let step = "base-proof";
         st.flail.remove(step);
+        st.rerun_failures.remove(step);
         st.nudges.remove(step);
         st.waits.remove(step);
         st.setup_refusals.remove(step);

@@ -3596,6 +3596,7 @@ pub(crate) fn reopen_build_after_handover(
     st.related_tests.retain(|&at, _| at < cut);
     for id in &queued {
         st.flail.remove(id);
+        st.rerun_failures.remove(id);
         st.setup_refusals.remove(id);
         st.waits.remove(id);
         st.nudges.remove(id);
@@ -3690,6 +3691,7 @@ pub(crate) fn reopen_plan_before_build_with(
     // A revision gives the round's build new tries. The counted rounds stay: the plan route's
     // automatic round and revision count against the run's limits.
     st.flail.remove("build");
+    st.rerun_failures.remove("build");
     Ok(())
 }
 
@@ -3732,6 +3734,7 @@ pub(crate) fn reopen_build_after_keep_plan(
     st.questions.clear();
     st.waiting_for = state::WaitingFor::Agent;
     st.flail.remove("build");
+    st.rerun_failures.remove("build");
     st.counted_refusal = None;
     Ok(())
 }

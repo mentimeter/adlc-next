@@ -3,6 +3,7 @@
 //! `commit.subjectPattern`, which ADLC checks before a commit leaves the machine. The
 //! commits that ADLC wrote itself do not count, one by one.
 use crate::{refusal::Refusal, settings::Settings, state::RunState};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The refusal code when a commit of the run breaks the repository's pattern or the plan
@@ -110,6 +111,7 @@ fn unsettled_commits(top: &Path, dir: &Path, st: &RunState) -> Vec<(String, Stri
         return Vec::new();
     };
     let settled = settled(top, dir, st);
+    let reverted = revert_commits(dir);
     let mut args = vec![
         "log",
         "--no-merges",
@@ -127,9 +129,53 @@ fn unsettled_commits(top: &Path, dir: &Path, st: &RunState) -> Vec<(String, Stri
             let mut parts = line.splitn(3, '\0');
             Some((parts.next()?, parts.next()?, parts.next()?))
         })
-        .filter(|(full, _, subject)| !core_wrote(top, st.folder(), full, subject))
+        .filter(|(full, _, subject)| {
+            !core_wrote(top, st.folder(), full, subject) && !reverted.wrote(top, full, subject)
+        })
         .map(|(full, id, subject)| (full.to_owned(), id.to_owned(), subject.to_owned()))
         .collect()
+}
+
+/// The revert commits of the run: the commit ids that ADLC recorded, and the pending revert
+/// records whose owner recovery commit ADLC accepts.
+struct RevertCommits {
+    recorded: BTreeSet<String>,
+    pending: Vec<adlc_review::state::PendingRevert>,
+}
+
+impl RevertCommits {
+    fn wrote(&self, top: &Path, commit: &str, subject: &str) -> bool {
+        self.recorded.contains(commit)
+            || subject == adlc_review::revert::MESSAGE
+                && self
+                    .pending
+                    .iter()
+                    .any(|pending| adlc_review::revert::owner_recovery_commit(top, commit, pending))
+    }
+}
+
+fn revert_commits(dir: &Path) -> RevertCommits {
+    let mut commits = RevertCommits {
+        recorded: BTreeSet::new(),
+        pending: Vec::new(),
+    };
+    for kind in [
+        adlc_review::step::Kind::Review,
+        adlc_review::step::Kind::SecondOpinion,
+    ] {
+        let Ok(Some(state)) = adlc_review::state::load_kind(dir, kind) else {
+            continue;
+        };
+        for fix in state.reverted {
+            if let Some(commit) = fix.commit {
+                commits.recorded.insert(commit);
+            }
+        }
+        if let Some(pending) = state.pending_revert {
+            commits.pending.push(pending);
+        }
+    }
+    commits
 }
 
 /// Whether `subject` is a valid plan commit subject: starts with `chore(plan): ` and has a
@@ -375,7 +421,7 @@ pub(crate) fn check(top: &Path, dir: &Path, st: &RunState, step: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn git(dir: &Path, args: &[&str]) -> String {
         crate::testutil::git(dir, args).unwrap().trim().to_owned()
@@ -690,6 +736,123 @@ mod tests {
                 }
             }
         }
+        let write_review = |dir: &Path, pending: Option<Value>, reverted: Value| {
+            let state = json!({
+                "schema": "adlc.review/1",
+                "round": 1,
+                "phase": "passed",
+                "from": "base",
+                "to": "base",
+                "documents_from": "base",
+                "snapshot_commit": null,
+                "reviewers": [],
+                "may_write": [],
+                "frozen": [],
+                "results": [],
+                "history": [],
+                "verdicts": [],
+                "follow_ups": [],
+                "confirmed": [],
+                "evidence": [],
+                "owner_reason": null,
+                "pending_revert": pending,
+                "reverted": reverted,
+            });
+            std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
+        };
+        let pending = |head: &str, snapshot: &str, paths: &[&str]| {
+            json!({
+                "head": head,
+                "snapshot": snapshot,
+                "paths": paths,
+                "findings": [],
+                "check": "test-command",
+                "reviewed": snapshot,
+                "step": "review",
+            })
+        };
+        let revert_message = adlc_review::revert::MESSAGE;
+        // A recorded revert commit id is exempt from the pattern.
+        let (repo, dir, st) = run(pattern);
+        let revert = commit(&repo, revert_message, &[("src/lib.rs", Some("reverted\n"))]);
+        write_review(
+            &dir,
+            None,
+            json!([{"check":"test-command","paths":["src/lib.rs"],"ids":["R1"],"commit":revert}]),
+        );
+        assert!(
+            check(&repo, &dir, &st, "build").is_ok(),
+            "the recorded revert commit id is exempt"
+        );
+        // The owner recovery commit is exempt only when it has the revert message and changes
+        // exactly the recorded paths to the snapshot's content.
+        let recovery_rows = [
+            (
+                "the owner recovery commit",
+                vec!["src/a.rs"],
+                "reviewed\n",
+                &[][..],
+                true,
+            ),
+            ("wrong content", vec!["src/a.rs"], "other\n", &[][..], false),
+            (
+                "an extra changed path",
+                vec!["src/a.rs"],
+                "reviewed\n",
+                &[("src/other.rs", Some("extra\n"))][..],
+                false,
+            ),
+            (
+                "only some recorded paths",
+                vec!["src/a.rs", "src/b.rs"],
+                "reviewed\n",
+                &[][..],
+                false,
+            ),
+        ];
+        for (name, paths, a_text, extra, exempt) in recovery_rows {
+            let (repo, dir, st) = run(pattern);
+            let files: Vec<(&str, Option<&str>)> = paths
+                .iter()
+                .map(|path| (*path, Some("reviewed\n")))
+                .collect();
+            let snapshot = commit(&repo, "feat: snapshot", &files);
+            let head_files: Vec<(&str, Option<&str>)> =
+                paths.iter().map(|path| (*path, Some("fixed\n"))).collect();
+            let head = commit(&repo, "feat: head", &head_files);
+            write_review(&dir, Some(pending(&head, &snapshot, &paths)), json!([]));
+            let mut changed = vec![(paths[0], Some(a_text))];
+            changed.extend_from_slice(extra);
+            if name == "only some recorded paths" {
+                // Restore only the first of the two recorded paths.
+                changed = vec![("src/a.rs", Some("reviewed\n"))];
+            }
+            commit(&repo, revert_message, &changed);
+            match check(&repo, &dir, &st, "build") {
+                Ok(()) => assert!(exempt, "{name}: expected a refusal"),
+                Err(refusal) => {
+                    assert!(!exempt, "{name}: {refusal:?}");
+                    assert!(
+                        refusal.message.contains(revert_message),
+                        "{name}: {refusal:?}"
+                    );
+                }
+            }
+        }
+        // Another commit with the same subject after the owner's recovery commit is refused.
+        let (repo, dir, st) = run(pattern);
+        let snapshot = commit(&repo, "feat: snapshot", &[("src/a.rs", Some("reviewed\n"))]);
+        let head = commit(&repo, "feat: head", &[("src/a.rs", Some("fixed\n"))]);
+        write_review(
+            &dir,
+            Some(pending(&head, &snapshot, &["src/a.rs"])),
+            json!([]),
+        );
+        commit(&repo, revert_message, &[("src/a.rs", Some("reviewed\n"))]);
+        commit(&repo, revert_message, &[("src/a.rs", Some("fixed\n"))]);
+        let refusal = check(&repo, &dir, &st, "build").unwrap_err();
+        assert_eq!(refusal.code, REFUSAL, "{refusal:?}");
+        assert!(refusal.message.contains(revert_message), "{refusal:?}");
         // Outside planning steps, no plan-subject check runs when no repo pattern is set, so
         // later steps keep their own protected-plan checks and add no extra git starts.
         let (repo, dir, st) = run("{}");

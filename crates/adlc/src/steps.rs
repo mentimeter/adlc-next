@@ -829,6 +829,7 @@ fn reopen_at(st: &mut crate::state::RunState, open: usize, again: &[String]) {
     st.pending_mutation_skip = None;
     for id in again {
         st.flail.remove(id);
+        st.rerun_failures.remove(id);
         st.setup_refusals.remove(id);
         st.waits.remove(id);
         st.nudges.remove(id);
