@@ -143,6 +143,9 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    /// The limit of a short lookup.
+    const SHORT: Duration = Duration::from_millis(150);
+
     struct Fixture(crate::testutil::Scratch);
 
     impl Fixture {
@@ -166,7 +169,12 @@ case "$FIXTURE_MODE" in
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
   slow) : > "$FIXTURE_START"; while [ ! -e "$FIXTURE_RELEASE" ]; do /bin/sleep 0.02; done ;;
-  descendant) /bin/sleep 2 & exit 0 ;;
+  descendant) (
+      : > "$FIXTURE_START"
+      i=0
+      while [ ! -e "$FIXTURE_RELEASE" ] && [ "$i" -lt 1500 ]; do /bin/sleep 0.02; i=$((i + 1)); done
+      : > "$FIXTURE_DONE"
+    ) & exit 0 ;;
   large) printf '%s' "$FIXTURE_VALUE" ;;
   invalid) printf '\377' ;;
   *) exit 14 ;;
@@ -180,8 +188,10 @@ esac
         fn run(&self, env: &[(&str, &str)]) {
             let start = self.0.join("gh-started");
             let release = self.0.join("gh-release");
-            let _ = fs::remove_file(&start);
-            let _ = fs::remove_file(&release);
+            let done = self.0.join("gh-done");
+            for file in [&start, &release, &done] {
+                let _ = fs::remove_file(file);
+            }
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "github_token::tests::lookup_child",
@@ -194,6 +204,7 @@ esac
                 .env("TMPDIR", &self.0)
                 .env("FIXTURE_START", &start)
                 .env("FIXTURE_RELEASE", &release)
+                .env("FIXTURE_DONE", &done)
                 .env("LOOKUP_TEST_CHILD", "1")
                 .envs(env.iter().copied())
                 .output()
@@ -215,21 +226,25 @@ esac
         }
         let started = Instant::now();
         let real_timeout = std::env::var_os("LOOKUP_TEST_REAL_TIMEOUT").is_some();
-        let clock = real_timeout.then(adlc_base::clock::Manual::new);
+        let short = std::env::var_os("LOOKUP_TEST_SHORT").is_some();
+        let base = PathBuf::from(std::env::var_os("TMPDIR").unwrap());
+        let clock = (real_timeout || short).then(adlc_base::clock::Manual::new);
         let _guard = clock.as_ref().map(adlc_base::clock::Manual::install);
+        // The short limit passes only after gh or its descendant writes its start marker. The
+        // test writes the release file only after the lookup returns, so a descendant still
+        // holds stdout when the limit passes.
         let _advance = clock.as_ref().map(|clock| {
-            let base = PathBuf::from(std::env::var_os("TMPDIR").unwrap());
             crate::test_advance::AdvanceAfter::new_with_release(
                 clock,
                 base.join("gh-started"),
-                super::TIMEOUT,
-                Some(base.join("gh-release")),
+                if short { SHORT } else { super::TIMEOUT },
+                (!short).then(|| base.join("gh-release")),
             )
         });
         let logical_started = adlc_base::clock::now();
         let repo = std::env::current_dir().unwrap();
-        let result = if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
-            lookup_with_timeout("example.test", &repo, Duration::from_millis(150))
+        let result = if short {
+            lookup_with_timeout("example.test", &repo, SHORT)
         } else {
             lookup("example.test", &repo)
         };
@@ -244,8 +259,14 @@ esac
                 assert!(!error.contains(&value));
             }
         }
-        if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
-            assert!(started.elapsed() < Duration::from_secs(1));
+        if short {
+            // The lookup returned while a descendant that holds stdout still ran.
+            let done = PathBuf::from(std::env::var_os("FIXTURE_DONE").unwrap());
+            assert!(!done.exists(), "the lookup waited for the descendant");
+            fs::write(base.join("gh-release"), "go").unwrap();
+            let moved = adlc_base::clock::since(logical_started);
+            assert!(moved >= SHORT, "logical time moved by {moved:?}");
+            assert!(started.elapsed() < Duration::from_secs(20));
         }
         if real_timeout {
             let moved = adlc_base::clock::since(logical_started);

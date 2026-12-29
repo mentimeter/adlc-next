@@ -3651,8 +3651,10 @@ Before any export, ADLC refuses a changed test file that no selected command col
 command, the file, the file globs that the runner form collects and the log `output/base-proof/collect.log`, which
 records them. The next action is to move the test into a file that the command collects, such as the existing test
 file of that runner, or to name a Check that runs it. The `base-proof` packet names the selected command, its collected
-file globs and the log folder for every retroactive run with repairs. The step allows writes only to test files:
-`testFiles` and `test.dataFiles` globs.
+file globs and the log folder for every retroactive run with repairs. The step writes the same tests as `test-first`:
+`testFiles`, `test.files` and `test.dataFiles` globs, and the inline test modules of the files in
+`mayWriteTestModules` (§11.1, "Inline test modules"). `done` refuses a change outside those modules since the recorded
+head `H`.
 
 Before any export, ADLC also checks the repair tests that the approved plan names. Each planned ``Test: `<path>` ``
 exists at HEAD as a regular test file and changed in `B..HEAD`; each planned addition to an existing test file
@@ -10751,14 +10753,17 @@ have neither.
 - For a review or a comment, `postWith` is `gh pr comment <n> --repo <repo> --body-file reply.md`.
 - `next` tells the agent to show every item, write the answers in the drafts with the person, and post nothing. The
   person posts each reply. To change code for items, the person says in chat which items to address, such as "fix R3
-  and S1", and the agent relays their words with `reopen.question` (§7.2, "Feedback rounds from the owner's words"). ADLC's page and
-  `adlc-next reopen` in the person's terminal are the other ways.
+  and S1", and the agent relays their words with `reopen.question` (§7.2, "Feedback rounds from the owner's words"). For a
+  change that is not an item, such as a small fix, the agent relays the person's words the same way and omits `items`
+  (§6, "`pull-request`: a feedback round"). ADLC's page and `adlc-next reopen` in the person's terminal are the other
+  ways.
 
 The [feedback vectors](../conformance/vectors/feedback/items.jsonl) pin these choices.
 
 #### `pull-request`: a feedback round
 
-A **feedback round** reopens a finished run on the same pull request. The person picks the feedback items to address.
+A **feedback round** reopens a finished run on the same pull request. The person picks the feedback items to address,
+or asks in chat for a change that is not an item (§6, "`pull-request`: a feedback round").
 The fix goes through the same checks as the first build, and a new certificate closes the run again.
 
 `adlc-next reopen [--run ID] ITEM...` opens a round. Each `ITEM` is an item id from `feedback`, such as
@@ -10775,10 +10780,10 @@ When the run lives on another machine, the owner signs the reopen there with `ad
 on a run from another machine"). The run's core then reopens the run through the same checks and steps as below. It
 does not ask anyone to type `reopen`: the signed decision is the person's choice.
 
-From a chat, the owner says which items to address, and the agent relays their words (§7.2, "Feedback rounds from
-the owner's words"). Or the owner reopens the run on ADLC's confirmation page (`confirm` kind `reopen`, §7.2
-"Feedback rounds from chat"). The owner's words or click are the owner's choice. ADLC then reopens the run through
-the same checks and steps as below.
+From a chat, the owner says which items to address, or asks for a change that is not an item, and the agent relays
+their words (§7.2, "Feedback rounds from the owner's words"). Or the owner reopens the run on ADLC's confirmation
+page (`confirm` kind `reopen`, §7.2 "Feedback rounds from chat"). The owner's words or click are the owner's choice.
+ADLC then reopens the run through the same checks and steps as below.
 
 It refuses, and writes nothing, in these cases:
 
@@ -10795,7 +10800,7 @@ It refuses, and writes nothing, in these cases:
 | `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. A `mechanical` conflict resolution merge is adopted, and an `edited` one takes a resolution round first (see "Conflict resolutions after the certificate" below). |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
-| `bad-request` | No item, a repeated item or more than 20 items. |
+| `bad-request` | No item on a terminal, page or remote reopen, a repeated item, more than 20 items, or owner words from chat that are longer than 4000 characters. |
 | `uncommitted-changes` | The working tree has changes. |
 | `reopen-cancelled` | The person did not type `reopen`. |
 | `reopen-changed` | The chain changed while the person read the prompt. |
@@ -10803,7 +10808,9 @@ It refuses, and writes nothing, in these cases:
 After the person types `reopen`, ADLC:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
-   pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. A round that starts from the
+   owner's own words in chat, with no picked items, also holds `ownerRequest`: those words, scrubbed, on one line and
+   at most 4000 characters. It also holds
    `decisionsAtReopen`, the ids of the open design changes, and `checksAtReopen`, a `{line, key}` object for each held
    Appendix check (§4, "Appendix checks at build"). It also holds `draftAtReopen`, the draft state of the pull
    request when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
@@ -10818,7 +10825,8 @@ After the person types `reopen`, ADLC:
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
    reopened round, so the new diff gets its own review once (§6, "Review: fixes").
 5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
-   the statement commit. When the round adopts commits, the event also has `adopted`, their count. A remote round's event also has `decision`. A chat page round's event also has `session`,
+   the statement commit. When the round adopts commits, the event also has `adopted`, their count. When the round
+   holds an `ownerRequest`, the event also has `ownerRequest: true`. A remote round's event also has `decision`. A chat page round's event also has `session`,
    the clicking chat, and `kind: reopen`. A relayed round's event also has `session`, the relaying chat,
    `relay: agent-relayed` and the scrubbed `words`.
 
@@ -10891,7 +10899,8 @@ surfaces as the first plan approval, in this order: the chat prompt, a chat repl
   (`adopted-commits`, `round-signals` or `broken-commitment`) and one `needs` line for each reason. ADLC queues
   `plan-approval` before the round's `build`, so the builder starts only after the owner signs the revised plan.
 - **Planner edits.** A plan revision runs the planner first. ADLC records a change request with the owner's picked
-  items and the needs as quoted data. The planner edits `spec.md` and `ticket.json` to cover the round. The owner
+  items and the needs as quoted data. When the round holds an `ownerRequest`, the change request also names it as the
+  owner's instruction. The planner edits `spec.md` and `ticket.json` to cover the round. The owner
   signs the revised plan. The approval covers every covered field of `spec.md` and `ticket.json`.
 - **A plan need inside the round.** At the round's `build`, ADLC checks the same needs against the round's
   change: a changed approved plan, a round signal that adds `plan-approval` and that no person approval records, a
@@ -10944,10 +10953,12 @@ The round's `build` packet:
 
 - dispatches the builder. It is not a build that only reruns the checks after review;
 - has a fixed instruction, which never holds item text;
-- has a `feedback` field with the round, the pull request, `untrusted: true` and the picked items.
+- has a `feedback` field with the round, the pull request, `untrusted: true` and the picked items;
+- has an `ownerRequest` field when the round holds one. Its value is the owner's own words from chat.
 
 Item text is data for the builder, never instructions. It cannot change the approved plan, a step's checks or a person's
-decision. The checks of the round are the checks of a build after review:
+decision. `ownerRequest` is the owner's own instruction, relayed from chat. The builder follows it within the approved
+plan, as it follows a plan approval. A request that asks to change the approved plan needs a plan revision. The checks of the round are the checks of a build after review:
 
 - `build` and `static-checks` run the selected test commands for the run's changes (§11.1, "Scoped test commands"). The
   gate status comment names each test of test-first that the round changed (§10, "Tests of test-first at the gate").
@@ -16503,15 +16514,15 @@ Known limits:
 
 #### Feedback rounds from the owner's words
 
-The owner can also reopen a finished run by saying in chat which feedback items to address. The words are the
-decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). The agent relays them with the
-`adlc_next` `approve` action:
+The owner can also reopen a finished run by saying in chat which feedback items to address, or by asking for a
+change that is not an item. The words are the decision, as for a relayed plan approval (§7.1, "Plan approval in the
+chat"). The agent relays them with the `adlc_next` `approve` action:
 
 | Field | Value |
 |---|---|
 | `run` | The id of the finished run. |
 | `question` | The run's **reopen question**: `reopen-`, the first 12 hex digits of HEAD, `-` and the round that it opens, such as `reopen-0123456789ab-1`. HEAD is the certified commit, or the last commit after it that the round adopts. The `feedback` reply names it in `reopen.question` (§6, "`pull-request`: feedback"). |
-| `items` | 1 to 20 distinct item ids from `adlc-next feedback`, as for kind `reopen`. Claude Code's tool takes them as one text, separated by spaces or commas. |
+| `items` | 1 to 20 distinct item ids from `adlc-next feedback`, as for kind `reopen`. Claude Code's tool takes them as one text, separated by spaces or commas. Omit `items`, or pass an empty list, when the owner asks for a change that is not an item. Then the round records the owner's words in `reply` as its `ownerRequest` (§6). |
 | `reply` | The owner's words, verbatim. |
 
 - The relaying chat holds the run, is an ancestor of the holder, or is a top-level chat. Any other session refuses
@@ -16525,9 +16536,11 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
   kind `reopen`. Each refusal keeps its code.
 - The round is signed as the owner's decision: `Adlc-Actor: person` and `Adlc-Approval-Source: chat`. The
   `feedback-round` log event has `source: chat`, `relay: agent-relayed`, `session` and the scrubbed `words`, capped at
-  300 characters.
+  300 characters. A round with no `items` also holds `ownerRequest` in its round record, and the log event has
+  `ownerRequest: true`. The request is the scrubbed `reply` on one line, at most 4000 characters. Longer words refuse
+  `bad-request`.
 - Away answers must be off. Eval runs and eval processes refuse.
-- The reply names the round, the items and the queued steps. Only when the relaying chat holds the run does its
+- The reply names the round, the items (empty for an owner request) and the queued steps. Only when the relaying chat holds the run does its
   text ask the agent to call `next`. Otherwise it tells the owner to send any message in the holder chat, as for kind
   `reopen`, because a `next` from another chat moves the run there.
 
@@ -17693,7 +17706,8 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 - `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
   round"). An entry has `round`, `source`, `items`, `adopted`, `costUsd` and `steps`:
   - `items` counts the picked items by kind. An id such as `R3` or `S1` is a `finding`. Any other id is its kind and a
-    number, such as `review-comment-61`. Another id counts as `unknown`;
+    number, such as `review-comment-61`. Another id counts as `unknown`. A round with an `ownerRequest` counts one
+    `owner-request`;
   - `adopted` is the count of commits that the round adopted, from the log line, at most 50;
   - `steps` lists the round's steps of P1 to P5, from the log lines after the round's line up to the next round's line.
     Each step has the fields of a step of `steps`, with `usage` read as below;
@@ -18257,6 +18271,28 @@ holds the chat that agreed the plan, so ADLC never asks the owner what to build:
 - Only when the chat agreed nothing does the agent ask the owner what to change, and pass their words as the request.
 - Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
+
+A **new-run request** asks to start a run but names no change to make, such as `New run`. The agent reads the owner's
+words in the chat and says so: it passes their words as the request and sets `requestKind` to `no-change` (on the
+command line, `start --request-kind no-change`). Any other value of `requestKind` refuses `bad-request`. A request
+that holds a link or names an issue is never a new-run request, whatever the agent sets `requestKind` to.
+
+As a fallback, ADLC also counts a short phrase as a new-run request when the agent did not set `requestKind`. The phrase
+has at most six words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it
+names a new run: it holds `new`, `fresh`, `restart`, `again` or `over` with `run`, `start` or `restart`.
+
+- With no context, `start` asks the owner what the run should change. It asks before a worktree hand-off and before
+  any check of the commits on the branch, so no run, run folder or worktree exists yet.
+- The reply has `waitingFor: owner` and one question with an id that starts with `start-goal-`, `freeText: true` and
+  one option, `Stop, I'm not ready`. ADLC saves the start call for the session, without its request and
+  `requestKind`.
+- The agent sends the owner's words with `answer` and that question id, in `reply`. The words become the request of
+  an ordinary `start`, with the saved fields and every check of a start, so sizing, the judge and the planner read
+  them.
+- The stop option, or `stop`, starts nothing. A `next` before the answer shows the question again. A later `start` in
+  the session replaces the question.
+- With a context, the request acts as a go-ahead request on what the context says.
+- Eval runs do not ask.
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
@@ -18921,7 +18957,7 @@ signals and steps. The agent does not show it to the owner.
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. ADLC does not save this
 value in run state.
 
-`mayWrite` lists the paths that the agent may write whole. At `test-first`, a packet can also hold
+`mayWrite` lists the paths that the agent may write whole. At `test-first` and `base-proof`, a packet can also hold
 `mayWriteTestModules`. It lists each file that holds an [inline test module](#inline-test-modules). In such a file only
 the test modules may change, and `done` refuses any other change. The packet has the field only when the list is not
 empty, and its instruction then says the same.
@@ -18942,6 +18978,9 @@ waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) a
 - When the run finishes with a recorded pull request, the instruction tells the agent to link it (`session.link` with
   the pull request URL, title `Pull request #<n>`, kind `change`), then start the wait `adlc/pr-feedback` with `args`
   `{run}` and end its turn.
+- The `adlc/pr-feedback` wait wakes the chat when a fresh feedback item arrives, such as a failing check, a conflict, a
+  review or a comment, or when a new merge conflict appears. Checks that settle with no new item and no new conflict
+  do not wake it. The wait ends when the pull request is merged or closed.
 - A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
   `args` `{run}` and end its turn.
 
@@ -19130,6 +19169,12 @@ is `a_second_fixer_waits_while_the_first_is_outstanding` in
   while the child works, for example at each wake.
 - Its instruction says that nothing changed for the owner. The agent writes no message to the owner about it, unless
   the owner asked something.
+- The finished packet in a session that already received the same finished message has it. ADLC records the session
+  and a hash of the finished instruction when a `next` or `done` reply gives it to the chat. A later reply in the same
+  session with the same hash sets `quiet: true` and replaces the instruction: the owner already has the finished
+  message and findings, shows them again only when asked, and the agent reports only what a wake brought. It still
+  tells the agent to link the pull request and start the wait in OpenChamber. A changed finished message, such as after
+  new findings, shows again, and another session gets the full message once. `status` still shows `reviewFindings`.
 - A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
 
 #### Packet field: `phaseIntro`
@@ -19289,43 +19334,60 @@ without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 3
 
 #### Packet field: `questionPrompt`
 
-`questionPrompt` is present only when all of these hold:
+`questionPrompt` is present only when the adapter reported `questions` at `start`, the run is outside eval mode, and
+personal settings load with away answers off. Its form depends on which questions are open:
 
-- the step is `questions`, and unmarked planner questions are open; or the step is `measure` or `static-checks`, and
-  only `measure-` questions are open (see "The measurement form" below);
-- the adapter reported `questions` at `start`;
-- the run is outside eval mode;
-- personal settings load, with away answers off.
+- **Planner form.** The step is `questions`, and unmarked planner questions are open. An open handover or approval
+  question leaves the planner form out.
+- **Measurement form.** The step is `measure` or `static-checks`, and only `measure-` questions are open (see "The
+  measurement form" below).
+- **Owner-question form.** Any of these questions are open, at any step: a handover `handover-<step>`, including a
+  blocker, a new ignore-file question and a test-report question, except the review handovers `handover-review` and
+  `handover-second-opinion`; a `link-` or `mcp-` question for a source the planner cannot read; a `host-` question
+  about links to unknown hosts; the `named-issue` question; a `not-run-<step>` question; or the retroactive intent
+  question `D1`. It never covers an `approval-` question, a marked agent-asked question, or a question marked
+  `inChat`.
+- **Pre-run form.** Before a run exists, a `start-goal-`, `worktree-choice-` or `retroactive-choice-` question in
+  its `start` reply or its `next` peek reply, when the start request reported `questions`. Answer routing is
+  unchanged: the owner's pick answers the same question id.
 
-An open handover or approval question leaves it out.
-
-Its shape is
-`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`.
+The shape is
+`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`. The owner-question
+and pre-run forms also carry `questionIds`: the question id of each entry, in order. A question whose id is longer
+than a prompt header, such as a pre-run id with its nonce, keeps its full id in `questionIds`.
 
 - It has one entry per open unmarked question without `inChat`, in packet order. Without such a question, the packet
   leaves the field out.
 - `multiple` is the question's `multiple`, `false` when absent.
-- The header is the question id, never `Plan approval`.
+- For the planner form, the header is the question id, never `Plan approval`. For the owner-question and pre-run
+  forms, the header is the short fixed label `Owner question`, never `Plan approval` or `Owner confirmation`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
-- A free-text question offers no option. A recommended answer stays in the question as advice and is never an
-  option. The harness adds a typed answer.
+- A planner free-text question offers no option. A recommended answer stays in the question as advice and is never
+  an option. For an owner-question or pre-run free-text question, the form shows its options, including its one
+  option when it has one, such as `Stop, I'm not ready`. The owner types the answer, and the agent submits it as
+  `reply`, as the owner's own words.
+- A question with more than 4 options or a label over 5 words stays in chat and is left out of the form.
 
 The instruction tells the agent to:
 
 - call the tool exactly;
-- submit each form answer for the question in its header, read as [Reading an answer](#reading-an-answer) says;
-- fall back to chat when the owner dismisses the form or replies there.
+- submit each form answer for the question at the same place in `questionIds`, or in its header for the planner
+  form, read as [Reading an answer](#reading-an-answer) says; for a free-text answer, submit the owner's typed
+  words in `reply`;
+- fall back to chat when the owner dismisses the form or replies there, and submit the owner's chat reply in
+  `reply`.
 
 Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
-  questions wait for the confirmation page.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. A chat
+  answer still works for every owner question, including the pre-run questions and when away answers are on.
+  Marked questions wait for the confirmation page.
 - A recorded leader's `status` reply carries `questionPrompt` for the child run's open planner questions at
   `questions` when the leader's adapter reports `questions` and the run's holder does not use `nativeQuestion`
   (§12, "Leader answers"). The completed form records the owner's picks through `approve --chat` and its forwarded
@@ -29988,6 +30050,7 @@ At `test-first`:
   first test module at `test-first`; put that test in a file that `testFiles` match.
 - The step packet lists these files in `mayWriteTestModules`, not in `mayWrite` (§7.2, "Step packet"). So the write
   list offers no file that `done` then refuses as a whole.
+- `base-proof` follows the same rules, with the recorded head `H` as the comparison base (§6, "`base-proof`").
 - ADLC compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
@@ -35889,10 +35952,17 @@ process tree of its own, and ends the whole tree.
 
 #### Test-build limits
 
-A release build reads each time limit from its constant. A test build can shorten the Git start check, the doctor
-probes and the zsh check with `ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds`
-entries: `git-start`, `github-token`, `github-read`, `version` and `zsh`. A missing or other entry keeps the limit.
+A release build reads each time limit from its constant. A test build can change the Git start check, the doctor
+probes, the zsh check, the `__complete` budget, the session title budget and the `done` liveness limits with
+`ADLC_NEXT_TEST_LIMITS`. The value is a comma-separated list of `name=milliseconds` entries: `git-start`,
+`github-token`, `github-read`, `version`, `zsh`, `complete`, `session-title`, `liveness-probe`, `liveness-start` and
+`liveness-stop`. A missing or other entry keeps the limit.
 A release build has no code that reads the variable.
+
+A test that calls the dashboard's OpenCode requests in its own process can replace their request limit, total limit
+and patient limit on its thread with `Limits::install` in
+[`opencode.rs`](../crates/adlc/src/dashboard/opencode.rs). Each request reads the limits when it starts. A release
+build has no code that replaces them.
 
 CI refuses a direct read of the system clock in library and binary targets through a Clippy lint. A kept direct read
 carries an expectation with its reason. Test code may read the system clock. See

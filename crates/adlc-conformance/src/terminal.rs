@@ -27,15 +27,26 @@ pub struct GroupDeadline {
 impl GroupDeadline {
     /// Starts the timer for the process group `pgid`. On Unix, start the program with
     /// `CommandExt::process_group(0)`, so that its process id names its group.
+    ///
+    /// The timer reads [`adlc_base::clock`], so a test with a manual clock decides when the
+    /// deadline passes.
     pub fn start(pgid: u32, deadline: Duration) -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
-        let timer = thread::spawn(move || {
-            if stopped.recv_timeout(deadline) != Err(mpsc::RecvTimeoutError::Timeout) {
-                return false;
+        let until = adlc_base::clock::now() + deadline;
+        let timer = thread::spawn(adlc_base::clock::carried(move || {
+            loop {
+                let remaining = until.saturating_duration_since(adlc_base::clock::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match stopped.recv_timeout(adlc_base::clock::poll_slice(remaining)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => return false,
+                }
             }
             kill_group(pgid);
             true
-        });
+        }));
         Self { stop, timer }
     }
 

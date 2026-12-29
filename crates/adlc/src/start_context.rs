@@ -425,7 +425,58 @@ pub(crate) fn check_question_ids(
 
 /// True when the request only says to begin, such as `go` or `implement plan!`.
 pub(crate) fn go_ahead(request: &str) -> bool {
-    let words: Vec<String> = request
+    let words = words(request);
+    !words.is_empty()
+        && words.len() <= GO_AHEAD_WORDS
+        && words.iter().all(|word| GO_AHEAD.contains(&word.as_str()))
+}
+
+/// Words of a request that only asks to start or restart a run, such as `New run`.
+const NEW_RUN_WORDS: &[&str] = &[
+    "a",
+    "adlc",
+    "adlc-next",
+    "again",
+    "an",
+    "fresh",
+    "let's",
+    "lets",
+    "new",
+    "now",
+    "over",
+    "please",
+    "restart",
+    "run",
+    "start",
+    "that",
+    "the",
+    "this",
+];
+
+/// The words that make a new-run request more than a bare `run` or `start`: a new run, a
+/// fresh run, a restart, or starting over.
+const NEW_RUN_MARKS: &[&str] = &["again", "fresh", "new", "over", "restart"];
+
+/// True when the request only asks to start or restart a run, such as `New run`. It names
+/// no change, and it is not a go-ahead for the commits on the branch.
+pub(crate) fn new_run(request: &str) -> bool {
+    let words: Vec<String> = words(request);
+    !words.is_empty()
+        && words.len() <= GO_AHEAD_WORDS
+        && words
+            .iter()
+            .all(|word| NEW_RUN_WORDS.contains(&word.as_str()))
+        && words
+            .iter()
+            .any(|word| NEW_RUN_MARKS.contains(&word.as_str()))
+        && words
+            .iter()
+            .any(|word| matches!(word.as_str(), "run" | "start" | "restart" | "over"))
+}
+
+/// The lowercased words of a request, without surrounding marks.
+fn words(request: &str) -> Vec<String> {
+    request
         .split_whitespace()
         .map(|word| {
             word.trim_start_matches('/')
@@ -433,10 +484,7 @@ pub(crate) fn go_ahead(request: &str) -> bool {
                 .to_lowercase()
         })
         .filter(|word| !word.is_empty())
-        .collect();
-    !words.is_empty()
-        && words.len() <= GO_AHEAD_WORDS
-        && words.iter().all(|word| GO_AHEAD.contains(&word.as_str()))
+        .collect()
 }
 
 /// The refusal of a go-ahead request without context. The agent holds the chat, so it sends
@@ -471,6 +519,19 @@ mod tests {
             ("too long", "go go go go go go go", false),
         ] {
             assert_eq!(go_ahead(request), expected, "{row}");
+        }
+        for (row, request, expected) in [
+            ("owner reply", "New run", true),
+            ("sentence", "start a new run", true),
+            ("restart", "restart the run", true),
+            ("fresh", "fresh run please!", true),
+            ("start over", "start over", true),
+            ("bare run", "run", false),
+            ("bare start", "start", false),
+            ("names a change", "new export button", false),
+            ("go-ahead", "go", false),
+        ] {
+            assert_eq!(new_run(request), expected, "{row}");
         }
     }
 

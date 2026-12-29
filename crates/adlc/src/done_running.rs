@@ -1057,6 +1057,8 @@ mod tests {
         const PROBE_DIR: &str = "ADLC_TEST_DONE_LIVENESS_PROBE";
         const INHERITED: &str = "ADLC_TEST_DONE_INHERITED";
         const TEST: &str = "done_running::tests::the_marker_lives_as_long_as_its_guard";
+        const LIMITS_VAR: &str = "ADLC_NEXT_TEST_LIMITS";
+        const LIVE_LIMITS: &str = "liveness-probe=60000,liveness-start=60000,liveness-stop=60000";
         #[cfg(target_os = "linux")]
         if let Some(dir) = std::env::var_os("ADLC_TEST_DONE_CRASH_ORIGIN_DIR") {
             let dir = PathBuf::from(dir);
@@ -1126,6 +1128,17 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+        }
+        // The liveness limits are 250 ms, and a busy machine can pass them. Run the checks in
+        // a process with limits that no answer reaches. Each process that it starts inherits them.
+        if std::env::var(LIMITS_VAR).as_deref() != Ok(LIVE_LIMITS) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(LIMITS_VAR, LIVE_LIMITS)
+                .status()
+                .unwrap();
+            assert!(status.success(), "the liveness checks failed: {status}");
+            return;
         }
         #[cfg(target_os = "linux")]
         {
@@ -1258,7 +1271,7 @@ mod tests {
             );
             let result = probe.status();
             {
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while std::fs::read_to_string(echo.join("inherited-echoed"))
                     .ok()
                     .as_deref()
@@ -1795,6 +1808,19 @@ mod tests {
             } else {
                 ""
             }
+        );
+        // An answer after the probe limit is no proof.
+        let late = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(PROBE_DIR, unverifiable.as_os_str())
+            .env(LIMITS_VAR, "liveness-probe=0")
+            .status()
+            .unwrap();
+        assert!(late.success());
+        assert_eq!(
+            std::fs::read_to_string(unverifiable.join("probe-result")).unwrap(),
+            "",
+            "a late answer proved life"
         );
         marker.complete();
         drop(marker);

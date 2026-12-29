@@ -158,6 +158,7 @@ mod shell_profile;
 pub mod signing;
 mod stale_adlc;
 mod start_context;
+pub mod start_goal;
 pub mod state;
 pub mod stats;
 pub mod steps;

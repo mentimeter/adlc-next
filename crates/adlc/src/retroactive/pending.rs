@@ -62,15 +62,34 @@ fn question(id: &str) -> Question {
 }
 
 fn packet(pending: &Pending) -> Value {
-    json!({
+    let prompt = crate::engine::pre_run_question_prompt(
+        crate::engine::start_reports_questions(&pending.start),
+        &pending.question,
+    );
+    let instruction = if prompt.is_some() {
+        format!(
+            "Call the question tool with questionPrompt.args exactly. Show the request and commit details in chat first. Do not choose for the owner. Then submit the owner's choice with answer, using question {} and the option text; pass the owner's own words in reply. If the owner dismisses the form or replies in chat instead, relay the question and both options in chat and submit that same answer.",
+            pending.question.id
+        )
+    } else {
+        format!(
+            "Relay the question and both options to the owner, along with the request and the commit details. Do not choose for the owner. After asking in chat, end your turn. Submit the owner's choice with answer, using question {} and the option text.",
+            pending.question.id
+        )
+    };
+    let mut reply = json!({
         "ok": true,
-        "instruction": format!("Relay the question and both options to the owner, along with the request and the commit details. Do not choose for the owner. After asking in chat, end your turn. Submit the owner's choice with answer, using question {} and the option text.", pending.question.id),
+        "instruction": instruction,
         "waitingFor": "owner",
         "questions": [pending.question],
         "branch": pending.branch,
         "request": pending.start.get("request"),
         "retroactive": pending.work,
-    })
+    });
+    if let Some(prompt) = prompt {
+        reply["questionPrompt"] = prompt;
+    }
+    reply
 }
 
 fn io_error(error: impl std::fmt::Display) -> Refusal {

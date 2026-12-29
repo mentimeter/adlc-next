@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 #[path = "socket/apple_key.rs"]
 pub(super) mod apple_key;
 
-const DEADLINE: Duration = Duration::from_millis(250);
 const POLL_SLICE: Duration = Duration::from_millis(5);
 const MESSAGE: usize = 64;
 const MAX_CLIENTS: usize = 8;
@@ -58,7 +57,7 @@ pub(super) fn serve(listener: TcpListener, activity: &Activity, key: apple_key::
                         stream,
                         [0u8; MESSAGE],
                         0,
-                        adlc_base::clock::now() + DEADLINE,
+                        adlc_base::clock::now() + super::probe_limit(),
                     ));
                     if full {
                         break;
@@ -116,7 +115,7 @@ pub(super) fn challenge(
     if port == 0 || owner_start(pid) != Some(start) {
         return Err(io::Error::other("The done process identity is uncertain"));
     }
-    let deadline = adlc_base::clock::now() + DEADLINE;
+    let deadline = adlc_base::clock::now() + super::probe_limit();
     let mut request = [0u8; MESSAGE];
     request[..32].copy_from_slice(&crate::forward::random()?);
     request[32..].copy_from_slice(&digest);

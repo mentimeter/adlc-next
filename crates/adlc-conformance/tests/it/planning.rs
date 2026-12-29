@@ -986,7 +986,8 @@ fn question_prompt_contract() {
     )
     .unwrap();
     let questions = json!([
-        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Which file name?","options":[],"recommended":"rows.csv","reason":"Matches the export."}
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
@@ -1004,13 +1005,19 @@ fn question_prompt_contract() {
     assert_eq!(reply["step"], "questions", "{reply}");
     assert_eq!(
         reply["questionPrompt"],
-        json!({"tool":"question","args":{"questions":[{
-            "question":"Which format?","header":"D1","multiple":false,
-            "options":[
-                {"label":"CSV","description":"Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."},
-                {"label":"TSV","description":"Option 2: Rows keep commas inside cells."}
-            ]
-        }]}}),
+        json!({"tool":"question","args":{"questions":[
+            {
+                "question":"Which format?","header":"D1","multiple":false,
+                "options":[
+                    {"label":"CSV","description":"Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."},
+                    {"label":"TSV","description":"Option 2: Rows keep commas inside cells."}
+                ]
+            },
+            {
+                "question":"Which file name?","header":"D2","multiple":false,
+                "options":[]
+            }
+        ]}}),
         "{reply}"
     );
     // The adapter hands every completed form to approve --chat; this one signs nothing.

@@ -10,6 +10,17 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const TITLE_BUDGET: Duration = Duration::from_secs(2);
+
+fn title_budget() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("session-title", TITLE_BUDGET)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        TITLE_BUDGET
+    }
+}
 const RECORD_LIMIT: u64 = 64 * 1024;
 const MEMO_LIMIT: usize = 32;
 
@@ -124,7 +135,7 @@ impl Engine {
         {
             return;
         }
-        let deadline = adlc_base::clock::now() + TITLE_BUDGET;
+        let deadline = adlc_base::clock::now() + title_budget();
         // The ticket is read at most once, for the title and the task name.
         let ticket = OnceCell::new();
         let read_ticket = || -> io::Result<Option<String>> {

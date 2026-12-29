@@ -533,6 +533,14 @@ pub struct ShownQuestion {
     pub hash: String,
 }
 
+/// One finished message that a reply gave a session to show the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownFinished {
+    pub session: String,
+    /// The hash of the finished instruction, as the session received it.
+    pub hash: String,
+}
+
 /// A mutation blocker awaiting the normal guards and off-mode preflight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PendingMutationSkip {
@@ -770,6 +778,14 @@ pub struct RunState {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub shown_questions: Vec<ShownQuestion>,
+    /// The finished messages that a packet already gave a session to show the owner, so a
+    /// later packet is quiet (contract §7.2, "Packet field: `quiet`").
+    #[serde(
+        default,
+        rename = "shownFinished",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub shown_finished: Vec<ShownFinished>,
     pub answers: Vec<Answer>,
     /// Refused typed replies to open questions, in order. Older run files have none.
     #[serde(
@@ -2675,6 +2691,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
             shown_questions: Vec::new(),
+            shown_finished: Vec::new(),
             answers: vec![Answer {
                 reply: None,
                 question: "q-0".into(),

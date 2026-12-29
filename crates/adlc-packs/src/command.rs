@@ -36,6 +36,9 @@ pub const LOG_CUT_MARKER: &str =
 /// when no process holds an output, so a reader thread that the machine runs late does not
 /// count. Elsewhere the time covers that reader.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
+/// How long ADLC reads an output that a process still holds after the command exits. Then it
+/// stops that process.
+const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// The longest wait between two checks of a running command's time limit and state.
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
@@ -1174,6 +1177,8 @@ fn execute(
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
     let exited = adlc_base::clock::now();
+    #[cfg(test)]
+    settle(Settle::Exited);
     // An output has ended when its reader is done, or when no process holds it any more.
     // The reader of a closed output reaches the end of it, however late the machine runs
     // that reader.
@@ -1187,9 +1192,11 @@ fn execute(
     // The exit of the command closed its own output. Output that is still open now is
     // held by a process that the command left behind.
     let late_output = !all_ended();
+    #[cfg(test)]
+    settle(Settle::Decided);
     // A closed output ends its reader soon, so the wait for it lasts up to the command's
     // own time limit. An output that a process still holds gets a short drain.
-    let drain_deadline = exited + Duration::from_millis(500);
+    let drain_deadline = exited + OUTPUT_DRAIN;
     let closed_deadline = (timer + limits.timeout).max(drain_deadline);
     while !(stdout.is_finished() && stderr.is_finished())
         && adlc_base::clock::now()
@@ -1322,6 +1329,40 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn set_timeout_from_start_marker(marker: Option<PathBuf>) {
     START_MARKER.with(|hook| *hook.borrow_mut() = marker);
+}
+
+/// The moments after a command exits at which a test acts.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settle {
+    /// ADLC read the time of the exit.
+    Exited,
+    /// ADLC decided whether a process held the output late.
+    Decided,
+}
+
+#[cfg(test)]
+type SettleHook = Box<dyn FnMut(Settle)>;
+
+#[cfg(test)]
+thread_local! {
+    static SETTLE_HOOK: std::cell::RefCell<Option<SettleHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` at each [`Settle`] moment of the commands that this thread runs, so a test can
+/// move a manual clock or release a fixture process at that moment. `None` removes it.
+#[cfg(test)]
+pub(crate) fn on_settle(hook: Option<SettleHook>) {
+    SETTLE_HOOK.with(|cell| *cell.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn settle(moment: Settle) {
+    SETTLE_HOOK.with(|cell| {
+        if let Some(hook) = cell.borrow_mut().as_mut() {
+            hook(moment);
+        }
+    });
 }
 
 fn hold_timer_until_start_marker(timer: &mut Instant) {
@@ -1529,5 +1570,149 @@ mod chain_tests {
         }
         // Text that ADLC did not build is no chain, even with the same separator.
         assert!(chain_parts("true && touch marker-other").is_none());
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use adlc_base::clock::Manual;
+
+    /// Writes `release` after 20 s unless it is dropped first, so a fixture that waits for it
+    /// ends even when ADLC never reaches the moment that releases it.
+    struct Watchdog(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
+
+    impl Watchdog {
+        fn new(release: PathBuf) -> Self {
+            let (done, until_done) = mpsc::channel::<()>();
+            let handle = thread::spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) =
+                    until_done.recv_timeout(Duration::from_secs(20))
+                {
+                    let _ = std::fs::write(release, "");
+                }
+            });
+            Self(Some((done, handle)))
+        }
+    }
+
+    impl Drop for Watchdog {
+        fn drop(&mut self) {
+            if let Some((done, handle)) = self.0.take() {
+                let _ = done.send(());
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Whether the process `pid` no longer runs. A zombie no longer runs.
+    fn gone(pid: &str) -> bool {
+        #[cfg(unix)]
+        {
+            let out = Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout);
+            stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+        }
+        #[cfg(not(unix))]
+        {
+            !Command::new("sh")
+                .args(["-c", &format!("kill -0 {pid}")])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+    }
+
+    #[test]
+    fn a_process_that_holds_the_output_past_the_settle_time_is_late_output() {
+        let top = adlc_conformance::fixture::Scratch::temp("late-output");
+        // The background process holds the output until ADLC has decided, then writes and ends.
+        adlc_conformance::repo::write_executable(
+            &top.join("late"),
+            "#!/bin/sh\n(until [ -e release ]; do sleep 0.01; done; echo below) &\necho last >&2\nexit 3\n",
+            0o755,
+        );
+        let release = top.join("release");
+        let _watchdog = Watchdog::new(release.clone());
+        let clock = Manual::new();
+        let _clock = clock.install();
+        on_settle(Some(Box::new(move |moment| match moment {
+            Settle::Exited => clock.advance(OUTPUT_SETTLE),
+            Settle::Decided => std::fs::write(&release, "").unwrap(),
+        })));
+        let ran = run(&top, "./late", &Limits::default());
+        on_settle(None);
+        let ran = ran.unwrap();
+        assert_eq!(ran.exit, Exit::Code(3));
+        assert!(ran.late_output);
+        assert_eq!(ran.stderr.as_deref(), Some("last\n"));
+        assert!(ran.tail.ends_with("below\n"), "{}", ran.tail);
+    }
+
+    #[test]
+    fn a_command_that_leaves_a_process_holding_its_output_fails() {
+        let top = adlc_conformance::fixture::Scratch::temp("left-holder");
+        // The background process writes its id, then waits for `release` before it touches
+        // `escaped`. Only a kill can stop the touch.
+        adlc_conformance::repo::write_executable(
+            &top.join("wait"),
+            "#!/bin/sh\nsh -c 'echo $$ > holder.tmp && mv holder.tmp holder.pid && until [ -e release ]; do sleep 0.01; done; touch escaped' &\nexit 0\n",
+            0o755,
+        );
+        let release = top.join("release");
+        let pid_file = top.join("holder.pid");
+        let watchdog = Watchdog::new(release.clone());
+        let clock = Manual::new();
+        let _clock = clock.install();
+        let started = pid_file.clone();
+        on_settle(Some(Box::new(move |moment| {
+            if moment != Settle::Exited {
+                return;
+            }
+            // The holder runs when ADLC decides, so the kill must reach it.
+            let limit = std::time::Instant::now() + Duration::from_secs(20);
+            while !started.exists() {
+                assert!(
+                    std::time::Instant::now() < limit,
+                    "the holder never started"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            clock.advance(OUTPUT_DRAIN);
+        })));
+        let start = adlc_base::clock::now();
+        let result = run(
+            &top,
+            "./wait",
+            &Limits {
+                timeout: Duration::from_secs(10),
+                ..Limits::default()
+            },
+        );
+        let elapsed = adlc_base::clock::since(start);
+        on_settle(None);
+        // A holder that still runs touches `escaped` now and then ends.
+        std::fs::write(&release, "").unwrap();
+        drop(watchdog);
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let limit = std::time::Instant::now() + Duration::from_secs(20);
+        while !gone(pid.trim()) {
+            assert!(
+                std::time::Instant::now() < limit,
+                "the output-holding child survived"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !top.join("escaped").exists(),
+            "the output-holding child must be stopped"
+        );
+        let error = result.unwrap_err();
+        assert!(error.message.contains("holding its output"), "{error}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 }

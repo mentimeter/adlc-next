@@ -16,6 +16,32 @@ mod socket;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // Stable std lacks the process-start identity query.
 mod loopback;
+/// How long one liveness probe, and one client at the responder, may take.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long the guard waits for its responder to start, and to stop.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const THREAD_LIMIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Reads a limit. A test build can change it with `ADLC_NEXT_TEST_LIMITS`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn limit(name: &str, fallback: std::time::Duration) -> std::time::Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration(name, fallback)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        let _ = name;
+        fallback
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn probe_limit() -> std::time::Duration {
+    limit("liveness-probe", PROBE_LIMIT)
+}
+
 #[cfg(test)]
 thread_local! {
     static HIDE_PROCESS_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -267,7 +293,7 @@ impl Liveness {
         {
             return;
         }
-        let Ok(public) = started.recv_timeout(std::time::Duration::from_millis(250)) else {
+        let Ok(public) = started.recv_timeout(limit("liveness-start", THREAD_LIMIT)) else {
             return;
         };
         #[cfg(target_os = "linux")]
@@ -388,7 +414,7 @@ impl Drop for Liveness {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(stopped) = self.stopped.take() {
-                let _ = stopped.recv_timeout(std::time::Duration::from_millis(250));
+                let _ = stopped.recv_timeout(limit("liveness-stop", THREAD_LIMIT));
             }
         }
         locals()

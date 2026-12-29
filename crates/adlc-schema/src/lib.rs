@@ -226,13 +226,43 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["handover", "not-run", "approval", "confirmation"]),
+                Ty::OneOf(&["handover", "not-run", "approval", "confirmation", "prompt"]),
             ),
             opt("question", Ty::Obj),
             opt("confirmation", Ty::Obj),
+            // The question belongs to a retroactive run's owner questions.
+            opt("retroactive", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: |v| {
+            if v["scenario"] == "prompt" {
+                check_fields(
+                    &v["question"],
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req("text", Ty::NonEmptyStr),
+                        req("options", Ty::StrList),
+                        opt("effects", Ty::StrList),
+                        opt("recommended", Ty::NonEmptyStr),
+                        opt("reason", Ty::NonEmptyStr),
+                        opt("multiple", Ty::Bool),
+                        opt("ownerRequired", Ty::Bool),
+                        opt("askedByAgent", Ty::Bool),
+                        opt("inChat", Ty::Bool),
+                    ],
+                    "question",
+                )?;
+                check_fields(
+                    &v["expect"],
+                    &[
+                        req("questionPrompt", Ty::Obj),
+                        opt("instructionIncludes", Ty::StrList),
+                        opt("instructionExcludes", Ty::StrList),
+                    ],
+                    "expect",
+                )?;
+                return Ok(());
+            }
             if v["scenario"] == "confirmation" {
                 check_fields(
                     &v["confirmation"],
@@ -2686,6 +2716,11 @@ pub const SPECS: &[Spec] = &[
             opt("namedIssue", Ty::Obj),
             // The owner's personal settings file.
             opt("settings", Ty::Obj),
+            // The owner's words for the question that a new-run request asks before the
+            // run starts (contract §7.2, "The start context").
+            opt("goalAnswer", Ty::NonEmptyStr),
+            // The agent's reading of the request: `no-change` when it names no change.
+            opt("requestKind", Ty::OneOf(&["no-change"])),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -2697,6 +2732,10 @@ pub const SPECS: &[Spec] = &[
             let mut fields = packet.to_vec();
             fields.extend([
                 opt("code", Ty::NonEmptyStr),
+                // The start asks what the run should change before any run exists.
+                opt("asksGoal", Ty::Bool),
+                // No run starts.
+                opt("noRun", Ty::Bool),
                 opt("contextIncludes", Ty::StrList),
                 opt("contextExcludesSecret", Ty::Bool),
                 opt("signalsExclude", Ty::StrList),

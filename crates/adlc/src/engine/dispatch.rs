@@ -554,6 +554,7 @@ impl Engine {
                 .and_then(Value::as_str)
                 .is_some_and(|id| {
                     id.starts_with(crate::worktree::choice::PREFIX)
+                        || id.starts_with(crate::start_goal::PREFIX)
                         || id.starts_with("retroactive-choice-")
                 })
         {
@@ -646,6 +647,38 @@ impl Engine {
         }
         if op == "start" && crate::worktree::choice::pending(&repo, &session) {
             return Err(crate::worktree::choice::pending_refusal());
+        }
+        // The question of what a new run should change also comes before any run exists. The
+        // owner's words become the request of an ordinary start, with every check of a start.
+        if op == "answer"
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(crate::start_goal::PREFIX))
+        {
+            let (answer, mut start) = crate::start_goal::take(&repo, &session, obj)?;
+            return match answer {
+                crate::start_goal::Answer::Stop => Ok(json!({
+                    "ok": true,
+                    "text": "No run started. Tell the owner that in one line. Do not call start until the owner asks for a run.",
+                })),
+                crate::start_goal::Answer::Goal(words) => {
+                    start.insert("op".into(), json!("start"));
+                    start.insert("session".into(), json!(session));
+                    start.insert("request".into(), json!(words));
+                    self.dispatch(&Value::Object(start), announce, phased)
+                }
+            };
+        }
+        if op == "next"
+            && let Some(reply) = crate::worktree::choice::peek(&repo, &session)
+        {
+            return Ok(reply);
+        }
+        if op == "next"
+            && let Some(reply) = crate::start_goal::peek(&repo, &session)
+        {
+            return Ok(reply);
         }
         let explicit_holder = op != "start"
             && !obj
@@ -2064,6 +2097,11 @@ impl Engine {
             let answered: Vec<&str> = answered.iter().map(String::as_str).collect();
             crate::next_step::prune_shown(&mut st, &answered);
             crate::next_step::mark_shown(&mut st, &session, &mut reply);
+        }
+        // The finished message reaches each session once (contract §7.2, "Packet field:
+        // `quiet`").
+        if matches!(op, "next" | "done") {
+            crate::next_step::mark_finished(&mut st, &session, &mut reply, &repo);
         }
         // A `signals-state` refusal means signals.json does not match its digest, so the
         // size notice must not read it: the refusal keeps run state as it was.
