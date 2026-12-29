@@ -10511,6 +10511,7 @@ fn an_edited_base_sync_resolution_is_checked_before_ready() {
             }]));
         };
     let spec_body = |head: &str| {
+        // adlc-lint-ignore run-data-reference -- the synthetic pull request description links the run's spec.
         format!(
             "Synthetic change.\n\n- See [spec](https://github.com/example/project/blob/{head}/.adlc/changes/{}/spec.md).\n",
             adlc_evidence::run_folder::name(&run.id, None)
