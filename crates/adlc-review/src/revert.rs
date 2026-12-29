@@ -230,12 +230,15 @@ pub fn complete_pending(
     let commit = if head != pending.head && owner_recovery_commit(top, &head, &pending) {
         Some(head)
     } else if head != pending.head {
-        let line = prepare_restore(top, &pending, &state.frozen)?
+        let action = prepare_restore(top, &pending, &state.frozen)?
             .map(|(_, action)| action)
             .unwrap_or_else(|(_, action)| action);
         return Ok(blocked(
             "HEAD changed to a commit other than the revert commit.".into(),
-            line,
+            format!(
+                "Move HEAD back to {} with `git reset --soft {}`. {action}",
+                pending.head, pending.head
+            ),
         ));
     } else {
         None

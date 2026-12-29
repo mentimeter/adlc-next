@@ -1,6 +1,7 @@
 //! A review fix that still fails its checks after the last try: ADLC reverts it, and the
 //! run goes on with no owner question (contract §6, "Review: a fix that fails its checks").
 use crate::git::Repo;
+use crate::refusal::Refusal;
 use crate::state::{self, RunState};
 use crate::steps::StepTable;
 use adlc_review::revert::{At, Check, Revert};
@@ -156,11 +157,12 @@ pub(crate) enum DonePending {
 }
 
 /// Complete a pending revert of either review step, if there is one. While the owner handover
-/// is open (`waiting_for` is the owner), ADLC only looks for the owner's commit.
+/// is open (`waiting_for` is the owner), ADLC only looks for the owner's commit. An error
+/// returns a refusal that stops `done` and names the owner's next action.
 pub(crate) fn complete_pending_on_done(
     repo: &Repo,
     st: &mut crate::state::RunState,
-) -> Option<DonePending> {
+) -> Result<Option<DonePending>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let allow_work = st.waiting_for != crate::state::WaitingFor::Owner;
     for kind in [Kind::Review, Kind::SecondOpinion] {
@@ -174,7 +176,16 @@ pub(crate) fn complete_pending_on_done(
         ) {
             Ok(Some(outcome)) => outcome,
             Ok(None) => continue,
-            Err(_) => continue,
+            Err(error) => {
+                return Err(Refusal::new(
+                    "not-ready",
+                    format!(
+                        "The fix of step `{}` failed its checks, and ADLC could not complete its revert: {error}",
+                        kind.id()
+                    ),
+                    "Ask the owner to inspect the run state and working tree, fix the cause, then call done. The fix that failed stays in the tree until the revert completes.",
+                ));
+            }
         };
         match outcome {
             adlc_review::revert::PendingOutcome::Completed {
@@ -206,7 +217,7 @@ pub(crate) fn complete_pending_on_done(
                 {
                     st.counted_refusal = None;
                 }
-                return Some(DonePending::Completed);
+                return Ok(Some(DonePending::Completed));
             }
             adlc_review::revert::PendingOutcome::Blocked {
                 review,
@@ -215,17 +226,17 @@ pub(crate) fn complete_pending_on_done(
                 reason,
                 action,
             } => {
-                return Some(DonePending::Blocked {
+                return Ok(Some(DonePending::Blocked {
                     review: static_review(&review),
                     step,
                     check: Check::from_id(&check).unwrap_or(Check::TestCommand),
                     reason,
                     action,
-                });
+                }));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn static_review(review: &str) -> &'static str {

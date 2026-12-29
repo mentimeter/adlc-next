@@ -949,14 +949,15 @@ impl Engine {
             RunStatus::Stopped => return Err(crate::resume::stopped_refusal(st)),
             RunStatus::Open => {}
         }
+        // A pending revert that cannot finish stops `done` before its gates, also while the
+        // owner handover is open: a wrong recovery commit must show its own refusal.
         if let Some(crate::review_revert::DonePending::Blocked {
             review,
             step,
             check,
             reason,
             action,
-        }) = crate::review_revert::complete_pending_on_done(repo, st)
-            && st.waiting_for != WaitingFor::Owner
+        }) = crate::review_revert::complete_pending_on_done(repo, st)?
         {
             let reverted = crate::review_revert::Reverted {
                 review,
