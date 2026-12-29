@@ -334,8 +334,8 @@ mod tests {
     }
 
     /// The fake check: it notes how many fake checks run with it, and whether it runs in a
-    /// slot, then sleeps.
-    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nsleep 0.12\nrm \"running/$$\"\n";
+    /// slot, then waits for the test to write `release`.
+    const CHECK: &str = "#!/bin/sh\ntouch \"running/$$\"\nls running | wc -l | tr -d ' ' > \"seen/$$\"\necho \"${ADLC_NEXT_HEAVY_SLOT_HELD:-none}\" > \"held/$$\"\nuntil [ -e release ]; do sleep 0.01; done\nrm \"running/$$\"\n";
 
     fn waiting_record(run: &Path) -> Option<Value> {
         let bytes = std::fs::read(run.join(command::running::FILE)).ok()?;
@@ -485,6 +485,33 @@ mod tests {
                             }))
                         })
                         .collect();
+                    // The checks hold their slots until every check that gets a slot runs and
+                    // every other one waits. Only then may a check end.
+                    let (running, waiting) = match (limited, row.total) {
+                        (true, Some(_)) if row.holder => (0, row.checks),
+                        (true, Some(total)) => {
+                            (total.min(row.checks), row.checks.saturating_sub(total))
+                        }
+                        _ => (row.checks, 0),
+                    };
+                    let since = adlc_base::clock::now();
+                    loop {
+                        let now_running = top.join("running").read_dir().unwrap().count();
+                        let now_waiting = (0..row.checks)
+                            .filter(|index| {
+                                waiting_record(&top.join(format!("run-{index}"))).is_some()
+                            })
+                            .count();
+                        if now_running == running && now_waiting == waiting {
+                            break;
+                        }
+                        assert!(
+                            adlc_base::clock::since(since) < Duration::from_secs(60),
+                            "{name}: {now_running} running, {now_waiting} waiting"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    std::fs::write(top.join("release"), "").unwrap();
                     if let Some(holder) = &_holder {
                         // The waiting check shows in the record that `status` reads.
                         let run = top.join("run-0");
