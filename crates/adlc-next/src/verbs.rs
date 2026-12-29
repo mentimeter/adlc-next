@@ -189,12 +189,15 @@ pub const VERBS: &[Verb] = &[
             valued("--step", Values::Steps),
             valued("--test-report", Values::Free),
             valued("--description", Values::Free),
+            valued("--items", Values::Free),
             valued("--triage-reply", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--test-report REPORT] [--description TEXT] [--triage-reply ID=PATH]…
+        help: "  done [--step ID] [--test-report REPORT] [--description TEXT] [--items IDS] [--triage-reply ID=PATH]…
                           report the open step finished; at build, --test-report
                           reports a failing test outside the change and asks the owner;
+                          at a feedback round build, --items lists the picked item ids
+                          that the builder left for the owner;
                           at pull-request, --description checks the description and
                           saves it as the body file; --triage-reply reads a packet reply
                           from a file",

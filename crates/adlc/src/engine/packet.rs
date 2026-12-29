@@ -1364,6 +1364,24 @@ impl Engine {
                 packet["ownerRequest"] = request.clone();
             }
         }
+        if step == "pull-request"
+            && st.status == RunStatus::Open
+            && crate::reopen::round_tail(&state_dir, st.open)
+        {
+            let left = crate::reopen::round_plan_left(&state_dir);
+            if !left.is_empty() {
+                packet["leftItems"] = json!(left);
+                let note = format!(
+                    "The builder left these picked items for you: {}.",
+                    left.join(", ")
+                );
+                let combined = match packet["notice"].as_str() {
+                    Some(earlier) if !earlier.is_empty() => format!("{earlier} {note}"),
+                    _ => note,
+                };
+                packet["notice"] = json!(combined);
+            }
+        }
         if finished {
             if let Some(error) = mutation_error {
                 packet["mutationToolError"] = json!(error);
