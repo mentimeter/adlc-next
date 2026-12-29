@@ -1009,25 +1009,32 @@ fn check_with_ticket_write(
         Ok(Progress::Ask(questions)) => Outcome::Ask {
             questions: questions
                 .into_iter()
-                .map(|q| Question {
-                    text: if q.id.starts_with("approval-") {
-                        approval_reply_text(ctx, &q.text, &late)
-                    } else {
-                        q.text
-                    },
-                    id: q.id,
-                    options: q.options,
-                    effects: q.effects,
-                    recommended: q.recommended,
-                    reason: q.reason,
-                    scope_only: q.scope_only,
-                    asked_by_agent: q.asked_by_agent,
-                    earlier_answer: q.earlier_answer,
-                    multiple: q.multiple,
-                    in_chat: q.in_chat,
-                    owner_required: false,
-                    blocker_builder: None,
-                    need: None,
+                .map(|q| {
+                    let approval = q.id.starts_with("approval-");
+                    let mut options = q.options;
+                    if approval && crate::reopen::round_plan_revision_at_build(ctx.state_dir) {
+                        options.push("keep the plan".into());
+                    }
+                    Question {
+                        text: if approval {
+                            approval_reply_text(ctx, &q.text, &late)
+                        } else {
+                            q.text
+                        },
+                        id: q.id,
+                        options,
+                        effects: q.effects,
+                        recommended: q.recommended,
+                        reason: q.reason,
+                        scope_only: q.scope_only,
+                        asked_by_agent: q.asked_by_agent,
+                        earlier_answer: q.earlier_answer,
+                        multiple: q.multiple,
+                        in_chat: q.in_chat,
+                        owner_required: false,
+                        blocker_builder: None,
+                        need: None,
+                    }
                 })
                 .chain(link_questions)
                 .collect(),

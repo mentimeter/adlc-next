@@ -61,12 +61,15 @@ pub(crate) fn build(
                 "Call next to see the current plan.",
             )
         })?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let keep_plan = crate::reopen::round_plan_revision_at_build(&dir);
     let request = |text: &str, open: PathBuf| {
-        let ask = crate::engine::owner_ask::approval(
+        let ask = crate::engine::owner_ask::approval_with(
             open_question,
             text,
             &st.run,
             crate::recommended::asks(st),
+            keep_plan,
         );
         let args = crate::engine::owner_ask::approval_prompt(&ask);
         Request {
@@ -81,7 +84,6 @@ pub(crate) fn build(
         return Ok(request(&question, spec));
     }
     let reopen = Reopen::read(repo, st, covered)?;
-    let dir = state::run_dir(&repo.common_dir, &st.run);
     let changes = dir.join(format!("approval-{number}-changes.md"));
     write_if_changed(&changes, &reopen.file())?;
     let question = format!(
@@ -548,12 +550,183 @@ struct Cause {
     edits: Vec<Edit>,
 }
 
+/// The feedback round records that a round plan approval reads (contract §6, "Plan revision
+/// in a feedback round"). ADLC derives every line from records; the planner writes no
+/// summary for the prompt.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct FeedbackRound {
+    number: u64,
+    needs: Vec<String>,
+    test_first: Vec<String>,
+    items: Vec<(String, String, String)>,
+    done_when: Vec<String>,
+    other_parts: Vec<String>,
+    keep_plan: bool,
+}
+
+impl FeedbackRound {
+    fn read(dir: &Path, previous: Option<&Covered>, covered: &Covered) -> Option<Self> {
+        let round = crate::reopen::latest_round(dir)?;
+        round.get("planRevision")?;
+        let revision = &round["planRevision"];
+        let needs: Vec<String> = revision["needs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|need| need.as_str().map(str::to_owned))
+            .collect();
+        let test_first: Vec<String> = revision["testFirst"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.as_str().map(str::to_owned))
+            .collect();
+        let items: Vec<(String, String, String)> = round["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let id = item["id"].as_str()?.to_owned();
+                let author = item["author"].as_str().unwrap_or("unknown").to_owned();
+                let group = item["group"].as_str().unwrap_or_default().to_owned();
+                Some((id, author, group))
+            })
+            .collect();
+        let (done_when, other_parts) = previous.map_or_else(
+            || (Vec::new(), Vec::new()),
+            |previous| plan_change_lines(previous, covered),
+        );
+        Some(Self {
+            number: round["round"].as_u64().unwrap_or(0),
+            needs,
+            test_first,
+            items,
+            done_when,
+            other_parts,
+            keep_plan: crate::reopen::round_plan_revision_at_build(dir),
+        })
+    }
+
+    /// The record bullets in the order of the issue: needs, changed test-first tests,
+    /// picked items, plan changes and what each choice does.
+    fn bullets(&self) -> Vec<String> {
+        let mut bullets = Vec::new();
+        for need in &self.needs {
+            bullets.push(format!("- {need}"));
+        }
+        for path in &self.test_first {
+            bullets.push(format!(
+                "- Test-first test `{path}` changed or was deleted in the round. The round does not run `test-first` again for it."
+            ));
+        }
+        for (id, author, group) in &self.items {
+            let group = if group.is_empty() {
+                String::new()
+            } else {
+                format!(" in {group}")
+            };
+            bullets.push(format!("- `{id}` by {author}{group}"));
+        }
+        for line in &self.done_when {
+            bullets.push(format!("- {line}"));
+        }
+        for line in &self.other_parts {
+            bullets.push(format!("- {line}"));
+        }
+        bullets.push(
+            "- `Approve`: sign the revised plan with your git signing key and go on to the round's build.".into(),
+        );
+        bullets
+            .push("- `Change`: ask the planner to edit the plan, then you approve again.".into());
+        if self.keep_plan {
+            bullets.push(format!(
+                "- `{}`: restore the plan files to the last approved plan, sign nothing and open `build` again.",
+                crate::plan_route::KEEP_PLAN
+            ));
+        }
+        bullets
+    }
+}
+
+/// The `Done when` changes in full and the changed-line counts of the other covered parts.
+fn plan_change_lines(previous: &Covered, covered: &Covered) -> (Vec<String>, Vec<String>) {
+    let old = adlc_ticket::spec::items(&previous.done_when);
+    let new = adlc_ticket::spec::items(&covered.done_when);
+    let old_texts: Vec<&str> = old.iter().map(|(_, text)| text.as_str()).collect();
+    let new_texts: Vec<&str> = new.iter().map(|(_, text)| text.as_str()).collect();
+    let mut done_when = Vec::new();
+    let count = old_texts.len().max(new_texts.len());
+    for index in 0..count {
+        match (old_texts.get(index), new_texts.get(index)) {
+            (Some(before), Some(after)) if before != after => {
+                done_when.push(format!(
+                    "Changed `Done when` check: {after} (was: {before})"
+                ));
+            }
+            (None, Some(after)) => {
+                done_when.push(format!("Added `Done when` check: {after}"));
+            }
+            (Some(before), None) => {
+                done_when.push(format!("Removed `Done when` check: {before}"));
+            }
+            _ => {}
+        }
+    }
+    let fields: [(&str, &str, &str); 7] = [
+        ("Intent", &previous.intent, &covered.intent),
+        (
+            "Behavior choices",
+            &previous.behavior_choices,
+            &covered.behavior_choices,
+        ),
+        (
+            "Out of scope",
+            &previous.out_of_scope,
+            &covered.out_of_scope,
+        ),
+        (
+            "Known gaps",
+            previous.known_gaps.as_deref().unwrap_or_default(),
+            covered.known_gaps.as_deref().unwrap_or_default(),
+        ),
+        (
+            "Quality repairs",
+            previous.quality_repairs.as_deref().unwrap_or_default(),
+            covered.quality_repairs.as_deref().unwrap_or_default(),
+        ),
+        (
+            "Changed tests",
+            previous.changed_tests.as_deref().unwrap_or_default(),
+            covered.changed_tests.as_deref().unwrap_or_default(),
+        ),
+        (
+            "Outside states",
+            previous.outside_states.as_deref().unwrap_or_default(),
+            covered.outside_states.as_deref().unwrap_or_default(),
+        ),
+    ];
+    let mut other_parts = Vec::new();
+    for (name, before, after) in fields {
+        if before != after {
+            let ops = line_ops(before, after);
+            let adds = ops.iter().filter(|op| matches!(op, Op::Add(_))).count();
+            let dels = ops.iter().filter(|op| matches!(op, Op::Del(_))).count();
+            other_parts.push(format!("{name}: +{adds} −{dels}"));
+        }
+    }
+    if previous.decisions != covered.decisions {
+        other_parts.push("Decision answers changed".into());
+    }
+    (done_when, other_parts)
+}
+
 /// Why the approval reopened, and what changed since the last approval.
 struct Reopen {
     same_plan: bool,
     plan_diff: Option<String>,
     causes: Vec<Cause>,
     lapsed: Option<String>,
+    feedback_round: Option<FeedbackRound>,
 }
 
 impl Reopen {
@@ -584,11 +757,14 @@ impl Reopen {
         let ids: Vec<SignalId> = crate::signals::load(&dir)?
             .map(|run| run.signals.iter().map(|signal| signal.id).collect())
             .unwrap_or_default();
+        let previous_plan = previous_covered(repo, st, &dir);
+        let feedback_round = FeedbackRound::read(&dir, previous_plan.as_ref(), covered);
         Ok(Self {
             same_plan,
             plan_diff,
             causes,
             lapsed: crate::human_gates::lapsed(repo, st, &ids),
+            feedback_round,
         })
     }
 
@@ -601,19 +777,21 @@ impl Reopen {
     }
 
     /// One plain sentence: what reopened the approval.
-    fn why(&self) -> &'static str {
+    fn why(&self) -> String {
         // A signal raised after the approval never reopens it alone (contract §5, "Signals
         // after approval"). So a policy decision or a plan change comes first.
         if self.lapsed.is_some() {
-            "A policy decision no longer holds, so the last approval does not count."
+            "A policy decision no longer holds, so the last approval does not count.".into()
+        } else if let Some(round) = &self.feedback_round {
+            format!("Feedback round {} needs a plan change.", round.number)
         } else if !self.same_plan {
-            "The run needs a new approval."
+            "The run needs a new approval.".into()
         } else if self.causes.iter().any(|cause| !cause.edits.is_empty()) {
-            "The build edited a file that the last approval did not cover."
+            "The build edited a file that the last approval did not cover.".into()
         } else if !self.causes.is_empty() {
-            "The build raised a signal that the last approval did not cover."
+            "The build raised a signal that the last approval did not cover.".into()
         } else {
-            "The run needs a new approval."
+            "The run needs a new approval.".into()
         }
     }
 
@@ -627,6 +805,20 @@ impl Reopen {
 
     /// The question without its links: a heading, a plain paragraph and bullets.
     fn question(&self) -> String {
+        if let Some(round) = &self.feedback_round {
+            // The feedback round bullets follow the issue order: needs, test-first tests,
+            // picked items, plan changes and what each choice does.
+            let mut bullets = round.bullets();
+            if let Some(reason) = &self.lapsed {
+                bullets.push(format!("- {reason}"));
+            }
+            return format!(
+                "## Why the approval reopened\n\n{} {}\n\n{}",
+                self.plan_sentence(),
+                self.why(),
+                bullets.join("\n")
+            );
+        }
         let mut bullets = Vec::new();
         let edits: Vec<&Edit> = self.causes.iter().flat_map(|cause| &cause.edits).collect();
         bullets.extend(edits.iter().take(LISTED_PATHS).map(|edit| edit.bullet()));
@@ -670,6 +862,11 @@ impl Reopen {
                 text.push('\n');
             }
         }
+        if let Some(round) = &self.feedback_round {
+            text.push_str("\n## Feedback round records\n\n");
+            text.push_str(&round.bullets().join("\n"));
+            text.push('\n');
+        }
         if let Some(reason) = &self.lapsed {
             text.push_str(&format!(
                 "\n## A policy decision no longer holds\n\n{reason}\n"
@@ -698,6 +895,51 @@ impl Reopen {
         }
         text
     }
+}
+
+/// The covered plan of the latest passing plan approval of the run, read from the commit
+/// that the approval statement names. `None` when the chain or the plan cannot be read.
+fn previous_covered(repo: &Repo, st: &state::RunState, dir: &Path) -> Option<Covered> {
+    let entries = adlc_evidence::read_chain(&repo.top, &st.run).ok()?;
+    let commit = entries
+        .iter()
+        .rev()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok())
+        .find(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        })
+        .and_then(|statement| {
+            statement
+                .subject
+                .iter()
+                .find(|subject| subject.name == "change")
+                .map(|subject| subject.digest.git_commit.clone())
+        })
+        .or_else(|| {
+            crate::reopen::latest_round(dir)
+                .and_then(|round| round["base"].as_str().map(str::to_owned))
+        })?;
+    let read = crate::retroactive::local::read;
+    let spec_text = read(
+        &repo.top,
+        &[
+            "show",
+            &format!("{commit}:.adlc/changes/{}/spec.md", st.folder()),
+        ],
+    )
+    .ok()?;
+    let ticket_text = read(
+        &repo.top,
+        &[
+            "show",
+            &format!("{commit}:.adlc/changes/{}/ticket.json", st.folder()),
+        ],
+    )
+    .ok()?;
+    let spec = adlc_ticket::spec::parse(&spec_text).ok()?;
+    let ticket: Value = serde_json::from_str(&ticket_text).ok()?;
+    Some(adlc_ticket::approval::covered_ticket(&spec, &ticket))
 }
 
 /// The plan digest that the latest passing plan approval of the run signed.
@@ -982,6 +1224,7 @@ mod tests {
                     edits,
                 }],
                 lapsed: None,
+                feedback_round: None,
             };
             let question = reopen.question();
             assert!(question.starts_with(start), "{question}");
@@ -1226,5 +1469,123 @@ mod tests {
         for (hits, expected) in cases {
             assert_eq!(planned_signals_line(&hits).as_deref(), expected, "{hits:?}");
         }
+    }
+
+    /// The feedback round approval prompt lists the records, in the order of the issue, and
+    /// holds no text that the planner wrote for the prompt.
+    #[test]
+    fn a_round_plan_revision_prompt_lists_its_records() {
+        let round = FeedbackRound {
+            number: 2,
+            needs: vec![
+                "The test-first test `tests/totals.rs` changed or was deleted in the round.".into(),
+                "The round change raised signal `sensitive-code`, which needs plan approval."
+                    .into(),
+            ],
+            test_first: vec!["tests/totals.rs".into()],
+            items: vec![
+                (
+                    "review-comment-61".into(),
+                    "reader".into(),
+                    "review-comment".into(),
+                ),
+                ("R4".into(), "reviewer".into(), "".into()),
+            ],
+            done_when: vec![
+                "Added `Done when` check: Rows keep a total.".into(),
+                "Changed `Done when` check: Rows stay readable. (was: Rows print.)".into(),
+                "Removed `Done when` check: Old rows stay.".into(),
+            ],
+            other_parts: vec!["Intent: +1 −1".into(), "Behavior choices: +2 −0".into()],
+            keep_plan: true,
+        };
+        let reopen = Reopen {
+            same_plan: false,
+            plan_diff: None,
+            causes: Vec::new(),
+            lapsed: None,
+            feedback_round: Some(round.clone()),
+        };
+        let question = reopen.question();
+        let expected = [
+            "## Why the approval reopened",
+            "The plan changed since the last approval.",
+            "Feedback round 2 needs a plan change.",
+            "The test-first test `tests/totals.rs` changed or was deleted in the round.",
+            "The round change raised signal `sensitive-code`, which needs plan approval.",
+            "Test-first test `tests/totals.rs` changed or was deleted in the round. The round does not run `test-first` again for it.",
+            "`review-comment-61` by reader in review-comment",
+            "`R4` by reviewer",
+            "Added `Done when` check: Rows keep a total.",
+            "Changed `Done when` check: Rows stay readable. (was: Rows print.)",
+            "Removed `Done when` check: Old rows stay.",
+            "Intent: +1 −1",
+            "Behavior choices: +2 −0",
+            "`Approve`: sign the revised plan",
+            "`Change`: ask the planner to edit the plan",
+            "`Keep the plan`: restore the plan files to the last approved plan, sign nothing and open `build` again.",
+        ];
+        let mut offset = 0;
+        for part in expected {
+            let found = question[offset..]
+                .find(part)
+                .unwrap_or_else(|| panic!("missing `{part}` after {offset}:\n{question}"));
+            offset += found + part.len();
+        }
+        assert!(
+            !question.contains("A planner summary"),
+            "no planner text belongs in the prompt: {question}"
+        );
+        let file = reopen.file();
+        for part in [
+            "Feedback round 2 needs a plan change.",
+            "`review-comment-61` by reader in review-comment",
+            "Added `Done when` check: Rows keep a total.",
+            "`Keep the plan`",
+        ] {
+            assert!(file.contains(part), "missing `{part}` in {file}");
+        }
+        // The Done when comparison reports added, changed and removed checks in full, and the
+        // line counts of the other covered parts.
+        let previous = Covered {
+            intent: "Old intent\nSecond line.\n".into(),
+            done_when: "Rows print.\nOld rows stay.\n".into(),
+            behavior_choices: String::new(),
+            out_of_scope: String::new(),
+            known_gaps: None,
+            quality_repairs: None,
+            changed_tests: None,
+            outside_states: None,
+            decisions: Vec::new(),
+            linked_agreed: false,
+            questions: Vec::new(),
+            retroactive: None,
+            tests: None,
+            retractions: Vec::new(),
+            evidence: Vec::new(),
+            measures: Vec::new(),
+            practices: Vec::new(),
+        };
+        let now = Covered {
+            intent: "New intent\nSecond line.\n".into(),
+            done_when: "Rows stay readable.\nRows keep a total.\n".into(),
+            behavior_choices: "One.\nTwo.\n".into(),
+            ..previous.clone()
+        };
+        let (done_when, other) = plan_change_lines(&previous, &now);
+        assert_eq!(
+            done_when,
+            vec![
+                "Changed `Done when` check: Rows stay readable. (was: Rows print.)".to_string(),
+                "Changed `Done when` check: Rows keep a total. (was: Old rows stay.)".to_string(),
+            ]
+        );
+        assert_eq!(
+            other,
+            vec![
+                "Intent: +1 −1".to_string(),
+                "Behavior choices: +2 −0".to_string()
+            ]
+        );
     }
 }

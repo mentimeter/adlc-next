@@ -85,6 +85,19 @@ pub(crate) fn decide(
     limits: RoundLimits,
     cost: Option<Cost>,
 ) -> Outcome {
+    decide_with_route(need, cause_rounds, run_rounds, limits, cost, false)
+}
+
+/// Like [`decide`], with `plan_route` set when a feedback round routes a plan need. A reached
+/// round or cost limit on that path asks the owner instead of ending the run.
+pub(crate) fn decide_with_route(
+    need: Option<Need>,
+    cause_rounds: u32,
+    run_rounds: u32,
+    limits: RoundLimits,
+    cost: Option<Cost>,
+    plan_route: bool,
+) -> Outcome {
     if let Some(need) = need {
         return Outcome::Ask(need);
     }
@@ -92,22 +105,34 @@ pub(crate) fn decide(
         && cost.complete
         && cost.value >= max
     {
-        return Outcome::Limit(Limit {
-            key: "rounds.maxCostUsd",
-            value: max,
-        });
+        return if plan_route {
+            Outcome::Ask(Need::Decision)
+        } else {
+            Outcome::Limit(Limit {
+                key: "rounds.maxCostUsd",
+                value: max,
+            })
+        };
     }
     if run_rounds >= limits.per_run {
-        return Outcome::Limit(Limit {
-            key: "rounds.perRun",
-            value: f64::from(limits.per_run),
-        });
+        return if plan_route {
+            Outcome::Ask(Need::Decision)
+        } else {
+            Outcome::Limit(Limit {
+                key: "rounds.perRun",
+                value: f64::from(limits.per_run),
+            })
+        };
     }
     if cause_rounds >= limits.per_cause {
-        return Outcome::Limit(Limit {
-            key: "rounds.perCause",
-            value: f64::from(limits.per_cause),
-        });
+        return if plan_route {
+            Outcome::Ask(Need::Decision)
+        } else {
+            Outcome::Limit(Limit {
+                key: "rounds.perCause",
+                value: f64::from(limits.per_cause),
+            })
+        };
     }
     Outcome::Round
 }
@@ -242,6 +267,8 @@ mod tests {
         cost: Option<VectorCost>,
         #[serde(default)]
         cost_unchecked: bool,
+        #[serde(default)]
+        plan_need: bool,
     }
 
     #[derive(serde::Deserialize)]
@@ -275,7 +302,14 @@ mod tests {
                 "{}",
                 line.id
             );
-            let got = decide(line.need, line.cause_rounds, line.run_rounds, limits, cost);
+            let got = decide_with_route(
+                line.need,
+                line.cause_rounds,
+                line.run_rounds,
+                limits,
+                cost,
+                line.plan_need,
+            );
             let (kind, limit) = match got {
                 Outcome::Round => ("round", None),
                 Outcome::Ask(need) => {
@@ -288,7 +322,7 @@ mod tests {
             assert_eq!(limit, line.limit, "{}", line.id);
             count += 1;
         }
-        assert!(count >= 8, "{count}");
+        assert!(count >= 10, "{count}");
     }
 
     #[test]

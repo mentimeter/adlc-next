@@ -221,9 +221,28 @@ fn base_proof_replaces_test_first_before_build() {
         return;
     }
     let run = Run::open(true, false, false, false);
+    // base-proof writes the same tests as test-first, inline test modules included.
+    const MODULE: &str = "src/schema.rs";
+    std::fs::write(
+        run.repo.0.join(MODULE),
+        "pub const ROWS: usize = 1;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rows() {\n        assert_eq!(super::ROWS, 1);\n    }\n}\n",
+    )
+    .unwrap();
     let packet = run.call(&["next"]);
     assert!(packet["dispatch"].is_null(), "{packet}");
     assert!(!packet["mayWrite"].as_array().unwrap().is_empty());
+    assert_eq!(packet["mayWriteTestModules"], json!([MODULE]), "{packet}");
+    let guard = run.call_with(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":MODULE,"content":"x"}}),
+    );
+    assert_eq!(guard["decision"], "allow", "{guard}");
+    let guard = run.call_with(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
+    );
+    assert_eq!(guard["decision"], "deny", "{guard}");
+    std::fs::remove_file(run.repo.0.join(MODULE)).unwrap();
     let packet = run.prove();
     assert_eq!(
         packet["instruction"],

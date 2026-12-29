@@ -57,6 +57,8 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 - ADLC holds all logic. Harness adapters only forward.
 - A change to a CLI verb or flag updates the verb table in
   [verbs.rs](crates/adlc-next/src/verbs.rs) in the same pull request. Help and shell completion read it.
+- After the `pull-request` step of a run, run `cargo clean` in the run's linked worktree. Its build output takes many
+  gigabytes. Do not run it in the main checkout.
 
 ## Writing docs
 

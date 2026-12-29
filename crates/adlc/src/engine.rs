@@ -30,6 +30,7 @@ pub(crate) mod leader_wait;
 pub(crate) mod notifier;
 pub(crate) mod owner_ask;
 mod packet;
+mod plan_route;
 mod remote;
 mod session_titles;
 pub(crate) mod size_notice;
@@ -104,12 +105,13 @@ enum Counted {
 
 /// The causes that get no automatic retry: a time-out that the same checks would repeat. More
 /// tries do not give the checks more time.
-const NO_AUTO_RETRY: [&str; 5] = [
+const NO_AUTO_RETRY: [&str; 6] = [
     adlc_packs::steps::TIMED_OUT_CAUSE,
     "test-timed-out",
     "environment-timed-out",
     "budget-exhausted",
     crate::round_scope::PLAN_CAUSE,
+    crate::round_scope::PLAN_EDITED_CAUSE,
 ];
 
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
@@ -221,6 +223,11 @@ fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refus
 }
 
 const DONE_REPLY_MARGIN: Duration = Duration::from_secs(60);
+/// The silence limit of a `done` progress frame. A core that stays silent for this long
+/// after its last progress frame is stopped by the adapter.
+pub(crate) const DONE_PROGRESS_LIMIT: Duration = Duration::from_secs(60);
+/// How often a running `done` check sends a progress frame to the adapter.
+pub(crate) const DONE_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 // Retain the previous 10-minute watchdog for long repository-host requests.
 const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 const GIT_START_LIMIT: Duration = Duration::from_secs(15);
@@ -240,6 +247,9 @@ pub(crate) enum ReplyBudget {
     Work(Duration),
     Staged(Duration, &'static str),
     Publication(Duration),
+    /// A keep-alive frame for a running `done` check. It renews the adapter's limit and
+    /// may repeat until the reply or a publication frame.
+    Progress(Duration),
 }
 
 fn unrelated_retroactive() -> Refusal {
@@ -338,8 +348,17 @@ fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> b
     true
 }
 
-/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]).
-fn done_reply_budget(step: &str, commands: Duration, closes_run: bool) -> Option<Duration> {
+/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]). With `progress`,
+/// every `done` gets the short keep-alive limit instead of a fixed longer budget.
+fn done_reply_budget(
+    step: &str,
+    commands: Duration,
+    closes_run: bool,
+    progress: bool,
+) -> Option<Duration> {
+    if progress {
+        return Some(DONE_PROGRESS_LIMIT);
+    }
     if step == "pull-request" {
         return Some(HOST_REPLY_LIMIT);
     }
@@ -505,8 +524,12 @@ impl Engine {
                 let phased = req["op"] == "start"
                     && req["replyBudget"] == true
                     && req["replyPhases"] == true;
-                let run =
-                    |announce: &mut dyn FnMut(ReplyBudget)| self.dispatch(req, announce, phased);
+                let progress = req["op"] == "done"
+                    && req["replyBudget"] == true
+                    && req["replyProgress"] == true;
+                let run = |announce: &mut dyn FnMut(ReplyBudget)| {
+                    self.dispatch(req, announce, phased, progress)
+                };
                 let result = if phased {
                     adlc_evidence::with_git_deadline(None, || {
                         let mut stage = ("Git preflight", git_start_limit());
@@ -535,7 +558,7 @@ impl Engine {
                                 ReplyBudget::Publication(_) => {
                                     adlc_evidence::set_git_deadline(None)
                                 }
-                                ReplyBudget::Work(_) => {}
+                                ReplyBudget::Work(_) | ReplyBudget::Progress(_) => {}
                             }
                             announce(budget);
                         });
@@ -1361,7 +1384,7 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, false), message, next)
+        self.flail_with_source(st, repo, (step, code, false), message, next, false)
     }
 
     /// A refusal returned by the step's own check, after the outer guards passed.
@@ -1374,7 +1397,22 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
-        self.flail_with_source(st, repo, (step, code, true), message, next)
+        self.flail_with_source(st, repo, (step, code, true), message, next, false)
+    }
+
+    /// [`Engine::flail_from_check`] with whether the checkout equals the last counted refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn flail_from_check_repeated(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        code: &'static str,
+        message: String,
+        next: String,
+        repeated: bool,
+    ) -> Refusal {
+        self.flail_with_source(st, repo, (step, code, true), message, next, repeated)
     }
 
     fn flail_with_source(
@@ -1384,6 +1422,7 @@ impl Engine {
         source: (&str, &'static str, bool),
         message: String,
         next: String,
+        repeated: bool,
     ) -> Refusal {
         let (step, code, from_check) = source;
         if next == crate::tool_ignore::NEXT
@@ -1436,6 +1475,26 @@ impl Engine {
             refusal_cause = handover::refusal_cause(step, code);
         }
         let settle_cause = refusal_cause.filter(|cause| handover::check_cause(cause));
+        // A plan need inside a feedback round goes through the plan route first.
+        if let Some(plan_cause) = refusal_cause.filter(|cause| {
+            matches!(
+                *cause,
+                crate::round_scope::PLAN_CAUSE | crate::round_scope::PLAN_EDITED_CAUSE
+            )
+        }) {
+            let routed = if repeated {
+                self.route_build_plan_need_with_repeated(
+                    st, repo, step, code, &message, &next, plan_cause, true,
+                )
+            } else {
+                self.route_build_plan_need(st, repo, step, code, &message, &next, plan_cause)
+            };
+            match routed {
+                Ok(Some(refusal)) => return refusal,
+                Err(refusal) => return refusal,
+                Ok(None) => {}
+            }
+        }
         // A failed base run at `base-proof` never asks the owner and spends no try: ADLC notes
         // it, `build` repairs it, and ADLC runs the base proof once more (contract §6,
         // "`base-proof`: a failed base run goes on").
@@ -3834,6 +3893,32 @@ impl Engine {
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
         let answer_dir = state::run_dir(&repo.common_dir, &st.run);
+        // `Keep the plan` restores the approved plan files, signs nothing and opens build again.
+        if id.starts_with("approval-") && choice == "keep the plan" {
+            if by != AnswerBy::Owner {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    "Only the owner can choose `Keep the plan`.",
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            crate::reopen::restore_approved_plan(repo, st)?;
+            crate::signals::reopen_build_after_keep_plan(repo, st, &self.table)?;
+            st.questions.remove(index);
+            st.answers.push(Answer {
+                question: id.to_string(),
+                text: crate::plan_route::KEEP_PLAN.to_string(),
+                reply,
+                by,
+                at: now_millis(),
+            });
+            st.counted_refusal = None;
+            if st.questions.is_empty() {
+                st.waiting_for = WaitingFor::Agent;
+            }
+            let packet = self.packet(st, repo)?;
+            return Ok(packet);
+        }
         // The build handover can outlive `build` while the safe steps run (contract §6,
         // "Build failure: fix or continue"). Its failure is already recorded as carried.
         let late_build_handover = id == "handover-build"
@@ -4249,15 +4334,41 @@ impl Engine {
         plan_round: bool,
     ) -> Result<(), Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if plan_round {
+            let mut needs = crate::round_scope::plan_needs(
+                &repo.top,
+                &dir,
+                &st.run,
+                st.open,
+                self.eval.as_ref(),
+            );
+            if needs.is_empty() {
+                let lines: Vec<String> = problems
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("- "))
+                    .map(str::to_owned)
+                    .collect();
+                for line in &lines {
+                    if line.contains("test-first test")
+                        && let Some(path) = line.split('`').nth(1)
+                    {
+                        needs.push(crate::round_scope::PlanNeed::TestFirstChanged(
+                            path.to_owned(),
+                        ));
+                    }
+                }
+                if needs.is_empty() {
+                    needs.push(crate::round_scope::PlanNeed::AppendixFailed);
+                }
+            }
+            self.start_round_revision_by(st, repo, &needs, Some(text), "owner-revise", "owner")?;
+            return Ok(());
+        }
         crate::signals::reopen_plan_before_build(repo, st, &self.table)?;
         // The approval question now exists. The owner's choice is `change`.
         self.packet(st, repo)?;
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        let request = if plan_round {
-            crate::round_scope::plan_change_request(text, problems)
-        } else {
-            crate::file_reconcile::plan_change_request(text, problems)
-        };
+        let request = crate::file_reconcile::plan_change_request(text, problems);
         crate::away::record_plan_change(&dir, &covered, st, request)
             .map_err(|e| state_io(&dir, &e))?;
         Ok(())
@@ -6129,18 +6240,49 @@ mod tests {
             Duration::from_secs(3600),
         ] {
             assert_eq!(
-                done_reply_budget("static-checks", commands, false),
+                done_reply_budget("static-checks", commands, false, false),
                 Some(commands + margin)
             );
             assert_eq!(
-                done_reply_budget("build", commands, false),
+                done_reply_budget("build", commands, false, false),
                 Some(commands + margin)
             );
             // Reviewers run through the harness, so review needs no time of its own.
-            assert_eq!(done_reply_budget("review", commands, false), None);
-            assert_eq!(done_reply_budget("review", commands, true), Some(margin));
+            assert_eq!(done_reply_budget("review", commands, false, false), None);
+            assert_eq!(
+                done_reply_budget("review", commands, true, false),
+                Some(margin)
+            );
             // A premortem makes no model call, so it needs no time of its own.
-            assert_eq!(done_reply_budget("premortem", commands, false), None);
+            assert_eq!(done_reply_budget("premortem", commands, false, false), None);
+            // An adapter that receives progress frames gets one short keep-alive limit for
+            // every done, and never a fixed long budget.
+            for step in [
+                "test-first",
+                "base-proof",
+                "build",
+                "static-checks",
+                "mutation",
+                "advisory-check",
+                "review",
+                "second-opinion",
+                "measure",
+                "removal-check",
+                "minimal",
+                "premortem",
+                "pull-request",
+            ] {
+                assert_eq!(
+                    done_reply_budget(step, commands, false, true),
+                    Some(DONE_PROGRESS_LIMIT),
+                    "{step}"
+                );
+                assert_eq!(
+                    done_reply_budget(step, commands, true, true),
+                    Some(DONE_PROGRESS_LIMIT),
+                    "{step}"
+                );
+            }
         }
     }
 
@@ -6379,6 +6521,11 @@ mod tests {
             message: "Synthetic check failed.".into(),
             next: "Fix the synthetic check, then call done.".into(),
         }
+    }
+
+    fn plan_need_fails(ctx: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+        fails(ctx)
     }
 
     /// [`fails`], for a failed test command.
@@ -9059,5 +9206,492 @@ mod tests {
                 assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
             }
         }
+    }
+
+    /// Writes a feedback round record whose build is the open step.
+    fn round_build(
+        repo: &Path,
+        st: &RunState,
+        plan_route: Value,
+        items: Value,
+    ) -> std::path::PathBuf {
+        let common = git::discover(repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &st.run);
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "build": st.open,
+                "items": items,
+                "planRoute": plan_route,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn plan_log(dir: &Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "plan-route")
+            .collect()
+    }
+
+    /// A second plan need after the automatic revision asks the owner.
+    #[test]
+    fn a_second_round_plan_need_asks_the_owner() {
+        let repo = temp_repo("second-plan-need");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 1, "revisions": 1}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let mut last = None;
+        for _ in 0..FLAIL_LIMIT {
+            last = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git::discover(&repo).unwrap(),
+                    "build",
+                    "not-ready",
+                    "This feedback round needs a plan change.",
+                    "next",
+                    crate::round_scope::PLAN_CAUSE,
+                )
+                .unwrap();
+        }
+        assert!(last.is_some());
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .unwrap_or_else(|| panic!("no owner question: {:?}", st.questions));
+        assert_eq!(
+            question.options,
+            vec!["retry", "revise plan", "stop"],
+            "{question:?}"
+        );
+        assert_eq!(question.need, Some(crate::state::Need::Decision));
+        let events = plan_log(&dir);
+        assert!(
+            events.iter().any(|event| {
+                event["route"] == "ask" && event["row"] == "bounds-revision-spent"
+            }),
+            "{events:?}"
+        );
+    }
+
+    /// The automatic retry round keeps its tries before the automatic fallback starts a
+    /// revision.
+    #[test]
+    fn the_automatic_round_keeps_its_tries_before_a_revision() {
+        let repo = temp_repo("auto-round-tries");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 1, "revisions": 0}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let reply = engine
+            .route_build_plan_need(
+                &mut st,
+                &git::discover(&repo).unwrap(),
+                "build",
+                "not-ready",
+                "This feedback round needs a plan change.",
+                "next",
+                crate::round_scope::PLAN_CAUSE,
+            )
+            .unwrap();
+        assert!(reply.is_some());
+        assert_eq!(st.flail.get("build"), Some(&1));
+        assert_eq!(
+            st.counted_refusal
+                .as_ref()
+                .and_then(|refusal| refusal.facts.as_ref())
+                .and_then(|facts| facts.cause.as_deref()),
+            Some(crate::round_scope::PLAN_CAUSE)
+        );
+        assert_eq!(crate::reopen::round_plan_counts(&dir), (1, 0));
+        assert!(
+            crate::reopen::latest_round(&dir)
+                .unwrap()
+                .get("planRevision")
+                .is_none()
+        );
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "auto-round-fallback", "{event}");
+    }
+
+    /// A picked item report after a retry refusal keeps the plan need cause, so both judge
+    /// verdicts take their route.
+    #[test]
+    fn a_picked_item_report_after_a_retry_takes_its_route() {
+        let report = "The picked item review-comment-61 needs a plan change.";
+        for (verdict, route, row) in [
+            ("owner-needed", "revise", "judge-owner-needed"),
+            ("agent-fix", "retry", "judge-agent-fix"),
+        ] {
+            let repo = temp_repo(&format!("report-after-retry-{verdict}"));
+            let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            let mut st = state::load(&common, &run).unwrap();
+            st.capabilities.insert("judgeDispatch".into(), true);
+            state::save_atomic(&dir, &st).unwrap();
+            round_build(
+                &repo,
+                &st,
+                json!({"retries": 0, "revisions": 0}),
+                json!([{"id":"review-comment-61","path":"other/file.rs","text":"Needs a new plan."}]),
+            );
+            let first = ask(&engine, "done", json!({}));
+            assert_eq!(first["ok"], false, "{verdict}: {first}");
+            let saved = state::load(&common, &run).unwrap();
+            let refusal = saved
+                .counted_refusal
+                .as_ref()
+                .filter(|saved| saved.step == "build")
+                .unwrap_or_else(|| panic!("{verdict}: no saved refusal"));
+            assert_eq!(
+                refusal
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.cause.as_deref()),
+                Some(crate::round_scope::PLAN_CAUSE),
+                "{verdict}: {refusal:?}"
+            );
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], "retry", "{verdict}: {event}");
+            assert_eq!(event["row"], "appendix-check-failed", "{verdict}: {event}");
+            // Change the checkout so the report is not a repeated done on the same tree.
+            std::fs::write(repo.join("note.txt"), "Note.\n").unwrap();
+            crate::testutil::git(&repo, &["add", "note.txt"]).unwrap();
+            crate::testutil::git(&repo, &["commit", "--quiet", "--no-gpg-sign", "-m", "Note"])
+                .unwrap();
+            let packet = crate::decision_judge::blocker_packet(
+                "build",
+                Some(&refusal.message),
+                report,
+                false,
+            );
+            let id = crate::signals::harness_judge::packet_id(&packet);
+            let reply = json!({"verdict": verdict, "reason": "Synthetic reason."}).to_string();
+            let second = ask(
+                &engine,
+                "done",
+                json!({"reason": report, "triageReplies": {id: reply}}),
+            );
+            assert_eq!(second["ok"], false, "{verdict}: {second}");
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], route, "{verdict}: {event}");
+            assert_eq!(event["row"], row, "{verdict}: {event}");
+            assert_eq!(event["verdict"], verdict, "{verdict}: {event}");
+            if verdict == "agent-fix" {
+                let saved = state::load(&common, &run).unwrap();
+                assert_eq!(
+                    saved
+                        .counted_refusal
+                        .as_ref()
+                        .and_then(|refusal| refusal.facts.as_ref())
+                        .and_then(|facts| facts.cause.as_deref()),
+                    Some(crate::round_scope::PLAN_CAUSE),
+                    "{verdict}: the retry refusal keeps its plan need cause"
+                );
+            }
+        }
+    }
+
+    /// A repeated done on an unchanged checkout takes the repeat fallback.
+    #[test]
+    fn a_repeated_done_on_an_unchanged_checkout_takes_the_repeat_fallback() {
+        let repo = temp_repo("repeat-done-checkout");
+        let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let st = state::load(&common, &run).unwrap();
+        round_build(&repo, &st, json!({"retries": 0, "revisions": 0}), json!([]));
+        let first = ask(&engine, "done", json!({}));
+        assert_eq!(first["ok"], false, "{first}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "appendix-check-failed", "{event}");
+        let second = ask(&engine, "done", json!({}));
+        assert_eq!(second["ok"], false, "{second}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "revise", "{event}");
+        assert_eq!(event["row"], "repeat-fallback", "{event}");
+    }
+
+    /// Plan files that the builder edited ask with `retry` and `stop` only.
+    #[test]
+    fn edited_plan_files_ask_with_retry_and_stop() {
+        let repo = temp_repo("edited-plan-files");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        round_build(
+            &repo,
+            &st,
+            json!({"retries": 0, "revisions": 0}),
+            json!([{"id":"review-comment-61","path":"tests/totals.rs","text":"New total."}]),
+        );
+        let git_repo = git::discover(&repo).unwrap();
+        // The first three tries give the one automatic round.
+        for _ in 0..FLAIL_LIMIT {
+            let _ = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git_repo,
+                    "build",
+                    "not-ready",
+                    "The feedback round changed the approved plan.",
+                    "Restore the plan files.",
+                    crate::round_scope::PLAN_EDITED_CAUSE,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            crate::reopen::round_plan_counts(&dir),
+            (1, 0),
+            "one automatic round"
+        );
+        assert_eq!(st.flail.get("build"), None);
+        // The next three tries end and ask the owner.
+        for _ in 0..FLAIL_LIMIT {
+            let _ = engine
+                .route_build_plan_need(
+                    &mut st,
+                    &git_repo,
+                    "build",
+                    "not-ready",
+                    "The feedback round changed the approved plan.",
+                    "Restore the plan files.",
+                    crate::round_scope::PLAN_EDITED_CAUSE,
+                )
+                .unwrap();
+        }
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == "handover-build")
+            .unwrap_or_else(|| panic!("no owner question: {:?}", st.questions));
+        assert_eq!(question.options, vec!["retry", "stop"], "{question:?}");
+        assert!(!question.text.contains("revise plan"), "{}", question.text);
+        assert_eq!(st.status, RunStatus::Open);
+    }
+
+    /// The run log and the round file name ADLC as the source of the route, and the change
+    /// request holds the picked items.
+    #[test]
+    fn a_plan_route_names_core_as_its_source() {
+        let repo = temp_repo("plan-route-source");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let st = state::load(&common, &run).unwrap();
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 2,
+                "build": st.open,
+                "items": [{
+                    "id":"review-comment-61",
+                    "author":"reader",
+                    "group":"review-comment",
+                    "text":"Use the new total in tests/totals.rs.",
+                    "path":"tests/totals.rs"
+                }],
+                "planRoute": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let needs = [crate::round_scope::PlanNeed::TestFirstChanged(
+            "tests/totals.rs".into(),
+        )];
+        engine
+            .log_plan_route(
+                &dir,
+                crate::plan_route::Route::Revise,
+                "picked-item-names-need",
+                &needs,
+                Some("review-comment-61"),
+                None,
+            )
+            .unwrap();
+        crate::reopen::mark_plan_revision_at_build(
+            &dir,
+            st.open,
+            crate::round_scope::plan_revision_cause(&needs),
+            &[needs[0].line()],
+            Some("picked-item-names-need"),
+            "core",
+        )
+        .unwrap();
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["by"], "core", "{event}");
+        assert_eq!(event["route"], "revise", "{event}");
+        assert_eq!(event["row"], "picked-item-names-need", "{event}");
+        assert_eq!(event["needs"][0], needs[0].line(), "{event}");
+        let round = crate::reopen::latest_round(&dir).unwrap();
+        assert_eq!(round["planRevision"]["by"], "core", "{round}");
+        assert_eq!(round["planRevision"]["at"], "build", "{round}");
+        assert_eq!(
+            round["planRevision"]["cause"], "broken-commitment",
+            "{round}"
+        );
+        assert_eq!(
+            round["planRevision"]["needs"][0],
+            needs[0].line(),
+            "{round}"
+        );
+        let request = crate::round_scope::plan_change_request(
+            &round,
+            &[needs[0].line()],
+            Some("The picked item changes the test."),
+        );
+        assert!(request.contains("review-comment-61"), "{request}");
+        assert!(request.contains("Use the new total"), "{request}");
+        assert!(
+            request.contains("The picked item changes the test."),
+            "{request}"
+        );
+        assert!(!request.contains("The owner answered"), "{request}");
+        assert!(!request.contains("owner chose"), "{request}");
+    }
+
+    /// The change request for the owner's `revise plan` quotes the owner's answer and the
+    /// picked items, not ADLC as the route.
+    #[test]
+    fn an_owner_plan_change_request_quotes_the_owner_and_picked_items() {
+        let round = json!({
+            "round": 2,
+            "items": [{"id":"review-comment-61","text":"Use the new total."}],
+        });
+        let request = crate::round_scope::owner_plan_change_request(
+            &round,
+            &["A need.".into()],
+            "revise plan",
+        );
+        assert!(
+            request.contains("The owner answered `handover-build`"),
+            "{request}"
+        );
+        assert!(request.contains("revise plan"), "{request}");
+        assert!(request.contains("review-comment-61"), "{request}");
+        assert!(request.contains("Use the new total"), "{request}");
+        assert!(!request.contains("ADLC routed"), "{request}");
+    }
+
+    /// `Keep the plan` restores the plan files, signs nothing and opens `build` again. The
+    /// plan at HEAD then equals the plan at the round base, so the gate needs no new plan
+    /// approval for the round.
+    #[test]
+    fn keep_the_plan_restores_the_plan_and_the_gate_passes_the_round() {
+        let repo = temp_repo("keep-the-plan");
+        let (engine, run) = after_plan(&repo, true, "build", fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let mut st = state::load(&common, &run).unwrap();
+        let folder = st.folder().to_owned();
+        let commit = |path: &str, text: &str, message: &str| {
+            let target = repo.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, text).unwrap();
+            crate::testutil::git(&repo, &["add", "--", path]).unwrap();
+            crate::testutil::git(
+                &repo,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    message,
+                    "--",
+                    path,
+                ],
+            )
+            .unwrap();
+            crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let spec_path = format!(".adlc/changes/{folder}/spec.md");
+        let ticket_path = format!(".adlc/changes/{folder}/ticket.json");
+        let spec = "# Export rows\n\n## Intent\nKeep rows readable.\n\n## Done when\nRows are exported.\n\n## Behavior choices\n- Plain text.\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `true`\n";
+        let ticket = json!({"schema":"adlc.ticket/1","id":run,"title":"Export","scope":["src/**"],"size":"full","steps":["plan"],"decisions":[],"tests":{"required":false,"skipReason":"Docs"}}).to_string();
+        commit(&spec_path, spec, "chore(plan): plan");
+        commit(&ticket_path, &ticket, "chore(plan): ticket");
+        let base = crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        // The builder changed the plan in the round.
+        let edited = format!("{spec}\nA planner summary that the prompt must not hold.\n");
+        commit(&spec_path, &edited, "chore(plan): revised plan");
+
+        round_build(&repo, &st, json!({"retries": 1, "revisions": 1}), json!([]));
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(crate::reopen::ROUND_FILE)).unwrap())
+                .unwrap();
+        record["base"] = json!(base.trim());
+        std::fs::write(dir.join(crate::reopen::ROUND_FILE), record.to_string()).unwrap();
+        let approval_id = "approval-0123456789ab".to_string();
+        st.questions = vec![state::Question {
+            id: approval_id.clone(),
+            text: "Approve the revised plan?".into(),
+            options: vec!["approve".into(), "change".into(), "keep the plan".into()],
+            ..Default::default()
+        }];
+        st.waiting_for = WaitingFor::Owner;
+        st.open = 1;
+        let repo_handle = git::discover(&repo).unwrap();
+        crate::reopen::restore_approved_plan(&repo_handle, &st).unwrap();
+        crate::signals::reopen_build_after_keep_plan(&repo_handle, &mut st, &engine.table).unwrap();
+        // The plan files equal the round base again: the gate sees no plan change.
+        let base_spec =
+            crate::testutil::git(&repo, &["show", &format!("{}:{spec_path}", base.trim())])
+                .unwrap();
+        let head_spec = std::fs::read_to_string(repo.join(&spec_path)).unwrap();
+        assert_eq!(
+            head_spec.trim_end(),
+            base_spec.trim_end(),
+            "the plan is restored"
+        );
+        let base_plan = crate::reopen::plan_digests(&repo, &folder, base.trim());
+        let head = crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let head_plan = crate::reopen::plan_digests(&repo, &folder, head.trim());
+        assert_eq!(base_plan, head_plan, "the gate compares equal plans");
+        assert!(st.questions.is_empty(), "{:?}", st.questions);
+        assert_eq!(st.status, RunStatus::Open);
+        assert_eq!(st.flail.get("build"), None);
+        assert!(
+            crate::reopen::latest_round(&dir)
+                .unwrap()
+                .get("planRevision")
+                .is_none()
+        );
+        assert_eq!(
+            crate::signals::ids(&dir, &engine.table).unwrap()[st.open],
+            "build"
+        );
     }
 }

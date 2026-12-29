@@ -1,0 +1,108 @@
+{
+  "decisions": [
+    {
+      "answer": "Yes. If retry would fix it, go to retry; otherwise go to revise plan. If retry then fails in a way that revise plan solves, fall back to revise plan automatically.",
+      "by": "context",
+      "id": "D1",
+      "question": "Should ADLC choose the route itself when a plan need appears in a feedback round?",
+      "specSection": null
+    },
+    {
+      "answer": "The builder names a picked item and the triage judge sorts it (owner-needed → revise, agent-fix → retry); ask the owner when there is no judge or no clear verdict.",
+      "by": "context",
+      "id": "D2",
+      "question": "Who decides retry vs revise when the picked items do not settle it?",
+      "specSection": null
+    },
+    {
+      "answer": "A third choice \"Keep the plan\" on the approval; it restores the plan files, signs nothing and gives the builder tries.",
+      "by": "context",
+      "id": "D3",
+      "question": "How does the owner decline an automatic revision?",
+      "specSection": null
+    },
+    {
+      "answer": "One automatic retry round and one automatic revision, both counted in rounds.perRun and the cost limit, then ask the owner.",
+      "by": "context",
+      "id": "D4",
+      "question": "Bounds per feedback round?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Always on, no setting.",
+      "by": "context",
+      "id": "D5",
+      "question": "Always on or a setting?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Derived lines only (needs, changed test-first tests, picked items, plan diff). The planner writes no summary.",
+      "by": "context",
+      "id": "D6",
+      "question": "Approval prompt text?",
+      "specSection": null
+    },
+    {
+      "answer": "Yes, it gets the same bound and then asks with retry and stop; it never offers revise plan.",
+      "by": "context",
+      "id": "D7",
+      "question": "Does this issue also cover the builder-edited-plan refusal no longer ending the run?",
+      "specSection": null
+    },
+    {
+      "answer": "Not in this issue; a separate change.",
+      "by": "context",
+      "id": "D8",
+      "question": "Start the revision at reopen for a picked design-change item?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB14TCEXHCZ9FFNK7GJTYSJ7",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/3109",
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(core): route plan needs in feedback rounds without asking 🧭",
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#3109"
+    },
+    "text": "Implement https://github.com/mentimeter/adlc-next/issues/3109"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/**",
+    "crates/adlc-next/src/verbs.rs",
+    "crates/adlc-next/tests/passes_gate/run_passes_gate.rs",
+    "crates/adlc-gate/tests/it/gate.rs",
+    "conformance/vectors/run-state/**",
+    "conformance/vectors/gate/feedback-round.jsonl",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: The request changes core routing, retries, plan approvals, and stop behavior during feedback rounds."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Route a plan need in a feedback round without a route question"
+}
