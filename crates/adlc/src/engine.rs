@@ -4673,7 +4673,7 @@ fn question_surface(st: &RunState, capability: &str) -> bool {
 }
 
 /// The option labels of one planner question and their descriptions, in packet
-/// order. A free-text question offers its recommendation as the one option. Each
+/// order. A free-text question has no options: the owner types the answer. Each
 /// description holds the option's effect on users, when the planner gave one, and the
 /// recommended option says why (contract 7.2, "Packet field: `questions`").
 pub(crate) fn question_options(q: &Question) -> Vec<Value> {
@@ -5703,6 +5703,21 @@ mod tests {
             assert_eq!(got, expected, "{name}");
         }
         assert_eq!(chat(&single), (false, false));
+        // A free-text planner question offers no option for its recommendation: the owner
+        // types the answer, and the recommendation stays advice in the question.
+        let free = Question {
+            id: "D2".into(),
+            text: "What should this run change?".into(),
+            options: vec![],
+            effects: vec![],
+            recommended: Some("State the change goal.".into()),
+            reason: Some("The request names no goal.".into()),
+            ..Default::default()
+        };
+        assert!(question_options(&free).is_empty());
+        assert_eq!(form_entry(&free)["options"], json!([]));
+        assert_eq!(owner_ask::question(&free)["options"], json!([]));
+        assert!(page_field(&free).starts_with("Input("));
     }
 
     use crate::steps::stubs;
