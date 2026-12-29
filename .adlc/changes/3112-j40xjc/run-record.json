@@ -1,0 +1,810 @@
+{
+  "decisions": [
+    {
+      "answer": "No, it is normal; people work long and main is always ahead. Do not refuse or force a restack.",
+      "answeredAt": 1798561370513,
+      "id": "D1",
+      "kind": "planning",
+      "question": "Is a branch behind main a problem the gate should flag or ADLC should refuse at start?",
+      "source": "context"
+    },
+    {
+      "answer": "No. The gate cares only about the validity of ADLC work and whether it was done through ADLC; if test CI fails, that is the test workflow's problem.",
+      "answeredAt": 1798561370513,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Should the gate read results of other CI workflows (e.g. rust (ubuntu-latest)) when the run leaves broad tests to CI?",
+      "source": "context"
+    },
+    {
+      "answer": "No, a product person cannot do that. Each action is \"Nothing\" or a sentence the owner gives their agent.",
+      "answeredAt": 1798561370513,
+      "id": "D3",
+      "kind": "planning",
+      "question": "May the gate comment ask the owner to rerun jobs or run commands?",
+      "source": "context"
+    },
+    {
+      "answer": "Keep the human-readable table of Root cause | What to do; one row per cause; fold disclosure lines.",
+      "answeredAt": 1798561370513,
+      "id": "D4",
+      "kind": "planning",
+      "question": "Comment format?",
+      "source": "context"
+    },
+    {
+      "answer": "Allow them for maintainers; flag everyone else.",
+      "answeredAt": 1798561370513,
+      "id": "D5",
+      "kind": "planning",
+      "question": "Local ADLC builds?",
+      "source": "context"
+    },
+    {
+      "answer": "One single issue (#3112).",
+      "answeredAt": 1798561370513,
+      "id": "D6",
+      "kind": "planning",
+      "question": "One issue or several?",
+      "source": "context"
+    },
+    {
+      "answer": "Main holds their changes.",
+      "answeredAt": 1798561370513,
+      "id": "D7",
+      "kind": "planning",
+      "question": "When should the gate skip a merged parent run's commits that stay on the branch?",
+      "source": "context"
+    },
+    {
+      "answer": "Keep CI proof there.",
+      "answeredAt": 1798561370513,
+      "id": "D8",
+      "kind": "planning",
+      "question": "Should the gate still read CI results for a retroactive run that keeps behaviour without a failing test?",
+      "source": "context"
+    },
+    {
+      "answer": "\"there will be a github variable that the ci can read, eg ADLC_BUILDERS=['rebelliard']\" (the gate checks the signer against it).",
+      "answeredAt": 1798561370513,
+      "id": "D9",
+      "kind": "planning",
+      "question": "Whose permission decides that a local build is a maintainer's build?",
+      "source": "context"
+    },
+    {
+      "answer": "\"still allow if ADLC_BUILDERS is set\".",
+      "answeredAt": 1798561370513,
+      "id": "D10",
+      "kind": "planning",
+      "question": "When a repository requires official release builds, should a listed builder's local build still fail?",
+      "source": "context"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798561945283,
+      "id": "approval-4f20aaadd1b4",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "retry",
+      "answeredAt": 1798575445856,
+      "id": "handover-review",
+      "kind": "handover",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Match each statement to its signature result by commit id, or check that an unreadable entry always fails the gate first.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "The risk is small if the gate already fails on unreadable entries, but a mismatch could let a local build count as a listed builder's.",
+      "line": 261,
+      "path": "crates/adlc-gate/src/lib.rs",
+      "problem": "A skipped chain entry could shift which signature result is matched to each statement in the listed-builder check.",
+      "reviewer": "security",
+      "risk": "index-misalignment",
+      "severity": "low",
+      "step": "review",
+      "text": "The producer check builds `producer_statements` and `producer_commits` by skipping chain entries whose bytes do not parse as a Statement. The producer check then indexes `signatures` (`checked.statement_signatures`, one entry per chain commit from `report.signatures.commits`) with the index into the filtered list. If one entry is skipped, later statements read the signature outcome and delegation of a different entry, so the 'certified and not delegated' test for a listed builder can use another statement's signature. The commit login lookup uses the filtered commit list and stays aligned. I did not see whether an unparseable entry already fails the gate before this point. Key the signatures by commit id, or skip the same entries in both lists."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "scope rule",
+        "signal": "trust-root-change",
+        "to": "deep"
+      }
+    ],
+    "diff": {
+      "files": 12,
+      "lightLines": 150,
+      "lines": 875,
+      "modules": 4
+    },
+    "final": "deep",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3123,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3123"
+  },
+  "run": "T-01MB19S2RZ1SK4MHEAAFJ40XJC",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "crates/adlc-gate/tests/it/stack.rs main_change_after_squash_merge_asks_for_restack: changes_on_base uses git merge-tree against the current base tree, so a later main edit or revert makes it false and the gate asks for a restack",
+          "item": 1,
+          "status": "covered"
+        },
+        {
+          "by": "crates/adlc-gate/src/comment.rs comment::tests::verified_committer_requires_a_valid_verified_signature_and_login and crates/adlc-gate/tests/it/producer.rs local_builds_of_listed_builders_go_to_disclosures: the host must report a valid GitHub-verified commit and its committer login; unsigned, delegated and unverified statements never count",
+          "item": 2,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "ambiguity",
+          "text": "For a squash-merged parent, what counts as main holding its changes when main later modifies or reverts them? A clean merge-tree result alone does not establish that the changes are present. The answer determines whether to exclude parent commits or require a restack."
+        },
+        {
+          "kind": "failure-cause",
+          "text": "The allowed-builder exception depends on the verified committer login representing the actual signer, not merely commit metadata. If host verification does not bind those identities, a listed committer could be attributed to another signer and bypass the release-build requirement; the trusted identity or fallback needs a decision."
+        }
+      ]
+    },
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how to reject a build when its plan cannot be read.",
+          "impact": "A feedback round can pass even though a build did not use an approved plan.",
+          "line": 368,
+          "path": "crates/adlc-gate/src/round_scope.rs",
+          "problem": "A build with no readable plan skips the plan approval check.",
+          "risk": "approval-bypass",
+          "severity": "high",
+          "tag": "contract",
+          "text": "When a feedback-round build points to a commit where the plan is missing or unreadable, `plan_at` returns `None` and the loop skips that build. If the approved baseline plan is restored at the head, the head check succeeds, so this build is never required to have an approved plan. This contradicts the rule that every build in the round must run on an approved plan."
+        },
+        {
+          "fix": "Check how to select the run range after the child incorporates newer base changes.",
+          "impact": "A valid child run can fail because unrelated earlier work is judged as its own.",
+          "line": 270,
+          "path": "crates/adlc-gate/src/stack.rs",
+          "problem": "The gate can include changes already on the base when checking a child run.",
+          "risk": "wrong-judged-range",
+          "severity": "high",
+          "tag": "contract",
+          "text": "`judged_base` is set to the parent tip whenever that tip is on the head, including when the tip is already an ancestor of the base. If the child later merges newer base commits, `tip..head` includes those already-merged changes even though the normal merge base is newer. Signals and patch IDs then include unrelated base work and can disagree with the child's certified range, causing a false failure."
+        },
+        {
+          "fix": "Check how to distinguish a missing step from an unauthorized test change.",
+          "impact": "The owner receives the wrong reason and is told to fix a test that may be correct.",
+          "line": 495,
+          "path": "crates/adlc-gate/src/matrix.rs",
+          "problem": "A missing test-first step is reported as an unauthorized test change.",
+          "risk": "misleading-root-cause",
+          "severity": "medium",
+          "text": "The classifier matches every finding containing `test-first` and replaces it with the claim that a test changed outside the approved step. For example, a missing passing `test-first` statement is instead shown as an unauthorized test change, and the original finding is no longer printed. The proposed action to review or restore a test does not explain the actual missing step."
+        }
+      ]
+    },
+    "review-r1-dismissal.json": {
+      "checks": [
+        {
+          "id": "R1-second-opinion-2",
+          "reason": "The diff confirms that the message enters producer warnings, but it does not show how lib.rs routes those warnings or whether matrix.rs excludes them from cause classification. The decisive routing cannot be verified from the packet.",
+          "upheld": false
+        }
+      ]
+    },
+    "review-r1-review-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion-fix1.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-second-opinion.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check this case with a test where the child merges main after the squash, then pick a start that leaves main's work out.",
+          "impact": "A valid child run can fail the gate or get wrong signals because of unrelated work from main.",
+          "line": 270,
+          "path": "crates/adlc-gate/src/stack.rs",
+          "problem": "After a squash-merged parent, a child that later merges newer main gets main's changes judged as its own.",
+          "risk": "base-merge-in-range",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "For a squash-merged parent (tip not on base, changes_on_base true, tip on head), judged_base is the old parent tip. If the child branch later merges newer main commits (normal per the spec's out-of-scope note that branches are behind main and people work long), the tip is still on head and merge-tree of base and tip still yields the base tree, so judged_base stays the old tip. lib.rs then builds the judged diff with diff_between_renames(tip, head), which the review verdicts confirm compares the two trees directly, and checks.rs uses that base for signals, merge base and expected subjects. The judged range then holds every main change between the parent's fork point and the merged main, which the child's statements do not certify, so the gate can fail a valid child or raise wrong signals. The prior findings covered only the tip-on-base case; the squash case keeps this path, and squash_merged_child in tests/it/stack.rs never merges later main into the child. Add a test where the child merges a later main commit after a squash merge, and choose a judged base that excludes main's own changes."
+        },
+        {
+          "fix": "Give the bad builder list its own cause row that tells the owner to correct the setting; check it with a test.",
+          "impact": "The owner is told to fix the wrong thing while the real problem, the repository setting, stays hidden.",
+          "line": 212,
+          "path": "crates/adlc-gate/src/producer.rs",
+          "problem": "A badly written builder list is shown to the owner as an unofficial build that needs an update.",
+          "risk": "misleading-root-cause",
+          "severity": "medium",
+          "tag": null,
+          "text": "The warning for an invalid ADLC_BUILDERS value starts with 'Producer disclosure:'. matrix.rs classify matches any line containing 'producer disclosure' first and shows the root cause 'An unofficial adlc-next build wrote statements' with the action to update adlc-next to a published release. When a run uses an official release build and the repository sets ADLC_BUILDERS to a value that does not parse (for example a login with a space), the only cause row tells the owner that an unofficial build wrote statements and asks for an update, while the real cause is the repository variable. The owner cannot act on the right problem. Give the invalid-variable warning its own wording or cause row, and cover it in the comment tests."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Fail the round when the plan existed at its start but is missing at a build or at the end, and add a test row for it.",
+          "impact": "A round could change what it builds without the owner approving a plan, since there is no plan left to approve.",
+          "line": 368,
+          "path": "crates/adlc-gate/src/round_scope.rs",
+          "problem": "A feedback round that deletes the plan files now skips the plan approval check that the old code enforced.",
+          "risk": "approval-bypass",
+          "severity": "medium",
+          "text": "The base check failed a feedback round when the baseline plan existed and the head plan differed (`before.is_some() && before != after`), and a deleted plan made `approved` false, so the gate said 'restore the plan files'. The new loop does `let Some(plan) = plan_at(top, commit, folder) else { continue; }` for each build, and the head check runs only `if let Some(plan) = &head_plan`. When a round deletes or moves the covered plan files so that every build commit and the head have no plan, no build is checked, no head plan is checked, and `plans_ok` stays true. The round passes without any plan approval, which the base refused. The approved spec names no such removal. I could not see whether another check still catches a missing plan. Treat a baseline plan that is missing at a build commit or at the head as unapproved, unless another check is shown to cover it, and add a vector row for a deleted plan."
+        },
+        {
+          "fix": "Match each statement to its signature result by commit id, or check that an unreadable entry always fails the gate first.",
+          "impact": "The risk is small if the gate already fails on unreadable entries, but a mismatch could let a local build count as a listed builder's.",
+          "line": 261,
+          "path": "crates/adlc-gate/src/lib.rs",
+          "problem": "A skipped chain entry could shift which signature result is matched to each statement in the listed-builder check.",
+          "risk": "index-misalignment",
+          "severity": "low",
+          "text": "The producer check builds `producer_statements` and `producer_commits` by skipping chain entries whose bytes do not parse as a Statement. The producer check then indexes `signatures` (`checked.statement_signatures`, one entry per chain commit from `report.signatures.commits`) with the index into the filtered list. If one entry is skipped, later statements read the signature outcome and delegation of a different entry, so the 'certified and not delegated' test for a listed builder can use another statement's signature. The commit login lookup uses the filtered commit list and stays aligned. I did not see whether an unparseable entry already fails the gate before this point. Key the signatures by commit id, or skip the same entries in both lists."
+        }
+      ]
+    },
+    "review-r1-spec-diff.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Link a problem to a step only when the problem names that step explicitly; check with a prose-only finding.",
+          "impact": "The owner sees the wrong step marked as failed, so the table no longer matches the real causes.",
+          "line": 448,
+          "path": "crates/adlc-gate/src/matrix.rs",
+          "problem": "A step can show as failed only because its name appears as an ordinary word in another problem's text.",
+          "risk": "wrong-attribution",
+          "severity": "medium",
+          "tag": null,
+          "text": "steps_in marks a step as named by a cause when the step name appears as any plain word in the finding text, not only as a backticked step. Common words such as `plan`, `build`, `review` or `certificate` appear in many findings (for example the feedback-round finding says 'approve the revised plan'), so the comment turns an unrelated passing step row to ❌ or ⚠️. Done when 2 says the step results match the causes; this over-match makes a step look failed when its own check passed. Consider matching only backticked step names or an explicit step list carried with each finding, and add a test where a finding mentions 'plan' in prose."
+        },
+        {
+          "fix": "Use the parent tip as the start only for a squash-merged parent whose changes main holds; check with a test.",
+          "impact": "The gate may judge changes from main as the run's own work after the branch takes newer main commits.",
+          "line": 270,
+          "path": "crates/adlc-gate/src/stack.rs",
+          "problem": "The narrower judged range also applies when the parent was merged normally, a case the plan did not ask to change.",
+          "risk": "scope-creep",
+          "severity": "medium",
+          "tag": null,
+          "text": "On GateOutcome::Pass the judgment sets judged_base to the parent tip whenever tip_on_head, including when tip_on_base is already true (parent merged with a merge commit). The spec limits the new range to a merged parent whose commits stay on the branch while main holds their changes, and says other runs keep today's judged range. If the child branch later takes newer main commits, judging from the old parent tip instead of the base may pull main's own changes into the judged diff, depending on whether diff_between_renames compares two trees or uses the merge base. Check that case, or set judged_base only when the tip is not on base and changes_on_base is true."
+        },
+        {
+          "fix": "Check that a round with an unchanged plan still passes with older approval records; add a vector row for it.",
+          "impact": "Runs that passed before may start failing the gate without any change to their plan.",
+          "line": 374,
+          "path": "crates/adlc-gate/src/round_scope.rs",
+          "problem": "A feedback round that keeps the plan unchanged can now fail if the original approval record does not match exactly.",
+          "risk": "regression",
+          "severity": "medium",
+          "tag": null,
+          "text": "The old rule checked plan approval only when the plan changed inside the round (before != after). The new loop now requires, for every round build on the baseline plan, an earlier person-signed plan-approval whose evidence matches both the plan and checks digests. A round that does not change the plan now fails if the original approval evidence lacks a matching checks digest (for example an older approval, or a plan whose Appendix changed after approval). Done when 5 only requires that a build on an unapproved plan fails; it does not ask to re-judge rounds that keep the plan. No vector covers a round with an unchanged plan and an approval without a matching checks digest. Check that such rounds still pass, or keep the before != after guard for the baseline case."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Add a test case where a listed builder's local build uses a delegated statement signature and must fail.",
+          "impact": "A regression that allows delegated agent keys to count as maintainer builds would pass the tests.",
+          "line": 67,
+          "path": "crates/adlc-gate/tests/it/producer.rs",
+          "problem": "The builder disclosure test does not check statements signed with a delegated run key.",
+          "risk": "missing-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "In `crates/adlc-gate/tests/it/producer.rs:67`, `local_builds_of_listed_builders_go_to_disclosures` tests unsigned statements (`signed = false`) and unverified commits (`committer = None`), but never tests a statement signed with a delegated run key (`delegation.is_some()`). Add a case with a delegated statement signature so the `delegation.is_none()` guard in `crates/adlc-gate/src/producer.rs:240` is verified to keep the build out of folded disclosures and fail under `gate.requireOfficialBuild`."
+        },
+        {
+          "fix": "Keep the build on an earlier approved plan when testing an unapproved head plan, and fail when a plan disappears.",
+          "impact": "A defect in the head-plan approval check after the last build or when the plan file is removed goes undetected.",
+          "line": 9533,
+          "path": "crates/adlc-gate/tests/it/gate.rs",
+          "problem": "The head-plan test runs its build on the head commit, so the separate head-plan check is never exercised.",
+          "risk": "ineffective-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "In `crates/adlc-gate/tests/it/gate.rs:9533`, `plan_revision_report` maps each build's plan revision with `ordinal.min(revisions.max(1) as usize)`. For `feedback-round.head-plan-without-approval` (`planRevisions: 1, roundApprovals: 0, builds: 1` in `conformance/vectors/gate/feedback-round.jsonl:10`), build 1 runs on `plan_commits[1]` (`f.head`), which sets `head_checked = true` in the build loop (`crates/adlc-gate/src/round_scope.rs:369`) and never exercises the `!head_checked` head-plan check at `crates/adlc-gate/src/round_scope.rs:383-402`. Also, when `baseline.is_some()` and `plan_at` is `None` on a build or head commit (`crates/adlc-gate/src/round_scope.rs:365,383`), the new loop skips the check instead of failing."
+        },
+        {
+          "fix": "Check that the comment includes the expected root-cause row when broad-tests evidence is invalid.",
+          "impact": "A comment that omits the broad-tests failure cause and shows no problems would still pass this test.",
+          "line": 7143,
+          "path": "crates/adlc-gate/tests/it/gate.rs",
+          "problem": "The broad-tests evidence test only checks that the comment has a table header instead of the expected cause row.",
+          "risk": "weak-test",
+          "severity": "medium",
+          "tag": null,
+          "text": "In `crates/adlc-gate/tests/it/gate.rs:7143-7150`, `broad_tests_evidence_checks_stay` discards `comment_finding` with `let _ = comment_finding;` and asserts only `comment.contains(\"| Root cause | What to do |\")`, which is present in every gate comment including passing ones. Assert that the comment contains the expected root-cause row (`| The certificate leaves the broad tests to CI |`) when a finding is expected in enforce mode."
+        },
+        {
+          "fix": "Reject account names that start or end with a hyphen and test hyphen-only inputs.",
+          "impact": "Malformed builder list entries such as a lone hyphen are accepted instead of triggering the configuration warning.",
+          "line": 46,
+          "path": "crates/adlc-gate/src/producer.rs",
+          "problem": "The builder login check accepts a lone hyphen or double hyphen as a valid account name.",
+          "risk": "input-validation",
+          "severity": "medium",
+          "tag": null,
+          "text": "In `crates/adlc-gate/src/producer.rs:42-47` (`valid_builder_login`) and `crates/adlc-gate/src/comment.rs:279-284` (`verified_committer`), the login matcher `!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')` accepts edge values such as a lone `\"-\"`, a bare `\"--\"`, or logins with leading or trailing hyphens, and `verified_committer` rejects `[bot]` suffixes that `valid_builder_login` allows. Reject logins that start or end with `'-'` and add unit test cases for `\"-\"` and `\"--\"`."
+        }
+      ]
+    },
+    "review-r2-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r3-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r3-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate feedback_round_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/round_scope.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "conformance/vectors/gate/feedback-round.jsonl",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "plan_at returns None for unreadable or missing plan files. The round build loop continues without a finding, and a readable, approved baseline at the round head passes the separate head check. The general plan-approval check reads the PR head, not each round build commit. The feedback-round vectors passed but do not exercise a missing build plan. Marking an unreadable build plan as unapproved when the baseline exists works before the loop advances and preserves the approved requirement that each build use an approved plan.",
+          "tagVerdict": {
+            "reason": "The public gate contract requires approval at each feedback-round build commit.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate merged_parent_commits_stay_out_of_the_judged_range",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate stacked_base_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/stack.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-signals/src/diff.rs",
+              "crates/adlc-gate/tests/it/stack.rs"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "A parent tip can be an ancestor of both base and head while the normal merge base is newer. stack.rs still overrides the base with that older tip. lib.rs then feeds a direct two-tree diff to the gate, and checks.rs uses the selected base for signals and expected subjects. Base work incorporated by the child can therefore be counted as child work and cause a mismatch. The merged-parent test and stack vectors passed; the former uses a squash merge, and the latter checks outcome rather than the effective range. Keeping the normal merge-base path for a tip already on base is sufficient for this case.",
+          "tagVerdict": {
+            "reason": "The chosen range changes which work the public gate judges for signals and subjects.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate comment_shows_one_row_per_root_cause",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/src/matrix.rs",
+              "crates/adlc-gate/tests/it/comment.rs"
+            ]
+          },
+          "id": "R1-correctness-3",
+          "reason": "checks.rs emits a missing-passing-statement finding for a required test-first step. matrix.rs matches test-first before its missing-statement branch, prints the test-edit cause and action, and does not print the original line in the comment. The cause-table test passed but only omits mutation and review. Matching the missing-step condition before a narrower test-edit classifier would distinguish these cases.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git show '75ce64c2d^:crates/adlc-gate/src/round_scope.rs'",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate feedback_round_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/round_scope.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/src/ticket.rs",
+              "conformance/vectors/gate/feedback-round.jsonl",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-security-1",
+          "reason": "The prior round check rejected a missing plan at the round certificate commit if its baseline had one. The current check skips missing build plans and the missing round-head plan, leaving plans_ok true. This confirms the loss of the per-round check, not a pass with the plan still deleted at the current PR head: checks.rs separately rejects a missing head spec when checking a passing plan approval, and ticket.rs rejects a missing selected head ticket. Those checks do not read historical round certificate commits. Rejecting a missing plan at the round's own head when its baseline had one restores the old guard; the existing feedback vectors passed and have no deletion case.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate comment_shows_one_row_per_root_cause",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/matrix.rs",
+              "crates/adlc-gate/src/round_scope.rs",
+              "crates/adlc-gate/tests/it/comment.rs"
+            ]
+          },
+          "id": "R1-spec-diff-1",
+          "reason": "steps_in treats any plain token equal to a step name as attribution. The round approval finding mentions plan and build in prose, and comment rendering overrides passing rows for all attributed steps regardless of the statement result. That does not satisfy the approved requirement that step results match the causes. The comment test passed and even relies on plain-word attribution for the producer build row. Explicit step metadata works; a backtick-only change alone would drop intended attribution from existing unquoted messages unless those emitters are updated too.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate merged_parent_commits_stay_out_of_the_judged_range",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate stacked_base_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/stack.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-signals/src/diff.rs",
+              "crates/adlc-gate/tests/it/stack.rs"
+            ]
+          },
+          "id": "R1-spec-diff-2",
+          "reason": "The passing branch uses tip_on_head without excluding tip_on_base. diff_between_renames compares the supplied trees directly, so an old parent tip can include newer main work after the child merges it. Spec check 3 wants the run judged on its own commits; it does not expressly exclude normal merges, but the old-tip override is unnecessary when main already has that commit. The proposed !tip_on_base guard paired with tip_on_head and changes_on_base restores the normal range for that graph while leaving the squash case covered by the passing targeted test.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git show '75ce64c2d^:crates/adlc-gate/src/round_scope.rs'",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate feedback_round_vectors_pass",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate an_older_approval_without_approved_checks_passes_with_a_note_contract",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate a_check_changed_after_approval_passes_and_the_comment_says_so_contract",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/round_scope.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "conformance/vectors/gate/feedback-round.jsonl",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-spec-diff-3",
+          "reason": "The prior code only demanded a round approval when the round changed the covered plan or Appendix checks. The current baseline branch also demands an exact checks match, even for a plan the gate previously accepted. The ordinary approval tests passed for both historical approvals without a checks digest and permitted Appendix drift; passing feedback vectors do not cover carrying either into an unchanged round. A baseline-only check can recognize an earlier valid approval under the existing compatibility rules while retaining exact matching for true round revisions. Skipping baseline validation entirely would not ensure the build used an approved plan.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate local_builds_of_listed_builders_go_to_disclosures",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate listed_builders_pass_where_release_builds_are_required",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/tests/it/producer.rs",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-gate/src/producer.rs"
+            ]
+          },
+          "id": "R1-tests-1",
+          "reason": "Both builder tests passed. Their negative cases fail signature certification or verified-committer lookup and never supply a certified signature with a delegation. The separate delegated-chain tests do not exercise the builder exception. A focused producer case with a certified delegated signature and a matching verified login isolates the guard; assert an official-build violation and no folded disclosure rather than only the overall gate verdict.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate feedback_round_vectors_pass",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-gate/src/round_scope.rs",
+              "conformance/vectors/gate/feedback-round.jsonl"
+            ]
+          },
+          "id": "R1-tests-2",
+          "reason": "The head-only vector has one revision and one build. The fixture maps build ordinal 1 to plan_commits[1], also f.head, so the build marks head_checked and fails approval before the separate head path can run. The feedback vector test passed, but this row cannot detect a broken head-only check. Pointing the build at the approved baseline while leaving the certificate at the later revision separates the checks. Missing plans also need their own case because the current None branches skip them.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate broad_tests_evidence_checks_stay",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/tests/it/gate.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-gate/src/broad_tests.rs",
+              "crates/adlc-gate/src/matrix.rs"
+            ]
+          },
+          "id": "R1-tests-3",
+          "reason": "The evidence test passed, but the report assertion does not verify the comment, and the only comment checks are the unconditional table header and the absence of the full head hash. Asserting the correct row would cover the gap. The exact proposed row cannot be asserted for every case without a classifier fix: lib.rs supplies the comment-specific 'expects CI to run the broad tests' text in evidence-error cases, and that wording misses the broad-tests branch in matrix.rs and falls through to the generic certificate cause.",
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate verified_committer",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate local_builds_of_listed_builders_go_to_disclosures",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/producer.rs",
+              "crates/adlc-gate/src/comment.rs",
+              "crates/adlc-gate/tests/it/producer.rs"
+            ]
+          },
+          "id": "R1-tests-4",
+          "reason": "The parser accepts '-' and '--' because they are nonempty, short and consist of allowed bytes; the invalid-list warning is then not emitted. The host lookup uses a similar byte check but rejects brackets, unlike the parser's explicit [bot] handling. Both targeted tests passed and neither covers these inputs. Rejecting leading and trailing hyphens on the account name before accepting it fixes the reported warning gap; it does not by itself align bot-suffix handling.",
+          "verdict": "confirmed"
+        }
+      ]
+    },
+    "second-opinion-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate merged_parent",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "/Users/rafael/repos/work/adlc-next/.git/adlc-next/runs/T-01MB19S2RZ1SK4MHEAAFJ40XJC/second-opinion-findings.json",
+              ".adlc/changes/3112-j40xjc/spec.md",
+              ".adlc/changes/3112-j40xjc/review-verdicts.json",
+              "docs/contract.md",
+              "crates/adlc-gate/src/stack.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-gate/src/checks.rs",
+              "crates/adlc-signals/src/diff.rs",
+              "crates/adlc-evidence/src/git.rs",
+              "crates/adlc-evidence/src/run_data.rs",
+              "crates/adlc-gate/tests/it/stack.rs"
+            ]
+          },
+          "id": "R1-second-opinion-1",
+          "reason": "With an unrelated main commit after the squash, merging main into the child leaves the parent tip reachable only from the child, and merging the parent tip into main leaves main's tree unchanged. The override in stack.rs therefore replaces the normal merge base with the old parent tip. lib.rs uses that tip in a two-tree diff, so the unrelated main change reaches signal detection. checks.rs also uses the old tip to compute expected subjects, whose patch diff uses the merge base of that tip and the subject commit. Even if the certificate carry check accepts a mechanical merge, it does not remove unrelated paths from the signal diff. The merged-parent tests passed; the squash fixture does not merge later main, and the fixture that merges later main uses a non-squash parent. Using the incorporated main commit for the head diff works in this graph once that commit contains the squash and is an ancestor of head. A blanket switch for historical subjects is not sufficient: for a pre-merge subject, the merge base with main can be the original fork and reintroduce the parent's changes. Keep the parent-tip baseline for those subjects. This can be fixed with existing Git history within the approved child-only scope.",
+          "tagVerdict": {
+            "reason": "The public gate contract defines the range used for signals, patch IDs and subjects of a squash-stacked child.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "cargo test -p adlc-gate local_builds_of_listed_builders_go_to_disclosures",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-gate comment_shows_one_row_per_root_cause",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "/Users/rafael/repos/work/adlc-next/.git/adlc-next/runs/T-01MB19S2RZ1SK4MHEAAFJ40XJC/second-opinion-findings.json",
+              ".adlc/changes/3112-j40xjc/spec.md",
+              "crates/adlc-gate/src/producer.rs",
+              "crates/adlc-gate/src/lib.rs",
+              "crates/adlc-gate/src/matrix.rs",
+              "crates/adlc-gate/tests/it/producer.rs",
+              "crates/adlc-gate/tests/it/comment.rs"
+            ]
+          },
+          "id": "R1-second-opinion-2",
+          "reason": "producer.rs puts the invalid ADLC_BUILDERS message only in warnings, and a matching published release adds no build notice. lib.rs passes producer warnings as visible comment notes, not as blocking lines. matrix.rs prints those notes verbatim before classifying only blocking lines, so the comment names ADLC_BUILDERS and tells the owner how to set it. With no other issue the table shows No problems found, not the unofficial-build row. The focused producer and comment tests passed; the producer test checks that ADLC_BUILDERS is visible. A classifier or wording change alone cannot add a dedicated cause row: the warning would first have to be passed to the cause table.",
+          "verdict": "dismissed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-gate/src/broad_tests.rs no longer defines 'full_sha'.",
+        "signal": "removal"
+      },
+      {
+        "reason": "The change has 836 changed lines (limit 500), 4 modules (limit 3)",
+        "signal": "wide-change"
+      },
+      {
+        "reason": "crates/adlc-gate/tests/it/gate.rs adds a comment that turns off a check.",
+        "signal": "test-lint-ignore"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.224d74104a3959f02040628ea5fc510b855c056a",
+        "commitTime": 1798559904,
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "after": {
+          "cause": "bad-request",
+          "refusal": "bad-request"
+        },
+        "build": "0.1.0-alpha.7+commit.2e7370f7f9689cd95c6e24c6dbddb3222a77fc7d",
+        "commitTime": 1798574681,
+        "step": "review",
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 3,
+            "id": "correctness",
+            "raised": 3
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 1,
+            "followUps": 1,
+            "id": "security",
+            "raised": 2
+          },
+          {
+            "confirmed": 3,
+            "id": "spec-diff",
+            "raised": 3
+          },
+          {
+            "confirmed": 4,
+            "id": "tests",
+            "raised": 4
+          }
+        ],
+        "rounds": 3,
+        "step": "review"
+      },
+      {
+        "reviewers": [
+          {
+            "id": "fix"
+          },
+          {
+            "confirmed": 2,
+            "id": "second-opinion",
+            "raised": 2
+          }
+        ],
+        "rounds": 1,
+        "step": "second-opinion"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 34
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":11804,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.0,"otherActive":1,"otherChecks":1}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798561372582,"step":"plan","testMs":0,"usage":[{"costUsd":0.7879294,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":937637,"cacheWrite":62978,"input":28,"output":12427,"reasoning":1843}}],"wallMs":127792},
+      {"adlcMs":3898,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.0,"otherActive":1,"otherChecks":1}},"ownerWaitMs":449600,"phase":1,"startedAt":1798561500374,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.3332566,"role":"main","tokens":{"cacheRead":906368,"cacheWrite":16675,"input":12,"output":3102,"reasoning":326}}],"wallMs":449600},
+      {"adlcMs":4751,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.3,"otherActive":2,"otherChecks":1}},"phase":1,"startedAt":1798561949974,"step":"premortem","testMs":0,"usage":[{"costUsd":0.24365440000000002,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":3,"ms":7390,"tokens":604},"tokens":{"cacheRead":1104292,"cacheWrite":1872,"input":14,"output":669}},{"costUsd":0.024485299999999998,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":9688,"tokens":491},"tokens":{"cacheRead":29026,"cacheWrite":16376,"input":9,"output":511}}],"wallMs":22635},
+      {"adlcMs":11825,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.3,"otherActive":2,"otherChecks":1}},"phase":3,"startedAt":1798561972609,"step":"test-first","testMs":0,"usage":[{"costUsd":0.07945420000000002,"model":"vercel/vmc/daily-intelligence","role":"main","tokens":{"cacheRead":221681,"cacheWrite":6826,"input":2,"output":49}}],"wallMs":16398},
+      {"adlcMs":1735450,"buildMs":59014,"conditions":{"start":{"loadPerCpu":1.1,"otherActive":2,"otherChecks":1}},"phase":4,"rounds":[{"startedAt":1798561989007,"wallMs":620238},{"startedAt":1798565982678,"wallMs":41320},{"startedAt":1798566068472,"wallMs":188214},{"startedAt":1798567271194,"wallMs":1210417}],"step":"build","testMs":1265769,"usage":[{"costUsd":0.37349323,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":3491686,"cacheWrite":5960,"input":82817,"output":20996,"reasoning":92}}],"wallMs":2060189},
+      {"adlcMs":137631,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.7,"otherActive":1,"otherChecks":1}},"phase":4,"refusals":{"lint-failed":1},"rounds":[{"startedAt":1798562609245,"wallMs":87763},{"startedAt":1798566023998,"wallMs":44474},{"startedAt":1798566256686,"wallMs":9116},{"startedAt":1798568481611,"wallMs":20170}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.50096109,"role":"main","tokens":{"cacheRead":2316086,"cacheWrite":6838,"input":937,"output":1159,"reasoning":175}}],"wallMs":161523},
+      {"adlcMs":9639,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.1,"otherActive":1,"otherChecks":1}},"phase":4,"rounds":[{"startedAt":1798562697008,"wallMs":10406},{"startedAt":1798566265802,"wallMs":3422},{"startedAt":1798568501781,"wallMs":2863}],"step":"removal-check","testMs":0,"usage":[{"costUsd":0.23108627999999998,"role":"main","tokens":{"cacheRead":1151297,"cacheWrite":3681,"input":734,"output":242}}],"wallMs":16691},
+      {"adlcMs":51580,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.3,"otherActive":1,"otherChecks":1}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798562707414,"wallMs":35189},{"startedAt":1798566269224,"wallMs":26016},{"startedAt":1798568504644,"wallMs":18421}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.4522184,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":4,"ms":56656,"tokens":1896},"tokens":{"cacheRead":1927257,"cacheWrite":5307,"input":18,"output":2008}},{"costUsd":0.002115765,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3411,"tokens":344},"tokens":{"cacheRead":13004,"cacheWrite":14505,"input":6,"output":344}}],"wallMs":79626},
+      {"adlcMs":2235105,"buildMs":240100,"conditions":{"start":{"loadPerCpu":2.4,"otherActive":0,"otherChecks":1}},"ownerWaitMs":3412025,"phase":5,"refusals":{"bad-request":1,"interrupted-evidence":1,"test-failed":2,"test-narrow-fallback":2},"rounds":[{"startedAt":1798562742603,"wallMs":3240075},{"startedAt":1798566295240,"wallMs":71542},{"startedAt":1798568523065,"wallMs":7069957}],"step":"review","testMs":1907741,"usage":[{"costUsd":4.537874600000001,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":35,"ms":722388,"tokens":17267},"tokens":{"cacheRead":19336663,"cacheWrite":60758,"input":208,"output":16251,"reasoning":2045}},{"costUsd":0.32465554999999985,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":37,"ms":237076,"tokens":10939},"tokens":{"cacheRead":1278721,"cacheWrite":164542,"input":117,"output":10985}},{"costUsd":0.6528862,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":19,"ms":232427,"tokens":25191},"tokens":{"cacheRead":740932,"cacheWrite":130582,"input":44,"output":6737,"reasoning":18488}},{"costUsd":1.0775944000000002,"model":"vercel/vmc/adlc-prosecutor-diff","role":"reviewer.spec-diff","speed":{"messages":15,"ms":180378,"tokens":17982},"tokens":{"cacheRead":499567,"cacheWrite":123581,"input":34,"output":5158,"reasoning":12824}},{"costUsd":1.3182716,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":17,"ms":489575,"tokens":26450},"tokens":{"cacheRead":437718,"input":175067,"output":26523}},{"costUsd":7.3262189899999965,"role":"unknown","tokens":{"cacheRead":26821755,"cacheWrite":342115,"input":221271,"output":104764,"reasoning":34694}},{"costUsd":0.35689620000000005,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":13,"ms":102473,"tokens":6229},"tokens":{"cacheRead":801162,"cacheWrite":85472,"input":45,"output":6301}}],"wallMs":10381574},
+      {"adlcMs":258892,"buildMs":11215,"conditions":{"start":{"loadPerCpu":1.0,"otherActive":2,"otherChecks":1}},"phase":5,"startedAt":1798566366782,"step":"second-opinion","testMs":199760,"usage":[{"costUsd":1.5602944,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":9,"ms":38152,"tokens":4316},"tokens":{"cacheRead":6962887,"cacheWrite":14121,"input":68,"output":4842}},{"costUsd":0.488492,"model":"vercel/vmc/adlc-frontier","role":"reviewer.second-opinion","speed":{"messages":7,"ms":58356,"tokens":5930},"tokens":{"cacheRead":240890,"cacheWrite":64330,"input":16,"output":2169,"reasoning":3761}},{"costUsd":0.41611595,"role":"unknown","tokens":{"cacheRead":7907211,"cacheWrite":63818,"input":135399,"output":58242}}],"wallMs":904412}
+    ]
+  }
+}
