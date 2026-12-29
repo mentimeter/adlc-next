@@ -42,6 +42,34 @@
       "noChange": true,
       "question": "One issue or several?",
       "specSection": null
+    },
+    {
+      "answer": "Main holds their changes",
+      "by": "owner",
+      "id": "D7",
+      "question": "The gate will skip the commits of a merged parent run that stay on the branch. When should it skip them?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Keep CI proof there",
+      "by": "owner",
+      "id": "D8",
+      "question": "A retroactive run that keeps behaviour without a failing test uses passing CI checks as its proof. Should the gate still read CI results there?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "A GitHub variable that CI reads lists the allowed builders, such as ADLC_BUILDERS=['rebelliard']; the gate checks the signer against it",
+      "by": "owner",
+      "id": "D9",
+      "question": "Whose permission decides that a local build is a maintainer's build?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Allow a listed builder's local build even where release builds are required, when ADLC_BUILDERS is set",
+      "by": "owner",
+      "id": "D10",
+      "question": "When a repository requires official release builds, should a maintainer's local build still fail the gate?",
+      "specSection": "Done when"
     }
   ],
   "id": "T-01MB1705E2WE0YK37E9DC9BC25",
@@ -73,6 +101,10 @@
     "crates/adlc-gate/tests/it/",
     "crates/adlc-gate/tests/support/mod.rs",
     "crates/adlc-schema/src/lib.rs",
+    "crates/adlc-gate/src/cli.rs",
+    "crates/adlc/src/verify-ci-workflow.yml",
+    ".github/workflows/gate.yml",
+    "docs/configuration.md",
     "conformance/vectors/gate/stacked-base.jsonl",
     "conformance/vectors/gate/feedback-round.jsonl",
     "docs/contract.md"
@@ -87,9 +119,14 @@
       "from": "request",
       "id": "owner-decision",
       "reason": "The planner needs an owner decision"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".github/workflows/gate.yml is a trust-root path"
     }
   ],
-  "size": "full",
+  "size": "deep",
   "steps": [
     "plan",
     "questions",
@@ -99,7 +136,8 @@
     "build",
     "static-checks",
     "mutation",
-    "review"
+    "review",
+    "second-opinion"
   ],
   "tests": {
     "required": true,
