@@ -26,6 +26,9 @@ message. Never add to or change the request. If there are no such words, the req
     it says.
 - Otherwise (OpenCode, or no tool), use action `start` with the request, word for word. In the shell, pass it to
   `adlc-next start` as one single-quoted argument.
+- If the request asks to start a run but names no change to make, such as `New run`, still pass it as the request,
+  word for word, and set `requestKind` to `no-change`. In the shell, pass `--request-kind no-change`. ADLC asks the
+  owner what the run should change. Do not ask them yourself.
 - If the chat before this invocation agreed a plan or decisions, always pass `context`, even when the request is only
   `go`: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and
   open questions. Under a `Decisions:` line, write each agreed choice as `- D1 <question> Owner: <answer>`. Do the

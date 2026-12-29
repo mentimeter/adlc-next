@@ -171,6 +171,9 @@ fn start_context_vectors() {
             if let Some(context) = &context {
                 request["context"] = json!(context);
             }
+            if let Some(kind) = case.value.get("requestKind") {
+                request["requestKind"] = kind.clone();
+            }
             if case.value.get("judge") == Some(&json!(true)) {
                 judge.ask(&mut serve, request, REPLY)
             } else {
@@ -182,13 +185,52 @@ fn start_context_vectors() {
             assert!(!repo.join(".git/adlc-next/runs").exists(), "{at}");
             continue;
         }
+        // A request that names no work asks what the run should change, before any run
+        // exists. The owner's words become the request, or the stop option starts nothing.
+        let mut request_text = case.str("request").to_owned();
+        let started = if expect.get("asksGoal") == Some(&json!(true)) {
+            let question = &started["questions"][0];
+            let id = question["id"].as_str().unwrap_or_default();
+            assert!(id.starts_with("start-goal-"), "{at}: {started}");
+            assert_eq!(question["freeText"], true, "{at}: {started}");
+            assert_eq!(question["options"], json!(["Stop, I'm not ready"]), "{at}");
+            assert!(!repo.join(".git/adlc-next/runs").exists(), "{at}");
+            let Some(words) = case.value.get("goalAnswer").and_then(Value::as_str) else {
+                continue;
+            };
+            // Before the answer, `next` shows the same question again.
+            let again = serve
+                .ask(
+                    &json!({"id":"again","op":"next","session":SESSION}).to_string(),
+                    REPLY,
+                )
+                .unwrap();
+            assert_eq!(again["questions"][0]["id"], id, "{at}: {again}");
+            let answer = json!({"id":"goal","op":"answer","session":SESSION,
+                "question":id,"text":words,"reply":words});
+            let reply = if case.value.get("judge") == Some(&json!(true)) {
+                judge.ask(&mut serve, answer, REPLY)
+            } else {
+                serve.ask(&answer.to_string(), REPLY).unwrap()
+            };
+            if expect.get("noRun") == Some(&json!(true)) {
+                assert_eq!(reply["ok"], true, "{at}: {reply}");
+                assert!(reply["run"].is_null(), "{at}: {reply}");
+                assert!(!repo.join(".git/adlc-next/runs").exists(), "{at}");
+                continue;
+            }
+            request_text = words.to_owned();
+            reply
+        } else {
+            started
+        };
         assert_eq!(started["ok"], true, "{at}: {started}");
         let run = started["run"].as_str().unwrap();
         let dir = repo.join(".git/adlc-next/runs").join(run);
         // The request stays the owner's words; the context lives in its own file.
         assert_eq!(
             std::fs::read_to_string(dir.join("request.txt")).unwrap(),
-            case.str("request"),
+            request_text,
             "{at}"
         );
         // A `start` reply on the command line holds the packet; check it the same way.

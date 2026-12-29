@@ -1471,6 +1471,21 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             "start --context-file needs the path of a file that holds the context.",
                         ));
                     }
+                    // The agent's reading of the owner's words: they name no change, so ADLC
+                    // asks the owner what the run should change.
+                    [flag, kind, more @ ..]
+                        if flag == "--request-kind"
+                            && request.get(adlc::start_goal::FIELD).is_none() =>
+                    {
+                        request[adlc::start_goal::FIELD] = json!(kind);
+                        more
+                    }
+                    [flag] if flag == "--request-kind" => {
+                        return Err(usage(&format!(
+                            "start --request-kind needs a value: {}.",
+                            adlc::start_goal::NO_CHANGE
+                        )));
+                    }
                     // The unmerged parent branch to stack the run on (contract §7.2, "Start on
                     // an unmerged parent branch"). Naming it is the owner's confirmation.
                     [flag, branch, more @ ..]

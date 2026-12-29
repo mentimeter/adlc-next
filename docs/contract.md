@@ -18256,6 +18256,27 @@ holds the chat that agreed the plan, so ADLC never asks the owner what to build:
 - Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
 
+A **new-run request** asks to start a run but names no change to make, such as `New run`. The agent reads the owner's
+words in the chat and says so: it passes their words as the request and sets `requestKind` to `no-change` (on the
+command line, `start --request-kind no-change`). Any other value of `requestKind` refuses `bad-request`.
+
+As a fallback, ADLC also counts a short phrase as a new-run request when the agent did not set `requestKind`. The phrase
+has at most six words, each one of the words in [`start_context.rs`](../crates/adlc/src/start_context.rs), and it
+names a new run: it holds `new`, `fresh`, `restart`, `again` or `over` with `run`, `start` or `restart`.
+
+- With no context, `start` asks the owner what the run should change. It asks before a worktree hand-off and before
+  any check of the commits on the branch, so no run, run folder or worktree exists yet.
+- The reply has `waitingFor: owner` and one question with an id that starts with `start-goal-`, `freeText: true` and
+  one option, `Stop, I'm not ready`. ADLC saves the start call for the session, without its request and
+  `requestKind`.
+- The agent sends the owner's words with `answer` and that question id, in `reply`. The words become the request of
+  an ordinary `start`, with the saved fields and every check of a start, so sizing, the judge and the planner read
+  them.
+- The stop option, or `stop`, starts nothing. A `next` before the answer shows the question again. A later `start` in
+  the session replaces the question.
+- With a context, the request acts as a go-ahead request on what the context says.
+- Eval runs do not ask.
+
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
 #### Agreed decisions
