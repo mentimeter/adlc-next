@@ -607,6 +607,7 @@ pub const MIRROR_KINDS: &[&str] = &[
     "evidence",
     "grants",
     "probe",
+    "record",
     "remote",
     "review-snapshots",
     "reviewed",

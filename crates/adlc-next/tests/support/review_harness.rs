@@ -18,9 +18,9 @@ pub fn report_subagents(state_dir: &Path) {
     std::fs::write(path, state.to_string()).unwrap();
 }
 
-/// Writes and commits the answer files that `reply` asks review subagents for, each from the
-/// next reply of the model stub at `gateway`. A premortem dispatch gets an answer with no
-/// item. Returns whether it wrote a file.
+/// Writes the answer files that `reply` asks review subagents for, each from the next reply of
+/// the model stub at `gateway`, without committing them. A premortem dispatch gets an answer
+/// with no item. Returns whether it wrote a file.
 pub fn answer(top: &Path, reply: &Value, gateway: &str) -> bool {
     if reply["dispatch"]["role"] == "premortem" {
         return answer_premortem(top, reply);
@@ -46,13 +46,10 @@ pub fn answer(top: &Path, reply: &Value, gateway: &str) -> bool {
         std::fs::write(&file, answer.to_string()).unwrap();
         wrote = true;
     }
-    if wrote {
-        commit(top, "Synthetic review answers");
-    }
     wrote
 }
 
-/// Writes and commits an answer with no item to each premortem file that `reply` names.
+/// Writes an answer with no item to each premortem file that `reply` names.
 fn answer_premortem(top: &Path, reply: &Value) -> bool {
     let mut wrote = false;
     for path in reply["mayWrite"]
@@ -69,13 +66,5 @@ fn answer_premortem(top: &Path, reply: &Value) -> bool {
         std::fs::write(&file, json!({"items": []}).to_string()).unwrap();
         wrote = true;
     }
-    if wrote {
-        commit(top, "Premortem");
-    }
     wrote
-}
-
-fn commit(top: &Path, message: &str) {
-    crate::support::git(top, &["add", "--", ".adlc"]);
-    crate::support::git(top, &["commit", "--quiet", "--no-gpg-sign", "-m", message]);
 }

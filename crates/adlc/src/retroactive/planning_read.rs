@@ -82,7 +82,11 @@ fn stopped_run(repo: &Repo, branch: &str, base: &str, head: &str, own: &str) -> 
         {
             continue;
         }
-        let Some(last) = st.run_record.as_ref().map(|written| written.commit.clone()) else {
+        let Some(last) = st
+            .stopped_head
+            .clone()
+            .or_else(|| st.run_record.as_ref().map(|written| written.commit.clone()))
+        else {
             continue;
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);

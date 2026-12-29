@@ -149,8 +149,7 @@ pub(crate) fn read_answer(
     model: &str,
 ) -> Result<Vec<ProviderCheck>> {
     use std::io::Read;
-    let again =
-        format!("Dispatch reviewer.{ROLE} again to rewrite {path}, commit it, then call done.");
+    let again = format!("Dispatch reviewer.{ROLE} again to rewrite {path}, then call done.");
     let mut bytes = Vec::new();
     std::fs::File::open(top.join(path))
         .and_then(|file| {

@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 //! `adlc-next stats --records`: the run stats of the committed run records (contract §7.1).
 use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};
@@ -79,6 +80,187 @@ fn stats_cmd(dir: &Path, args: &[&str]) -> (i32, String, String) {
 
 fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
     stats_cmd(dir, args)
+}
+
+/// Runs git with `input` on stdin and returns its stdout.
+fn git_stdin(dir: &Path, args: &[&str], input: &str) -> String {
+    adlc_conformance::test_env::git_in_with_input(dir, args, input)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// Commits `record` on `refs/adlc/record/<run>` with its tree holding the record file at
+/// `.adlc/changes/<folder>/run-record.json`.
+fn commit_record_ref(dir: &Path, run: &str, folder: &str, record: &Value) {
+    let path = dir.join(".git/record-test.json");
+    std::fs::write(&path, record.to_string()).unwrap();
+    let blob = git_stdin(dir, &["hash-object", "-w", path.to_str().unwrap()], "");
+    std::fs::remove_file(path).unwrap();
+    let folder_tree = git_stdin(
+        dir,
+        &["mktree"],
+        &format!("100644 blob {blob}\trun-record.json\n"),
+    );
+    let changes_tree = git_stdin(
+        dir,
+        &["mktree"],
+        &format!("040000 tree {folder_tree}\t{folder}\n"),
+    );
+    let adlc_tree = git_stdin(
+        dir,
+        &["mktree"],
+        &format!("040000 tree {changes_tree}\tchanges\n"),
+    );
+    let root_tree = git_stdin(
+        dir,
+        &["mktree"],
+        &format!("040000 tree {adlc_tree}\t.adlc\n"),
+    );
+    let commit = git_stdin(
+        dir,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit-tree",
+            &root_tree,
+            "-m",
+            "chore(adlc): record the run",
+        ],
+        "",
+    );
+    git_stdin(
+        dir,
+        &["update-ref", &format!("refs/adlc/record/{run}"), &commit],
+        "",
+    );
+}
+
+fn record_with_stats(steps: Value) -> Value {
+    json!({
+        "schema": "adlc.run-record/1",
+        "run": "T-1",
+        "decisions": [],
+        "stats": {"steps": steps},
+    })
+}
+
+#[test]
+fn records_count_commit_and_ref_records() {
+    let dir = scratch_repo("record-stats-commit-and-ref");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    // An older record in a commit on the branch.
+    let committed = json!({
+        "schema": "adlc.run-record/1",
+        "run": "T-1",
+        "decisions": [],
+        "stats": {"steps": [step(false, false, "build", 4, 1000, json!([]))]},
+    });
+    commit_record(
+        dir,
+        "T-1",
+        Some(committed["stats"].clone()),
+        None,
+        None,
+        "2026-12-01T10:00:00Z",
+    );
+    // A newer record on its ref.
+    let on_ref = json!({
+        "schema": "adlc.run-record/1",
+        "run": "T-2",
+        "decisions": [],
+        "stats": {"steps": [step(false, false, "build", 4, 2500, json!([]))]},
+    });
+    commit_record_ref(dir, "T-2", "T-2", &on_ref);
+    let (code, out, err) = stats_cmd(dir, &["--records", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["records"], 2, "{reply}");
+    assert_eq!(reply["runs"], 2, "{reply}");
+    let build = &reply["rows"][0];
+    assert_eq!(build["key"], "build");
+    assert_eq!(build["runs"], 2, "{reply}");
+    assert_eq!(build["wallMs"], 3500, "{reply}");
+    assert_eq!(build["ownerWaitMs"], 200, "{reply}");
+}
+
+#[test]
+fn record_from_ref_gives_same_reports() {
+    let make = |name: &str, on_ref: bool| {
+        let dir = scratch_repo(name);
+        let dir = &dir.path;
+        std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "--quiet", "-m", "Base"]);
+        let folder = "T-1";
+        let stats = json!({"steps": [step(false, false, "build", 4, 2000, json!([]))]});
+        let follow = json!({
+            "id": "R1",
+            "group": "followUps",
+            "step": "review",
+            "severity": "low",
+            "reviewer": "review",
+            "path": "src/a.rs",
+            "line": 4,
+            "text": "Name the limit.",
+        });
+        let record = json!({
+            "schema": "adlc.run-record/1",
+            "run": "T-1",
+            "decisions": [{"id":"D1","kind":"planning","source":"owner","answer":"Keep","answeredAt":20}],
+            "followUps": [follow],
+            "stats": stats,
+        });
+        if on_ref {
+            commit_record_ref(dir, "T-1", folder, &record);
+            let read = adlc::run_record::committed_stats(dir, "T-1", folder).unwrap();
+            let ups = adlc::run_record::committed_follow_ups(dir, "T-1", folder);
+            (read, ups)
+        } else {
+            let dir_path = dir.join(".adlc/changes/T-1");
+            std::fs::create_dir_all(&dir_path).unwrap();
+            std::fs::write(dir_path.join("run-record.json"), record.to_string()).unwrap();
+            git(dir, &["add", "-A"]);
+            adlc_conformance::test_env::git()
+                .args(["commit", "--quiet", "-m", "Record"])
+                .env("GIT_COMMITTER_DATE", "2026-12-01T10:00:00Z")
+                .env("GIT_AUTHOR_DATE", "2026-12-01T10:00:00Z")
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            let read = adlc::run_record::committed_stats(dir, "T-1", folder).unwrap();
+            let ups = adlc::run_record::committed_follow_ups(dir, "T-1", folder);
+            (read, ups)
+        }
+    };
+    let (ref_stats, ref_ups) = make("record-ref-reports", true);
+    let (commit_stats, commit_ups) = make("record-commit-reports", false);
+    assert_eq!(ref_stats, commit_stats);
+    assert_eq!(ref_ups, commit_ups);
+    assert_eq!(ref_ups[0]["id"], "R1");
+    assert_eq!(ref_ups[0]["text"], "Name the limit.");
+    assert_eq!(ref_stats["steps"][0]["wallMs"], 2000);
+    let on_ref = scratch_repo("record-ref-only");
+    let dir = &on_ref.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    commit_record_ref(
+        dir,
+        "T-1",
+        "T-1",
+        &record_with_stats(json!([step(false, false, "build", 4, 2000, json!([]))])),
+    );
+    let (code, out, err) = stats_cmd(dir, &["--records", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["runs"], 1, "{reply}");
+    assert_eq!(reply["rows"][0]["wallMs"], 2000, "{reply}");
 }
 
 #[test]

@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 // Several helpers serve only the Unix tests in this file.
 #![cfg_attr(not(unix), allow(dead_code))]
 use crate::existing_steps;
@@ -441,6 +442,12 @@ impl Run {
             "{started}"
         );
         run.id = started["run"].as_str().unwrap().into();
+        // The harness shows ADLC's own approval prompt, so approveElsewhere adds no plan commit.
+        let state_path = run.dir().join("state.json");
+        let mut state: Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        state["capabilities"]["approvalPrompt"] = json!(true);
+        std::fs::write(&state_path, state.to_string()).unwrap();
         if minimal {
             match start {
                 Start::Deferred => {
@@ -1301,6 +1308,11 @@ fn delayed_test_first(setup: impl FnOnce(&Repo), on_failure: Option<&str>) -> Ru
         setup,
         Start::Deferred,
     );
+    let folder = format!(
+        ".adlc/changes/{}",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
+    support::planning::commit(&run.repo.0, &folder);
     std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
     run
@@ -2681,8 +2693,9 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // read phase instead of outliving a check boundary. One done scans the filters in four
     // read phases and lists the remotes in two. With test.selection "auto", build and
     // static-checks each add the test-selection evidence entry (+2 starts). The scope entry
-    // that makes the test command run for the document adds one more start.
-    let max_own = if cfg!(windows) { 31 } else { 27 };
+    // that makes the test command run for the document adds one more start. One status read
+    // checks the plan files before the first work commit includes them.
+    let max_own = if cfg!(windows) { 32 } else { 28 };
     assert!(
         own <= max_own,
         "build: one done starts git {own} times (limit {max_own})"
@@ -3105,7 +3118,14 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
         &run.repo.0,
         &["update-ref", "refs/remotes/origin/change", &reviewed],
     );
-    std::fs::write(run.dir().join("state.json"), state).unwrap();
+    // The review answers that the first done took keep their evidence digests in run state.
+    let mut restored: Value = serde_json::from_slice(&state).unwrap();
+    let current: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+    if let Some(digests) = current.get("runFileDigests") {
+        restored["runFileDigests"] = digests.clone();
+    }
+    std::fs::write(run.dir().join("state.json"), restored.to_string()).unwrap();
     // The certificate cannot be signed: the last step stays open.
     refused_signer(true);
     let reply = run.call(&["done"]);
@@ -3526,16 +3546,15 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
     );
 }
 
-/// Checks that HEAD is ADLC's run record commit, which changes only the record, and
-/// returns its parent: the head that the run's checks covered.
-/// The run record that `HEAD` holds.
+/// The run record that the run's record ref holds.
 fn committed_record(run: &Run) -> Value {
     serde_json::from_str(&git(
         &run.repo.0,
         &[
             "show",
             &format!(
-                "HEAD:{}",
+                "refs/adlc/record/{}:{}",
+                run.id,
                 adlc::run_record::path(&adlc_evidence::run_folder::name(&run.id, None))
             ),
         ],
@@ -3562,34 +3581,27 @@ fn assert_same_change(run: &Run, commit: &str, head: &str, label: &str) {
     );
 }
 
+/// Asserts that the run record sits on its ref only, with the shape ADLC writes, and returns
+/// HEAD: the work head that the run's checks covered.
 fn record_parent(run: &Run) -> String {
+    let reference = format!("refs/adlc/record/{}", run.id);
+    let commit = git(&run.repo.0, &["rev-parse", &reference]);
     assert_eq!(
-        git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
+        git(&run.repo.0, &["log", "-1", "--format=%s", &commit]),
         adlc::run_record::COMMIT_MESSAGE
     );
-    // The record commit writes the record and deletes each folded run file, nothing else.
+    // The record commit holds the record and nothing else.
     let folder = adlc_evidence::run_folder::name(&run.id, None);
     let record = adlc::run_record::path(&folder);
-    let changed = git(
-        &run.repo.0,
-        &["diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD"],
+    let listed = git(&run.repo.0, &["ls-tree", "-r", "--name-only", &commit]);
+    assert_eq!(listed.trim(), record);
+    let head = run.repo.head();
+    assert_ne!(
+        git(&run.repo.0, &["log", "-1", "--format=%s", &head]),
+        adlc::run_record::COMMIT_MESSAGE,
+        "no record commit sits on the branch"
     );
-    for entry in changed.lines() {
-        let (status, path) = entry.split_once('\t').unwrap();
-        let name = path.rsplit('/').next().unwrap();
-        assert!(
-            (path == record && ["A", "M"].contains(&status))
-                || (status == "D"
-                    && path.starts_with(&format!(".adlc/changes/{folder}/"))
-                    && adlc_evidence::run_data::folds(name)),
-            "the record commit changes {entry}"
-        );
-    }
-    assert!(
-        changed.lines().any(|entry| entry.ends_with(&record)),
-        "{changed}"
-    );
-    // A finished run keeps only its ticket, spec and record.
+    // A finished run keeps only its kept plan files on the branch.
     let kept = git(
         &run.repo.0,
         &[
@@ -3606,7 +3618,7 @@ fn record_parent(run: &Run) -> String {
             "the finished run keeps {path}"
         );
     }
-    git(&run.repo.0, &["rev-parse", "HEAD^"])
+    head
 }
 
 #[test]
@@ -3617,7 +3629,7 @@ fn real_run_passes_verify_in_enforce_mode() {
     let run = Run::build_open();
     let checked = run.repo.head();
     run.finish(false);
-    // Review commits its answers before the run record is written.
+    // Review takes its answers from the working tree, so the reviewed head is HEAD.
     let reviewed = record_parent(&run);
     let chain = run.chain();
     assert_eq!(
@@ -4875,6 +4887,156 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
     );
 }
 
+/// A run with a plan, a review finding and its fix ends with only its work commits on the
+/// branch. The first work commit holds the plan files, the run folder holds only the kept plan
+/// files, and the run passes `verify`.
+#[test]
+fn run_with_review_fix_keeps_only_work_commits() {
+    if fixture::isolated("run_passes_gate::run_with_review_fix_keeps_only_work_commits") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    run.models = Stub::start(fix_review_replies());
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    write_review_verdict(&run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    for _ in 0..8 {
+        let packet = run.call(&["done"]);
+        if packet["step"].is_null() {
+            assert_eq!(packet["ok"], true, "{packet}");
+            break;
+        }
+    }
+    assert!(run.call(&["status"])["finished"].as_bool().unwrap_or(false));
+
+    // Only the work commits are on the branch, and the first one holds the plan files.
+    let log = git(
+        &run.repo.0,
+        &[
+            "log",
+            "--reverse",
+            "--format=%s",
+            &format!("{}..HEAD", run.base),
+        ],
+    );
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        subjects,
+        ["test change", "test change", "test change"],
+        "{log}"
+    );
+    let folder = adlc_evidence::run_folder::name(&run.id, None);
+    let first_commit = git(
+        &run.repo.0,
+        &["rev-list", "--reverse", &format!("{}..HEAD", run.base)],
+    )
+    .lines()
+    .next()
+    .unwrap()
+    .to_owned();
+    let first_files = git(
+        &run.repo.0,
+        &["ls-tree", "-r", "--name-only", &first_commit],
+    );
+    for name in ["spec.md", "ticket.json"] {
+        assert!(
+            first_files
+                .lines()
+                .any(|path| path == format!(".adlc/changes/{folder}/{name}")),
+            "first work commit misses {name}: {first_files}"
+        );
+    }
+    let run_files = git(
+        &run.repo.0,
+        &[
+            "ls-tree",
+            "--name-only",
+            "HEAD",
+            &format!(".adlc/changes/{folder}/"),
+        ],
+    );
+    let mut names: Vec<&str> = run_files
+        .lines()
+        .map(|path| path.rsplit('/').next().unwrap_or(path))
+        .collect();
+    names.sort_unstable();
+    for name in &names {
+        assert!(
+            ["spec.md", "ticket.json", "practices.json"].contains(name),
+            "unexpected run file {name}: {run_files}"
+        );
+    }
+    for name in ["spec.md", "ticket.json"] {
+        assert!(names.contains(&name), "missing {name}: {run_files}");
+    }
+    assert!(
+        git(
+            &run.repo.0,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/adlc/record/{}", run.id)
+            ]
+        )
+        .len()
+            >= 40,
+        "the run record is on its ref"
+    );
+    assert_eq!(
+        git(&run.repo.0, &["status", "--porcelain"]),
+        "",
+        "the tree is clean"
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Writes the verifier's verdict file in the working tree, without committing it.
+fn write_review_verdict(run: &Run, verdict: &str) {
+    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+    let verdicts: Vec<_> = state
+        .verifier_findings()
+        .iter()
+        .map(|finding| {
+            json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}})
+        })
+        .collect();
+    if verdict == "dismissed" {
+        let checks: Vec<_> = state
+            .verifier_findings()
+            .iter()
+            .map(|finding| json!({"id":finding.id,"upheld":true,"reason":"The diff shows no defect."}))
+            .collect();
+        run.models.push(Response::json(
+            200,
+            json!({
+                "model":"synthetic/reviewer",
+                "choices":[{"message":{"content":json!({"checks":checks}).to_string()}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1}
+            }),
+        ));
+    }
+    let path = run.repo.0.join(format!(
+        ".adlc/changes/{}/review-verdicts.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, json!({"verdicts":verdicts}).to_string()).unwrap();
+}
+
 fn review_verdict(run: &Run, verdict: &str) {
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     let verdicts: Vec<_> = state
@@ -4904,13 +5066,12 @@ fn review_verdict(run: &Run, verdict: &str) {
             }),
         ));
     }
-    run.repo.commit(
-        &format!(
-            ".adlc/changes/{}/review-verdicts.json",
-            adlc_evidence::run_folder::name(&run.id, None)
-        ),
-        &json!({"verdicts":verdicts}).to_string(),
-    );
+    let path = run.repo.0.join(format!(
+        ".adlc/changes/{}/review-verdicts.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, json!({"verdicts":verdicts}).to_string()).unwrap();
 }
 
 fn review_reply(findings: Value) -> Response {
@@ -6329,16 +6490,9 @@ fn fix_review(run: &mut Run) -> String {
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
-    // No record commit sits on top: the fix review answer is run data on top of the fixed tree.
+    // No answer or record commit sits on top: the checked head is the fixed work commit.
     let checked = run.repo.head();
-    assert_eq!(
-        git(&run.repo.0, &["log", "-1", "--format=%s", &checked]),
-        "Synthetic review answers"
-    );
-    assert_eq!(
-        git(&run.repo.0, &["rev-parse", &format!("{checked}^")]),
-        final_head
-    );
+    assert_eq!(checked, final_head);
     run.repo.head()
 }
 
@@ -6618,17 +6772,9 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         format!("{rerun_head}\n"),
         "the review rerun runs the full command once"
     );
-    // A passing done writes no record commit: the fix review answer is run data on top of the
-    // fixed tree.
+    // A passing done writes no answer or record commit: HEAD stays the fixed work commit.
     let checked = run.repo.head();
-    assert_eq!(
-        git(&run.repo.0, &["log", "-1", "--format=%s", &checked]),
-        "Synthetic review answers"
-    );
-    assert_eq!(
-        git(&run.repo.0, &["rev-parse", &format!("{checked}^")]),
-        rerun_head
-    );
+    assert_eq!(checked, rerun_head);
     let build_head = run.repo.head();
     let full_rerun = Snapshot::take(&run);
 
@@ -8786,23 +8932,11 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let mut state = run.state();
     state["auto_retried"] = json!(["build", "review", "test-first"]);
     std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
-    // An approved check changed after the approval: the run log names a plan commit whose spec
-    // holds another Check 1. The round keeps the check with the key of its current state.
+    // An approved check changed after the approval: run state holds an approved spec with
+    // another Check 1. The round keeps the check with the key of its current state.
     let folder = adlc::state::folder_in_dir(&run.dir(), &run.id);
     let spec_path = format!(".adlc/changes/{folder}/spec.md");
-    let side = run.repo.0.with_extension("approved-side");
-    git(
-        &run.repo.0,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "--detach",
-            side.to_str().unwrap(),
-            "HEAD",
-        ],
-    );
-    let spec_text = std::fs::read_to_string(side.join(&spec_path)).unwrap();
+    let spec_text = std::fs::read_to_string(run.repo.0.join(&spec_path)).unwrap();
     let approved_spec: String = spec_text
         .lines()
         .map(|line| {
@@ -8814,23 +8948,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         })
         .collect();
     assert_ne!(approved_spec, spec_text, "the spec has a Check 1");
-    std::fs::write(side.join(&spec_path), approved_spec).unwrap();
-    git(&side, &["commit", "-qam", "Synthetic approved plan"]);
-    let plan_commit = git(&side, &["rev-parse", "HEAD"]);
-    git(
-        &run.repo.0,
-        &["worktree", "remove", "--force", side.to_str().unwrap()],
-    );
-    let log_path = run.dir().join("log.jsonl");
-    let log_before = std::fs::read_to_string(&log_path).unwrap();
-    std::fs::write(
-        &log_path,
-        format!(
-            "{log_before}{}\n",
-            json!({"event": "plan-approved", "planCommit": plan_commit.trim()})
-        ),
-    )
-    .unwrap();
+    let approved_path = run.dir().join("approved-spec.md");
+    let earlier_approved = std::fs::read(&approved_path).unwrap();
+    std::fs::write(&approved_path, &approved_spec).unwrap();
     let reply = reopen(
         &run,
         &adopted,
@@ -8846,13 +8966,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         .collect();
     assert_eq!(checks_at_reopen.len(), 1, "{held:?}");
     // The rest of the round runs against the run's own approval.
-    let log_after = std::fs::read_to_string(&log_path).unwrap();
-    let kept: String = log_after
-        .lines()
-        .filter(|line| !line.contains(plan_commit.trim()))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    std::fs::write(&log_path, kept).unwrap();
+    std::fs::write(&approved_path, earlier_approved).unwrap();
     let queued: Vec<&str> = reply["steps"]
         .as_array()
         .unwrap()
@@ -9676,7 +9790,28 @@ fn moved_run_case(run: &mut Run, name: &str, open: &str, config: bool, newer: &s
     // Before the first test-first pass, the run has no build work to hold back.
     let holds = open != "test-first" && !light;
     assert_eq!(run.call(&["next"])["step"], open, "{name}");
+    let folder = format!(
+        ".adlc/changes/{}",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
+    if !git(&run.repo.0, &["status", "--porcelain", "--", &folder]).is_empty() {
+        git(&run.repo.0, &["add", "--", &folder]);
+        git(
+            &run.repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "chore(plan): update plan files",
+                "--",
+                &folder,
+            ],
+        );
+    }
     let head = run.repo.head();
+    // The run branch was already pushed to origin, as after an early draft or a manual push.
+    git(&run.repo.0, &["push", "--quiet", "origin", "change"]);
     let mut upstream = vec![
         (
             ".github/workflows/verify.yml".to_string(),

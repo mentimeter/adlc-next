@@ -62,7 +62,7 @@ fn test_first_out_of_scope_refusal_contract() {
         include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
-    // ADLC commits the plan files and its run fields when this done passes.
+    // The planning done passes and leaves the plan files for the first work commit.
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");

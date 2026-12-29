@@ -532,10 +532,25 @@ fn git_ancestor(top: &Path, older: &str, newer: &str) -> Result<bool, String> {
     Ok(out.status.success())
 }
 
-/// The removal record of a run, from the run folder or the finished run record.
-pub(crate) fn removal_records(top: &Path, folder: &str) -> Result<Option<Records>, String> {
+/// The removal record of a run, from the run folder, the finished run record or the copy
+/// that a `done` took into run state.
+pub(crate) fn removal_records(
+    top: &Path,
+    folder: &str,
+    run: Option<&str>,
+) -> Result<Option<Records>, String> {
     let dir = top.join(".adlc").join("changes").join(folder);
-    match adlc_evidence::run_data::read_run_file(&dir, test_removal::FILE) {
+    let bytes = adlc_evidence::run_data::read_run_file(&dir, test_removal::FILE).or_else(|| {
+        let run = run?;
+        let repo = crate::git::discover(top).ok()?;
+        std::fs::read(
+            crate::state::run_dir(&repo.common_dir, run)
+                .join("run-files")
+                .join(test_removal::FILE),
+        )
+        .ok()
+    });
+    match bytes {
         Some(bytes) => test_removal::parse_records(&bytes).map(Some),
         None => Ok(None),
     }
@@ -563,13 +578,14 @@ pub(crate) fn retroactive_removals(
     }
     let diff = adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
     let removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
-    let records = removal_records(top, st.folder())
+    let records = removal_records(top, st.folder(), Some(&st.run))
         .map_err(|message| {
             Refusal::new(
                 "test-removal-record",
                 message,
                 format!(
-                    "Write `.adlc/changes/{}/{}` with the fields of the schema, commit it, then call done.",
+                    // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
+                    "Write `.adlc/changes/{}/{}` with the fields of the schema without committing it, then call done.",
                     st.folder(),
                     test_removal::FILE
                 ),
@@ -652,7 +668,8 @@ pub(crate) fn retroactive_removals(
                 problems.join("\n- ")
             ),
             format!(
-                "Fix `.adlc/changes/{}/{}` so each record meets the rule, commit it after the removal, then call done. To keep a test instead, restore it from its blob at the recorded head.",
+                // adlc-lint-ignore run-data-reference -- The refusal names the run's test-removal record path.
+                "Fix `.adlc/changes/{}/{}` so each record meets the rule, write it without committing it, then call done. To keep a test instead, restore it from its blob at the recorded head.",
                 st.folder(),
                 test_removal::FILE
             ),
@@ -5022,6 +5039,7 @@ pub(crate) fn after_with_eval(
         added.extend(found);
     }
     let questions: Value = adlc_evidence::run_data::read_run_file(&changes, "questions.json")
+        .or_else(|| std::fs::read(dir.join("run-files").join("questions.json")).ok())
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(json!([]));
     let question_ids: Vec<String> = questions

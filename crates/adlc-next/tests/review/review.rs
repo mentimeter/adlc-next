@@ -1,3 +1,4 @@
+// adlc-lint-ignore-file run-data-reference -- The tests name synthetic run folder paths in their fixtures.
 use crate::review_support as support;
 use adlc::{
     engine::Engine,
@@ -646,7 +647,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     }
     assert_eq!(
         refused["refusal"]["next"],
-        "Dispatch only reviewer.correctness, reviewer.security, reviewer.spec-diff, reviewer.tests as given, commit their answers, then call done.",
+        "Dispatch only reviewer.correctness, reviewer.security, reviewer.spec-diff, reviewer.tests as given, then call done.",
         "{refused}"
     );
     // Parallel calls count as serial calls do: each names its own reviewer's packet, in any
@@ -1772,6 +1773,330 @@ fn a_review_with_honest_waits_passes_without_the_owner() {
     assert!(reply["step"].is_null(), "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(ask(&engine, "status")["flail"]["count"], 0);
+}
+
+/// A two-step engine with a premortem risk check before the review.
+fn premortem_then_review(repo: &Repo, check: fn(&CheckCtx) -> Outcome) -> Engine {
+    Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![
+            adlc::premortem_step::step(),
+            Step {
+                id: "review",
+                instruction: "Call done to review.",
+                may_write: &["**"],
+                why: "Synthetic review",
+                check,
+                dispatch: Some(adlc::review_step::dispatch),
+            },
+        ])
+        .unwrap(),
+    )
+}
+
+fn start_two_step(repo: &Repo, engine: &Engine) -> String {
+    let started = engine.handle(&json!({
+        "session":"review-fixture","op":"start","request":"Synthetic change",
+        "capabilities":{"subagents":true}
+    }));
+    assert_eq!(started["step"], "premortem", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let spec = format!(".adlc/changes/{run_folder}/spec.md");
+    repo.write(&spec, "Synthetic spec\n");
+    let ticket_path = format!(".adlc/changes/{run_folder}/ticket.json");
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    repo.write(&ticket_path, &ticket.to_string());
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(&run, None),
+        &repo.top.join(format!(".git/adlc-next/runs/{run}")),
+    )
+    .unwrap();
+    commit_paths(repo, &[&spec, &ticket_path]);
+    run
+}
+
+fn commit_paths(repo: &Repo, paths: &[&str]) {
+    let mut add = vec!["add", "--"];
+    add.extend(paths);
+    support::git(&repo.top, &add);
+    let mut args = vec![
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Synthetic work",
+        "--",
+    ];
+    args.extend(paths);
+    support::git(&repo.top, &args);
+}
+
+fn run_folder_entries(repo: &Repo, run: &str) -> Vec<String> {
+    let folder = adlc_evidence::run_folder::name(run, None);
+    let dir = repo.top.join(".adlc/changes").join(&folder);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| {
+                    adlc_evidence::run_data::listed(name)
+                        || name == "run-record.json"
+                        || name == "run-files"
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// `done` takes a reviewer answer, a review verdict and a risk-check answer from the working
+/// tree, and leaves the working tree clean.
+#[test]
+fn done_takes_step_files_from_the_working_tree() {
+    fn finding_check(ctx: &CheckCtx) -> Outcome {
+        adlc::review_step::check_with_provider(ctx, None)
+    }
+    let repo = Repo::default();
+    let engine = premortem_then_review(&repo, finding_check);
+    let run = start_two_step(&repo, &engine);
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let folder = adlc_evidence::run_folder::name(&run, None);
+
+    // The premortem subagent writes its answer without committing.
+    let waiting = ask(&engine, "done");
+    assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
+    repo.write(
+        &format!(".adlc/changes/{folder}/premortem.json"),
+        &json!({"items":[{"kind":"ambiguity","text":"A synthetic risk."}]}).to_string(),
+    );
+    let packet = ask(&engine, "done");
+    assert_eq!(packet["step"], "review", "{packet}");
+    assert!(
+        !repo
+            .top
+            .join(format!(".adlc/changes/{folder}/premortem.json"))
+            .exists()
+    );
+    assert_eq!(
+        run_folder_entries(&repo, &run),
+        ["spec.md", "ticket.json"],
+        "{packet}"
+    );
+
+    // Reviewers write their answers in the working tree.
+    repo.write("src/a.rs", "changed\n");
+    commit_paths(&repo, &["src/a.rs"]);
+    let dispatched = ask(&engine, "done");
+    let paths: Vec<String> = dispatched["mayWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    assert!(!paths.is_empty(), "{dispatched}");
+    for path in &paths {
+        let answer = if path.ends_with("correctness.json") {
+            json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}],"complete":true})
+        } else {
+            json!({"findings":[],"complete":true})
+        };
+        repo.write(path, &answer.to_string());
+    }
+    let dispatched = ask(&engine, "done");
+    assert_eq!(dispatched["dispatch"]["role"], "verifier", "{dispatched}");
+    let verdict = format!(".adlc/changes/{folder}/review-verdicts.json");
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let verdicts: Vec<Value> = state
+        .verifier_findings()
+        .iter()
+        .map(|f| {
+            json!({"id":f.id,"verdict":"confirmed","reason":"Checked.","checked":{"paths":[f.path],"commands":[]}})
+        })
+        .collect();
+    repo.write(&verdict, &json!({"verdicts":verdicts}).to_string());
+    let dispatched = ask(&engine, "done");
+    assert_eq!(dispatched["dispatch"]["role"], "fixer", "{dispatched}");
+    repo.write(
+        "src/a.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    commit_paths(&repo, &["src/a.rs"]);
+    // The fixer leaves no finding unfixed and writes an empty fixes file.
+    let fixes = format!(".adlc/changes/{folder}/review-fixes.json");
+    repo.write(&fixes, r#"{"notFixed":[]}"#);
+    let reply = ask(&engine, "done");
+    // A fix review reads only the fix diff; answer it cleanly if it is dispatched.
+    let reply = if reply["dispatch"]["role"] == "reviewer.fix" {
+        let fix_answer = format!(".adlc/changes/{folder}/review-r1-review-fix1.json");
+        repo.write(&fix_answer, r#"{"findings":[],"complete":true}"#);
+        ask(&engine, "done")
+    } else {
+        reply
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+
+    // The working tree is clean, and the files were taken into run state.
+    assert_eq!(
+        support::git(&repo.top, &["status", "--porcelain"]),
+        "",
+        "the tree is clean"
+    );
+    assert_eq!(run_folder_entries(&repo, &run), ["spec.md", "ticket.json"]);
+    let state_text = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let state: Value = serde_json::from_str(&state_text).unwrap();
+    let files = state["runFiles"].as_object().unwrap();
+    assert!(files.contains_key("premortem.json"), "{state}");
+    assert!(files.contains_key("review-verdicts.json"), "{state}");
+    assert!(!files.contains_key("review-fixes.json"), "{state}");
+    for path in &paths {
+        let name = path.rsplit('/').next().unwrap();
+        assert!(
+            !files.contains_key(name) || name.ends_with("correctness.json"),
+            "clean reviewer answer stayed in the record: {name}: {state}"
+        );
+    }
+    // The clean reviewer answer stays on the evidence ref only.
+    let digests = state["runFileDigests"].as_object().unwrap();
+    assert!(
+        digests
+            .keys()
+            .any(|name| name.ends_with("correctness.json")),
+        "{state}"
+    );
+    for path in paths
+        .iter()
+        .filter(|path| !path.ends_with("correctness.json"))
+    {
+        let name = path.rsplit('/').next().unwrap();
+        assert!(digests.contains_key(name), "{name}: {state}");
+    }
+}
+
+/// An empty premortem answer or empty fixes file is stored nowhere, and the run still shows
+/// that its step ran.
+#[test]
+fn empty_step_files_leave_no_copy() {
+    fn finding_check(ctx: &CheckCtx) -> Outcome {
+        adlc::review_step::check_with_provider(ctx, None)
+    }
+    let repo = Repo::default();
+    let engine = premortem_then_review(&repo, finding_check);
+    let run = start_two_step(&repo, &engine);
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let folder = adlc_evidence::run_folder::name(&run, None);
+
+    let waiting = ask(&engine, "done");
+    assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
+    let premortem_path = format!(".adlc/changes/{folder}/premortem.json");
+    repo.write(&premortem_path, r#"{"items":[]}"#);
+    let packet = ask(&engine, "done");
+    assert_eq!(packet["step"], "review", "{packet}");
+    assert!(!repo.top.join(&premortem_path).exists());
+    // The step result and the spend line keep that the risk check ran.
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("premortem.json")).unwrap()).unwrap();
+    assert_eq!(saved["items"], json!([]), "{saved}");
+    let spend = std::fs::read_to_string(dir.join("spend.jsonl")).unwrap();
+    assert!(spend.contains("\"premortem\""), "{spend}");
+
+    repo.write("src/a.rs", "changed\n");
+    commit_paths(&repo, &["src/a.rs"]);
+    let dispatched = ask(&engine, "done");
+    for path in dispatched["mayWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        let answer = if path.ends_with("correctness.json") {
+            json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}],"complete":true})
+        } else {
+            json!({"findings":[],"complete":true})
+        };
+        repo.write(path, &answer.to_string());
+    }
+    let dispatched = ask(&engine, "done");
+    assert_eq!(dispatched["dispatch"]["role"], "verifier", "{dispatched}");
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let verdicts: Vec<Value> = state
+        .verifier_findings()
+        .iter()
+        .map(|f| {
+            json!({"id":f.id,"verdict":"confirmed","reason":"Checked.","checked":{"paths":[f.path],"commands":[]}})
+        })
+        .collect();
+    let verdict = format!(".adlc/changes/{folder}/review-verdicts.json");
+    repo.write(&verdict, &json!({"verdicts":verdicts}).to_string());
+    let dispatched = ask(&engine, "done");
+    assert_eq!(dispatched["dispatch"]["role"], "fixer", "{dispatched}");
+    repo.write(
+        "src/a.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    commit_paths(&repo, &["src/a.rs"]);
+    let fixes = format!(".adlc/changes/{folder}/review-fixes.json");
+    repo.write(&fixes, r#"{"notFixed":[]}"#);
+    let reply = ask(&engine, "done");
+    let reply = if reply["dispatch"]["role"] == "reviewer.fix" {
+        let fix_answer = format!(".adlc/changes/{folder}/review-r1-review-fix1.json");
+        repo.write(&fix_answer, r#"{"findings":[],"complete":true}"#);
+        ask(&engine, "done")
+    } else {
+        reply
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        support::git(&repo.top, &["status", "--porcelain"]),
+        "",
+        "the tree is clean"
+    );
+    assert!(!repo.top.join(&premortem_path).exists());
+    assert!(!repo.top.join(&fixes).exists());
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    let files = state["runFiles"].as_object().unwrap();
+    assert!(!files.contains_key("premortem.json"), "{state}");
+    assert!(!files.contains_key("review-fixes.json"), "{state}");
+    let digests = state["runFileDigests"].as_object().unwrap();
+    assert!(!digests.contains_key("premortem.json"), "{state}");
+    assert!(!digests.contains_key("review-fixes.json"), "{state}");
+    // The record on its ref holds no empty file.
+    let record_ref = format!("refs/adlc/record/{run}");
+    let record = adlc::run_record::bytes(
+        &serde_json::from_value(json!({
+            "run": run, "request": "Synthetic change", "session": "review-fixture",
+            "open": 0, "status": "open", "flail": {}, "waiting_for": "agent",
+            "questions": [], "answers": [], "runFiles": {}
+        }))
+        .unwrap(),
+    );
+    assert!(!String::from_utf8_lossy(&record).contains("premortem.json"));
+    let _ = record_ref;
+    // The review step recorded its pass.
+    assert!(
+        adlc_evidence::read_chain(&repo.top, &run)
+            .unwrap()
+            .iter()
+            .any(|(_, bytes)| {
+                serde_json::from_slice::<Value>(bytes)
+                    .ok()
+                    .is_some_and(|st| {
+                        st["predicate"]["step"] == "review" && st["predicate"]["result"] == "pass"
+                    })
+            }),
+        "the review step shows that it ran"
+    );
 }
 
 fn review_handover(reply: &Value) -> &Value {

@@ -75,12 +75,14 @@ const PHASE_ORDER: &[&str] = &["P0", "P1", "P2", "P3", "P4", "P5", "P6"];
 
 /// The newest committed record of each run in the clone whose main checkout is `top`.
 fn read_runs(top: &Path) -> Vec<CachedRun> {
+    let _ = adlc_evidence::fetch_record_refs(top);
     let Ok(listing) = crate::git::git_read(
         top,
         &[
             "--no-literal-pathspecs",
             "log",
             "--all",
+            "--root",
             "--no-renames",
             "--no-ext-diff",
             "--diff-filter=AM",

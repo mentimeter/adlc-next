@@ -464,28 +464,39 @@ pub fn has_entries(st: &RunState) -> bool {
         })
 }
 
-/// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose
-/// run folder has no review records. Empty when the record is missing or unreadable.
-pub(crate) fn committed_follow_ups(top: &Path, folder: &str) -> Vec<Value> {
+/// The record blob at a commit that holds it, under the run folder `folder`.
+fn record_at(top: &Path, commit: &str, folder: &str) -> Option<Value> {
     let record = path(folder);
-    read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
+    let output = read(top, &["cat-file", "blob", &format!("{commit}:{record}")]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&output.stdout).ok()
+}
+
+/// The record of `run` from its record ref, or from `HEAD` for a record that an older core
+/// committed on the branch. `None` when neither holds a readable record with the schema.
+pub(crate) fn record_value(top: &Path, run: &str, folder: &str) -> Option<Value> {
+    let on_ref = adlc_evidence::record_ref(run)
         .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-        .filter(|record| record["schema"] == SCHEMA)
+        .and_then(|reference| adlc_evidence::resolve_ref(top, &reference).ok().flatten())
+        .and_then(|commit| record_at(top, &commit, folder));
+    let value = on_ref.or_else(|| record_at(top, "HEAD", folder))?;
+    (value["schema"] == SCHEMA).then_some(value)
+}
+
+/// The `followUps` that the record of `run` holds, read from the record ref first and then
+/// from `HEAD`. Empty when the record is missing or unreadable.
+pub fn committed_follow_ups(top: &Path, run: &str, folder: &str) -> Vec<Value> {
+    record_value(top, run, folder)
         .and_then(|record| record["followUps"].as_array().cloned())
         .unwrap_or_default()
 }
 
-/// The `stats` that the committed record at `HEAD` holds for `run`. `None` when the record is
-/// missing, unreadable or has no `stats`.
-pub(crate) fn committed_stats(top: &Path, folder: &str) -> Option<Value> {
-    let record = path(folder);
-    read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
-        .filter(|record| record["schema"] == SCHEMA)
+/// The `stats` that the record of `run` holds, read from the record ref first and then from
+/// `HEAD`. `None` when the record is missing, unreadable or has no `stats`.
+pub fn committed_stats(top: &Path, run: &str, folder: &str) -> Option<Value> {
+    record_value(top, run, folder)
         .and_then(|mut record| record.get_mut("stats").map(Value::take))
         .filter(|stats| !stats.is_null())
 }
@@ -960,74 +971,23 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
 /// The refusal code for a write that ADLC skips on origin's default branch.
 pub(crate) const SKIPPED_DEFAULT_BRANCH: &str = "run-record-default-branch";
 
-/// The short name of origin's default branch, when the clone knows it.
-fn default_branch(top: &Path) -> Option<String> {
-    let reference = match adlc_evidence::default_base(top).ok()? {
-        adlc_evidence::DefaultBase::Found(reference) => reference,
-        _ => return None,
-    };
-    let output = read(top, &["rev-parse", "--symbolic-full-name", reference]).ok()?;
-    let full = line(output.stdout);
-    full.strip_prefix("refs/remotes/origin/")
-        .map(str::to_string)
-        .filter(|name| !name.is_empty() && name != "HEAD")
-}
-
-/// Refuses to replace a checkout's copy of the record that differs from the branch tip, in the
-/// working tree or in the index, unless it already holds the new bytes.
-fn check_checkout_copy(
-    top: &Path,
-    checkout: &Path,
-    folder: &str,
-    at_tip: Option<&[u8]>,
-    bytes: &[u8],
-    written: Option<&Written>,
-) -> Result<(), Refusal> {
-    let record = path(folder);
-    let file = checkout.join(&record);
-    let dirty = |copy: &[u8]| copy != bytes && Some(copy) != at_tip;
-    match std::fs::symlink_metadata(&file) {
-        Ok(meta) if meta.is_file() => {
-            let copy = std::fs::read(&file).map_err(|e| unreadable(&record, e))?;
-            if dirty(&copy) {
-                return Err(forged(folder, written));
-            }
-        }
-        Ok(_) => return Err(forged(folder, written)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(unreadable(&record, error)),
-    }
-    let checkout = checkout.to_string_lossy();
-    let staged = read(
-        top,
-        &["-C", &checkout, "cat-file", "blob", &format!(":{record}")],
-    )?;
-    if staged.status.success() && dirty(&staged.stdout) {
-        return Err(forged(folder, written));
-    }
-    Ok(())
-}
-
-/// A record commit that ADLC made, with what it needs to take the commit back.
+/// A record commit that ADLC made on the record ref, with what it needs to take it back.
 #[derive(Debug)]
 pub(crate) struct Commit {
     pub commit: String,
-    tip: String,
     reference: String,
-    checkout: Option<std::path::PathBuf>,
-    /// The record's blob id and bytes at the old tip, when it held one.
-    before: Option<(String, Vec<u8>)>,
+    /// The ref's previous tip, when it had one.
+    previous_tip: Option<String>,
     previous: Option<Written>,
-    /// The run files that the commit folded and deleted, as the old tip held them.
-    deleted: Vec<RunFile>,
     previous_run_files: std::collections::BTreeMap<String, Value>,
+    previous_digests: std::collections::BTreeMap<String, String>,
+    previous_stats: Option<Value>,
 }
 
 /// A run file at the branch tip that the record commit folds and deletes.
 #[derive(Debug)]
 struct RunFile {
     path: String,
-    blob: String,
     bytes: Vec<u8>,
 }
 
@@ -1071,57 +1031,10 @@ fn run_files_at(top: &Path, tip: &str, folder: &str) -> Result<Vec<RunFile>, Ref
         }
         files.push(RunFile {
             path: path.to_string(),
-            blob: blob.to_string(),
             bytes: bytes.stdout,
         });
     }
     Ok(files)
-}
-
-/// Refuses to delete a run file whose checkout copy differs from the branch tip, in the working
-/// tree or in the index: the change in it is not committed.
-fn check_checkout_run_file(top: &Path, checkout: &Path, file: &RunFile) -> Result<(), Refusal> {
-    let uncommitted = || {
-        Refusal::new(
-            "run-record-write",
-            format!(
-                "{} has changes that are not committed, and the finish folds it into the run record.",
-                file.path
-            ),
-            format!(
-                "Commit {} or restore it with `git checkout -- {}`, then call done.",
-                file.path, file.path
-            ),
-        )
-    };
-    match std::fs::symlink_metadata(checkout.join(&file.path)) {
-        Ok(meta) if meta.is_file() => {
-            let copy =
-                std::fs::read(checkout.join(&file.path)).map_err(|e| unreadable(&file.path, e))?;
-            if copy != file.bytes {
-                return Err(uncommitted());
-            }
-        }
-        Ok(_) => return Err(uncommitted()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(unreadable(&file.path, error)),
-    }
-    let checkout = checkout.to_string_lossy();
-    let staged = read(
-        top,
-        &[
-            "-C",
-            &checkout,
-            "rev-parse",
-            "-q",
-            "--verify",
-            &format!(":{}", file.path),
-        ],
-    )?;
-    if staged.status.success() && line(staged.stdout) != file.blob {
-        return Err(uncommitted());
-    }
-    Ok(())
 }
 
 fn update_index_entry(
@@ -1160,80 +1073,57 @@ fn update_index_entry(
 /// When the tip already holds the same bytes and no file to fold, ADLC makes no commit. On success, `st.run_record` names the
 /// commit that holds the bytes. Returns the new commit, if ADLC made one.
 pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Refusal> {
-    let Some(branch) = st.branch.clone() else {
-        return Err(write_failed(
-            "The run has no branch, so ADLC cannot commit the run record.",
-        ));
-    };
     let record = path(st.folder());
-    let reference = format!("refs/heads/{branch}");
-    let tip = read(
-        top,
-        &[
-            "rev-parse",
-            "--verify",
-            "-q",
-            &format!("{reference}^{{commit}}"),
-        ],
-    )?;
-    if !tip.status.success() {
-        return Err(write_failed(format!(
-            "Branch {branch} has no commit, so ADLC cannot commit the run record."
-        )));
-    }
-    let tip = line(tip.stdout);
-    if default_branch(top).as_deref() == Some(branch.as_str()) {
-        return Err(Refusal::new(
-            SKIPPED_DEFAULT_BRANCH,
-            format!(
-                "Branch {branch} is origin's default branch, so ADLC does not commit the run record there."
-            ),
-            "Run the work on its own branch to keep the run record in a commit.",
-        ));
-    }
-    // The run files at the tip go into the record, and the record commit deletes them. An empty
-    // file is deleted and not kept.
-    let deleted = run_files_at(top, &tip, st.folder())?;
+    let reference = adlc_evidence::record_ref(&st.run)
+        .map_err(|e| write_failed(format!("Cannot name the run record ref: {}", e.message)))?;
+    // Older runs committed their step files on the branch. Those files stay on the branch, and
+    // the record still holds their content.
     let mut run_files = st.run_files.clone();
-    for file in &deleted {
-        let name = file.path.rsplit('/').next().unwrap_or_default();
-        if let Some(value) = adlc_evidence::run_data::folded_value(&file.bytes) {
-            run_files.insert(name.to_string(), value);
+    if let Some(branch) = st.branch.clone()
+        && let Ok(tip) = read(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("refs/heads/{branch}^{{commit}}"),
+            ],
+        )
+        && tip.status.success()
+    {
+        let tip = line(tip.stdout);
+        for file in run_files_at(top, &tip, st.folder())? {
+            let name = file.path.rsplit('/').next().unwrap_or_default();
+            if !run_files.contains_key(name)
+                && let Some(value) = adlc_evidence::run_data::folded_value(&file.bytes)
+            {
+                run_files.insert(name.to_string(), value);
+            }
         }
     }
-    // The state takes the folded files only when the commit is made.
+    let previous_run_files = st.run_files.clone();
+    let previous_digests = st.run_file_digests.clone();
     let public = public_hosts(top, st)
         .map_err(|refusal| write_failed(format!("{} {}", refusal.message, refusal.next)))?;
-    let previous_run_files = std::mem::replace(&mut st.run_files, run_files);
+    st.run_files = run_files.clone();
     let bytes = bytes_with(st, public.as_deref());
-    let run_files = std::mem::replace(&mut st.run_files, previous_run_files.clone());
+    st.run_files = previous_run_files.clone();
     let sha256 = adlc_evidence::sha256(&bytes);
-    let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
-    if held.status.success() && held.stdout == bytes && deleted.is_empty() {
-        st.run_record = Some(Written {
-            commit: tip,
-            sha256,
-        });
-        return Ok(None);
-    }
-    let before = if held.status.success() {
-        let blob = read(top, &["rev-parse", &format!("{tip}:{record}")])?;
-        Some((line(blob.stdout), held.stdout.clone()))
-    } else {
-        None
-    };
-    let checkout = crate::git::checkout_of(top, &branch)?;
-    if let Some(checkout) = &checkout {
-        check_checkout_copy(
-            top,
-            checkout,
-            st.folder(),
-            held.status.success().then_some(held.stdout.as_slice()),
-            &bytes,
-            st.run_record.as_ref(),
-        )?;
-        for file in &deleted {
-            check_checkout_run_file(top, checkout, file)?;
+    let previous_tip = adlc_evidence::resolve_ref(top, &reference)
+        .map_err(|e| write_failed(format!("Cannot read the run record ref: {}", e.message)))?;
+    let previous_stats = previous_tip
+        .as_deref()
+        .and_then(|tip| record_at(top, tip, st.folder()))
+        .and_then(|mut record| record.get_mut("stats").map(Value::take))
+        .filter(|stats| !stats.is_null());
+    if let Some(tip) = previous_tip.as_deref() {
+        let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
+        if held.status.success() && held.stdout == bytes {
+            st.run_record = Some(Written {
+                commit: tip.to_owned(),
+                sha256,
+            });
+            return Ok(None);
         }
     }
     let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
@@ -1252,7 +1142,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     let index = tempfile_index(top, &st.run);
     let _ = std::fs::remove_file(&index);
     let tree = (|| {
-        run_git(top, &["read-tree", &tip], &[], Some(&index))?;
+        run_git(top, &["read-tree", "--empty"], &[], Some(&index))?;
         run_git(
             top,
             &[
@@ -1264,34 +1154,20 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             &[],
             Some(&index),
         )?;
-        for file in &deleted {
-            run_git(
-                top,
-                &["update-index", "--force-remove", "--", &file.path],
-                &[],
-                Some(&index),
-            )?;
-        }
         run_git(top, &["write-tree"], &[], Some(&index)).map(line)
     })();
     let _ = std::fs::remove_file(&index);
     let tree = tree?;
-    let parent = amendable_record_parent(top, st, &tip).unwrap_or_else(|| tip.clone());
-    let commit = line(run_git(
-        top,
-        &[
-            "commit-tree",
-            if sign { "-S" } else { "--no-gpg-sign" },
-            &tree,
-            "-p",
-            &parent,
-            "-m",
-            COMMIT_MESSAGE,
-        ],
-        &[],
-        None,
-    )
-    .map_err(|refusal| {
+    let mut args = vec![
+        "commit-tree",
+        if sign { "-S" } else { "--no-gpg-sign" },
+        &tree,
+    ];
+    if let Some(tip) = previous_tip.as_deref() {
+        args.extend(["-p", tip]);
+    }
+    args.extend(["-m", COMMIT_MESSAGE]);
+    let commit = line(run_git(top, &args, &[], None).map_err(|refusal| {
         if sign {
             Refusal::new(
                 "run-record-write",
@@ -1305,40 +1181,12 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             refusal
         }
     })?);
-    let gone: Vec<&str> = deleted.iter().map(|file| file.path.as_str()).collect();
-    verify_record_commit(top, &tip, &parent, &commit, &record, &gone, st.folder())?;
-    if let Some(checkout) = &checkout {
-        place(checkout, st.folder(), &bytes)?;
+    let mut update = vec!["update-ref", "-m", COMMIT_MESSAGE, &reference, &commit];
+    if let Some(tip) = previous_tip.as_deref() {
+        update.push(tip);
     }
-    run_git(
-        top,
-        &[
-            "update-ref",
-            "-m",
-            COMMIT_MESSAGE,
-            &reference,
-            &commit,
-            &tip,
-        ],
-        &[],
-        None,
-    )?;
-    if let Some(checkout) = &checkout {
-        update_index_entry(top, checkout, &record, Some(&blob))?;
-        for file in &deleted {
-            match std::fs::remove_file(checkout.join(&file.path)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(write_failed(format!(
-                        "Cannot remove {}: {error}.",
-                        file.path
-                    )));
-                }
-            }
-            update_index_entry(top, checkout, &file.path, None)?;
-        }
-    }
+    run_git(top, &update, &[], None)?;
+    let _ = adlc_evidence::push_ref(top, &reference);
     st.run_files = run_files;
     let previous = st.run_record.replace(Written {
         commit: commit.clone(),
@@ -1346,88 +1194,13 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     });
     Ok(Some(Commit {
         commit,
-        tip,
         reference,
-        checkout,
-        before,
+        previous_tip,
         previous,
-        deleted,
         previous_run_files,
+        previous_digests,
+        previous_stats,
     }))
-}
-
-/// When `tip` is an unpushed, unreferenced `chore(adlc): record the run` commit of this run,
-/// returns its sole parent so [`write`] amends `tip` instead of stacking another record commit.
-/// Never amends a commit that has been pushed, named by a statement, or is the run base.
-fn amendable_record_parent(top: &Path, st: &RunState, tip: &str) -> Option<String> {
-    if st.branch_pushed.as_deref() == Some(tip) {
-        return None;
-    }
-    let subject = read(top, &["log", "-1", "--format=%s", "--end-of-options", tip])
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| line(out.stdout))?;
-    if subject != COMMIT_MESSAGE {
-        return None;
-    }
-    if !adlc_packs::changes::is_record_commit(top, st.folder(), tip) {
-        return None;
-    }
-    let parents = read(
-        top,
-        &[
-            "rev-list",
-            "--parents",
-            "--max-count=1",
-            "--end-of-options",
-            tip,
-        ],
-    )
-    .ok()
-    .filter(|out| out.status.success())
-    .map(|out| line(out.stdout))?;
-    let [_, parent] = parents.split(' ').collect::<Vec<_>>()[..] else {
-        return None;
-    };
-    let on_origin = read(
-        top,
-        &[
-            "for-each-ref",
-            "--count=1",
-            "--contains",
-            tip,
-            "refs/remotes/origin/",
-        ],
-    )
-    .ok()?;
-    if !on_origin.status.success() || !on_origin.stdout.is_empty() {
-        return None;
-    }
-    let chain = adlc_evidence::read_chain(top, &st.run).ok()?;
-    for (_, bytes) in chain {
-        let statement: adlc_evidence::Statement = serde_json::from_slice(&bytes).ok()?;
-        if statement
-            .subject
-            .iter()
-            .any(|subject| subject.digest.git_commit == tip)
-        {
-            return None;
-        }
-    }
-    if let Ok(repo) = crate::git::discover(top) {
-        let dir = crate::state::run_dir(&repo.common_dir, &st.run);
-        if adlc_packs::changes::base(&dir).ok().as_deref() == Some(tip) {
-            return None;
-        }
-        if crate::pull_request_step::early_draft::stored(&dir)
-            .and_then(|record| record.commit)
-            .as_deref()
-            == Some(tip)
-        {
-            return None;
-        }
-    }
-    Some(parent.to_owned())
 }
 
 /// Refuses a record commit that is not the tip plus the record, less the folded run files
@@ -1478,53 +1251,32 @@ fn verify_record_commit(
     Ok(())
 }
 
-/// Takes back a record commit that nothing else has used yet: the branch returns to the old
-/// tip, and the checkout's file and index entry return to what the old tip held.
+/// Takes back a record commit that nothing else has used yet: the record ref returns to its
+/// old tip, or is deleted when the run had no record.
 pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Refusal> {
-    run_git(
-        top,
-        &[
+    let args: Vec<&str> = match &made.previous_tip {
+        Some(tip) => vec![
             "update-ref",
             "-m",
             "adlc: take back the run record",
             &made.reference,
-            &made.tip,
+            tip,
             &made.commit,
         ],
-        &[],
-        None,
-    )?;
-    let record = path(st.folder());
-    if let Some(checkout) = &made.checkout {
-        let file = checkout.join(&record);
-        match &made.before {
-            Some((_, bytes)) => place(checkout, st.folder(), bytes)?,
-            None => {
-                let _ = std::fs::remove_file(&file);
-            }
-        }
-        update_index_entry(
-            top,
-            checkout,
-            &record,
-            made.before.as_ref().map(|(blob, _)| blob.as_str()),
-        )?;
-        for file in &made.deleted {
-            std::fs::write(checkout.join(&file.path), &file.bytes)
-                .map_err(|e| write_failed(format!("Cannot restore {}: {e}.", file.path)))?;
-            update_index_entry(top, checkout, &file.path, Some(&file.blob))?;
-        }
-    }
-    let had_record = made.previous.is_some();
+        None => vec![
+            "update-ref",
+            "-d",
+            "-m",
+            "adlc: take back the run record",
+            &made.reference,
+            &made.commit,
+        ],
+    };
+    run_git(top, &args, &[], None)?;
     st.run_record = made.previous;
     st.run_files = made.previous_run_files;
-    // Restore the section of the previous record when it had one. A first record takes the
-    // section again from the log.
-    st.stats = if had_record {
-        committed_stats(top, st.folder())
-    } else {
-        None
-    };
+    st.run_file_digests = made.previous_digests;
+    st.stats = made.previous_stats;
     Ok(())
 }
 
@@ -1928,6 +1680,14 @@ mod tests {
         st
     }
 
+    fn record_on_ref(top: &Path) -> String {
+        git(
+            top,
+            &["show", &format!("refs/adlc/record/T-1:{}", path("T-1"))],
+        )
+        .unwrap()
+    }
+
     #[test]
     fn follow_ups_are_committed_and_readable_after_the_run_folder_is_gone() {
         let repo = crate::testutil::temp_repo("run-record-follow-ups");
@@ -1947,17 +1707,16 @@ mod tests {
         st.follow_ups = vec![entry.clone(), disputed.clone()];
         assert!(has_entries(&st));
         write(top, &mut st).unwrap().expect("a new commit");
-        let record: Value =
-            serde_json::from_slice(&std::fs::read(top.join(path("T-1"))).unwrap()).unwrap();
+        let record: Value = serde_json::from_str(&record_on_ref(top)).unwrap();
         assert_eq!(record["schema"], SCHEMA);
         assert_eq!(record["followUps"], json!([entry, disputed]));
-        // Another clone has the committed file and no run folder.
-        std::fs::remove_file(top.join(path("T-1"))).unwrap();
+        // Another clone has the record on its ref and no run folder.
+        assert!(!top.join(path("T-1")).exists());
         assert_eq!(
-            committed_follow_ups(top, "T-1"),
+            committed_follow_ups(top, "T-1", "T-1"),
             vec![entry.clone(), disputed.clone()]
         );
-        assert!(committed_follow_ups(top, "T-2").is_empty());
+        assert!(committed_follow_ups(top, "T-2", "T-2").is_empty());
         let nothing = crate::testutil::temp_dir("run-record-no-run-folder");
         let groups = crate::review_findings::groups_or_record(top, &nothing, "T-1")
             .expect("from the record");
@@ -1979,15 +1738,24 @@ mod tests {
         let mut st = written_state();
 
         let commit = write(top, &mut st).unwrap().expect("a new commit").commit;
-        assert_eq!(head(top), commit);
+        assert_eq!(head(top), base, "the run branch does not move");
         assert_eq!(status(top), "", "the tree stays clean");
+        assert_eq!(
+            git(
+                top,
+                &["for-each-ref", "--format=%(refname)", "refs/adlc/record/"]
+            )
+            .unwrap()
+            .trim(),
+            "refs/adlc/record/T-1"
+        );
         let parents = git(top, &["rev-list", "--parents", "-n", "1", &commit]).unwrap();
-        assert_eq!(parents.split_whitespace().nth(1), Some(base.as_str()));
-        let changed = git(top, &["diff", "--name-only", &base, &commit]).unwrap();
-        assert_eq!(changed.trim(), path("T-1"));
+        assert_eq!(parents.split_whitespace().count(), 1);
+        let listed = git(top, &["ls-tree", "-r", "--name-only", &commit]).unwrap();
+        assert_eq!(listed.trim(), path("T-1"));
         let message = git(top, &["log", "-1", "--format=%s", &commit]).unwrap();
         assert_eq!(message.trim(), COMMIT_MESSAGE);
-        assert_eq!(std::fs::read(top.join(path("T-1"))).unwrap(), bytes(&st));
+        assert_eq!(record_on_ref(top), String::from_utf8(bytes(&st)).unwrap());
         let written = st.run_record.clone().unwrap();
         assert_eq!(written.commit, commit);
         assert_eq!(written.sha256, adlc_evidence::sha256(&bytes(&st)));
@@ -1999,10 +1767,10 @@ mod tests {
         // A restarted core or a retried done with the same state makes no second commit.
         let mut again = written_state();
         assert!(write(top, &mut again).unwrap().is_none());
-        assert_eq!(head(top), commit);
+        assert_eq!(head(top), base);
         assert_eq!(again.run_record, Some(written.clone()));
 
-        // The written copy passes the agent-write check.
+        // No working copy exists, so the agent-write check passes.
         check_unwritten(top, "T-1", Some(&written)).unwrap();
     }
 
@@ -2025,20 +1793,31 @@ mod tests {
         assert_eq!(refusal.code, "replace-ref");
         assert!(refusal.message.contains("refs/replace/"), "{refusal:?}");
 
+        git(top, &["update-ref", "refs/adlc/record/T-1", &good]).unwrap();
         let mut st = written_state();
         let commit = write(top, &mut st).unwrap().expect("a new commit").commit;
-        let changed = git(
+        let listed = git(
             top,
             &[
                 "--no-replace-objects",
-                "diff",
+                "ls-tree",
+                "-r",
                 "--name-only",
-                &good,
                 &commit,
             ],
         )
         .unwrap();
-        assert_eq!(changed.trim(), path("T-1"));
+        assert_eq!(listed.trim(), path("T-1"));
+        let recorded = git(
+            top,
+            &[
+                "--no-replace-objects",
+                "show",
+                &format!("{commit}:{}", path("T-1")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(recorded, String::from_utf8(bytes(&st)).unwrap());
         let parent = git(
             top,
             &["--no-replace-objects", "rev-parse", &format!("{commit}^")],
@@ -2076,25 +1855,24 @@ mod tests {
         write(top, &mut st).unwrap();
         let written = st.run_record.clone().unwrap();
         let file = top.join(path("T-1"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 
         std::fs::write(&file, "{\"run\":\"T-1\",\"decisions\":[]}\n").unwrap();
         let refusal = check_unwritten(top, "T-1", Some(&written)).unwrap_err();
         assert_eq!(refusal.code, "run-record-forged");
         assert!(refusal.next.contains(&written.commit), "{}", refusal.next);
 
-        // A committed change is refused after the working copy is restored.
-        git(top, &["commit", "-q", "-am", "Forged change"]).unwrap();
+        // A committed copy is refused while its bytes differ.
+        git(top, &["add", "-A"]).unwrap();
+        git(top, &["commit", "-q", "-m", "Forged change"]).unwrap();
         assert_eq!(
             check_unwritten(top, "T-1", Some(&written))
                 .unwrap_err()
                 .code,
             "run-record-forged"
         );
-        git(
-            top,
-            &["checkout", "-q", &written.commit, "--", &path("T-1")],
-        )
-        .unwrap();
+        // A copy with ADLC's bytes commits and passes.
+        std::fs::write(&file, record_on_ref(top)).unwrap();
         git(top, &["commit", "-q", "-am", "Restore the record"]).unwrap();
         check_unwritten(top, "T-1", Some(&written)).unwrap();
 
@@ -2113,53 +1891,27 @@ mod tests {
         write(top, &mut st).unwrap();
         let written = st.run_record.clone().unwrap();
         let file = top.join(path("T-1"));
-        let own = std::fs::read(&file).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let own = record_on_ref(top).into_bytes();
         let changed = "{\"run\":\"T-1\",\"decisions\":[]}\n";
 
-        // Nothing changed: nothing to restore.
+        // A new record lives on its ref, so there is no working copy to restore.
+        assert!(!file.exists());
         assert_eq!(restore(top, &mut st).unwrap(), None);
 
-        // A changed copy in the working tree and the index goes back to ADLC's bytes.
+        // An agent written copy is refused until it holds ADLC's bytes.
         std::fs::write(&file, changed).unwrap();
-        git(top, &["add", "--", &path("T-1")]).unwrap();
-        assert_eq!(restore(top, &mut st).unwrap(), Some(Restored::Checkout));
-        assert_eq!(std::fs::read(&file).unwrap(), own);
-        assert_eq!(status(top), "", "the tree is clean");
-        assert_eq!(st.run_record, Some(written.clone()));
-        check_unwritten(top, "T-1", st.run_record.as_ref()).unwrap();
-
-        // A committed change gets one restore commit on top, and the state names it.
-        std::fs::write(&file, changed).unwrap();
-        git(top, &["commit", "-q", "-am", "Change the record"]).unwrap();
-        let agent = head(top);
-        let Some(Restored::Commit(commit)) = restore(top, &mut st).unwrap() else {
-            panic!("expected a restore commit");
-        };
-        assert_eq!(head(top), commit);
-        let parent = git(top, &["rev-parse", &format!("{commit}^")]).unwrap();
-        assert_eq!(parent.trim(), agent);
-        let message = git(top, &["log", "-1", "--format=%s", &commit]).unwrap();
-        assert_eq!(message.trim(), RESTORE_MESSAGE);
-        assert_eq!(std::fs::read(&file).unwrap(), own);
-        assert_eq!(status(top), "", "the tree is clean");
-        let restored = st.run_record.clone().unwrap();
         assert_eq!(
-            (restored.commit.as_str(), restored.sha256.as_str()),
-            (commit.as_str(), written.sha256.as_str())
-        );
-        check_unwritten(top, "T-1", st.run_record.as_ref()).unwrap();
-
-        // Off the run branch ADLC makes no commit, and the check still refuses.
-        std::fs::write(&file, changed).unwrap();
-        git(top, &["commit", "-q", "-am", "Change it again"]).unwrap();
-        git(top, &["checkout", "-q", "--detach"]).unwrap();
-        assert_eq!(restore(top, &mut st).unwrap(), None);
-        assert_eq!(
-            check_unwritten(top, "T-1", st.run_record.as_ref())
+            check_unwritten(top, "T-1", Some(&written))
                 .unwrap_err()
                 .code,
             "run-record-forged"
         );
+        std::fs::write(&file, &own).unwrap();
+        check_unwritten(top, "T-1", Some(&written)).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        check_unwritten(top, "T-1", Some(&written)).unwrap();
+        assert_eq!(status(top), "", "the tree is clean");
     }
 
     #[test]
@@ -2193,7 +1945,7 @@ mod tests {
             });
             st.run_record = None;
             write(top, &mut st).unwrap();
-            let text = std::fs::read_to_string(top.join(path("T-1"))).unwrap();
+            let text = record_on_ref(top);
             assert_eq!(
                 !text.contains("wiki.example.internal"),
                 *hidden,
@@ -2210,84 +1962,73 @@ mod tests {
     }
 
     #[test]
-    fn the_write_keeps_a_differing_checkout_copy_and_other_staged_changes() {
+    fn the_write_keeps_other_staged_changes() {
         let repo = crate::testutil::temp_repo("run-record-staged");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
-        let file = top.join(path("T-1"));
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "{}\n").unwrap();
         std::fs::write(top.join("notes.txt"), "staged\n").unwrap();
         git(top, &["add", "--", "notes.txt"]).unwrap();
-
-        // An untracked copy with other bytes stays, and ADLC makes no commit.
         let mut st = written_state();
-        let refusal = write(top, &mut st).unwrap_err();
-        assert_eq!(refusal.code, "run-record-forged");
-        assert_eq!(std::fs::read(&file).unwrap(), b"{}\n");
-        assert_eq!(head(top), base);
-        assert_eq!(st.run_record, None);
-
-        // A staged copy with other bytes stays too.
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "{}\n").unwrap();
-        git(top, &["add", "--", &path("T-1")]).unwrap();
-        std::fs::write(&file, bytes(&st)).unwrap();
-        assert_eq!(write(top, &mut st).unwrap_err().code, "run-record-forged");
-        assert_eq!(head(top), base);
-
-        // A copy that already holds the new bytes is fine; other staged changes stay staged.
-        git(top, &["rm", "-q", "-f", "--cached", "--", &path("T-1")]).unwrap();
         let commit = write(top, &mut st).unwrap().unwrap().commit;
+        assert_eq!(head(top), base, "the branch does not move");
         let changed = git(top, &["show", "--name-only", "--format=", &commit]).unwrap();
         assert_eq!(changed.trim(), path("T-1"));
         assert_eq!(status(top), "A  notes.txt\n");
     }
 
     #[test]
-    fn the_default_branch_and_a_detached_head_get_no_record() {
+    fn the_default_branch_and_a_detached_head_still_get_a_record() {
         let repo = crate::testutil::temp_repo("run-record-default");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
         git(top, &["update-ref", "refs/remotes/origin/master", &base]).unwrap();
         let mut st = written_state();
-        let refusal = write(top, &mut st).unwrap_err();
-        assert_eq!(refusal.code, SKIPPED_DEFAULT_BRANCH);
-        assert_eq!(head(top), base);
+        write(top, &mut st).unwrap().expect("a new commit");
+        assert_eq!(head(top), base, "the default branch does not move");
         assert_eq!(status(top), "");
+        assert_eq!(record_on_ref(top), String::from_utf8(bytes(&st)).unwrap());
 
-        // A run without a branch, as on a detached HEAD, gets no commit either.
+        // A run without a branch, as on a detached HEAD, gets a record on its ref too.
         git(top, &["checkout", "-q", "--detach"]).unwrap();
         st.branch = None;
-        assert_eq!(write(top, &mut st).unwrap_err().code, "run-record-write");
+        st.answers
+            .push(answer("D2", "Short", None, AnswerBy::Owner, 50));
+        write(top, &mut st).unwrap().expect("a new commit");
         assert_eq!(head(top), base);
-        assert_eq!(st.run_record, None);
+        assert_eq!(record_on_ref(top), String::from_utf8(bytes(&st)).unwrap());
     }
 
     #[test]
-    fn a_moved_tip_refuses_the_ref_update() {
+    fn a_moved_ref_refuses_the_ref_update() {
         let repo = crate::testutil::temp_repo("run-record-moved");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
-        git(top, &["branch", "run-branch"]).unwrap();
         let mut st = written_state();
-        st.branch = Some("run-branch".into());
         let made = write(top, &mut st).unwrap().unwrap();
-        // Another writer moves the branch; taking the record back must not clobber it.
-        git(top, &["update-ref", "refs/heads/run-branch", "HEAD"]).unwrap();
+        // Another writer moves the record ref; taking the record back must not clobber it.
+        let other = git(
+            top,
+            &[
+                "commit-tree",
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "-m",
+                "Other",
+            ],
+        )
+        .unwrap();
+        git(top, &["update-ref", "refs/adlc/record/T-1", other.trim()]).unwrap();
         assert_eq!(
             undo(top, &mut st, made).unwrap_err().code,
             "run-record-write"
         );
-        let tip = git(top, &["rev-parse", "run-branch"]).unwrap();
-        assert_eq!(tip.trim(), head(top));
+        let tip = git(top, &["rev-parse", "refs/adlc/record/T-1"]).unwrap();
+        assert_eq!(tip.trim(), other.trim());
     }
 
     #[test]
-    fn a_branch_without_a_checkout_gets_the_commit_and_the_current_tree_stays() {
+    fn a_branch_without_a_checkout_gets_the_record_on_its_ref() {
         let repo = crate::testutil::temp_repo("run-record-elsewhere");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
@@ -2298,11 +2039,14 @@ mod tests {
 
         let commit = write(top, &mut st).unwrap().unwrap().commit;
         assert_eq!(head(top), main, "the checked-out branch does not move");
+        assert_eq!(
+            git(top, &["rev-parse", "run-branch"]).unwrap().trim(),
+            main,
+            "the run branch does not move"
+        );
         assert_eq!(status(top), "");
-        let tip = git(top, &["rev-parse", "run-branch"]).unwrap();
-        assert_eq!(tip.trim(), commit);
         let held = git(top, &["show", &format!("{commit}:{}", path("T-1"))]).unwrap();
-        assert_eq!(held.as_bytes(), bytes(&st));
+        assert_eq!(held, String::from_utf8(bytes(&st)).unwrap());
     }
 
     #[test]
@@ -2330,47 +2074,20 @@ mod tests {
         let tip = head(top);
         let mut st = written_state();
 
-        // An uncommitted change to a folded file refuses, and nothing changes.
-        std::fs::write(folder.join("questions.json"), "[]").unwrap();
-        let refusal = write(top, &mut st).unwrap_err();
-        assert!(
-            refusal.message.contains("questions.json"),
-            "{}",
-            refusal.message
-        );
-        assert_eq!(head(top), tip);
-        assert!(st.run_files.is_empty() && st.run_record.is_none());
-        git(top, &["checkout", "--", ".adlc/changes/T-1/questions.json"]).unwrap();
-
         let made = write(top, &mut st).unwrap().expect("a new commit");
+        assert_eq!(head(top), tip, "the run branch does not move");
         assert_eq!(status(top), "", "the tree stays clean");
-        let changed = git(top, &["diff", "--name-status", &tip, &made.commit]).unwrap();
-        let mut changed: Vec<&str> = changed.lines().collect();
-        changed.sort_unstable();
-        assert_eq!(
-            changed,
-            [
-                "A\t.adlc/changes/T-1/run-record.json",
-                "D\t.adlc/changes/T-1/premortem.json",
-                "D\t.adlc/changes/T-1/questions.json",
-                "D\t.adlc/changes/T-1/review-r1-tests.json",
-            ]
-        );
+        // The older branch-committed run files stay on the branch.
         let kept = git(
             top,
             &["ls-tree", "--name-only", "HEAD", ".adlc/changes/T-1/"],
         )
         .unwrap();
-        assert_eq!(
-            kept.lines().collect::<Vec<_>>(),
-            [
-                ".adlc/changes/T-1/run-record.json",
-                ".adlc/changes/T-1/spec.md",
-                ".adlc/changes/T-1/ticket.json",
-            ]
+        assert!(
+            kept.contains("questions.json") && kept.contains("review-r1-tests.json"),
+            "{kept}"
         );
-        let record: Value =
-            serde_json::from_slice(&std::fs::read(folder.join(RUN_RECORD)).unwrap()).unwrap();
+        let record: Value = serde_json::from_str(&record_on_ref(top)).unwrap();
         assert_eq!(
             record["runFiles"],
             json!({
@@ -2379,40 +2096,38 @@ mod tests {
             })
         );
         assert_eq!(json!(st.run_files), record["runFiles"]);
-        // Readers find the folded copy.
-        assert_eq!(
-            adlc_evidence::run_data::read_run_file(&folder, "questions.json").unwrap(),
-            br#"[{"id":"D2","options":[],"text":"Which name?"}]"#
-        );
 
         // A later finish keeps what it folded before and makes no commit for the same bytes.
         let mut again = st.clone();
         assert!(write(top, &mut again).unwrap().is_none());
 
-        // Undo brings back the files, their index entries and the state.
+        // Undo removes the ref and restores the state.
         undo(top, &mut st, made).unwrap();
         assert_eq!(head(top), tip);
         assert_eq!(status(top), "", "the tree stays clean");
-        for (name, text) in files {
-            assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), text);
-        }
+        assert!(
+            git(
+                top,
+                &["rev-parse", "--verify", "-q", "refs/adlc/record/T-1"]
+            )
+            .is_err()
+        );
         assert!(st.run_files.is_empty());
         assert_eq!(st.run_record, None);
     }
 
     #[test]
-    fn undo_restores_the_branch_the_checkout_and_the_state() {
+    fn undo_restores_the_record_ref_and_the_state() {
         let repo = crate::testutil::temp_repo("run-record-undo");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let base = head(top);
         let mut st = written_state();
         let first = write(top, &mut st).unwrap().unwrap();
         let written = st.run_record.clone();
-        let tip = head(top);
-        assert_eq!(tip, first.commit);
+        assert_eq!(head(top), base);
 
-        // A newer answer changes the bytes, so ADLC amends the unpushed record commit,
-        // keeping one record commit on top of Base; undo still returns to the first commit.
+        // A newer answer changes the bytes and adds one commit on the record ref.
         st.answers.push(answer(
             "D2",
             "Use the short form",
@@ -2420,37 +2135,37 @@ mod tests {
             AnswerBy::Owner,
             50,
         ));
-        let base_before = git(top, &["rev-parse", "HEAD^"]).unwrap().trim().to_owned();
         let second = write(top, &mut st).unwrap().unwrap();
-        assert_ne!(head(top), tip);
         assert_eq!(
-            git(top, &["rev-parse", "HEAD^"]).unwrap().trim(),
-            base_before,
-            "unpushed record commit is amended in place"
+            git(top, &["rev-parse", &format!("{}^", second.commit)])
+                .unwrap()
+                .trim(),
+            first.commit
         );
-        // Once pushed, a later write stacks a new record commit instead of amending.
-        let mut pushed_st = st.clone();
-        pushed_st.branch_pushed = Some(head(top));
-        pushed_st
-            .answers
-            .push(answer("D3", "Keep history", None, AnswerBy::Owner, 60));
-        let stacked = write(top, &mut pushed_st).unwrap().unwrap();
-        assert_eq!(
-            git(top, &["rev-parse", "HEAD^"]).unwrap().trim(),
-            second.commit,
-            "pushed record commit is never amended"
-        );
-        undo(top, &mut pushed_st, stacked).unwrap();
+        // Undo of the second write returns the ref to the first commit.
         undo(top, &mut st, second).unwrap();
-        assert_eq!(head(top), tip);
+        assert_eq!(
+            git(top, &["rev-parse", "refs/adlc/record/T-1"])
+                .unwrap()
+                .trim(),
+            first.commit
+        );
+        assert_eq!(head(top), base);
         assert_eq!(status(top), "", "the tree stays clean");
         assert_eq!(st.run_record, written);
         check_unwritten(top, "T-1", written.as_ref()).unwrap();
 
-        // Undoing the first record removes the file and its index entry.
+        // Undoing the first record deletes the ref.
         undo(top, &mut st, first).unwrap();
         assert_eq!(status(top), "");
         assert!(!top.join(path("T-1")).exists());
         assert_eq!(st.run_record, None);
+        assert!(
+            git(
+                top,
+                &["rev-parse", "--verify", "-q", "refs/adlc/record/T-1"]
+            )
+            .is_err()
+        );
     }
 }

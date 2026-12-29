@@ -107,7 +107,7 @@ fn the_test_first_packet_lists_test_module_files_apart() {
         include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
-    // ADLC commits the plan files and its run fields when this done passes.
+    // The planning done passes and leaves the plan files for the first work commit.
     let approval = ask(&mut serve, "done", json!({}));
     // A full run waits for a person's plan approval (contract §6).
     assert_eq!(approval["step"], "plan-approval", "{approval}");

@@ -293,7 +293,7 @@ fn second_opinion_waits_for_a_new_verdict_each_round() {
     assert!(message.contains("earlier round"), "{reply}");
     let action = reply["refusal"]["next"].as_str().unwrap();
     assert!(
-        action.contains("wait for it to return, commit its file, then call done"),
+        action.contains("wait for it to return, then call done"),
         "{reply}"
     );
     assert!(action.contains("call next"), "{reply}");

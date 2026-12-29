@@ -122,16 +122,34 @@ pub fn practice_reviewer(id: &str) -> bool {
         .is_some_and(|(pack, practice)| id_part_valid(pack) && id_part_valid(practice))
 }
 
-/// The run files that stay on the branch after a finish. The finish folds every other listed
-/// file into the run record and deletes it (contract §7.2, "Folded run files").
-pub const KEPT: &[&str] = &["ticket.json", "spec.md", "practices.json", RUN_RECORD];
+/// The run files that stay on the branch after a finish. ADLC takes every other listed
+/// step file at `done` and stores it in run state and on the evidence ref (contract §7.2,
+/// "Folded run files").
+pub const KEPT: &[&str] = &["ticket.json", "spec.md", "practices.json"];
 
 /// The key of the run record that holds the folded run files, by file name.
 pub const FOLDED_KEY: &str = "runFiles";
 
-/// Whether the finish folds `file` into the run record and deletes it.
+/// Whether `done` takes `file` from the working tree into run state and the evidence ref.
 pub fn folds(file: &str) -> bool {
-    listed(file) && !KEPT.contains(&file)
+    listed(file) && !KEPT.contains(&file) && file != RUN_RECORD
+}
+
+/// The evidence name that a statement carries for the run file `file`.
+pub fn evidence_name(file: &str) -> String {
+    format!("run-file:{file}")
+}
+
+/// Whether `file` is a reviewer answer whose only content is that the reviewer finished with no
+/// findings. It stays on the evidence ref only and is left out of the run record.
+pub fn clean_reviewer_answer(file: &str, bytes: &[u8]) -> bool {
+    if !file.starts_with("review-r") {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| value["findings"].as_array().map(Vec::is_empty))
+        .unwrap_or(false)
 }
 
 /// The value that a folded run file keeps in the record. JSON text keeps its value; other text

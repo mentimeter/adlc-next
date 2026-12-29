@@ -371,7 +371,6 @@ fn approval_preserves_state_written_during_confirmation() {
 #[test]
 fn owner_approval_records_the_checks_contract() {
     let (_engine, repo, run, _) = setup();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let discovered = git::discover(&repo).unwrap();
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
     assert_eq!(
@@ -391,13 +390,9 @@ fn owner_approval_records_the_checks_contract() {
         .unwrap();
     let head = git_cmd(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(event["planCommit"], head.trim(), "{event}");
-    let spec = git_cmd(
-        &repo,
-        &[
-            "show",
-            &format!("{}:.adlc/changes/{run_folder}/spec.md", head.trim()),
-        ],
-    );
+    // A planning `done` commits no plan file, so the spec that the owner approved is the copy
+    // that ADLC keeps in run state (contract §7.2, "Plan files commit").
+    let spec = std::fs::read_to_string(dir.join("approved-spec.md")).unwrap();
     let spec = adlc_ticket::spec::parse(&spec).unwrap();
     let checks: Vec<_> = spec
         .checks()
