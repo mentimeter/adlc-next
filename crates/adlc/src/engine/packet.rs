@@ -1319,6 +1319,9 @@ impl Engine {
         }
         if let Some(round) = &feedback_round {
             packet["feedback"] = crate::reopen::packet_field(round);
+            if let Some(request) = round.get("ownerRequest") {
+                packet["ownerRequest"] = request.clone();
+            }
         }
         if finished {
             if let Some(error) = mutation_error {
