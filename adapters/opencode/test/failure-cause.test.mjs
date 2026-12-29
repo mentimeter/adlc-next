@@ -123,6 +123,27 @@ test("a core that stays silent after the time limit is stopped as a timeout", as
   assert.match(message, recovery);
 });
 
+test("a done keeps waiting while keep-alive lines arrive", async t => {
+  const value = await exercise(t, "heartbeat-done", { action: "done" });
+  assert.equal(value.result.ok, true, JSON.stringify(value));
+});
+
+test("a done that stops sending keep-alive lines is stopped as a timeout", async t => {
+  const message = await failure(t, "heartbeat-then-silent-done", { action: "done" });
+  only(message, "timeout");
+  assert.match(message, recovery);
+});
+
+for (const [name, mode, args] of [
+  ["with a limit field", "heartbeat-bad-fields", { action: "done" }],
+  ["for a non-done request", "heartbeat-for-status", { action: "status" }],
+]) {
+  test(`a heartbeat ${name} is a bad reply`, async t => {
+    const message = await failure(t, mode, args);
+    only(message, "reply");
+  });
+}
+
 test("a stopped core names the stalled request, its wait and the queue", async t => {
   const message = await failure(t, "silent-done", { action: "done" }, 2);
   only(message, "timeout");

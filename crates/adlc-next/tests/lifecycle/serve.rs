@@ -29,6 +29,96 @@ fn approve_announces_a_work_budget_before_its_final_reply() {
     assert_refusal(&frames[1], "no-run");
 }
 
+#[cfg(unix)]
+#[test]
+fn done_sends_heartbeats_only_when_asked() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let repo = scratch_repo("serve-done-heartbeat");
+    let child = support::command()
+        .arg("serve")
+        .current_dir(&repo.path)
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env("ADLC_NEXT_TEST_LIMITS", "heartbeat=20")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+    let mut input = child.0.stdin.take().unwrap();
+    let mut output = BufReader::new(child.0.stdout.take().unwrap());
+    fn send(input: &mut impl Write, request: &Value) {
+        writeln!(input, "{request}").unwrap();
+        input.flush().unwrap();
+    }
+    fn receive(output: &mut impl BufRead) -> Value {
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(line.trim()).unwrap()
+    }
+    send(
+        &mut input,
+        &json!({"id":"start","session":"s-1","op":"start","request":"Add a note"}),
+    );
+    let started = receive(&mut output);
+    assert_eq!(started["ok"], true, "{started}");
+    let folder = started["folder"].as_str().unwrap();
+    let notes = repo.path.join(".adlc/changes").join(folder);
+    std::fs::create_dir_all(&notes).unwrap();
+    let note = notes.join("stub-one.md");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&note)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    writeln!(
+        input,
+        "{}",
+        json!({"id":"d-1","session":"s-1","op":"done","replyHeartbeat":true})
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let mut heartbeats = 0;
+    loop {
+        let value = receive(&mut output);
+        if value.get("heartbeat") == Some(&json!(true)) {
+            assert_eq!(value, json!({"id":"d-1","heartbeat":true}));
+            heartbeats += 1;
+            if heartbeats == 2 {
+                std::fs::write(&note, "done\n").unwrap();
+            }
+            continue;
+        }
+        assert_eq!(value["id"], "d-1", "{value}");
+        assert_eq!(value["ok"], true, "{value}");
+        assert_eq!(value["step"], "stub-two", "{value}");
+        assert!(heartbeats >= 2, "no heartbeat before the reply: {value}");
+        break;
+    }
+
+    let note = notes.join("stub-two.md");
+    std::fs::write(&note, "done\n").unwrap();
+    send(&mut input, &json!({"id":"d-2","session":"s-1","op":"done"}));
+    let reply = receive(&mut output);
+    assert!(reply.get("heartbeat").is_none(), "{reply}");
+    assert_eq!(reply["id"], "d-2", "{reply}");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "stub-three", "{reply}");
+}
+
 #[test]
 fn serve_echoes_id_and_ok() {
     let repo = scratch_repo("serve-echo");

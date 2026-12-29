@@ -1649,9 +1649,10 @@ impl Engine {
         if marker.is_some() {
             // A pass can reach the certificate ref before the run state advances. The marker
             // records the chain tip at the start of the attempt, so ADLC can tell a pass that
-            // this attempt wrote from an older one. A pass from this attempt finishes the
-            // step without rerunning its check or appending another statement. Any other
-            // passing statement refuses, so ADLC neither reruns nor appends evidence.
+            // this attempt wrote from an older one. A pass for the current tree from this
+            // attempt finishes the step without rerunning its check or appending another
+            // statement. Passes recorded before the attempt are ignored, and a pass for other
+            // code runs the check. Without a usable tip, a pass refuses.
             let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
                 .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
             let last = entries.len().saturating_sub(1);
@@ -1675,6 +1676,7 @@ impl Engine {
                             .map(|index| index + 1)
                     }
                 });
+            let mut head_tree: Option<String> = None;
             for (index, (_, bytes)) in entries.into_iter().enumerate() {
                 let statement: adlc_evidence::Statement =
                     serde_json::from_slice(&bytes).map_err(|error| {
@@ -1706,17 +1708,37 @@ impl Engine {
                     && (statement.predicate.step == open.id
                         || (index == last && adlc_evidence::closing(&statement.predicate.step)))
                 {
-                    if first_new.is_some_and(|first| index >= first) {
-                        recovered_pass = true;
-                    } else {
-                        return Err(Refusal::new(
-                            "interrupted-evidence",
-                            format!(
-                                "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
-                                open.id
-                            ),
-                            "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
-                        ));
+                    match first_new {
+                        Some(first) if index < first => {}
+                        Some(_) => {
+                            let head_tree = match &head_tree {
+                                Some(tree) => tree,
+                                None => {
+                                    let tree = adlc_evidence::subject(&repo.top, "HEAD", None)
+                                        .map_err(|error| {
+                                            Refusal::new("evidence", error.message, error.next)
+                                        })?
+                                        .git_tree;
+                                    head_tree.insert(tree)
+                                }
+                            };
+                            let current_tree = statement.subject.iter().any(|subject| {
+                                subject.name == "change" && subject.digest.git_tree == *head_tree
+                            });
+                            if current_tree {
+                                recovered_pass = true;
+                            }
+                        }
+                        None => {
+                            return Err(Refusal::new(
+                                "interrupted-evidence",
+                                format!(
+                                    "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
+                                    open.id
+                                ),
+                                "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
+                            ));
+                        }
                     }
                 }
             }

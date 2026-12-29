@@ -118,8 +118,25 @@ for await (const line of createInterface({ input: process.stdin })) {
       await new Promise(resolve => setTimeout(resolve, 200));
       sendBudget(r.id, mode === "late-budget" ? 600000 : 0);
       if (mode === "late-budget") await new Promise(resolve => setTimeout(resolve, 800));
-    } else if (!["late-done", "slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight"].includes(mode)) sendBudget(r.id, 600000);
+    } else if (["heartbeat-done", "heartbeat-then-silent-done", "heartbeat-bad-fields"].includes(mode)) sendBudget(r.id, 60000);
+    else if (!["late-done", "slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight"].includes(mode)) sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  if ((mode === "heartbeat-done" || mode === "heartbeat-then-silent-done") && r.op === "done") {
+    const beats = mode === "heartbeat-done" ? 15 : 2;
+    for (let i = 0; i < beats; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      console.log(JSON.stringify({ id: r.id, heartbeat: true }));
+    }
+    if (mode === "heartbeat-then-silent-done") continue;
+  }
+  if (mode === "heartbeat-bad-fields" && r.op === "done") {
+    console.log(JSON.stringify({ id: r.id, heartbeat: true, replyTimeoutMs: 60000 }));
+    continue;
+  }
+  if (mode === "heartbeat-for-status" && r.op === "status") {
+    console.log(JSON.stringify({ id: r.id, heartbeat: true }));
+    continue;
   }
   // Another process holds the run lock for 0.6 s from the first usage report, four times the test's shortened
   // 150 ms usage limit. The report waits in the run's inbox and gets a pending reply at once; done waits for

@@ -144,6 +144,7 @@ test("staged frames restart the timer and requests opt in", async t => {
   assert.equal(reply.result.ok, true);
   assert.equal(reply.result.request.replyBudget, true);
   assert.equal(reply.result.request.replyPhases, true);
+  assert.equal(reply.result.request.replyHeartbeat, true);
 });
 
 for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage", "double-budget"]) {

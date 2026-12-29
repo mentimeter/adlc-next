@@ -15670,15 +15670,21 @@ How ADLC keeps the record:
   step returns the current step packet without running its check. A position later than the current step also refuses.
 - The marker records `chainTip`, the certificate chain tip at the start of the attempt: the last commit, or an empty
   string for an empty chain.
-- If the interrupted step is still open and the attempt appended a passing statement for that step, or a closing
-  certificate, `done` finishes the step from that recorded statement. It does not rerun the check and appends no
-  statement for that step. A closing certificate that this `done` itself writes is the only statement it can add.
+- A retry ignores a passing statement for the open step, or a closing certificate, at or before the recorded tip, and
+  runs the check.
+- A passing statement for the open step, or a closing certificate, after the recorded tip finishes the step only when
+  its `change` subject `git_tree` equals the HEAD tree. It does not rerun the check and appends no statement for that
+  step. A closing certificate that this `done` itself writes is the only statement it can add. A pass for another tree
+  does not finish the step; the check runs.
 - Without a recorded tip, or when the tip is no longer in the chain, a passing statement for the open step or a
   closing certificate refuses `interrupted-evidence`. ADLC does not rerun the check or append another statement. The
   owner must inspect the state and chain before recovery.
+- A new `done` that cannot read the run's certificate chain refuses `evidence` before it writes its running marker. The
+  owner restores the chain, then calls `done` again.
 - An interrupted `advisory-check` at the open position also refuses `interrupted-evidence`. Its verdict or `not-run`
   record can be durable without a pass statement, and the marker does not bind either record to the attempt. The owner
-  must inspect the state, advisory record and chain before recovery.
+  must inspect the state, advisory record and chain before recovery. The refusal for a mutation tool-error result that
+  the interrupted check recorded stays.
 - The Dashboard row has the same `runningCheck` field while the run is open and its lock is busy.
 - `status` and `next` take the run lock without waiting, including during reopen recovery, remote-decision pickup and
   route re-pin updates. If a `done` takes the lock after an earlier probe, they return a read-only wait reply or a
@@ -21300,6 +21306,20 @@ then send one work frame after preflight, before its final reply. A work frame i
 - `done` sends its work frame as soon as it knows the open step and the step budget. This is before the clean-tree
   check and before the check of existing tests.
 
+The adapter also sends `"replyHeartbeat": true` on each request. A `done` with both `replyBudget` and `replyHeartbeat`
+may then send heartbeat lines. A heartbeat line has the same `id` and `"heartbeat": true`.
+
+- While a `done` check runs, ADLC sends a heartbeat line every 15 s. It sends none after it announces publication to
+  the remote.
+- Requests without `replyHeartbeat` get no heartbeat line.
+- A heartbeat line is not a reply. It does not end the request.
+- A heartbeat line with `replyTimeoutMs`, `stage` or `phase`, for another request, or for a non-done request is
+  invalid.
+- The adapter keeps waiting for a `done` while heartbeat lines arrive. A heartbeat line replaces the current limit with
+  a 60 s wait when that wait ends later than the current limit. After a missed limit, it restarts the 60 s stall. A
+  heartbeat after a publication frame renews nothing.
+- The kept-build forward treats a heartbeat line as a non-reply.
+
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
 
@@ -21360,8 +21380,9 @@ When the oldest request misses its limit, the adapter keeps ADLC. What it does n
 ADLC answers in order. So no other request runs a timer until the late reply arrives. While the adapter waits:
 
 - A valid limit line for the late request starts a wait of that length.
-- An invalid limit, or a line for another request, stops ADLC.
-- Without a new limit, 60 s of silence after the missed limit stops ADLC.
+- A valid heartbeat line for the late head `done` restarts the 60 s stall, except after a publication frame.
+- An invalid limit or heartbeat, or a line for another request, stops ADLC.
+- Without a new limit or heartbeat, 60 s of silence after the missed limit stops ADLC.
 
 When ADLC stops, the outage rule applies, as for any failed core. The error then says to call `status` before
 retrying `start` or `answer`, and `next` before retrying `done`, `approve` or `confirm`.

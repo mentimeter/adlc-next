@@ -256,7 +256,7 @@ function coreRouter(bin, opts, wakes, notices, signal, undoPending, doneCalls) {
           canPublish: /^(start|done)$/.test(op),
         });
         if (pending.size === 1) c.arm();
-        c.child.stdin.write(JSON.stringify({ ...args, id, session, op: wireOp, replyBudget: true, replyPhases: true }) + "\n");
+        c.child.stdin.write(JSON.stringify({ ...args, id, session, op: wireOp, replyBudget: true, replyPhases: true, replyHeartbeat: true }) + "\n");
       });
     } catch (error) {
       if (retried || !(error?.replaced || error?.stale)) throw error;
@@ -284,7 +284,7 @@ function coreConnection(bin, opts, notices, signal, wakes) {
   const retired = new Set();
   const start = () => {
     const pending = new Map(), c = core = { pending };
-    let child, lines, timer, stall, exited, late, spawned = false, closed = false, answered = false;
+    let child, lines, timer, stall, exited, late, deadline = 0, spawned = false, closed = false, answered = false;
     // `down` marks a failure of ADLC itself, so the guard applies the outage rule.
     const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode), detail = "", mark = {}) => {
       if (c.failure) return;
@@ -339,16 +339,18 @@ function coreConnection(bin, opts, notices, signal, wakes) {
     child.stdin.on("error", () => stop());
     // Time the first waiting request. Until ADLC's first line, it waits for that line instead. A late request
     // keeps its place; ADLC gets 60 s more to answer it.
-    c.arm = () => {
+    const armTimer = (id, p, wait) => {
       clearTimeout(timer);
+      deadline = Date.now() + wait;
+      timer = setTimeout(() => {
+        late = id;
+        stall = setTimeout(stalled, 60000, p);
+        if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p, pending)), { late: true }));
+      }, wait);
+    };
+    c.arm = () => {
       const [id, p] = pending.entries().next().value ?? [];
-      if (p && late === undefined) {
-        timer = setTimeout(() => {
-          late = id;
-          stall = setTimeout(stalled, 60000, p);
-          if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p, pending)), { late: true }));
-        }, answered ? p.timeout : FIRST_ANSWER);
-      }
+      if (p && late === undefined) armTimer(id, p, answered ? p.timeout : FIRST_ANSWER);
     };
     lines.on("line", line => {
       if (c.failure) return;
@@ -359,6 +361,20 @@ function coreConnection(bin, opts, notices, signal, wakes) {
         const refusal = refused(r);
         if (refusal) return stop(refusal);
         if (!p || (late != null && r.id !== late)) return stop(BAD);
+        if ("heartbeat" in r) {
+          if (r.heartbeat !== true || "replyTimeoutMs" in r || "phase" in r || "stage" in r
+              || !head || p.op !== "done") return stop(BAD);
+          answered = true;
+          if (p.budgetPhase === 2) return;
+          if (late != null) {
+            clearTimeout(stall);
+            stall = setTimeout(stalled, 60000, p);
+            return;
+          }
+          const until = Date.now() + 60000;
+          if (until > deadline) armTimer(r.id, p, 60000);
+          return;
+        }
         const first = !answered;
         answered = true;
         if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {

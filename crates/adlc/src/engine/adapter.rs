@@ -2838,7 +2838,10 @@ mod done_running_tests {
                     next: "Inspect the recorded pass.".into(),
                 };
             }
-            let digest = adlc_evidence::subject(ctx.top, "HEAD", None).unwrap();
+            let mut digest = adlc_evidence::subject(ctx.top, "HEAD", None).unwrap();
+            if std::env::var_os("ADLC_TEST_INTERRUPTED_EVIDENCE_OTHER_TREE").is_some() {
+                digest.git_tree = "f".repeat(40);
+            }
             let statement = adlc_evidence::Statement {
                 _type: adlc_evidence::STATEMENT_TYPE.into(),
                 predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
@@ -2910,6 +2913,18 @@ mod done_running_tests {
             "s-1",
             Some(step),
             position,
+        ));
+    }
+
+    fn abandon_marker_at_tip(dir: &Path, step: &str, position: usize, tip: &str) {
+        let _lock = state::lock(dir).unwrap();
+        drop(crate::done_running::Marker::begin_call_with_tip(
+            dir,
+            "s-1",
+            Some(step),
+            None,
+            Some(position),
+            Some(tip),
         ));
     }
 
@@ -3522,29 +3537,72 @@ mod done_running_tests {
                 next: "Retry".into(),
             }
         }
-        for (name, position, named, expected) in [
-            ("earlier-unnamed", Some(0), false, None),
-            ("earlier-named", Some(0), true, None),
+        for (name, position, named, recorded_tip, expected, ran) in [
+            ("earlier-unnamed", Some(0), false, false, None, false),
+            ("earlier-named", Some(0), true, false, None, false),
             (
                 "current-unnamed",
                 Some(2),
                 false,
+                false,
                 Some("interrupted-evidence"),
+                false,
             ),
-            ("current-named", Some(2), true, Some("interrupted-evidence")),
-            ("legacy-unnamed", None, false, Some("interrupted-check")),
-            ("legacy-named", None, true, Some("interrupted-check")),
+            (
+                "current-named",
+                Some(2),
+                true,
+                false,
+                Some("interrupted-evidence"),
+                false,
+            ),
+            (
+                "current-tip-unnamed",
+                Some(2),
+                false,
+                true,
+                Some("not-ready"),
+                true,
+            ),
+            (
+                "current-tip-named",
+                Some(2),
+                true,
+                true,
+                Some("not-ready"),
+                true,
+            ),
+            (
+                "legacy-unnamed",
+                None,
+                false,
+                false,
+                Some("interrupted-check"),
+                false,
+            ),
+            (
+                "legacy-named",
+                None,
+                true,
+                false,
+                Some("interrupted-check"),
+                false,
+            ),
             (
                 "mismatched-index",
                 Some(1),
                 false,
+                false,
                 Some("interrupted-check"),
+                false,
             ),
             (
                 "out-of-range-index",
                 Some(3),
                 true,
+                false,
                 Some("interrupted-check"),
+                false,
             ),
         ] {
             let top = temp_repo(name);
@@ -3602,7 +3660,11 @@ mod done_running_tests {
             let chain = adlc_evidence::checked_chain(&top, run).unwrap();
             assert_eq!(chain.len(), 1, "{name}");
             if let Some(position) = position {
-                abandon_marker_at(&dir, "build", position);
+                if recorded_tip {
+                    abandon_marker_at_tip(&dir, "build", position, &chain[0].0);
+                } else {
+                    abandon_marker_at(&dir, "build", position);
+                }
             } else {
                 abandon_marker(&dir, Some("build"));
             }
@@ -3613,10 +3675,17 @@ mod done_running_tests {
             let reply = ask(&engine, request);
             if let Some(expected) = expected {
                 assert_eq!(reply["refusal"]["code"], expected, "{name}: {reply}");
-                assert!(
-                    crate::done_running::interrupted(&dir).unwrap().is_some(),
-                    "{name}"
-                );
+                if ran {
+                    assert!(
+                        crate::done_running::interrupted(&dir).unwrap().is_none(),
+                        "{name}"
+                    );
+                } else {
+                    assert!(
+                        crate::done_running::interrupted(&dir).unwrap().is_some(),
+                        "{name}"
+                    );
+                }
             } else {
                 assert_eq!(reply["step"], "build", "{name}: {reply}");
                 assert!(
@@ -3625,7 +3694,7 @@ mod done_running_tests {
                 );
             }
             assert_eq!(state::load_from_dir(&dir, run).unwrap().open, 2, "{name}");
-            assert!(!dir.join("repeated-check-ran").exists(), "{name}");
+            assert_eq!(dir.join("repeated-check-ran").exists(), ran, "{name}");
             assert_eq!(
                 adlc_evidence::checked_chain(&top, run).unwrap(),
                 chain,
@@ -3996,8 +4065,13 @@ mod done_running_tests {
         assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
 
         // A real child leaves a pass statement or closing certificate, then dies before the
-        // run state is saved. A retry must not rerun or append duplicate evidence.
-        for evidence_step in ["stub-one", "certificate"] {
+        // run state is saved. A retry must not rerun or append duplicate evidence for the
+        // current tree. A pass for another tree does not finish the step: the check runs.
+        for (evidence_step, other_tree) in [
+            ("stub-one", false),
+            ("certificate", false),
+            ("stub-one", true),
+        ] {
             let top = temp_repo("done-running-evidence-killed");
             crate::testutil::git(
                 &top,
@@ -4018,14 +4092,15 @@ mod done_running_tests {
             let run = started["run"].as_str().unwrap().to_owned();
             let repo = git::discover(&top).unwrap();
             let dir = state::run_dir(&repo.common_dir, &run);
-            let mut child = ChildGuard(
-                std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", TEST, "--nocapture"])
-                    .env(EVIDENCE_CHILD, top.as_os_str())
-                    .env("ADLC_TEST_INTERRUPTED_EVIDENCE_STEP", evidence_step)
-                    .spawn()
-                    .unwrap(),
-            );
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST, "--nocapture"])
+                .env(EVIDENCE_CHILD, top.as_os_str())
+                .env("ADLC_TEST_INTERRUPTED_EVIDENCE_STEP", evidence_step);
+            if other_tree {
+                command.env("ADLC_TEST_INTERRUPTED_EVIDENCE_OTHER_TREE", "1");
+            }
+            let mut child = ChildGuard(command.spawn().unwrap());
             let started = std::time::Instant::now();
             while !dir.join("evidence-check-ready").exists() {
                 assert!(
@@ -4070,42 +4145,58 @@ mod done_running_tests {
                 assert_eq!(adlc_evidence::checked_chain(&top, &run).unwrap(), before);
                 assert!(crate::done_running::interrupted(&dir).unwrap().is_some());
             }
-            // With the tip that this attempt recorded, the retry finishes the step from the
-            // recorded pass: the check does not run again and no statement is appended.
             let current_marker = if dir.join("done-running.json").exists() {
                 dir.join("done-running.json")
             } else {
                 dir.join("done-interrupted.json")
             };
             std::fs::write(&current_marker, &saved_marker).unwrap();
-            let reply = ask(&restarted, json!({"op":"done","session":"s-1"}));
-            assert_eq!(reply["ok"], true, "{reply}");
-            assert_eq!(
-                std::fs::read_to_string(dir.join("evidence-check-attempts")).unwrap(),
-                "1"
-            );
-            let after_chain = adlc_evidence::checked_chain(&top, &run).unwrap();
-            let step_of = |bytes: &[u8]| {
-                serde_json::from_slice::<Value>(bytes).unwrap()["predicate"]["step"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            };
-            let steps: Vec<_> = after_chain.iter().map(|(_, b)| step_of(b)).collect();
-            assert_eq!(
-                after_chain.iter().take(before.len()).collect::<Vec<_>>(),
-                before.iter().collect::<Vec<_>>(),
-                "{evidence_step}: {steps:?}"
-            );
-            assert!(
-                after_chain.len() == before.len()
-                    || steps
-                        .last()
-                        .is_some_and(|step| adlc_evidence::closing(step)),
-                "{evidence_step}: {steps:?}"
-            );
-            assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
-            assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 1, "{reply}");
+            if other_tree {
+                // The pass came after the tip but names another tree: the check runs.
+                let reply = ask(&restarted, json!({"op":"done","session":"s-1"}));
+                assert_eq!(
+                    reply["refusal"]["code"], "not-ready",
+                    "{evidence_step}: {reply}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("evidence-check-attempts")).unwrap(),
+                    "2"
+                );
+                assert_eq!(adlc_evidence::checked_chain(&top, &run).unwrap(), before);
+                assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
+                assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 0);
+            } else {
+                // With the tip that this attempt recorded, the retry finishes the step from the
+                // recorded pass: the check does not run again and no statement is appended.
+                let reply = ask(&restarted, json!({"op":"done","session":"s-1"}));
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("evidence-check-attempts")).unwrap(),
+                    "1"
+                );
+                let after_chain = adlc_evidence::checked_chain(&top, &run).unwrap();
+                let step_of = |bytes: &[u8]| {
+                    serde_json::from_slice::<Value>(bytes).unwrap()["predicate"]["step"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                };
+                let steps: Vec<_> = after_chain.iter().map(|(_, b)| step_of(b)).collect();
+                assert_eq!(
+                    after_chain.iter().take(before.len()).collect::<Vec<_>>(),
+                    before.iter().collect::<Vec<_>>(),
+                    "{evidence_step}: {steps:?}"
+                );
+                assert!(
+                    after_chain.len() == before.len()
+                        || steps
+                            .last()
+                            .is_some_and(|step| adlc_evidence::closing(step)),
+                    "{evidence_step}: {steps:?}"
+                );
+                assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
+                assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 1, "{reply}");
+            }
         }
     }
 
@@ -4540,6 +4631,7 @@ mod done_running_tests {
         for (name, expected) in [
             ("eval", "eval-mismatch"),
             ("adoption", "resume-confirmation-required"),
+            ("chain", "evidence"),
             ("binding", "table-unknown"),
         ] {
             let (_top, engine, dir, run) = started(name);
@@ -4557,6 +4649,14 @@ mod done_running_tests {
                     policy.record(&st, "s-1").unwrap();
                     policy.save(&dir).unwrap();
                 }
+                "chain" => {
+                    std::fs::write(_top.join("not-a-statement.txt"), "not a statement\n").unwrap();
+                    let blob =
+                        crate::testutil::git(&_top, &["hash-object", "-w", "not-a-statement.txt"])
+                            .unwrap();
+                    let reference = format!("refs/adlc/cert/{run}");
+                    crate::testutil::git(&_top, &["update-ref", &reference, blob.trim()]).unwrap();
+                }
                 "binding" => std::fs::remove_file(dir.join("step-table.json")).unwrap(),
                 _ => unreachable!(),
             }
@@ -4566,6 +4666,7 @@ mod done_running_tests {
                 crate::done_running::interrupted(&dir).unwrap().is_none(),
                 "{name}"
             );
+            assert!(!dir.join("done-running.json").exists(), "{name}");
         }
 
         for (name, failure, retry) in [

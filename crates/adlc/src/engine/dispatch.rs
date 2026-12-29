@@ -1553,7 +1553,13 @@ impl Engine {
         // those checks and still before any step check can run.
         if op == "done" && interrupted.is_none() {
             let step = self.open_step(&st, &repo).map(|step| step.id);
-            let tip = crate::done_running::chain_tip(&repo.top, &st.run);
+            let tip = crate::done_running::chain_tip(&repo.top, &st.run).ok_or_else(|| {
+                logged(Refusal::new(
+                    "evidence",
+                    "The run's certificate chain could not be read.",
+                    "Ask the owner to restore the run's certificate chain, then call done again.",
+                ))
+            })?;
             done_running = Some(
                 crate::done_running::Marker::begin_call_with_tip(
                     &dir,
@@ -1561,7 +1567,7 @@ impl Engine {
                     step,
                     crate::done_running::call_id(obj.get("checkCallId")),
                     step.map(|_| st.open),
-                    tip.as_deref(),
+                    Some(&tip),
                 )
                 .map_err(|error| logged(state_io(&dir, &error)))?,
             );

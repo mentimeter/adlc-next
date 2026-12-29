@@ -5,13 +5,27 @@ use crate::refusal::Refusal;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 /// How often serve checks that the process that started it still runs.
 #[cfg(unix)]
 const PARENT_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How often serve writes a keep-alive line while a `done` check runs.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+
+fn heartbeat_interval() -> Duration {
+    #[cfg(all(feature = "fixture-tables", debug_assertions))]
+    {
+        crate::test_limits::duration("heartbeat", HEARTBEAT_INTERVAL)
+    }
+    #[cfg(not(all(feature = "fixture-tables", debug_assertions)))]
+    {
+        HEARTBEAT_INTERVAL
+    }
+}
 
 /// The process that started serve, watched from a thread. When that process ends, serve
 /// stops even if another process keeps its input open (contract §8, "The serve verb").
@@ -205,10 +219,114 @@ fn replaced_reply(id: Value, why: Replaced) -> Value {
     )
 }
 
+struct Gate {
+    heartbeat: bool,
+    stopping: bool,
+}
+
+/// The shared output of serve. Heartbeat lines and reply frames use the same lock.
+struct Writer<W> {
+    out: Mutex<W>,
+    gate: Mutex<Gate>,
+    wake: Condvar,
+}
+
+impl<W: Write> Writer<W> {
+    fn new(out: W) -> Self {
+        Self {
+            out: Mutex::new(out),
+            gate: Mutex::new(Gate {
+                heartbeat: false,
+                stopping: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn line(&self, line: &str) -> io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(out, "{line}")?;
+        out.flush()
+    }
+
+    fn start_heartbeat(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.heartbeat = true;
+        gate.stopping = false;
+    }
+
+    fn stop_heartbeat(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.heartbeat = false;
+        gate.stopping = true;
+        self.wake.notify_all();
+    }
+
+    fn stop_heartbeat_for_publication(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.heartbeat = false;
+        self.wake.notify_all();
+    }
+
+    /// Waits for the next heartbeat time. Returns `false` when heartbeats are off.
+    fn wait_heartbeat(&self, interval: Duration) -> bool {
+        let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let (gate, _) = self
+            .wake
+            .wait_timeout_while(gate, interval, |gate| gate.heartbeat && !gate.stopping)
+            .unwrap_or_else(|e| e.into_inner());
+        gate.heartbeat && !gate.stopping
+    }
+
+    /// Writes one heartbeat line if heartbeats are still allowed.
+    fn heartbeat(&self, line: &str) -> io::Result<bool> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let allowed = {
+            let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.heartbeat && !gate.stopping
+        };
+        if !allowed {
+            return Ok(false);
+        }
+        writeln!(out, "{line}")?;
+        out.flush()?;
+        Ok(true)
+    }
+}
+
+fn heartbeat_loop<W: Write>(out: &Writer<W>, dir: &Path, id: &Value) {
+    let interval = heartbeat_interval();
+    while out.wait_heartbeat(interval) {
+        if !crate::done_running::has_active_marker(dir) {
+            continue;
+        }
+        let line = json!({"id": id, "heartbeat": true}).to_string();
+        match out.heartbeat(&line) {
+            Ok(true) => {}
+            _ => return,
+        }
+    }
+}
+
+fn done_run_dir(engine: &Engine, request: &Value) -> Option<PathBuf> {
+    let repo = crate::git::discover(engine.cwd()).ok()?;
+    let run = match request.get("run").and_then(Value::as_str) {
+        Some(run) if !run.is_empty() => {
+            crate::state::load(&repo.common_dir, run).ok()?;
+            run.to_owned()
+        }
+        _ => {
+            let branch = repo.branch.as_deref()?;
+            crate::state::find_run(&repo.common_dir, branch)?.run
+        }
+    };
+    Some(crate::state::run_dir(&repo.common_dir, &run))
+}
+
 /// Reads requests until the end of `input` and writes each reply, with the
 /// request's `id`, to `out`. A line that is not JSON gets a refusal with a
 /// null `id`, and serving goes on. Blank lines are skipped.
-pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Result<()> {
+pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write + Send) -> io::Result<()> {
     serve_watched(engine, input, out, None, None)
 }
 
@@ -218,11 +336,12 @@ pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Resul
 pub fn serve_watched(
     engine: &Engine,
     mut input: impl BufRead,
-    mut out: impl Write,
+    out: impl Write + Send,
     watch: Option<&ParentWatch>,
     exe: Option<&ExeIdentity>,
 ) -> io::Result<()> {
     let folder = FolderIdentity::record(engine.cwd());
+    let out = Writer::new(out);
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -245,8 +364,7 @@ pub fn serve_watched(
                 .ok()
                 .and_then(|request| request.get("id").cloned())
                 .unwrap_or(Value::Null);
-            writeln!(out, "{}", replaced_reply(id, why))?;
-            out.flush()?;
+            out.line(&replaced_reply(id, why).to_string())?;
             return Ok(());
         }
         let busy = watch.map(|watch| watch.busy.lock().unwrap_or_else(|e| e.into_inner()));
@@ -259,16 +377,18 @@ pub fn serve_watched(
             let id = request.get("id").cloned().unwrap_or(Value::Null);
             let mut gave_reply = false;
             let result = forward.serve(&text, |line| {
-                // The reply is the line that is no budget frame. It says which build answered.
+                // The reply is the line that is no budget or heartbeat frame. It says which build answered.
                 let mut value = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
-                if value.is_object() && value.get("replyTimeoutMs").is_none() {
+                if value.is_object()
+                    && value.get("replyTimeoutMs").is_none()
+                    && value.get("heartbeat").and_then(Value::as_bool) != Some(true)
+                {
                     value["keptBuild"] = forward.reply_field();
                     gave_reply = true;
-                    writeln!(out, "{value}")?;
+                    out.line(&value.to_string())
                 } else {
-                    writeln!(out, "{line}")?;
+                    out.line(line)
                 }
-                out.flush()
             });
             match result {
                 Ok(()) => {
@@ -280,8 +400,7 @@ pub fn serve_watched(
                 }
                 Err(crate::kept_forward::Failed::NoReply(why)) => {
                     if !gave_reply {
-                        writeln!(out, "{}", with_id(forward.no_reply_refusal(&why), id))?;
-                        out.flush()?;
+                        out.line(&with_id(forward.no_reply_refusal(&why), id).to_string())?;
                     }
                     drop(busy);
                     if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
@@ -296,16 +415,38 @@ pub fn serve_watched(
         let reply = match parsed {
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
+                let heartbeat = request["replyHeartbeat"] == true && request["op"] == "done";
+                let heartbeat_dir = heartbeat.then(|| done_run_dir(engine, &request)).flatten();
+                if heartbeat_dir.is_some() {
+                    out.start_heartbeat();
+                }
                 let mut written = Ok(());
-                let mut reply = engine.handle_with_budget(&request, &mut |budget| {
-                    if written.is_ok() && request["replyBudget"] == true {
-                        let frame = match budget {
-                            ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
-                            ReplyBudget::Staged(limit, stage) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
-                            ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
-                        };
-                        written = writeln!(out, "{frame}").and_then(|()| out.flush());
+                let mut reply = std::thread::scope(|scope| {
+                    let heartbeats = heartbeat_dir.as_deref().map(|dir| {
+                        let out = &out;
+                        let id = id.clone();
+                        scope.spawn(move || heartbeat_loop(out, dir, &id))
+                    });
+                    let reply = engine.handle_with_budget(&request, &mut |budget| {
+                        if matches!(&budget, ReplyBudget::Publication(_)) {
+                            out.stop_heartbeat_for_publication();
+                        }
+                        if written.is_ok() && request["replyBudget"] == true {
+                            let frame = match budget {
+                                ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
+                                ReplyBudget::Staged(limit, stage) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
+                                ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
+                            };
+                            written = out.line(&frame.to_string());
+                        }
+                    });
+                    if heartbeats.is_some() {
+                        out.stop_heartbeat();
+                        if let Some(handle) = heartbeats {
+                            let _ = handle.join();
+                        }
                     }
+                    reply
                 });
                 written?;
                 let leader_form = reply.get("leaderWait").is_some()
@@ -365,8 +506,7 @@ pub fn serve_watched(
             ),
         };
         // Compact JSON has no raw newline, so a reply is always one line.
-        writeln!(out, "{reply}")?;
-        out.flush()?;
+        out.line(&reply.to_string())?;
         drop(busy);
         if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
             return Ok(());
