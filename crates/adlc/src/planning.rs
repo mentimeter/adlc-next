@@ -662,6 +662,38 @@ fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option
     .then(|| parent.to_owned())
 }
 
+/// The plan files in the working tree that differ from `HEAD`, through one `git status`.
+fn plan_status_paths(repo: &crate::git::Repo, prefix: &str) -> Option<Vec<String>> {
+    let files: Vec<String> = ["ticket.json", "spec.md", "questions.json", "practices.json"]
+        .into_iter()
+        .map(|name| format!("{prefix}/{name}"))
+        .collect();
+    let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
+    command.args([
+        "ls-files",
+        "--modified",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ]);
+    command.args(&files);
+    let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .filter_map(|entry| std::str::from_utf8(entry).ok())
+            .map(str::to_owned)
+            .filter(|path| files.contains(path))
+            .collect(),
+    )
+}
+
 fn plan_changed_paths(repo: &crate::git::Repo, step: &str, prefix: &str) -> Option<Vec<String>> {
     let (_, hidden, changed) = crate::statements::dirty_under(repo, step, prefix).ok()?;
     if !hidden.is_empty() {
@@ -857,19 +889,20 @@ pub(crate) fn commit_plan_files(
 }
 
 /// Amends the first work commit with the plan files that are still uncommitted, before the
-/// clean-tree check (contract §7.2, "Plan files commit"). Does nothing when the commit already
-/// holds the plan files, or when it is pushed, recorded, or the run base.
+/// clean-tree check (contract §7.2, "Plan files commit"). Returns whether dirty plan files are
+/// left in the working tree because `HEAD` is the run base or a commit that ADLC must not amend,
+/// such as a plan commit named by an approval statement.
 pub(crate) fn amend_plan_files_into_head(
     repo: &crate::git::Repo,
     dir: &std::path::Path,
     st: &crate::state::RunState,
 ) -> bool {
     let prefix = format!(".adlc/changes/{}", st.folder());
-    let Some(paths) = plan_changed_paths(repo, "build", &prefix) else {
+    let Some(paths) = plan_status_paths(repo, &prefix) else {
         return false;
     };
     if paths.is_empty() {
-        return true;
+        return false;
     }
     let Some(branch) = st.branch.as_deref() else {
         return false;
@@ -946,30 +979,8 @@ pub(crate) fn amend_plan_files_into_head(
     if !adlc_evidence::git_output(&mut command, &[]).is_ok_and(|out| out.status.success()) {
         return false;
     }
-    plan_update_index(&repo.top, &blobs)
-}
-
-/// Whether plan files are still waiting for the first work commit because `HEAD` is the run base
-/// or a commit that ADLC must not amend, such as a plan commit named by an approval statement.
-pub(crate) fn plan_files_pending(
-    repo: &crate::git::Repo,
-    dir: &std::path::Path,
-    st: &crate::state::RunState,
-) -> bool {
-    let prefix = format!(".adlc/changes/{}", st.folder());
-    let Some(paths) = plan_changed_paths(repo, "build", &prefix) else {
-        return false;
-    };
-    if paths.is_empty() {
-        return false;
-    }
-    let Some(head) = plan_text(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"]) else {
-        return false;
-    };
-    if adlc_packs::changes::base(dir).ok().as_deref() == Some(head.as_str()) {
-        return true;
-    }
-    plan_protected(&repo.top, dir, st).contains(&head) || plan_commit_pushed(&repo.top, &head)
+    let _ = plan_update_index(&repo.top, &blobs);
+    false
 }
 
 /// Whether the ticket is locked, so that only the owner commits plan files at `plan-approval`.

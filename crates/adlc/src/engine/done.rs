@@ -1724,14 +1724,12 @@ impl Engine {
         }
         // The plan files ride in the first work commit: amend that commit before the clean
         // check when the plan files are still in the working tree.
-        if !matches!(open.id, "plan" | "questions" | "plan-approval") {
-            crate::planning::amend_plan_files_into_head(repo, &dir, st);
-        }
+        let ignore_pending_plan = !matches!(open.id, "plan" | "questions" | "plan-approval")
+            && crate::planning::amend_plan_files_into_head(repo, &dir, st);
         // A done takes the run's step files from the working tree after the step's check passes.
         // The clean checks allow them while the step check reads them. Plan files that wait for
         // the first work commit are allowed too.
         let ignore_step_files = ignore_step_files(st.folder());
-        let ignore_pending_plan = crate::planning::plan_files_pending(repo, &dir, st);
         let plan_prefix = format!(".adlc/changes/{}/", st.folder());
         let ignore_step_files = move |path: &str| {
             ignore_step_files(path)

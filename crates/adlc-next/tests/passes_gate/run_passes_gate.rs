@@ -2687,8 +2687,9 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     // read phase instead of outliving a check boundary. One done scans the filters in four
     // read phases and lists the remotes in two. With test.selection "auto", build and
     // static-checks each add the test-selection evidence entry (+2 starts). The scope entry
-    // that makes the test command run for the document adds one more start.
-    let max_own = if cfg!(windows) { 31 } else { 27 };
+    // that makes the test command run for the document adds one more start. One status read
+    // checks the plan files before the first work commit includes them.
+    let max_own = if cfg!(windows) { 32 } else { 28 };
     assert!(
         own <= max_own,
         "build: one done starts git {own} times (limit {max_own})"
