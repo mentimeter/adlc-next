@@ -6279,6 +6279,11 @@ mod tests {
         }
     }
 
+    fn plan_need_fails(ctx: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(crate::round_scope::PLAN_CAUSE);
+        fails(ctx)
+    }
+
     /// [`fails`], for a failed test command.
     fn tests_fail(ctx: &CheckCtx) -> Outcome {
         adlc_packs::trace::cause("test-failed");
@@ -9069,6 +9074,13 @@ mod tests {
             .unwrap();
         assert!(reply.is_some());
         assert_eq!(st.flail.get("build"), Some(&1));
+        assert_eq!(
+            st.counted_refusal
+                .as_ref()
+                .and_then(|refusal| refusal.facts.as_ref())
+                .and_then(|facts| facts.cause.as_deref()),
+            Some(crate::round_scope::PLAN_CAUSE)
+        );
         assert_eq!(crate::reopen::round_plan_counts(&dir), (1, 0));
         assert!(
             crate::reopen::latest_round(&dir)
@@ -9080,6 +9092,110 @@ mod tests {
         let event = events.last().expect("a plan-route event");
         assert_eq!(event["route"], "retry", "{event}");
         assert_eq!(event["row"], "auto-round-fallback", "{event}");
+    }
+
+    /// A picked item report after a retry refusal keeps the plan need cause, so both judge
+    /// verdicts take their route.
+    #[test]
+    fn a_picked_item_report_after_a_retry_takes_its_route() {
+        let report = "The picked item review-comment-61 needs a plan change.";
+        for (verdict, route, row) in [
+            ("owner-needed", "revise", "judge-owner-needed"),
+            ("agent-fix", "retry", "judge-agent-fix"),
+        ] {
+            let repo = temp_repo(&format!("report-after-retry-{verdict}"));
+            let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+            let common = git::discover(&repo).unwrap().common_dir;
+            let dir = state::run_dir(&common, &run);
+            let mut st = state::load(&common, &run).unwrap();
+            st.capabilities.insert("judgeDispatch".into(), true);
+            state::save_atomic(&dir, &st).unwrap();
+            round_build(
+                &repo,
+                &st,
+                json!({"retries": 0, "revisions": 0}),
+                json!([{"id":"review-comment-61","path":"other/file.rs","text":"Needs a new plan."}]),
+            );
+            let first = ask(&engine, "done", json!({}));
+            assert_eq!(first["ok"], false, "{verdict}: {first}");
+            let saved = state::load(&common, &run).unwrap();
+            let refusal = saved
+                .counted_refusal
+                .as_ref()
+                .filter(|saved| saved.step == "build")
+                .unwrap_or_else(|| panic!("{verdict}: no saved refusal"));
+            assert_eq!(
+                refusal
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.cause.as_deref()),
+                Some(crate::round_scope::PLAN_CAUSE),
+                "{verdict}: {refusal:?}"
+            );
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], "retry", "{verdict}: {event}");
+            assert_eq!(event["row"], "appendix-check-failed", "{verdict}: {event}");
+            // Change the checkout so the report is not a repeated done on the same tree.
+            std::fs::write(repo.join("note.txt"), "Note.\n").unwrap();
+            crate::testutil::git(&repo, &["add", "note.txt"]).unwrap();
+            crate::testutil::git(&repo, &["commit", "--quiet", "--no-gpg-sign", "-m", "Note"])
+                .unwrap();
+            let packet = crate::decision_judge::blocker_packet(
+                "build",
+                Some(&refusal.message),
+                report,
+                false,
+            );
+            let id = crate::signals::harness_judge::packet_id(&packet);
+            let reply = json!({"verdict": verdict, "reason": "Synthetic reason."}).to_string();
+            let second = ask(
+                &engine,
+                "done",
+                json!({"reason": report, "triageReplies": {id: reply}}),
+            );
+            assert_eq!(second["ok"], false, "{verdict}: {second}");
+            let events = plan_log(&dir);
+            let event = events.last().expect("a plan-route event");
+            assert_eq!(event["route"], route, "{verdict}: {event}");
+            assert_eq!(event["row"], row, "{verdict}: {event}");
+            assert_eq!(event["verdict"], verdict, "{verdict}: {event}");
+            if verdict == "agent-fix" {
+                let saved = state::load(&common, &run).unwrap();
+                assert_eq!(
+                    saved
+                        .counted_refusal
+                        .as_ref()
+                        .and_then(|refusal| refusal.facts.as_ref())
+                        .and_then(|facts| facts.cause.as_deref()),
+                    Some(crate::round_scope::PLAN_CAUSE),
+                    "{verdict}: the retry refusal keeps its plan need cause"
+                );
+            }
+        }
+    }
+
+    /// A repeated done on an unchanged checkout takes the repeat fallback.
+    #[test]
+    fn a_repeated_done_on_an_unchanged_checkout_takes_the_repeat_fallback() {
+        let repo = temp_repo("repeat-done-checkout");
+        let (engine, run) = after_plan(&repo, true, "build", plan_need_fails);
+        let common = git::discover(&repo).unwrap().common_dir;
+        let dir = state::run_dir(&common, &run);
+        let st = state::load(&common, &run).unwrap();
+        round_build(&repo, &st, json!({"retries": 0, "revisions": 0}), json!([]));
+        let first = ask(&engine, "done", json!({}));
+        assert_eq!(first["ok"], false, "{first}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "retry", "{event}");
+        assert_eq!(event["row"], "appendix-check-failed", "{event}");
+        let second = ask(&engine, "done", json!({}));
+        assert_eq!(second["ok"], false, "{second}");
+        let events = plan_log(&dir);
+        let event = events.last().expect("a plan-route event");
+        assert_eq!(event["route"], "revise", "{event}");
+        assert_eq!(event["row"], "repeat-fallback", "{event}");
     }
 
     /// Plan files that the builder edited ask with `retry` and `stop` only.

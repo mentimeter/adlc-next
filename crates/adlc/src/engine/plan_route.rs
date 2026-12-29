@@ -345,7 +345,8 @@ impl Engine {
             revisions,
             repeated,
         });
-        let facts = handover::facts_now(&repo.top, &dir, "build", code, None, now_millis());
+        let mut facts = handover::facts_now(&repo.top, &dir, "build", code, None, now_millis());
+        facts.cause = Some(cause.into());
         let failure = state::CountedRefusal {
             step: "build".into(),
             message: message.to_owned(),
@@ -488,7 +489,9 @@ impl Engine {
         decision: &Decision,
         needs: &[PlanNeed],
     ) -> Result<Refusal, Refusal> {
-        let facts = handover::facts_now(&repo.top, dir, "build", "not-ready", None, now_millis());
+        let mut facts =
+            handover::facts_now(&repo.top, dir, "build", "not-ready", None, now_millis());
+        facts.cause = Some(cause.into());
         let failure = state::CountedRefusal {
             step: "build".into(),
             message: message.to_owned(),

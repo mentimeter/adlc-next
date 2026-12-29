@@ -3202,6 +3202,105 @@ mod tests {
         }
     }
 
+    /// A passing round build clears an Appendix plan need before the guard refuses it.
+    #[test]
+    fn a_passing_round_build_clears_an_appendix_plan_need() {
+        let top = crate::testutil::temp_repo("appendix-build-clears-need");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        let started = engine
+            .handle(&json!({"session":"appendix-build","op":"start","request":"Synthetic change"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, run);
+        let signals = json!({
+            "base":null,"startHead":null,"signals":[],
+            "steps":["build"],
+            "notRun":[],"reviewers":[],"size":"full"
+        })
+        .to_string();
+        std::fs::write(dir.join("signals.json"), &signals).unwrap();
+        use sha2::{Digest, Sha256};
+        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
+        state.signal_base = Some(crate::state::SignalBase {
+            base: None,
+            start_head: None,
+        });
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(
+            signals.as_bytes(),
+        )));
+        crate::state::save_atomic(&dir, &state).unwrap();
+        let folder = state.folder().to_owned();
+        let changes = top.join(format!(".adlc/changes/{folder}"));
+        std::fs::create_dir_all(&changes).unwrap();
+        let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
+            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(run);
+        std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
+        std::fs::write(changes.join("spec.md"), "# Checks\n\n## Intent\nSynthetic checks.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({
+                "test":{"command":"git diff --no-index --quiet -- .git/red-a .git/red-b"},
+                "staticChecks":{"rust/check":"git --version"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(top.join(".git/red-a"), "red").unwrap();
+        std::fs::write(top.join(".git/red-b"), "red").unwrap();
+        std::fs::create_dir_all(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&top, &folder, &dir).unwrap();
+        crate::testutil::git(&top, &["add", "."]).unwrap();
+        crate::testutil::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
+        std::fs::write(
+            dir.join(crate::reopen::ROUND_FILE),
+            json!({
+                "schema": crate::reopen::ROUND_SCHEMA,
+                "round": 1,
+                "build": state.open,
+                "items": [],
+                "planRoute": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::state::append_log(
+            &dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "feedback-round", "round": 1}),
+        )
+        .unwrap();
+        crate::state::append_log(
+            &dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "check-failed", "cause": "check-failed"}),
+        )
+        .unwrap();
+        assert!(crate::round_scope::appendix_failed_this_round(&dir, 1));
+        let ctx = CheckCtx {
+            eval: None,
+            top: &top,
+            run,
+            folder: &folder,
+            state_dir: &dir,
+            answers: &[],
+            on_done: true,
+        };
+        let outcome = build(&ctx);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        assert!(!crate::round_scope::appendix_failed_this_round(&dir, 1));
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(
+            log.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line).is_ok_and(|event| {
+                    event["event"] == crate::round_scope::BUILD_PASSED_EVENT && event["round"] == 1
+                })
+            }),
+            "{log}"
+        );
+    }
+
     #[test]
     fn frozen_base_uses_the_saved_run_start_and_refuses_a_changed_cache() {
         let top = crate::testutil::temp_repo("checked-frozen-base");
