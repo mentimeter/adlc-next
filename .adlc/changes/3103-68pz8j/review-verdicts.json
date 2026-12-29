@@ -1,0 +1,52 @@
+{
+  "verdicts": [
+    {
+      "id": "R2-correctness-1",
+      "verdict": "confirmed",
+      "reason": "The spec puts the plan files in the first work commit. For an ordinary fresh run, planning leaves HEAD at the base, and approval_statement records that HEAD as its change subject. The first work commit gets the files later. At feedback-round reopen, the round base is the certified commit. restore_approved_plan falls back to that base only if it cannot find an approval subject, not if the subject lacks the files. Its first git show then returns not-ready, and the owner-answer handler propagates that error before calling reopen_build_after_keep_plan. The first-work-commit test passed; the existing Keep the plan test also passed, but its fixture writes no passing approval statement, so it exercises only the fallback. A fallback after a failed pair of reads can work at this point: the certified round base already exists before the revision. Check that any fallback pair represents the last approved plan and its approved checks before restoring it; do not substitute the revised HEAD or blindly use a different round-base plan.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/3103-68pz8j/spec.md",
+          "docs/contract.md",
+          "crates/adlc/src/approve.rs",
+          "crates/adlc/src/planning.rs",
+          "crates/adlc/src/engine/done.rs",
+          "crates/adlc/src/reopen.rs",
+          "crates/adlc/src/engine.rs",
+          "crates/adlc/src/signals.rs",
+          "crates/adlc-next/tests/planning/commit_plan_files.rs"
+        ],
+        "commands": [
+          { "command": "cargo test -p adlc-next --test planning plan_files_ride_in_the_first_work_commit_before_build", "exit": 0 },
+          { "command": "cargo test -p adlc --lib keep_the_plan_restores_the_plan_and_the_gate_passes_the_round", "exit": 0 }
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The regression breaks the public contract that Keep the plan restores the last approved plan and reopens build without signing."
+      }
+    },
+    {
+      "id": "R2-correctness-2",
+      "verdict": "confirmed",
+      "reason": "For an ordinary fresh run the first passing approval names HEAD while the spec and ticket are still uncommitted. previous_covered chooses that subject before reading either file; a failed git show returns None rather than trying the round base. FeedbackRound::read converts None into empty Done when and other-part lists, and the owner question has no other source for those bullets. The linked changes file can still contain a separate diff from the saved approval request. The first-work-commit test passed, and the prompt test passed but supplies precomputed lists instead of exercising previous_covered. A fix can read the saved covered request by the already-signed digest before rendering, reusing the lookup already used by changes_since. Alternatively it can try the certified round-base files after the failed read and check their covered digest before using them; comparing the revision against itself would not work.",
+      "checked": {
+        "paths": [
+          ".adlc/changes/3103-68pz8j/spec.md",
+          "docs/contract.md",
+          "crates/adlc/src/approve.rs",
+          "crates/adlc/src/planning.rs",
+          "crates/adlc/src/engine/done.rs",
+          "crates/adlc/src/reopen.rs",
+          "crates/adlc/src/approval_request.rs",
+          "crates/adlc-ticket/src/approval.rs",
+          "crates/adlc-next/tests/planning/commit_plan_files.rs"
+        ],
+        "commands": [
+          { "command": "cargo test -p adlc-next --test planning plan_files_ride_in_the_first_work_commit_before_build", "exit": 0 },
+          { "command": "cargo test -p adlc --lib a_round_plan_revision_prompt_lists_its_records", "exit": 0 }
+        ]
+      }
+    }
+  ]
+}
