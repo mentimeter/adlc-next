@@ -1,1 +1,0 @@
-{"items":[{"kind":"ambiguity","text":"The spec requires a settled failing check to wake the wait, but also says to fire only on fresh items or a new conflict. It does not say whether a failing check counts as a fresh item, how to detect a new failure, or whether an already-reported failure should wake a restarted wait again."}]}
