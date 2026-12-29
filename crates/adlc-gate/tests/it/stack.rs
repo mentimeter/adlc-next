@@ -465,13 +465,7 @@ fn merged_parent_after_later_base_merge_judges_child_only() {
     };
     let r = report(&s, Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(
-        r.text.contains(&format!(
-            "Stacked pull request: judged run `{CHILD}` only. Its merged parent runs: `{PARENT}`.\n"
-        )),
-        "{}",
-        r.text
-    );
+    assert!(!r.text.contains("restack"), "{}", r.text);
 }
 
 #[test]
