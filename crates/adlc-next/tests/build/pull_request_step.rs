@@ -118,8 +118,7 @@ fn early_draft_pushes_plan_files_with_first_work_commit() {
             "head": {"ref":"change","repo":{"full_name":"example/project"}}
         }),
     );
-    let exe = std::env::current_exe().unwrap();
-    let out = std::process::Command::new(exe)
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "pull_request_step::early_draft_pushes_plan_files_with_first_work_commit",

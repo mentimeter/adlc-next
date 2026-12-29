@@ -85,8 +85,8 @@ fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
 /// Runs git with `input` on stdin and returns its stdout.
 fn git_stdin(dir: &Path, args: &[&str], input: &str) -> String {
     use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("git")
+    use std::process::Stdio;
+    let mut child = adlc_conformance::test_env::git()
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::piped())
