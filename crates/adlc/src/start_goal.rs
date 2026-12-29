@@ -16,6 +16,35 @@ use std::path::PathBuf;
 pub const PREFIX: &str = "start-goal-";
 /// The one option: no run starts.
 pub const STOP: &str = "Stop, I'm not ready";
+/// The `start` field in which the agent says how it reads the owner's words.
+pub const FIELD: &str = "requestKind";
+/// The value of [`FIELD`] for words that ask to start a run but name no change.
+pub const NO_CHANGE: &str = "no-change";
+/// The adapters' description of [`FIELD`]. The OpenCode adapter holds the same sentence.
+pub const FIELD_HINT: &str = "Only for start: no-change when the owner's words ask to start a run but name no change to make, such as New run or let's do something. Still pass their words as request, word for word. ADLC then asks the owner what the run should change.";
+
+/// Whether the start call says that its request names no change: the agent's reading in
+/// [`FIELD`], or, as a fallback, a short new-run phrase such as `New run`.
+pub(crate) fn names_no_change(
+    obj: &Map<String, Value>,
+    request: Option<&str>,
+) -> Result<bool, Refusal> {
+    let flagged = match obj.get(FIELD) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(kind)) if kind == NO_CHANGE => true,
+        Some(_) => {
+            return Err(Refusal::new(
+                "bad-request",
+                format!("`{FIELD}` must be `{NO_CHANGE}`."),
+                format!(
+                    "Set `{FIELD}` to `{NO_CHANGE}` when the owner's words name no change, or leave it out."
+                ),
+            ));
+        }
+    };
+    Ok(request.is_some_and(|text| flagged || crate::start_context::new_run(text)))
+}
+
 /// The question that the owner sees.
 pub const QUESTION: &str =
     "What should this run change? Name the goal, and the app, package or issue if you know it.";
@@ -76,7 +105,9 @@ fn reply(id: &str) -> Value {
 pub fn ask(repo: &Repo, session: &str, start: &Map<String, Value>) -> Result<Value, Refusal> {
     let id = format!("{PREFIX}{}", crate::forward::create().map_err(io_error)?.0);
     let mut start = start.clone();
+    // The owner's answer names the work, so the resumed start carries neither field.
     start.remove("request");
+    start.remove(FIELD);
     let pending = Pending {
         id: id.clone(),
         session: session.into(),

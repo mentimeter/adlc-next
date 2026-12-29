@@ -2687,6 +2687,8 @@ pub const SPECS: &[Spec] = &[
             // The owner's words for the question that a new-run request asks before the
             // run starts (contract §7.2, "The start context").
             opt("goalAnswer", Ty::NonEmptyStr),
+            // The agent's reading of the request: `no-change` when it names no change.
+            opt("requestKind", Ty::OneOf(&["no-change"])),
             req("expect", Ty::Obj),
         ],
         check: |v| {

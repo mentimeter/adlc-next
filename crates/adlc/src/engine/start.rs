@@ -862,13 +862,8 @@ impl Engine {
         // no context, ADLC asks the owner what the run should change before any run, folder
         // or worktree exists. Their answer starts the run. A later start replaces the question.
         crate::start_goal::clear(repo, session);
-        if self.eval.is_none()
-            && context.is_none()
-            && approved_work.is_none()
-            && request
-                .as_deref()
-                .is_some_and(crate::start_context::new_run)
-        {
+        let names_no_change = crate::start_goal::names_no_change(obj, request.as_deref())?;
+        if self.eval.is_none() && context.is_none() && approved_work.is_none() && names_no_change {
             return crate::start_goal::ask(repo, session, obj);
         }
         let clean_next = (
@@ -1069,9 +1064,10 @@ impl Engine {
         }
         // A go-ahead request names no work. On a branch with unchecked commits it acts as a start
         // with no request: the start context, not its words, says what the work is for.
-        let go_ahead = request.as_deref().is_some_and(|text| {
-            crate::start_context::go_ahead(text) || crate::start_context::new_run(text)
-        });
+        let go_ahead = names_no_change
+            || request
+                .as_deref()
+                .is_some_and(crate::start_context::go_ahead);
         if let Some(text) = request.as_deref().filter(|_| !merged_here) {
             match work {
                 Ok(work) => {

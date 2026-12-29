@@ -171,6 +171,9 @@ fn start_context_vectors() {
             if let Some(context) = &context {
                 request["context"] = json!(context);
             }
+            if let Some(kind) = case.value.get("requestKind") {
+                request["requestKind"] = kind.clone();
+            }
             if case.value.get("judge") == Some(&json!(true)) {
                 judge.ask(&mut serve, request, REPLY)
             } else {
