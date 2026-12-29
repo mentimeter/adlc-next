@@ -63,35 +63,34 @@ fn the_plan_route_follows_its_vectors() {
 fn the_plan_route_asks_without_a_usable_verdict() {
     let picked = vec![serde_json::json!({"id":"review-comment-61","path":"other/file.rs"})];
     let needs = vec![PlanNeed::TestFirstChanged("tests/totals.rs".into())];
-    for (name, verdict) in [
-        ("no judge", None),
-        ("no usable verdict", Some("complete")),
-        ("empty verdict", Some("")),
+    for (name, verdict, retries, repeated) in [
+        ("no judge", None, 0, false),
+        ("no usable verdict", Some("complete"), 0, false),
+        ("empty verdict", Some(""), 0, false),
+        // Changed files do not turn an unusable verdict into a retry or a revision.
+        ("no judge after an automatic round", None, 1, false),
+        (
+            "no usable verdict on a changed checkout",
+            Some("complete"),
+            1,
+            false,
+        ),
+        // A repeated `done` does not turn an unusable verdict into a revision: row 6 wins.
+        ("repeated without verdict", None, 0, true),
     ] {
         let facts = Facts {
             needs: &needs,
             picked: &picked,
             report_item: Some("review-comment-61"),
             verdict,
-            retries: 0,
+            retries,
             revisions: 0,
-            repeated: false,
+            repeated,
         };
         let decision = route(&facts);
         assert_eq!(decision.route, Route::Ask, "{name}");
         assert_eq!(decision.row, "no-usable-verdict", "{name}");
     }
-    // A repeated `done` does not turn an unusable verdict into a revision: row 6 wins.
-    let facts = Facts {
-        needs: &needs,
-        picked: &picked,
-        report_item: Some("review-comment-61"),
-        verdict: None,
-        retries: 0,
-        revisions: 0,
-        repeated: true,
-    };
-    assert_eq!(route(&facts).route, Route::Ask, "repeated without verdict");
     // With a usable verdict, the judge decides.
     for (verdict, route_wanted, row) in [
         ("owner-needed", Route::Revise, "judge-owner-needed"),
