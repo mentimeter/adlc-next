@@ -1,0 +1,18 @@
+[
+  {
+    "id": "D1",
+    "text": "The contract says other lines, such as review findings, follow the finished message. Should the message move to the end instead?",
+    "options": [
+      {
+        "label": "Message last",
+        "effect": "All other lines come first. The finished message ends the reply. The contract changes to match."
+      },
+      {
+        "label": "Keep message first",
+        "effect": "No change. Follow-ups and other lines stay below the message."
+      }
+    ],
+    "recommended": "Message last",
+    "reason": "The request asks for this order in plain words."
+  }
+]
