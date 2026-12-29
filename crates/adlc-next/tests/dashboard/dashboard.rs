@@ -1400,7 +1400,10 @@ fn corrupt_index_backups_are_unique_and_preserve_older_files() {
 
 #[test]
 fn held_repository_lock_does_not_block_start() {
-    use std::fs::OpenOptions;
+    use std::{
+        fs::OpenOptions,
+        time::{Duration, Instant},
+    };
     let path = support::scratch_repo("dashboard-held-lock");
     let list = path.join("repos.json");
     let bytes = b"{\"repos\":[]}\n";
@@ -1420,7 +1423,7 @@ fn held_repository_lock_does_not_block_start() {
         .unwrap();
     old_lock.lock().unwrap();
     lock.lock().unwrap();
-    let child = support::command()
+    let mut child = support::command()
         .current_dir(&path)
         .args(["start", "Synthetic locked registration"])
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
@@ -1429,7 +1432,22 @@ fn held_repository_lock_does_not_block_start() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let timely = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let out = child.wait_with_output().unwrap();
+    assert!(
+        timely,
+        "start blocked on the optional repository list: {out:?}"
+    );
     assert!(out.status.success(), "{out:?}");
     assert_eq!(std::fs::read(&list).unwrap(), bytes);
 }
