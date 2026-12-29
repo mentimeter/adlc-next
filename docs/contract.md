@@ -19309,7 +19309,8 @@ Its shape is
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
-- A free-text question offers its recommendation as the one option. The harness adds a typed answer.
+- A free-text question offers no option. A recommended answer stays in the question as advice and is never an
+  option. The harness adds a typed answer.
 
 The instruction tells the agent to:
 

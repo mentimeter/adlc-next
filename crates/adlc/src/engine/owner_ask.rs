@@ -23,7 +23,10 @@ pub(crate) fn question(q: &Question) -> Value {
         "question"
     };
     let mut labels = q.options.clone();
+    // A planner question with no options asks for free text. A recommended answer stays
+    // advice in the question and never becomes a choice that records it as the owner's answer.
     if labels.is_empty()
+        && (q.asked_by_agent || !crate::answer_choice::is_planner_question(&q.id))
         && let Some(recommended) = &q.recommended
     {
         labels.push(recommended.clone());
