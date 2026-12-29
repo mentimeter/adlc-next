@@ -1,0 +1,1 @@
+{"schema":"adlc.findings/1","fingerprints":[{"id":"fp:3dcdbe71c40b448d","kind":"review","category":"correctness","bucket":"crates/adlc","check":null,"outcome":"confirmed","severity":"medium","count":3},{"id":"fp:5655f821bc13d714","kind":"review","category":"correctness","bucket":"crates/adlc","check":"rust-lint/nesting-limit","outcome":"confirmed","severity":"medium","count":1}]}
