@@ -9569,12 +9569,13 @@ owner:
 🔗 Pull request: <url>
 ```
 
-The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction follow the
-message, such as review findings. The instruction names no pull request artifact. It has no line for mutation that ran
-with `off` (§6, "Mutation: preview").
+The URL comes from `pull-request.json` in the run folder. Other sentences of the finished instruction come before the
+message, such as review findings. The instruction ends with the message. The instruction names no pull request
+artifact. It has no line for mutation that ran with `off` (§6, "Mutation: preview").
 
 When a non-eval finished run with a recorded pull request leaves a draft hold, the instruction adds one owner line. It
-names the draft hold, its reason and the owner's next action. A run without a draft hold keeps the message above.
+names the draft hold, its reason and the owner's next action. The line comes before the message. A run without a draft
+hold keeps the message above.
 
 #### The run end: local servers
 
