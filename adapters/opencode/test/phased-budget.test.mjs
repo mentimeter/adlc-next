@@ -144,11 +144,25 @@ test("staged frames restart the timer and requests opt in", async t => {
   assert.equal(reply.result.ok, true);
   assert.equal(reply.result.request.replyBudget, true);
   assert.equal(reply.result.request.replyPhases, true);
+  assert.equal(reply.result.request.replyProgress, true);
 });
 
-for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage", "double-budget"]) {
+test("progress frames restart the timer while a done check runs", async t => {
+  const reply = await exercise(t, "progress-done", fake => fake.drive({ args: { action: "done" } }));
+  assert.equal(reply.result.ok, true);
+  assert.equal(reply.result.step, "fixture-step");
+});
+
+for (const [mode, action] of [
+  ["stage-after-publication", "start"], ["stage-and-phase", "start"], ["unknown-stage", "start"],
+  ["double-budget", "start"], ["progress-for-start", "start"],
+  ["unknown-progress", "done"], ["progress-after-publication", "done"], ["progress-and-stage", "done"],
+]) {
   test(`${mode} stops ADLC`, async t => {
-    await assert.rejects(exercise(t, mode), /sent a reply that is not JSON or breaks the protocol/);
+    const run = action === "start"
+      ? exercise(t, mode)
+      : exercise(t, mode, fake => fake.drive({ args: { action: "done" } }));
+    await assert.rejects(run, /sent a reply that is not JSON or breaks the protocol/);
   });
 }
 

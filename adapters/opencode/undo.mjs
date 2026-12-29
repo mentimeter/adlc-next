@@ -253,10 +253,10 @@ function coreRouter(bin, opts, wakes, notices, signal, undoPending, doneCalls) {
       return await new Promise((resolve, reject) => {
         pending.set(id, {
           op, session, checkCallId: args.checkCallId, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
-          canPublish: /^(start|done)$/.test(op),
+          canPublish: /^(start|done)$/.test(op), progress: op === "done",
         });
         if (pending.size === 1) c.arm();
-        c.child.stdin.write(JSON.stringify({ ...args, id, session, op: wireOp, replyBudget: true, replyPhases: true }) + "\n");
+        c.child.stdin.write(JSON.stringify({ ...args, id, session, op: wireOp, replyBudget: true, replyPhases: true, replyProgress: true }) + "\n");
       });
     } catch (error) {
       if (retried || !(error?.replaced || error?.stale)) throw error;
@@ -361,7 +361,7 @@ function coreConnection(bin, opts, notices, signal, wakes) {
         if (!p || (late != null && r.id !== late)) return stop(BAD);
         const first = !answered;
         answered = true;
-        if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
+        if ("replyTimeoutMs" in r || "phase" in r || "stage" in r || "progress" in r) {
           if (!budget(r, p, head)) return stop(BAD);
           p.budgetPhase = "phase" in r ? 2 : 1;
           p.timeout = r.replyTimeoutMs;
@@ -419,9 +419,11 @@ function coreConnection(bin, opts, notices, signal, wakes) {
 // Whether a reply budget line `r` is valid for the waiting request `p`. Only the first request gets one. Its
 // limit is a positive 32-bit count of milliseconds. A plain budget comes first and once; a `stage` budget
 // names git, issue or judge; a `phase` budget is the last, and only start and done have the publication phase.
+// A `progress` frame has the same limit and may repeat for a done that runs its checks.
 function budget(r, p, head) {
-  const ms = r.replyTimeoutMs, phase = "phase" in r, stage = "stage" in r;
+  const ms = r.replyTimeoutMs, phase = "phase" in r, stage = "stage" in r, progress = "progress" in r;
   if (!head || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647 || p.budgetPhase === 2) return false;
+  if (progress) return r.progress === true && !phase && !stage && p.op === "done" && p.progress === true;
   if (phase) return !stage && r.phase === "publication" && p.canPublish;
   if (stage) return ["git", "issue", "judge"].includes(r.stage);
   return p.budgetPhase === 0;
