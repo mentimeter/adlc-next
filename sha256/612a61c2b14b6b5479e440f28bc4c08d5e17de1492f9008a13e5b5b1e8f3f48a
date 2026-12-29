@@ -1,0 +1,1 @@
+{"schema":"adlc.findings/1","fingerprints":[{"id":"fp:ef4ee59d9a7bb86e","kind":"review","category":"fix","bucket":"crates/adlc-next","check":null,"outcome":"confirmed","severity":"medium","count":1},{"id":"fp:daf4bce173f86f67","kind":"review","category":"tests","bucket":"crates/adlc-next","check":null,"outcome":"confirmed","severity":"medium","count":1}]}
