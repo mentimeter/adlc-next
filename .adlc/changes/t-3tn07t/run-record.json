@@ -34,6 +34,15 @@
       "id": "approval-b87b9e86322e",
       "kind": "approval",
       "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1798577250906,
+      "id": "stop",
+      "kind": "stop",
+      "reason": "The owner stopped this run.",
+      "source": "owner",
+      "step": "second-opinion"
     }
   ],
   "followUps": [
