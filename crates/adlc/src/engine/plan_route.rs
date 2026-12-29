@@ -202,22 +202,20 @@ impl Engine {
         failed_facts: Option<&state::RefusalFacts>,
         report: Option<&str>,
     ) -> Result<Refusal, Refusal> {
-        if let Some(report) = report {
-            if let Some(mut round) = crate::reopen::latest_round(dir) {
-                if !round["planRoute"].is_object() {
-                    round["planRoute"] = json!({});
-                }
-                round["planRoute"]["report"] = json!(report);
-                state::save_json_atomic(dir, crate::reopen::ROUND_FILE, &round).map_err(
-                    |error| {
-                        Refusal::new(
-                            "state-io",
-                            format!("Cannot save the feedback round: {error}."),
-                            "Make the run folder writable, then call done again.",
-                        )
-                    },
-                )?;
+        if let Some(report) = report
+            && let Some(mut round) = crate::reopen::latest_round(dir)
+        {
+            if !round["planRoute"].is_object() {
+                round["planRoute"] = json!({});
             }
+            round["planRoute"]["report"] = json!(report);
+            state::save_json_atomic(dir, crate::reopen::ROUND_FILE, &round).map_err(|error| {
+                Refusal::new(
+                    "state-io",
+                    format!("Cannot save the feedback round: {error}."),
+                    "Make the run folder writable, then call done again.",
+                )
+            })?;
         }
         let mut facts =
             handover::facts_now(&repo.top, dir, "build", "not-ready", None, now_millis());
@@ -537,12 +535,12 @@ impl Engine {
             Some("agent-fix"),
         )?;
         st.counted_refusal = Some(failure);
-        Ok(self.give_plan_route_round(
+        self.give_plan_route_round(
             st,
             dir,
             cause,
             message,
             "Do that work inside the approved plan, commit it, then call done without `reason`.",
-        )?)
+        )
     }
 }

@@ -1053,7 +1053,6 @@ pub(crate) fn leader_act(repo: &Repo, params: &Value, mark: &LeaderMark) -> Resu
         && (parsed.action == Action::Approve
             || parsed
                 .question
-                .as_deref()
                 .is_some_and(|id| id.starts_with("approval-")))
     {
         return Err(crate::leader_answer::not_allowed(

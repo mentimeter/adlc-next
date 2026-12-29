@@ -131,7 +131,7 @@ fn the_plan_route_bounds_follow_their_vectors() {
                 per_run: pair[1].as_u64().unwrap() as u32,
                 max_cost_usd: v["maxCostUsd"].as_f64(),
             })
-            .unwrap_or_else(RoundLimits::default);
+            .unwrap_or_default();
         let cost = v["cost"].as_object().map(|cost| Cost {
             value: cost["value"].as_f64().unwrap(),
             complete: cost["complete"] == true,

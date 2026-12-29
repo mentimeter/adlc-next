@@ -137,7 +137,7 @@ pub(crate) fn route(facts: &Facts<'_>) -> Decision {
         if picked_matches(facts.needs, facts.picked) {
             return after_revision_bound(facts, Route::Revise, "picked-item-names-need");
         }
-        if let Some(item) = facts.report_item {
+        if facts.report_item.is_some() {
             if facts.verdict == Some("owner-needed") {
                 return after_revision_bound(facts, Route::Revise, "judge-owner-needed");
             }
@@ -146,14 +146,7 @@ pub(crate) fn route(facts: &Facts<'_>) -> Decision {
             }
             // A report names a picked item, and no judge is available or the judge gave no
             // usable verdict: ask the owner today's question.
-            return Decision::new(
-                Route::Ask,
-                if item.is_empty() {
-                    "no-usable-verdict"
-                } else {
-                    "no-usable-verdict"
-                },
-            );
+            return Decision::new(Route::Ask, "no-usable-verdict");
         }
         // The report names no picked item of the round.
         return retry_or_revise(facts, "report-names-no-item");

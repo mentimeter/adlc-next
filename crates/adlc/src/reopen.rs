@@ -757,7 +757,7 @@ pub(crate) fn restore_approved_plan(
         // ADLC commits the restored plan files with its own plan subject.
         let folder = st.folder();
         let prefix = format!(".adlc/changes/{folder}");
-        let committed = crate::planning::commit_run_folder(repo, "plan-approval", &folder, true);
+        let committed = crate::planning::commit_run_folder(repo, "plan-approval", folder, true);
         if !committed {
             return Err(Refusal::new(
                 "state-io",
