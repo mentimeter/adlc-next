@@ -7473,6 +7473,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
+            opt("baseSyncDefault", Ty::NonEmptyStr),
             opt("restore", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
