@@ -1,0 +1,22 @@
+[
+  {
+    "id": "D1",
+    "text": "After the conflict fix, how does the pull request get back to ready for review?",
+    "options": [
+      {
+        "label": "Agent runs gh pr ready",
+        "effect": "The step refuses the draft and tells the agent to run `gh pr ready <n>`, as it already does for a draft that ADLC opened."
+      },
+      {
+        "label": "ADLC marks it ready",
+        "effect": "ADLC calls GitHub itself to mark the pull request ready. This adds a new GitHub write that ADLC does not have today."
+      },
+      {
+        "label": "Only tell the owner",
+        "effect": "The finished message tells the owner that the pull request is still a draft. Nobody marks it ready."
+      }
+    ],
+    "recommended": "Agent runs gh pr ready",
+    "reason": "It reuses the existing draft refusal and adds no new GitHub write."
+  }
+]
