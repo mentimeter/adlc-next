@@ -1576,40 +1576,112 @@ mod tests {
 
     #[test]
     fn the_run_report_lists_a_confirmed_removal_with_every_record_field() {
-        let record = adlc_packs::test_removal::Removal {
-            path: "tests/behavior.rs".into(),
-            test: "answer".into(),
-            blob: "a".repeat(40),
-            commit: "b".repeat(40),
-            base: adlc_packs::test_removal::ResultLog {
-                result: "passed".into(),
-                log: "test answer ... ok".into(),
-            },
-            head: adlc_packs::test_removal::ResultLog {
-                result: "absent".into(),
-                log: "no test named answer".into(),
-            },
-            reason: adlc_packs::test_removal::Reason {
-                kind: adlc_packs::test_removal::ReasonKind::Duplicate,
-                detail: "It duplicates the test that stays.".into(),
-                spec: None,
-            },
-            replacement: Some(adlc_packs::test_removal::TestRef {
-                path: "tests/behavior.rs".into(),
-                test: "stays".into(),
-            }),
-        };
-        let confirmation = adlc_packs::test_removal::Confirmation {
-            path: "tests/behavior.rs".into(),
-            test: "answer".into(),
-            confirmed: true,
-            reason: "The other test checks the same answer.".into(),
-        };
-        let line = removal_description_line("c".repeat(40).as_str(), &record, &confirmation);
+        let repo = crate::testutil::temp_repo("report-confirmed-removal");
+        let git = |args: &[&str]| crate::testutil::git(&repo, args).unwrap();
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join("tests/behavior.rs"),
+            "#[test]\nfn answer() {}\n#[test]\nfn stays() {}\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
+        let recorded = git(&["rev-parse", "HEAD"]);
+        let blob = git(&["rev-parse", &format!("{recorded}:tests/behavior.rs")]);
+        let run = "T-0000000000000000000000000E";
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        std::fs::write(repo.join("tests/behavior.rs"), "#[test]\nfn stays() {}\n").unwrap();
+        git(&["add", "tests/behavior.rs"]);
+        git(&[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "remove duplicate test",
+        ]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let folder = repo.join(".adlc/changes").join(run);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("test-removals.json"),
+            serde_json::json!({
+                "schema": "adlc.test-removals/1",
+                "removals": [{
+                    "path": "tests/behavior.rs",
+                    "test": "answer",
+                    "blob": blob.clone(),
+                    "commit": head.clone(),
+                    "base": {"result": "passed", "log": "test answer ... ok"},
+                    "head": {"result": "absent", "log": "no test named answer"},
+                    "reason": {
+                        "kind": "duplicate",
+                        "detail": "It duplicates the test that stays.",
+                    },
+                    "replacement": {"path": "tests/behavior.rs", "test": "stays"},
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let state: crate::state::RunState = serde_json::from_value(serde_json::json!({
+            "run": run,
+            "request": "Synthetic request",
+            "session": "s-1",
+            "open": 0,
+            "status": "open",
+            "flail": {},
+            "waiting_for": "agent",
+            "questions": [],
+            "answers": [],
+            "retroactive": {"head": recorded.clone()},
+        }))
+        .unwrap();
+        crate::state::save_atomic(&dir, &state).unwrap();
+        std::fs::write(
+            dir.join("review.json"),
+            serde_json::json!({
+                "schema": "adlc.review/1",
+                "round": 1,
+                "phase": "passed",
+                "from": recorded.clone(),
+                "to": head.clone(),
+                "documents_from": head.clone(),
+                "reviewers": ["tests"],
+                "may_write": [],
+                "frozen": [],
+                "results": [{
+                    "id": "tests",
+                    "model": "synthetic/reviewer",
+                    "same_family": false,
+                    "status": "passed",
+                    "findings": [],
+                    "error": null,
+                    "removalConfirmations": [{
+                        "path": "tests/behavior.rs",
+                        "test": "answer",
+                        "confirmed": true,
+                        "reason": "The other test checks the same answer.",
+                    }],
+                }],
+                "history": [],
+                "verdicts": [],
+                "follow_ups": [],
+                "confirmed": [],
+                "evidence": [],
+                "last_id": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let report = Report::read(&repo, &dir, run, &head);
+        assert_eq!(report.branch_tests.len(), 1, "{:?}", report.branch_tests);
+        let line = &report.branch_tests[0];
         for wanted in [
             "Removed branch test `answer` in `tests/behavior.rs`",
-            &format!("blob `{}`", "a".repeat(40)),
-            &format!("commit `{}`", "b".repeat(40)),
+            &format!("blob `{blob}`"),
+            &format!("commit `{head}`"),
             "base passed (`test answer ... ok`)",
             "HEAD absent (`no test named answer`)",
             "reason duplicate: It duplicates the test that stays.",
@@ -1618,18 +1690,32 @@ mod tests {
         ] {
             assert!(line.contains(wanted), "{wanted}: {line}");
         }
-        let html = Report {
-            branch_tests: vec![line],
-            ..Report::default()
-        }
-        .render();
+        let html = report.render();
         assert!(
             html.contains("<h2>Branch tests changed after the recorded head (1)</h2>")
                 && html.contains(
                     "Removed branch test <code>answer</code> in <code>tests/behavior.rs</code>"
                 )
-                && html.contains(&format!("blob <code>{}</code>", "a".repeat(40))),
+                && html.contains(&format!("blob <code>{blob}</code>")),
             "{html}"
+        );
+        let body = super::super::guide::body_with_footer(
+            &repo,
+            &dir,
+            run,
+            Some(&head),
+            "Synthetic change.\n",
+            false,
+            &[],
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            !body.contains("Removed branch test")
+                && !body.contains(&blob)
+                && !body.contains("tests/behavior.rs"),
+            "the pull request body leaves out the confirmed removal: {body}"
         );
     }
 
