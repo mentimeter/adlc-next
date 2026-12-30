@@ -5,7 +5,7 @@ AI agents write the plan, the tests and the code.
 A separate program, the **core**, decides each step and runs every check itself.
 You approve the plan when it matters, and you decide whether to merge.
 
-> **Status: early pre-release.** It works with [OpenCode](https://opencode.ai) and
+> **Status: beta pre-release.** It works with [OpenCode](https://opencode.ai) and
 > [Claude Code](https://code.claude.com), on macOS (Apple silicon) and Linux.
 > It supports Rust and TypeScript repositories, and first versions of Ruby, Python and Go support. The
 > [Ruby pack](packs/ruby/README.md#what-the-pack-does-not-do-yet), the
@@ -21,7 +21,7 @@ You need:
 - git, curl and the [GitHub CLI](https://cli.github.com) (`gh`), signed in.
 - [OpenCode](https://opencode.ai), or OpenChamber connected to an OpenCode server.
 
-To install, paste this line into the agent's chat:
+To install or update a published release, paste this line into the agent's chat:
 
 ```text
 Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh and tell me each "adlc-next:" line it prints.
@@ -35,17 +35,22 @@ Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/a
 - To update, paste the same line again, or type `/adlc-next-update` in the chat. Running OpenCode sessions switch to
   the new core at their next request. A session that started with an older plugin needs one OpenCode restart; the
   script says so.
-- To build a branch, a tag or a commit from source, put `ADLC_REF=<ref>` before `sh`:
-  `… install.sh | ADLC_REF=<commit> sh`. A build needs Rust 1.95 or newer from [rustup](https://rustup.rs) and takes
-  3 to 5 minutes.
 - At the end, the script offers `adlc-next setup`, which connects ADLC to OpenCode or Claude Code. In a terminal,
   setup asks which harnesses to set up. In an agent's chat, the script asks nothing: the agent asks you instead.
 - A stop at any point leaves the installed binary whole.
 
-> **Trust.** The script comes from `main` and installs the newest release, pre-releases included. With `ADLC_REF`, it
-> builds whatever that ref holds when you run it. To build a commit that you checked, set `ADLC_REF` to that commit.
+> **Trust.** The script comes from `main` and installs the newest published release, pre-releases included.
 
 Then continue with [try a first change](docs/getting-started.md), from step 2.
+
+### Build from source (development)
+
+To build a branch, a tag or a commit from source, put `ADLC_REF=<ref>` before `sh`:
+`curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh`.
+A build needs Rust 1.95 or newer from [rustup](https://rustup.rs) and takes 3 to 5 minutes.
+
+With `ADLC_REF`, the script builds whatever that ref holds when you run it. To build a commit that you checked, set
+`ADLC_REF` to that commit.
 
 ## Why it exists
 

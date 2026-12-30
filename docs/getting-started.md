@@ -13,7 +13,7 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs `tar` and `sha256sum` or `shasum`. A build from source with `ADLC_REF` needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
+| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs `tar` and `sha256sum` or `shasum`. |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust, TypeScript, Ruby, Python or Go repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
@@ -50,29 +50,22 @@ What the script does:
     `adlc-next <version>`.
   - It needs `curl`, `tar` and `sha256sum` or `shasum`. It does not need git or Rust.
   - When that release is already installed, it downloads nothing.
-- To build a branch, a tag or a commit from source, set `ADLC_REF`, for example
-  `curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh`.
-  - A build needs git, and Rust 1.95 or newer. The first build takes 3 to 5 minutes.
-  - It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it,
-    and stops.
 - Without a terminal it never asks a question, so an agent can run it.
 - At the end, when no harness is set up, it offers `adlc-next setup`. In a terminal, setup asks which harnesses to set
   up. An agent gets a `next:` line with the harnesses that setup found, and asks you in its own way.
-- It replaces the `adlc-next` that `PATH` finds. Without one, it installs a release into `~/.local/bin`, and a build
-  with `ADLC_REF` into `~/.cargo/bin`. It never replaces a link or a folder at that path: it stops with exit code 7.
+- It replaces the `adlc-next` that `PATH` finds. Without one, it installs a release into `~/.local/bin`.
+  It never replaces a link or a folder at that path: it stops with exit code 7.
 - When that folder is not on `PATH`, it prints the `export` line to add to your shell profile. `adlc-next setup` adds
   the line for you when it connects a harness. Until then, run the binary by its full path, as the script's last line
   shows.
-- It never installs a release or a build that is older than the installed core. To step back, use
-  `/adlc-next-update` or `adlc-next update` in a terminal, which ask you first. To update a build of `main`, set
-  `ADLC_REF=main`.
+- It never installs a release that is older than the installed core. To step back, use `/adlc-next-update` or
+  `adlc-next update` in a terminal, which ask you first.
 - Then it runs `adlc-next doctor`, which installs the OpenCode plugin.
 - Its last lines start with `adlc-next:`, one fact on each line. The line `adlc-next: next:` says what to do next.
 - You can stop it at any time. The installed binary stays the old one or becomes the new one, never part of one, and
   no temporary file stays. Run the script again to finish.
 
-The script itself comes from `main`, and it installs the newest release. With `ADLC_REF`, it builds what that ref
-holds when you run it. To build a commit that you checked, set `ADLC_REF` to that commit.
+The script itself comes from `main`, and it installs the newest published release.
 
 | Exit code | Meaning |
 |---|---|
@@ -168,27 +161,15 @@ file when it connects a harness, so that new terminals find the binary.
 
 </details>
 
-<details>
-<summary>Build from source in a clone instead</summary>
-
-With stable Rust, in a clone of this repository:
-
-```sh
-cargo build --release --locked
-install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
-```
-
-</details>
-
 ### Update later
 
-Use one of these ways:
+Use one of these ways to install the newest published release:
 
 | Way | What it installs |
 |---|---|
-| Paste the install line into the chat again, or run the script again | The newest commit of `main`, or of `ADLC_REF`. When that commit is installed already, the script builds nothing and runs doctor. |
-| Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on ADLC's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
-| Run `adlc-next update main` or `adlc-next update <tag>` in a terminal | A build of `main`, or that release. See below. |
+| Type `/adlc-next-update` in the chat | The newest release, or the release that you name: `release v1.2.3`. In OpenCode, only your click on ADLC's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release. |
+| Run `adlc-next update` or `adlc-next update <tag>` in a terminal | The newest release, or the release that the tag names. See below. |
+| Paste the install line into the chat again, or run the script again | The newest published release. When that release is installed already, the script downloads nothing and runs doctor. |
 
 After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call, when their plugin
 can reload. Restart OpenCode once in these cases:
@@ -200,21 +181,53 @@ can reload. Restart OpenCode once in these cases:
 In Claude Code, start a new session after an update.
 
 **The confirmation page.** It shows the executable, what it installs and how ADLC checks it. It builds the exact
-commit that it shows. For a branch, a pull request or a local clone, it warns that the code may not be reviewed. For a
-local clone, it also lists the uncommitted files that the build leaves out.
+commit that it shows.
 
 **`adlc-next update`.** In a terminal, it lets you pick one of the newest releases and asks before it installs.
-Without a terminal, such as in the agent's shell, it installs the release or branch that the command names, for
-example `adlc-next update <tag>` or `adlc-next update main`, without a question. It refuses a core older than the
-running one. Then run the command in a terminal, or type `/adlc-next-update release <tag>` in an OpenCode chat.
+Without a terminal, such as in the agent's shell, it installs the release that the command names, for example
+`adlc-next update <tag>`, without a question. It refuses a core older than the running one. Then run the command in a
+terminal, or type `/adlc-next-update release <tag>` in an OpenCode chat.
 
 - A release install checks the download.
-- To try a branch, type its name in the picker's `Build from a branch:` field, or run `adlc-next update main` with
-  another branch name. A branch build needs Rust. Its version line names the branch, the commit and the commit time.
 - Each install replaces the binary, removes the idle worktrees that the tool made for the repository you are in, and
   runs doctor. A worktree with changes, unpushed commits or an open run stays.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
+
+<details>
+<summary>Build from source (development)</summary>
+
+To build a branch, a tag or a commit from source, set `ADLC_REF`, for example:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh
+```
+
+- A build needs git, and Rust 1.95 or newer from [rustup](https://rustup.rs). The first build takes 3 to 5 minutes.
+- It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it,
+  and stops.
+- Without an `adlc-next` on `PATH`, it installs a build into `~/.cargo/bin`.
+- With `ADLC_REF`, the script builds whatever that ref holds when you run it. To build a commit that you checked, set
+  `ADLC_REF` to that commit.
+- It never installs a build that is older than the installed core. To update a build of `main`, run
+  `adlc-next update main` in a terminal, or set `ADLC_REF=main`.
+
+In a clone of this repository, with stable Rust:
+
+```sh
+cargo build --release --locked
+install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
+```
+
+To try a branch, a pull request or a local clone, use `/adlc-next-update` with `main`, `branch <name>`, `pr <number>`
+or `local <path>`, or run `adlc-next update main` with another branch name in a terminal.
+
+- A branch build needs Rust. Its version line names the branch, the commit and the commit time.
+- To try a branch in the terminal picker, type its name in the `Build from a branch:` field.
+- The confirmation page builds the exact commit that it shows. For a branch, a pull request or a local clone, it warns
+  that the code may not be reviewed. For a local clone, it also lists the uncommitted files that the build leaves out.
+
+</details>
 
 ## 2. Set up signing and keys
 
