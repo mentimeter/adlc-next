@@ -546,7 +546,7 @@ describe('ADLC extension service', () => {
     expect(malformed.status).toBe(400);
   });
 
-  const waitOnlyForWork: Array<[string, any, 'quiet' | 'wake' | 'complete']> = [
+  const waitOnlyForWork: Array<[string, any, 'quiet' | 'wake' | 'complete' | 'reset', Record<string, any>?, string[]?]> = [
     [
       'settled checks with nothing new stay quiet',
       {
@@ -558,6 +558,8 @@ describe('ADLC extension service', () => {
         incomplete: [],
       },
       'quiet',
+      undefined,
+      undefined,
     ],
     [
       'settled checks with a failing check wake',
@@ -570,6 +572,8 @@ describe('ADLC extension service', () => {
         incomplete: [],
       },
       'wake',
+      undefined,
+      ['checks settled', 'rust'],
     ],
     [
       'a merged pull request ends the wait',
@@ -582,6 +586,8 @@ describe('ADLC extension service', () => {
         incomplete: [],
       },
       'complete',
+      undefined,
+      undefined,
     ],
     [
       'a closed pull request ends the wait',
@@ -594,9 +600,67 @@ describe('ADLC extension service', () => {
         incomplete: [],
       },
       'complete',
+      undefined,
+      undefined,
+    ],
+    [
+      'a quiet pull request ends 15 minutes after the last commit',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'complete',
+      { since: Date.now() - 16 * 60 * 1000 },
+      undefined,
+    ],
+    [
+      'a new commit restarts the 15 minutes',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false, headSha: 'bbb' },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'reset',
+      { since: Date.now() - 16 * 60 * 1000, head: 'aaa' },
+      undefined,
+    ],
+    [
+      'pending checks do not extend the 15 minutes',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: true },
+        counts: { ci: 0, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [],
+        omitted: 0,
+        incomplete: [],
+      },
+      'complete',
+      { since: Date.now() - 16 * 60 * 1000 },
+      undefined,
+    ],
+    [
+      'fresh feedback after 15 minutes does not wake',
+      {
+        ok: true,
+        pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false },
+        counts: { ci: 1, review: 0, bot: 0, run: 0, outside: 0 },
+        items: [{ id: 'check-88', group: 'ci', kind: 'check', name: 'lint', conclusion: 'failure', excerpt: 'Style error' }],
+        omitted: 0,
+        incomplete: [],
+      },
+      'complete',
+      { since: Date.now() - 16 * 60 * 1000 },
+      undefined,
     ],
   ];
-  test.each(waitOnlyForWork)('the pr-feedback wait wakes only for work: %s', async (_name, nextFeedback, kind) => {
+  test.each(waitOnlyForWork)('the pr-feedback wait wakes only for work: %s', async (_name, nextFeedback, kind, statePatch, summaryContains) => {
     feedback = {
       ok: true,
       pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: true },
@@ -613,10 +677,11 @@ describe('ADLC extension service', () => {
     expect(start.body.ok).toBe(true);
     expect(start.body.state).toMatchObject({ pending: true, conflict: false, seen: [] });
     feedback = nextFeedback;
+    const checkedAt = Date.now();
     const checked = await api('POST', '/waits/check', {
       v: 1,
       requestId: `req-work-check-${kind}-${_name}`,
-      waits: [{ id: 'w-work', type: 'pr-feedback', args: { run: 'run1' }, state: start.body.state }],
+      waits: [{ id: 'w-work', type: 'pr-feedback', args: { run: 'run1' }, state: { ...start.body.state, ...statePatch } }],
     });
     const result = checked.body.results[0];
     if (kind === 'quiet') {
@@ -625,9 +690,15 @@ describe('ADLC extension service', () => {
       expect(result.complete).toBeUndefined();
     } else if (kind === 'wake') {
       expect(result.fired).toBe(true);
-      expect(result.summary).toContain('checks settled');
-      expect(result.summary).toContain('rust');
       expect(result.complete).toBeUndefined();
+      for (const part of summaryContains ?? []) expect(result.summary).toContain(part);
+    } else if (kind === 'reset') {
+      expect(result.fired).toBe(false);
+      expect(result.summary).toBeUndefined();
+      expect(result.complete).toBeUndefined();
+      expect(result.state).toMatchObject({ pending: false, head: 'bbb' });
+      expect(typeof result.state.since).toBe('number');
+      expect(result.state.since).toBeGreaterThan(checkedAt - 1000);
     } else {
       expect(result).toEqual({ id: 'w-work', complete: true });
       expect(result.fired).toBeUndefined();
