@@ -15,8 +15,8 @@ const NOTIFY = /^(?:[a-z0-9_-]+_)?openchamber_notify$/i;
 const OPENCHAMBER = /^(?:[a-z0-9_-]+_)?openchamber$/i;
 const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
 // The advice after each cause of a stopped core.
-const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
-  + "approve or confirm.";
+const RECOVER = " Ask the owner to run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before "
+  + "retrying done, approve or confirm. If the adlc_next tool fails again, stop and tell the owner.";
 // The causes of a stopped core: no reply in time, an exit, a refusal outside any request, or a reply that breaks
 // the protocol.
 const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
