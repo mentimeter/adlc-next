@@ -337,6 +337,60 @@ fn the_decision_follows_the_settings_the_wait_and_the_advisories() {
             "{name}"
         );
     }
+    // Rows with other releases: (name, releases, core, advisories, last failure, decision)
+    let facts = |core: &str| Facts {
+        on: true,
+        release_build: true,
+        refused: false,
+        core: core.into(),
+        now: after_wait,
+        wait_hours: 2,
+    };
+    let unpublished = Published {
+        published: None,
+        ..release("0.3.0", 0)
+    };
+    type Other<'a> = (
+        &'a str,
+        Vec<Published>,
+        &'a str,
+        Vec<Advisory>,
+        Option<(&'a str, i64)>,
+        Decision,
+    );
+    let rows: Vec<Other> = vec![
+        (
+            "no publish time waits",
+            vec![unpublished],
+            "0.2.0",
+            vec![],
+            None,
+            Decision::Wait("v0.3.0".into()),
+        ),
+        (
+            "a minimum above the newest release",
+            vec![release("0.3.0", PUBLISHED)],
+            "0.3.0",
+            vec![minimum("0.4.0")],
+            None,
+            Decision::NoTarget,
+        ),
+        (
+            "a failure time far in the past",
+            vec![release("0.3.0", PUBLISHED)],
+            "0.2.0",
+            vec![],
+            Some(("v0.3.0", i64::MIN)),
+            install("v0.3.0"),
+        ),
+    ];
+    for (name, releases, core, advisories, failed, decision) in rows {
+        assert_eq!(
+            decide(&facts(core), &releases, &advisories, failed),
+            decision,
+            "{name}"
+        );
+    }
 }
 
 #[test]

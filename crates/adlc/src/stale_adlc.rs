@@ -680,7 +680,7 @@ struct Cached {
 
 /// Whether a read at `checked` still counts at `now`.
 fn fresh(now: i64, checked: i64) -> bool {
-    (0..CHECK_EVERY).contains(&(now - checked))
+    (0..CHECK_EVERY).contains(&now.saturating_sub(checked))
 }
 
 fn read_check(file: &Path, core: &str, now: i64) -> Cached {
@@ -1533,8 +1533,27 @@ mod tests {
             r#"{"schema":"adlc.update-check/2","adlc":"0.1.0+a","checkedAt":1797595200}"#,
         )
         .unwrap();
-        run_check(&file, "0.1.0+a", DEC_18 + 2, &[public], &table);
+        run_check(
+            &file,
+            "0.1.0+a",
+            DEC_18 + 2,
+            std::slice::from_ref(&public),
+            &table,
+        );
         assert_eq!(table.dates.get(), 1);
+        // A read time that no clock gives is read again, without an overflow.
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"schema":"{CHECK_SCHEMA}","adlc":"0.1.0+a","checkedAt":{},"sources":{{"{}":{{"state":"unreadable","checkedAt":{}}}}}}}"#,
+                i64::MIN,
+                public.key(),
+                i64::MIN
+            ),
+        )
+        .unwrap();
+        run_check(&file, "0.1.0+a", DEC_18 + 3, &[public], &table);
+        assert_eq!(table.dates.get(), 2);
     }
 
     /// The changed-module line: a matching file gives a line, an unknown step or code, a

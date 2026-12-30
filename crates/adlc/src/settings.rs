@@ -1807,6 +1807,102 @@ mod test_path_tests {
     }
 
     #[test]
+    fn update_auto_follows_the_person_unless_the_repository_locks() {
+        let repo = crate::testutil::temp_repo("settings-update-auto");
+        let top: &Path = &repo;
+        let folder = crate::testutil::temp_dir("settings-update-auto-personal");
+        let personal = folder.join("s.json");
+        let _guard = test_settings(&personal);
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        let on = json!({"update": {"auto": "on"}});
+        let off = json!({"update": {"auto": "off"}});
+        // (name, .adlc/updates.json, personal file, update_auto as read, listed current, source)
+        type Row<'a> = (
+            &'a str,
+            Option<Value>,
+            Value,
+            Option<bool>,
+            &'a str,
+            &'a str,
+        );
+        let rows: [Row; 7] = [
+            ("nothing", None, json!({}), None, "off", "default"),
+            (
+                "repository on",
+                Some(json!({"auto": "on"})),
+                json!({}),
+                None,
+                "on",
+                "repository",
+            ),
+            (
+                "person off over repository on",
+                Some(json!({"auto": "on"})),
+                off.clone(),
+                Some(false),
+                "off",
+                "personal",
+            ),
+            ("person on", None, on.clone(), Some(true), "on", "personal"),
+            (
+                "locked on over person off",
+                Some(json!({"auto": "on", "lock": true})),
+                off,
+                Some(false),
+                "on",
+                "repository",
+            ),
+            (
+                "locked without auto",
+                Some(json!({"lock": true})),
+                on,
+                Some(true),
+                "off",
+                "repository",
+            ),
+            (
+                "a bad personal value reads as unset",
+                None,
+                json!({"update": {"auto": "yes"}}),
+                None,
+                "off",
+                "default",
+            ),
+        ];
+        for (name, updates, file, read, current, source) in rows {
+            let path = top.join(crate::update_settings::PATH);
+            match updates {
+                Some(updates) => std::fs::write(&path, updates.to_string()).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            git(&["add", "-A", "-f", ".adlc"]);
+            git(&["commit", "--allow-empty", "-q", "-m", name]);
+            std::fs::write(&personal, file.to_string()).unwrap();
+            assert_eq!(
+                Settings::read(&personal).unwrap().update_auto,
+                read,
+                "{name}"
+            );
+            let listed = list(top).unwrap();
+            let setting = listed["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setting| setting["key"] == "update.auto")
+                .unwrap()
+                .clone();
+            assert_eq!(
+                (&setting["current"], &setting["source"]),
+                (&json!(current), &json!(source)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn test_settings_paths_are_isolated_across_threads() {
         let dir = crate::testutil::temp_dir("settings-thread-isolation");
         let first = dir.join("first.json");

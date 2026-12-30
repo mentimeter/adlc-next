@@ -96,7 +96,9 @@ pub(crate) fn decide(
     if !urgent && !waited {
         return Decision::Wait(target.tag.clone());
     }
-    if failed.is_some_and(|(tag, at)| tag == target.tag && facts.now - at < BACKOFF_SECONDS) {
+    if failed.is_some_and(|(tag, at)| {
+        tag == target.tag && facts.now.saturating_sub(at) < BACKOFF_SECONDS
+    }) {
         return Decision::Backoff(target.tag.clone());
     }
     Decision::Install(target.tag.clone())

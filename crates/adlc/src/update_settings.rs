@@ -206,6 +206,61 @@ mod tests {
     }
 
     #[test]
+    fn the_file_comes_from_a_commit_or_the_default_branch() {
+        let scratch = crate::testutil::temp_repo("update-settings-commits");
+        let top: &Path = &scratch;
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
+        let commit = |auto: Option<&str>| {
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            match auto {
+                Some(auto) => std::fs::write(
+                    top.join(PATH),
+                    json!({"schema": SCHEMA, "auto": auto}).to_string(),
+                )
+                .unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(top.join(PATH));
+                }
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "--allow-empty", "-q", "-m", "settings"]);
+            git(&["rev-parse", "HEAD"]).trim().to_owned()
+        };
+        let none = commit(None);
+        let off = commit(Some("off"));
+        git(&["update-ref", "refs/remotes/origin/main", &off]);
+        commit(Some("on"));
+        // (name, auto)
+        let rows = [
+            (
+                "a commit without the file",
+                UpdateSettings::at(top, &none).auto,
+                None,
+            ),
+            (
+                "a commit with the file",
+                UpdateSettings::at(top, &off).auto,
+                Some(false),
+            ),
+            ("HEAD", UpdateSettings::at(top, "HEAD").auto, Some(true)),
+            (
+                "doctor reads the default branch",
+                UpdateSettings::for_doctor(top).auto,
+                Some(false),
+            ),
+        ];
+        for (name, auto, expected) in rows {
+            assert_eq!(auto, expected, "{name}");
+        }
+        git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert_eq!(
+            UpdateSettings::for_doctor(top).auto,
+            Some(true),
+            "doctor reads HEAD without a default branch"
+        );
+    }
+
+    #[test]
     fn a_person_wins_unless_the_repository_locks() {
         // (name, repository auto, lock, personal update.auto, on)
         let rows = [
