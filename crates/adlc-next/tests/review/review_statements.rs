@@ -564,7 +564,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             format!("git commit -m Review -- {path}"),
         ] {
             let decision = decide("bash", json!({"command":command,"workdir":root}));
-            assert_eq!(decision["decision"], "allow", "{decision}");
+            assert_eq!(decision["decision"], "deny", "{decision}");
         }
     }
     assert_eq!(
@@ -1403,7 +1403,7 @@ fn verified_pass_takes_verdict_without_commit_then_records_pass_and_passes_gate(
         verifying["dispatch"]["brief"]
             .as_str()
             .unwrap()
-            .contains("Commit"),
+            .contains("Do not commit review-verdicts.json"),
         "{verifying}"
     );
     run.write_verdicts("dismissed");

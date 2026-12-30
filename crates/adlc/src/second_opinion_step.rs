@@ -73,7 +73,7 @@ pub(crate) fn handover(id: &str, text: String) -> Outcome {
 pub fn step() -> Step {
     Step {
         id: "second-opinion",
-        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier, the fix reviewer or fresh-context fixer exactly as given. Commit second-opinion-verdicts.json and any fix before calling done. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
+        instruction: "Call done for an independent whole-change second opinion. Dispatch the verifier, the fix reviewer or fresh-context fixer exactly as given. Write second-opinion-verdicts.json and each answer file without committing them; done takes them from the working tree. Commit only code or test fixes before calling done. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
         may_write: &[],
         why: "A model of another family checks sensitive changes once; confirmed findings are fixed and ADLC's checks prove the fix.",
         check,

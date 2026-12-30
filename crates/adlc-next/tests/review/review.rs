@@ -692,25 +692,37 @@ fn keyless_mapped_reviewer_records_the_dispatched_model() {
 }
 
 #[test]
-fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
+fn verifier_and_fixer_may_write_but_not_commit_round_answers_through_the_guard() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "verifier");
+    let brief = reply["dispatch"]["brief"].as_str().unwrap_or("");
+    assert!(
+        brief.contains("Do not commit review-verdicts.json"),
+        "verifier brief must not ask to commit verdicts: {brief}"
+    );
+    assert!(
+        !adlc::second_opinion_step::step()
+            .instruction
+            .contains("Commit second-opinion-verdicts.json"),
+        "second-opinion step must not ask to commit verdicts"
+    );
     let root = adlc::git::discover(&repo.top).unwrap().top;
     let verdicts = format!(".adlc/changes/{run_folder}/review-verdicts.json");
-    // The verifier may write and commit only its own answer file.
+    // The verifier may write its own answer file, but committing any folded run file is denied.
     assert_eq!(
         write_decision(&engine, &repo, &verdicts)["decision"],
         "allow"
     );
     let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {verdicts}"),"workdir":root}}));
     assert_eq!(
-        decision["decision"], "allow",
-        "verifier verdicts: {decision}"
+        decision["decision"], "deny",
+        "verifier verdicts commit must be denied: {decision}"
     );
     for other in [
         format!(".adlc/changes/{run_folder}/review-r1-correctness.json"),
@@ -724,15 +736,23 @@ fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
             "verifier commit {other}: {decision}"
         );
     }
-    // The fixer keeps its allowed write scope.
+    // The fixer keeps its allowed write scope, may commit code fixes, and may not commit folded answers.
     verdict(&repo, &run, "confirmed");
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    let code_commit = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":"git commit -m Fix -- src/a.rs","workdir":root}}));
+    assert_eq!(
+        code_commit["decision"], "allow",
+        "fixer code: {code_commit}"
+    );
     for round in [1, 2] {
         let path = format!(".adlc/changes/{run_folder}/review-r{round}-correctness.json");
         let decision = write_decision(&engine, &repo, &path);
-        assert_eq!(decision["decision"], "allow", "fixer: {decision}");
+        assert_eq!(decision["decision"], "allow", "fixer write: {decision}");
         let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {path}"),"workdir":root}}));
-        assert_eq!(decision["decision"], "allow", "fixer: {decision}");
+        assert_eq!(
+            decision["decision"], "deny",
+            "fixer folded commit must be denied: {decision}"
+        );
     }
 }
 

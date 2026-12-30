@@ -976,7 +976,10 @@ fn hook_order_text_names_each_steps_commit() {
             "plan-approval",
             "unless the packet says the ticket is locked",
         ),
-        ("premortem", "commit only premortem.json"),
+        (
+            "premortem",
+            "commit nothing: write premortem.json without committing it",
+        ),
         ("test-first", "commit only the test files you changed"),
     ] {
         let text = adlc::engine::adapter::hook_order_text(step).unwrap();

@@ -20903,11 +20903,13 @@ them. A plan approval names the run base. A plan needs no commit of the agent an
   plan files still in the working tree, before the clean-tree check. A commit that holds work and plan files keeps
   the work subject. A pushed commit, a commit named by a statement, the run base and an early draft are never amended.
 - Team review, `approveElsewhere`, retroactive runs and feedback-round plan revisions keep one plan commit. At a
-  planning `done`, ADLC commits the plan files as `chore(plan): update plan files`. An unpushed, unrecorded plan commit
+  planning `done`, ADLC commits only the kept plan files (`ticket.json`, `spec.md` and `practices.json`, never
+  `questions.json`) as `chore(plan): update plan files`. An unpushed, unrecorded plan commit
   at the tip folds into the new one. When `ticket.json` is the only change and the folder was clean before ADLC's
   run-field write, the subject is `chore(plan): update run fields` instead.
 - A commit that holds plan files only has one parent and changes only regular plan files in the run folder. A locked
-  ticket at `plan-approval` is owned by the owner, so ADLC commits nothing then.
+  ticket at `plan-approval` is owned by the owner, so ADLC commits nothing then. The clean check after a plan commit
+  ignores foldable step files (`run_data::folds`), so `questions.json` stays uncommitted until `plan-approval` takes it.
 - ADLC commits with the repository's own Git configuration, as for the test command. So the commit is signed when Git
   is set to sign. ADLC never changes Git settings. It skips Git hooks, so a hook cannot refuse the commit.
 - The repository's `commit.subjectPattern` does not apply to either commit (§6, "`pull-request`: the title and commit
@@ -24645,7 +24647,10 @@ The forms qualify only when:
 - each command runs alone or as a part of a command list ("Command lists"), from the repository root;
 - the command has `--` and at least one literal relative path;
 - every path is inside the step's `mayWrite`, or is the exact path that the test-command repair allows (§6);
-- no protected path is at or below any named path.
+- no protected path is at or below any named path;
+- no folded run file of the open run (`run_data::folds`, §7.2, "Folded run files") is named or covered by a staged
+  folder path. The guard denies `git add` and `git commit` of folded run files in every step, including broad steps,
+  while still allowing agents to write them in the working tree.
 
 These do not qualify: other options, such as `-a`, `-f` or `--no-verify`, globs (even quoted), pathspec magic,
 parent components, `git -C`, leading assignments, redirects, pipes and background jobs. The signing denial still runs
@@ -24657,7 +24662,7 @@ alone, including staged deletions and untracked files. For an unquoted bracket, 
 shell matches, including ignored files. These checks use the worktree and index at the time of the tool call. The guard
 refuses when it cannot verify the path.
 
-- Name changed files, not a folder that holds a protected file.
+- Name changed files, not a folder that holds a protected file or a folded run file.
 - A folder path qualifies only when `mayWrite` covers everything below it.
 - Outside `minimal`, an ordinary `git commit -m x` stays unknown.
 - `test-first` gains no other commands and no plan-file write permission. Its packet's `mayWrite` holds only test
@@ -24665,9 +24670,9 @@ refuses when it cannot verify the path.
 - `base-proof` gains the same forms for the tests that the agent adds there. Its packet's `mayWrite` holds only test
   files.
 
-Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
-Build steps need them because a narrow step, or one with protected files, is not broad. Such a step denies other git
-commands.
+Review steps need these forms to commit fixes without widening `mayWrite`; answer and verdict files stay uncommitted
+for `done` to take. Build steps need them because a narrow step, or one with protected files, is not broad. Such a step
+denies other git commands.
 
 #### Plain commits in `minimal`
 

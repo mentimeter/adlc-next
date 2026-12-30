@@ -2432,6 +2432,40 @@ pub(crate) struct PlainCommit {
     pub paths: Vec<String>,
 }
 
+/// Whether `command` is a plain `git add` with a whole-tree flag (`-A`, `--all`,
+/// `--no-ignore-removal`) that would stage untracked folded run files in the working tree.
+pub(crate) fn git_add_all(command: &str) -> bool {
+    let Ok(tokens) = tokenise(command) else {
+        return false;
+    };
+    let Some(words) = tokens
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(word) => Some(word),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    if program.literal().ok() != Some("git") || program.assignment {
+        return false;
+    }
+    let (args, _) = commit_hooks_prefix(args);
+    let Some((sub, args)) = args.split_first() else {
+        return false;
+    };
+    if sub.text != "add" {
+        return false;
+    }
+    args.iter()
+        .take_while(|word| word.text != "--")
+        .any(|word| matches!(word.text.as_str(), "-A" | "--all" | "--no-ignore-removal"))
+}
+
 /// Minimal alone may commit the checked index. Accept only literal git calls,
 /// with staging before a single commit, joined by `&&`.
 pub(crate) fn plain_commit(command: &str) -> Option<CommitPlan> {

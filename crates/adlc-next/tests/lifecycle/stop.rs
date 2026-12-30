@@ -83,6 +83,7 @@ fn stop_during_planning_commits_plan_files() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("spec.md"), "# Synthetic spec\n").unwrap();
     std::fs::write(dir.join("ticket.json"), format!("{{\"id\":\"{run}\"}}\n")).unwrap();
+    std::fs::write(dir.join("questions.json"), "[]\n").unwrap();
     let repo = git::discover(&path).unwrap();
     let mut confirm = Choice(true);
     let stopped = stop::stop(&repo, Some(run), &mut confirm).unwrap();
@@ -108,11 +109,12 @@ fn stop_during_planning_commits_plan_files() {
                 "status",
                 "--porcelain",
                 "--",
-                &format!(".adlc/changes/{folder}")
+                &format!(".adlc/changes/{folder}/spec.md"),
+                &format!(".adlc/changes/{folder}/ticket.json"),
             ]
         )
         .is_empty(),
-        "the plan files are committed"
+        "the kept plan files are committed"
     );
 }
 
