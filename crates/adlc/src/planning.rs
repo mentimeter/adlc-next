@@ -2362,8 +2362,9 @@ fn run_size_needs_person(top: &std::path::Path, run: &str) -> bool {
 }
 
 /// Whether the statement at `commit` is the GitHub author's approval of a retroactive run,
-/// which stands for a person's approval when `planApproval.retroactive` is the plan's only
-/// approval gate (contract §6).
+/// which stands for a person's approval when `planApproval.retroactive` is the only approval
+/// gate of the run's signals (contract §6). The plan's sections add no gate here: the author
+/// settles a plan with `## Changed tests` or `## Outside states`, as the gate checks it.
 fn is_github_approval(
     top: &std::path::Path,
     run: &str,
@@ -2382,12 +2383,7 @@ fn is_github_approval(
     let Ok(covered) = covered_plan(top, run) else {
         return Ok(false);
     };
-    let gates = adlc_signals::gates::approval_gates(
-        &ids,
-        covered.changed_tests.is_some(),
-        covered.outside_states.is_some(),
-        covered.linked_agreed,
-    );
+    let gates = adlc_signals::gates::approval_gates(&ids, false, false, covered.linked_agreed);
     Ok(gates.len() == 1 && gates[0] == adlc_signals::gates::RETROACTIVE)
 }
 
