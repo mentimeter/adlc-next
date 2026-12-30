@@ -1,0 +1,29 @@
+{
+  "verdicts": [
+    {
+      "id": "R1-correctness-1",
+      "verdict": "confirmed",
+      "reason": "The spec says a draft made by the owner stays as it is, and the contract says the refusal lasts until the pull request is ready again. The scoped Cargo test passed: it records the undo request, checks the draft refusal after the push, and checks that the restored ready state passes on the same fixture. It does not check a later owner-made draft. Reading the same path shows why that next check fails: the log is append-only, the ready check never retires the event, and draft_undo_logged matches any historical undo for that number. With no holds and no opened-draft record, the next check of a draft still tells the agent to run gh pr ready. A per-number completion entry in the existing log can retire the request once the post-sync check sees the PR ready, before later checks such as footer validation can ask for another done. Recording completion merely on seeing a ready PR before base sync would be too early; it could still be the unresolved conflict. A ready-to-draft flip entirely between ADLC observations is not distinguishable from the draft bit alone. The approved nextest command was blocked before execution; cargo test ran the same test instead.",
+      "checked": {
+        "paths": [
+          "crates/adlc/src/pull_request_step.rs",
+          ".adlc/changes/3150-tfw2t4/spec.md",
+          "docs/contract.md",
+          "crates/adlc-next/tests/build/pull_request_step.rs",
+          "crates/adlc/src/state.rs",
+          "crates/adlc/src/reopen.rs"
+        ],
+        "commands": [
+          {"command": "git status --short --branch (in the supplied parent directory)", "exit": 128},
+          {"command": "git status --short --branch", "exit": 0},
+          {"command": "git log -5 --oneline", "exit": 0},
+          {"command": "cargo test -p adlc-next --test build pull_request_step::base_sync_conflict_asks_the_agent_to_resolve -- --exact", "exit": 0}
+        ]
+      },
+      "tagVerdict": {
+        "verdict": "confirmed",
+        "reason": "The stale request changes the public final-check behavior and overrides the approved protection for owner-made drafts."
+      }
+    }
+  ]
+}
