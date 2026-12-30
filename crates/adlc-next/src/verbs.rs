@@ -118,6 +118,10 @@ pub const COMPLETE_VERB: &str = "__complete";
 /// what the new build does with each open run of the repository.
 pub use adlc::update_preview::OPEN_RUNS_VERB;
 
+/// The hidden verb that `start` runs as a process of its own to install a newer release after
+/// its reply.
+pub use adlc::auto_update::VERB as AUTO_UPDATE_VERB;
+
 /// The hidden verb that a build runs on a kept copy of an older build: it takes one request of
 /// the MCP server and prints the reply (`__forward mcp`).
 pub use adlc::kept_forward::FORWARD_VERB;
@@ -664,6 +668,13 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[],
         args: &[],
+        help: "",
+    },
+    Verb {
+        name: AUTO_UPDATE_VERB,
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Free],
         help: "",
     },
     Verb {

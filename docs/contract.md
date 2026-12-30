@@ -12219,7 +12219,8 @@ worktrees (§7.1, "New work in a worktree") of the repository that holds its wor
 - It removes the `<checkout>.worktrees` folder when the last worktree in it is gone.
 - It prints `Removed <n> idle worktrees made by adlc-next, <size> freed: <paths>.` once, and one line for each worktree
   that git kept. It prints nothing when no worktree was idle.
-- Only the `adlc-next update` command removes worktrees. The confirmation page's install and `update --remote` do not.
+- Only the `adlc-next update` command removes worktrees. The confirmation page's install, `update --remote` and an
+  automatic update ("Automatic updates", below) do not.
   A worktree that git keeps never changes the exit code.
 
 **One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
@@ -12484,25 +12485,105 @@ update check.
 
 #### Update settings
 
-A repository can name one extra advisories file in `.adlc/updates.json`, schema `adlc.updates/1`:
+A repository sets automatic updates and one extra advisories file in `.adlc/updates.json`, schema `adlc.updates/1`:
 
 ```json
 {
   "schema": "adlc.updates/1",
+  "auto": "on",
+  "lock": true,
+  "waitHours": 2,
   "advisories": { "repository": "example-org/example-private", "path": "advisories/advisories.json" }
 }
 ```
+
+| Key | Values | Default |
+|---|---|---|
+| `auto` | `on`, `off` | `off` |
+| `lock` | boolean | `false` |
+| `waitHours` | a whole number from 0 to 72 | `2` |
+| `advisories` | `repository` and `path` | none |
 
 - It is a separate file on purpose. Older cores never read it, so a repository can add it before every person has a
   core that knows it. Do not put these keys into `.adlc/config.json` or the organisation policy file: older cores and
   gates refuse unknown keys there.
 - Every key is optional. The reader ignores unknown keys and each value that it cannot read. A file with another
   `schema`, or that is not a JSON object, sets nothing. It reads at most 64 KiB.
+- `auto` turns automatic updates on or off ("Automatic updates", below). `lock: true` makes `auto` win over a person's
+  `update.auto`.
+- `waitHours` is how long a new release waits after its publish time before it installs.
 - `advisories.repository` is `owner/name`. `advisories.path` is a relative path in that repository, without `.` or
   `..` parts. Without both, there is no extra file.
-- **Trust:** the file can only name one more advisories file. An advisory can only name a version or point at a
-  published release. Nothing in either file can make a core install another binary.
+- **Trust:** the file can only turn on installs of official releases of this repository, set the wait, and name one
+  more advisories file. An advisory can only name a version or point at a published release. Nothing in either file
+  can make a core install another binary.
+- `start` reads the file at the run base. Doctor and `adlc-next settings` read it at the default branch, or at `HEAD`
+  when there is no default branch.
 - The code is in [`update_settings.rs`](../crates/adlc/src/update_settings.rs).
+
+#### Automatic updates
+
+A repository or a person can let ADLC install new releases by itself, between runs. The default stays notify only:
+the notices of "A core older than the newest build of its source" and "Advisories". The code is in
+[`auto_update.rs`](../crates/adlc/src/auto_update.rs).
+
+**On or off.**
+
+| `.adlc/updates.json` at the run base | Personal `update.auto` | Automatic updates |
+|---|---|---|
+| No file, or no `auto` | Unset | Off |
+| `auto` `on` or `off`, no `lock` | Unset | As `auto` |
+| Any, no `lock` | `on` or `off` | As `update.auto` |
+| `auto` `on` or `off`, `lock: true` | Any | As `auto` |
+| No `auto`, `lock: true` | Any | Off |
+
+**When.** At `start`, after it built the reply, ADLC decides from the update check ("A core older than the newest
+build of its source") and the advisories:
+
+- The target is the newest published release that is newer than the core and that no `bad` advisory lists. Never an
+  older release.
+- The target waits `waitHours` after its publish time. It does not wait when the core is in a `bad` advisory whose
+  `fixedIn` is the target, or when the core is below a `minimum` advisory. A release without a publish time waits.
+- After a failed install of the same target, ADLC waits 6 hours before it tries again.
+- When it installs, `start` starts `adlc-next __auto-update <tag>` as a process of its own, in its own process group,
+  in the repository's folder, and does not wait for it. The install never runs inside the request. The next request
+  uses the new core, as after any update ("Restart", above).
+
+**It never runs** in an eval, with an empty `ADLC_NEXT_REPOS`, under cargo, or when `adlc-next update` would refuse:
+on a computer other than macOS or Linux, for an npm install, or for a program started under another name, such as a
+link. Only an official release build updates itself: a build without a build
+commit and with the commit of its release tag. A branch build and a local build never do.
+
+**The install** works as the confirmation page's install does (§7.2, `confirm` kind `update-core`): no picker, no
+question, and no removal of idle worktrees.
+
+1. It takes the install lock beside the binary ("One install at a time", above). When another install holds it, the
+   install stops and says nothing. So of two sessions that start at the same time, the second one skips.
+2. It reads the release again, and stops when it is not newer than the running core.
+3. It downloads the release and checks it against `SHA256SUMS`, and the new binary must report `adlc-next <version>`.
+4. It asks the new build about the open runs of the repository with `__open-runs` ("Open runs", above). When a run
+   would go back a step or be refused, it installs nothing and says nothing. A later `start` tries again.
+5. It keeps the replaced build ("The kept build", §13) and replaces the binary with the atomic rename.
+6. It runs the new binary's `doctor`. When doctor fails, it puts the old binary back with the same atomic rename and
+   runs the old binary's `doctor`, so the plugin matches the old core again.
+
+**Failures** never stop anything. A download, checksum, write, lock or doctor failure keeps the installed core,
+says so once, and waits 6 hours before the same target. A held lock is not a failure.
+
+**The next `start`** says once in its reply's `notice` what happened:
+
+- after an install, on the new core: `Updated to v<x>.` and the first line of the release notes;
+- after a failure: `The automatic update to v<x> failed: <why> This core stays installed, and ADLC tries v<x> again
+  after 6 hours.`
+
+ADLC keeps this in `auto-update.json` in the personal state folder, with the schema `adlc.auto-update/1`: the last
+install and the last failure, each with its tag and whether a `start` said it, and the time of the failure.
+
+**Folder trust.** An update writes no file in a repository. The binary, the kept builds and the lock are beside the
+installed binary. Doctor writes the OpenCode plugin and its skills in the OpenCode config folder in the home folder
+(`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`), the `adlc-next` skill in `~/.agents/skills` and the Claude Code
+adapter in the Claude Code folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`). So an app that asks to trust a project
+folder, such as OpenChamber, does not ask again after an update.
 
 #### Report a problem: `adlc-next report`
 
@@ -24703,7 +24784,8 @@ package manager, and a write to the installed executable, as the person asks. A 
 keeps the open step's rules for that write.
 
 `adlc-next update` needs no terminal: without one, it installs the target that it names without a question, a branch
-build included. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update
+build included. An automatic update (§7.1, "Automatic updates") runs in a process of its own after a `start` reply,
+never inside a request. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update
 ADLC"). CI checks what the new core does.
 
 #### Arguments to `adlc-next`
@@ -35704,6 +35786,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `questions.agentAnswers` | boolean | `true` |
 | `notify.waiting` | boolean | `true` |
+| `update.auto` | `on`, `off` | unset |
 | `humanGates.level` | `strict`, `standard`, `autonomous` | `standard` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
@@ -35756,6 +35839,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked"). The same
   value decides whether `start` records agreed decisions (§7.2, "Agreed decisions").
 - `notify.waiting`: turns on notifications, below.
+- `update.auto`: turns automatic updates on or off for this person (§7.1, "Automatic updates"). Unset, the repository's
+  `auto` in `.adlc/updates.json` applies, then `off`. A repository with `lock: true` wins over it. A value that ADLC
+  cannot read reads as unset.
 - `humanGates.level`: the level that a standing grant carries (§12, "Run grants"), `standard` by default. On its own, it loosens no gate.
 
 A text value is one line of at most 200 characters, with no control characters. For the other text rules, an empty
@@ -36474,7 +36560,8 @@ without a copy.
   running build bound has no other build to fall back to, so its next action names no kept copy.
 - A kept copy is a build that has the guard and checks of its time. A fix in a newer build does not reach a run that
   goes on with a copy.
-- Only an install through `adlc-next update` keeps a copy. `cargo install`, npm and a copy by hand keep none.
+- Only an install by ADLC keeps a copy: `adlc-next update`, the confirmation page's install and an automatic update
+  (§7.1, "Automatic updates"). `cargo install`, npm and a copy by hand keep none.
 
 **What the hash stops.** The run's `binary.json` is in the run folder under the git common directory, where the guard
 denies tool writes (§8). The kept-build folder is beside the installed binary, which the agent may write (§8, "Updating

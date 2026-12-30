@@ -256,7 +256,7 @@ fn run(target: Target, yes: bool) -> Result<i32, Failure> {
 }
 
 /// Whether this program was started under the name `adlc-next`, so the command names ADLC.
-fn started_as_core() -> bool {
+pub(crate) fn started_as_core() -> bool {
     std::env::args_os()
         .next()
         .and_then(|first| {
@@ -1505,16 +1505,27 @@ pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<Str
 /// Before the rename, the replaced build is kept for the open runs that it started (contract §13, "The kept
 /// build"). The answer holds the lines to print when that failed: the update goes on without a copy.
 pub(crate) fn swap(new: &Path, target: &Path) -> Result<Vec<String>, Failure> {
-    replace(new, target, None)
+    replace(new, target, None, true)
 }
 
 /// [`swap`], but only when the new binary's bytes have the SHA-256 `expected`. The bytes are read once:
 /// the hash and the staged copy come from the same read, so a file changed after its check is not installed.
 pub(crate) fn swap_checked(new: &Path, target: &Path, expected: &str) -> Result<(), Failure> {
-    replace(new, target, Some(expected)).map(|_| ())
+    replace(new, target, Some(expected), true).map(|_| ())
 }
 
-fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<Vec<String>, Failure> {
+/// Put the build that a failed automatic update replaced back in place, with the same atomic
+/// rename. It keeps no copy: the build that it replaces never ran a request.
+pub(crate) fn put_back(old: &Path, target: &Path) -> Result<(), Failure> {
+    replace(old, target, None, false).map(|_| ())
+}
+
+fn replace(
+    new: &Path,
+    target: &Path,
+    expected: Option<&str>,
+    keep: bool,
+) -> Result<Vec<String>, Failure> {
     use sha2::{Digest, Sha256};
     let folder = target.parent().unwrap_or(Path::new("."));
     let bytes = fs::read(new).map_err(|error| {
@@ -1538,11 +1549,15 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<Vec<Stri
         }
     }
     // Keep the build that this rename replaces, then clean up the folder of kept builds.
-    let notes = crate::kept_build::keep_replaced(
-        target,
-        std::env::current_dir().ok().as_deref(),
-        crate::worktree::now_secs(),
-    );
+    let notes = if keep {
+        crate::kept_build::keep_replaced(
+            target,
+            std::env::current_dir().ok().as_deref(),
+            crate::worktree::now_secs(),
+        )
+    } else {
+        Vec::new()
+    };
     let nanos = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
@@ -1730,6 +1745,19 @@ pub(crate) struct UpdateLock(#[allow(dead_code)] crate::file_lock::Held);
 
 impl UpdateLock {
     pub(crate) fn take(target: &Path) -> Result<Self, Failure> {
+        Self::try_take(target)?.ok_or_else(|| {
+            Failure::new(
+                format!(
+                    "Another install of adlc-next into {} is running.",
+                    target.display()
+                ),
+                "Nothing changed. Wait for it to finish, check adlc-next --version, then retry if needed.",
+            )
+        })
+    }
+
+    /// The lock, or `None` when another install holds it.
+    pub(crate) fn try_take(target: &Path) -> Result<Option<Self>, Failure> {
         let folder = target.parent().unwrap_or(Path::new("."));
         let path = folder.join(".adlc-next.update.lock");
         let cannot = |error: io::Error| {
@@ -1757,14 +1785,8 @@ impl UpdateLock {
             return Err(cannot(io::Error::other("it is not a regular file")));
         }
         match file.try_lock() {
-            Ok(()) => Ok(Self(crate::file_lock::Held::new(file))),
-            Err(fs::TryLockError::WouldBlock) => Err(Failure::new(
-                format!(
-                    "Another install of adlc-next into {} is running.",
-                    target.display()
-                ),
-                "Nothing changed. Wait for it to finish, check adlc-next --version, then retry if needed.",
-            )),
+            Ok(()) => Ok(Some(Self(crate::file_lock::Held::new(file)))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(error)) => Err(cannot(error)),
         }
     }

@@ -583,6 +583,18 @@ pub(crate) fn advisory_doctor_lines(top: &Path) -> Vec<String> {
     lines
 }
 
+/// The first line of the notes of release `tag`, as the last update check kept it, at any age.
+pub(crate) fn release_notes(tag: &str) -> Option<String> {
+    let file = crate::dashboard::repos::state_folder()?.join("update-check.json");
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    value["releases"]
+        .as_array()?
+        .iter()
+        .find(|release| release["tag"].as_str() == Some(tag))
+        .and_then(|release| release["notes"].as_str())
+        .and_then(crate::release_advisories::first_line)
+}
+
 /// The `start` notice when a newer build of this core's own source exists. The run still starts.
 /// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
 /// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
@@ -701,6 +713,9 @@ fn read_check(file: &Path, core: &str, now: i64) -> Cached {
                             tag: tag.to_owned(),
                             version: tag[1..].to_owned(),
                             published: release["published"].as_i64(),
+                            notes: release["notes"]
+                                .as_str()
+                                .and_then(crate::release_advisories::first_line),
                         })
                     })
                     .collect()
@@ -763,7 +778,7 @@ fn write_check(
         "files": dates.files,
         "releases": releases.map(|list| {
             list.iter()
-                .map(|release| serde_json::json!({"tag": release.tag, "published": release.published}))
+                .map(|release| serde_json::json!({"tag": release.tag, "published": release.published, "notes": release.notes}))
                 .collect::<Vec<_>>()
         }),
         "sources": sources,
@@ -872,8 +887,22 @@ fn fetch_dates(
             )
         }
         None => {
-            let read = get(&format!("repos/{repository}/releases?per_page=20"))
-                .and_then(|bytes| crate::update::releases_from_json(&bytes));
+            let bytes = get(&format!("repos/{repository}/releases?per_page=20"));
+            let read = bytes.as_deref().and_then(crate::update::releases_from_json);
+            // The first line of each release's notes, for the notice after an automatic update.
+            let notes: std::collections::BTreeMap<String, String> = bytes
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|release| {
+                    Some((
+                        release["tag_name"].as_str()?.to_owned(),
+                        crate::release_advisories::first_line(release["body"].as_str()?)?,
+                    ))
+                })
+                .collect();
             let releases = read.clone().unwrap_or_default();
             let tag = format!("v{VERSION}");
             let core_time = releases
@@ -899,6 +928,7 @@ fn fetch_dates(
                 read.map(|list| {
                     list.into_iter()
                         .map(|release| Published {
+                            notes: notes.get(&release.tag).cloned(),
                             tag: release.tag,
                             version: release.version,
                             published: release.published,
@@ -1356,6 +1386,7 @@ mod tests {
                     tag: "v0.2.0".into(),
                     version: "0.2.0".into(),
                     published: Some(DEC_21),
+                    notes: Some("Faster review.".into()),
                 }]),
             )
         }
@@ -1455,10 +1486,13 @@ mod tests {
             let keys: Vec<String> = read.iter().map(Source::key).collect();
             assert_eq!(*table.sources.borrow(), keys, "{name}");
             assert_eq!(check.sources.len(), sources.len(), "{name}");
+            // The releases and their notes come from the read or from the file.
+            let releases = check.releases.unwrap_or_default();
+            assert_eq!(releases.len(), 1, "{name}");
             assert_eq!(
-                check.releases.as_ref().map(Vec::len),
-                Some(1),
-                "{name}: the releases come from the read or the file"
+                releases[0].notes.as_deref(),
+                Some("Faster review."),
+                "{name}"
             );
         }
         // The first read's advisories came back from the file within the hour.

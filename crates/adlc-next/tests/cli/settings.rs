@@ -64,6 +64,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
             "questions.level",
             "questions.agentAnswers",
             "notify.waiting",
+            "update.auto",
             "humanGates.level",
         ]
     );

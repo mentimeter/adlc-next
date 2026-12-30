@@ -10,6 +10,7 @@ mod agent_question;
 mod answer_choice;
 mod approval_request;
 pub mod approve;
+pub mod auto_update;
 pub mod away;
 pub mod base_ci;
 pub mod base_move;

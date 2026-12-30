@@ -318,6 +318,19 @@ pub(crate) struct Published {
     pub version: String,
     /// The publish time, in Unix seconds.
     pub published: Option<i64>,
+    /// The first line of the release notes, when it is plain text.
+    pub notes: Option<String>,
+}
+
+/// The first line of release notes that has text, without a Markdown heading mark, cut to 200
+/// characters. `None` when no line has text.
+pub(crate) fn first_line(body: &str) -> Option<String> {
+    let line = body
+        .lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())?;
+    let line: String = line.chars().filter(|c| !c.is_control()).take(200).collect();
+    (!line.is_empty()).then_some(line)
 }
 
 /// The newest published release that is newer than `core` and that no `bad` advisory lists.
@@ -471,6 +484,7 @@ mod tests {
             tag: format!("v{version}"),
             version: version.into(),
             published: Some(0),
+            notes: None,
         }
     }
 

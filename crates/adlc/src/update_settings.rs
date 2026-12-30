@@ -16,11 +16,35 @@ pub(crate) const PATH: &str = ".adlc/updates.json";
 /// The largest file that ADLC reads, in bytes.
 const MAX_BYTES: usize = 64 * 1024;
 
+/// The wait after a release's publish time, in hours, without `waitHours`.
+pub(crate) const DEFAULT_WAIT_HOURS: u32 = 2;
+
+/// The longest wait that `waitHours` can set, in hours.
+const MAX_WAIT_HOURS: u64 = 72;
+
 /// What `.adlc/updates.json` sets. Every key is optional.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UpdateSettings {
+    /// `auto`: `Some(true)` for `on`, `Some(false)` for `off`, `None` when the file does not set
+    /// it. Without it, automatic updates are off.
+    pub auto: Option<bool>,
+    /// `lock`: the repository's `auto` wins over a person's `update.auto`.
+    pub lock: bool,
+    /// `waitHours`: how long a new release waits after its publish time, from 0 to 72.
+    pub wait_hours: u32,
     /// The one extra advisories file, besides the public one.
     pub advisories: Option<Source>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto: None,
+            lock: false,
+            wait_hours: DEFAULT_WAIT_HOURS,
+            advisories: None,
+        }
+    }
 }
 
 impl UpdateSettings {
@@ -44,7 +68,29 @@ impl UpdateSettings {
             .as_str()
             .zip(value["advisories"]["path"].as_str())
             .and_then(|(repository, path)| Source::named(repository, path));
-        Self { advisories }
+        Self {
+            auto: match value["auto"].as_str() {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
+            },
+            lock: value["lock"].as_bool().unwrap_or(false),
+            wait_hours: value["waitHours"]
+                .as_u64()
+                .filter(|hours| *hours <= MAX_WAIT_HOURS)
+                .and_then(|hours| u32::try_from(hours).ok())
+                .unwrap_or(DEFAULT_WAIT_HOURS),
+            advisories,
+        }
+    }
+
+    /// Whether automatic updates are on: a person's `update.auto` wins over the repository's
+    /// `auto`, unless the repository sets `lock`. Without either, they are off.
+    pub(crate) fn auto_on(&self, personal: Option<bool>) -> bool {
+        if self.lock {
+            return self.auto.unwrap_or(false);
+        }
+        personal.or(self.auto).unwrap_or(false)
     }
 
     /// The file as committed at `commit`. A missing or unreadable file sets nothing.
@@ -114,6 +160,70 @@ mod tests {
                 advisories,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn auto_wait_and_lock_read_leniently() {
+        // (name, file, auto, lock, waitHours)
+        let rows = [
+            ("no keys", json!({}), None, false, 2),
+            ("on", json!({"auto": "on"}), Some(true), false, 2),
+            (
+                "off",
+                json!({"auto": "off", "lock": true}),
+                Some(false),
+                true,
+                2,
+            ),
+            (
+                "other auto value",
+                json!({"auto": true, "lock": "yes"}),
+                None,
+                false,
+                2,
+            ),
+            ("no wait", json!({"waitHours": 0}), None, false, 0),
+            ("longest wait", json!({"waitHours": 72}), None, false, 72),
+            ("too long a wait", json!({"waitHours": 73}), None, false, 2),
+            ("a negative wait", json!({"waitHours": -1}), None, false, 2),
+            (
+                "a wait with a fraction",
+                json!({"waitHours": 1.5}),
+                None,
+                false,
+                2,
+            ),
+        ];
+        for (name, file, auto, lock, wait) in rows {
+            let settings = UpdateSettings::parse(file.to_string().as_bytes());
+            assert_eq!(
+                (settings.auto, settings.lock, settings.wait_hours),
+                (auto, lock, wait),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_person_wins_unless_the_repository_locks() {
+        // (name, repository auto, lock, personal update.auto, on)
+        let rows = [
+            ("off by default", None, false, None, false),
+            ("repository on", Some(true), false, None, true),
+            ("personal on", None, false, Some(true), true),
+            ("personal off wins", Some(true), false, Some(false), false),
+            ("locked on", Some(true), true, Some(false), true),
+            ("locked off", Some(false), true, Some(true), false),
+            ("locked without auto", None, true, Some(true), false),
+        ];
+        for (name, auto, lock, personal, on) in rows {
+            let settings = UpdateSettings {
+                auto,
+                lock,
+                ..UpdateSettings::default()
+            };
+            assert_eq!(settings.auto_on(personal), on, "{name}");
         }
     }
 }

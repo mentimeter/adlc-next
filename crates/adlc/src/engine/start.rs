@@ -1307,6 +1307,9 @@ impl Engine {
         // Both snapshots read live: a git process of this start can create a ref.
         let before = adlc_evidence::local_refs_live(&repo.top, &run);
         let id = run.clone();
+        // The release that an automatic update installs after the reply (contract §7.1,
+        // "Automatic updates").
+        let mut auto_update: Option<String> = None;
         let mut result: Result<_, Refusal> = (|| {
             check_start_git_deadline(phased)?;
             let recorded = if let Some(work) = &retroactive {
@@ -1689,6 +1692,10 @@ impl Engine {
             let old_adlc_notice = crate::stale_adlc::old_adlc_start_notice(repo, &st);
             // An advisory that names this core: a known problem, or a version below the minimum.
             let advisory_notice = crate::stale_adlc::advisory_start_notice(repo, &st);
+            // What the last automatic update did, and the release to install after this reply.
+            let (update_notice, install) =
+                crate::auto_update::at_start(repo, &st, settings.update_auto);
+            auto_update = install;
             let origin_notice = start_origin
                 .as_deref()
                 .filter(|origin| {
@@ -1714,6 +1721,7 @@ impl Engine {
                 build_notice,
                 old_adlc_notice,
                 advisory_notice,
+                update_notice,
                 origin_notice,
                 worktree_notice.map(|why| {
                     format!("Could not prepare a worktree ({why}). The request runs here.")
@@ -1878,6 +1886,10 @@ impl Engine {
                 .as_str()
                 .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
             reply["notice"] = json!(combined);
+        }
+        // The install runs in a process of its own, never inside this request.
+        if let (Ok(_), Some(tag)) = (&result, &auto_update) {
+            crate::auto_update::spawn(&repo.top, tag);
         }
         result.map_err(report_repair)
     }

@@ -147,24 +147,9 @@ pub fn warning_for(
     running: &dyn Fn() -> Option<String>,
     folder: Option<&Path>,
 ) -> Vec<String> {
-    if !binary.is_absolute() {
-        return Vec::new();
-    }
-    let mut command = Command::new(binary);
-    command
-        .arg(OPEN_RUNS_VERB)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    let Ok(output) = command.output() else {
+    let Some(runs) = answer(binary, cwd) else {
         return Vec::new();
     };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let runs: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
     let kept = |sha256: &str| {
         folder.is_some_and(|folder| crate::kept_build::usable_hash(folder, sha256).is_ok())
     };
@@ -175,6 +160,37 @@ pub fn warning_for(
             kept: &kept,
         },
     )
+}
+
+/// What the new build at `binary` says about the open runs of the repository that holds `cwd`,
+/// or `None` when it gives no answer: a path that is not absolute, a build that does not start,
+/// that fails or that does not know the verb.
+pub(crate) fn answer(binary: &Path, cwd: Option<&Path>) -> Option<Value> {
+    if !binary.is_absolute() {
+        return None;
+    }
+    let mut command = Command::new(binary);
+    command
+        .arg(OPEN_RUNS_VERB)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(serde_json::from_slice(&output.stdout).unwrap_or_default())
+}
+
+/// Whether the answer of [`open_runs`] names a run that goes back a step or that the new build
+/// refuses. An automatic update then waits (contract §7.1, "Automatic updates").
+pub(crate) fn holds_back(runs: &Value) -> bool {
+    runs.as_array()
+        .into_iter()
+        .flatten()
+        .any(|entry| matches!(entry["result"].as_str(), Some("back" | "refuse")))
 }
 
 #[cfg(test)]
