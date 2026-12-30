@@ -317,8 +317,22 @@ pub(super) fn time_prefix_len(words: &[Word]) -> usize {
     i.min(words.len())
 }
 
+/// An `adlc-next` shell command that names a session other than the caller's, or a line
+/// the guard cannot read that names both `adlc-next` and `--session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForeignSession {
+    /// The first literal `--session` value that differs from the calling session.
+    Named(String),
+    /// The guard cannot read the command, so it cannot tell which session it runs as.
+    Unreadable,
+}
+
 #[derive(Default)]
 pub(super) struct SigningRead {
+    /// The calling shell session, when the guard checks a shell call for another session.
+    pub(super) session: Option<String>,
+    /// The foreign session that an `adlc-next` agent verb names, if any.
+    pub(super) foreign_session: Option<ForeignSession>,
     pub(super) stop: bool,
     pub(super) grant: bool,
     pub(super) archive: bool,
@@ -425,6 +439,54 @@ pub(super) fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDen
 
 /// Reads a command for reserved actions: whether it is reserved, and what the reading found.
 pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
+    signing_read_with(command, shell, None)
+}
+
+/// The session that a shell line's `adlc-next` agent verb names, when it is not `session`,
+/// or an unreadable line that names both `adlc-next` and `--session`.
+pub(crate) fn foreign_session(command: &str, session: &str) -> Option<ForeignSession> {
+    let (_, state) = signing_read_with(command, true, Some(session));
+    if let Some(found) = state.foreign_session {
+        return Some(found);
+    }
+    if tokenise(command).and_then(split_commands).is_err()
+        && command.to_ascii_lowercase().contains("adlc-next")
+        && command.contains("--session")
+    {
+        return Some(ForeignSession::Unreadable);
+    }
+    None
+}
+
+/// The `--session` value of an agent verb in `args` that differs from `state.session`.
+fn foreign_agent_session(session: &Option<String>, args: &[Word]) -> Option<ForeignSession> {
+    let session = session.as_deref()?;
+    let mut verb = args;
+    let mut foreign = None;
+    while let [flag, value, more @ ..] = verb {
+        match flag.literal() {
+            Ok("--session") => {
+                if let Ok(value) = value.literal()
+                    && value != session
+                    && foreign.is_none()
+                {
+                    foreign = Some(ForeignSession::Named(value.to_string()));
+                }
+            }
+            Ok("--run") => {}
+            _ => break,
+        }
+        verb = more;
+    }
+    let agent_verb = verb
+        .first()
+        .and_then(|word| word.literal().ok())
+        .is_some_and(|verb| AGENT_VERBS.contains(&verb));
+    if agent_verb { foreign } else { None }
+}
+
+/// [`signing_read`], with the calling session for a shell call.
+fn signing_read_with(command: &str, shell: bool, session: Option<&str>) -> (bool, SigningRead) {
     fn reserved(
         command: &str,
         depth: usize,
@@ -549,6 +611,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
         }
         let mut inner = SigningRead {
             shell: true,
+            session: state.session.clone(),
             ..SigningRead::default()
         };
         if !reserved(text, depth + 1, &mut inner, facts, piped) {
@@ -560,6 +623,9 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
         state.hook |= inner.hook;
         state.mcp |= inner.mcp;
         state.serve |= inner.serve;
+        if state.foreign_session.is_none() {
+            state.foreign_session = inner.foreign_session.take();
+        }
         inner.too_deep
             || inner.unread_program
             || inner.hook_copy
@@ -765,6 +831,10 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
         }
         match name.as_str() {
             "adlc-next" => {
+                if let Some(foreign) = foreign_agent_session(&state.session, args) {
+                    state.foreign_session = Some(foreign);
+                    return true;
+                }
                 // The exact command-help form exits before any action or eval setup.
                 if adlc_command_help(args) {
                     return false;
@@ -1424,6 +1494,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
     }
     let mut state = SigningRead {
         shell,
+        session: session.map(str::to_owned),
         ..SigningRead::default()
     };
     let reserved = reserved(command, 0, &mut state, None, false);

@@ -46,6 +46,7 @@ pub(crate) use lexer::*;
 use planning::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
+pub(crate) use signing::{ForeignSession, foreign_session};
 pub(crate) use transfer::*;
 pub(crate) use worktree_add::{checked_workdir, separate_place, worktree_add};
 
@@ -7421,7 +7422,10 @@ mod list_tests {
 
 #[cfg(test)]
 mod agent_verb_tests {
-    use super::{AgentCommand, agent_command, agent_verb_pipeline, single_quoted_words};
+    use super::{
+        AgentCommand, ForeignSession, agent_command, agent_verb_pipeline, foreign_session,
+        single_quoted_words,
+    };
 
     /// Each row: a command, the verb that [`agent_command`] reads (the Claude Code adapter's
     /// plain form), and the verb that [`agent_verb_pipeline`] reads (the command-list form).
@@ -7599,6 +7603,50 @@ mod agent_verb_tests {
             "a\u{b}", "\u{e9}", "'open",
         ] {
             assert_eq!(single_quoted_words(command), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn foreign_sessions_are_read_from_literal_agent_verb_commands() {
+        let named = |value: &str| Some(ForeignSession::Named(value.into()));
+        for (command, session, want) in [
+            ("adlc-next done", "s", None),
+            ("adlc-next --session s done", "s", None),
+            ("adlc-next --session other done", "s", named("other")),
+            (
+                "adlc-next --run T-1 --session other status",
+                "s",
+                named("other"),
+            ),
+            (
+                "adlc-next --session s --session other next",
+                "s",
+                named("other"),
+            ),
+            ("adlc-next --session other stop", "s", None),
+            ("adlc-next --session other --help", "s", None),
+            (
+                "sh -c 'adlc-next --session other done'",
+                "s",
+                named("other"),
+            ),
+            ("env adlc-next --session other done", "s", named("other")),
+            ("adlc-next --session other done | head", "s", named("other")),
+            ("adlc-next --session $S done", "s", None),
+            ("echo adlc-next --session other done", "s", None),
+            ("git commit -m 'adlc-next --session other done'", "s", None),
+            (
+                "adlc-next --session other done $(true)",
+                "s",
+                named("other"),
+            ),
+            (
+                "adlc-next --session `x` done",
+                "s",
+                Some(ForeignSession::Unreadable),
+            ),
+        ] {
+            assert_eq!(foreign_session(command, session), want, "{command}");
         }
     }
 }
