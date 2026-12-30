@@ -646,7 +646,7 @@ describe('ADLC extension service', () => {
       undefined,
     ],
     [
-      'fresh feedback after 15 minutes still wakes',
+      'fresh feedback after 15 minutes does not wake',
       {
         ok: true,
         pullRequest: { number: 7, url: 'https://github.com/acme/billing-api/pull/7', state: 'open', merged: false, conflict: false, pending: false },
@@ -655,9 +655,9 @@ describe('ADLC extension service', () => {
         omitted: 0,
         incomplete: [],
       },
-      'wake',
+      'complete',
       { since: Date.now() - 16 * 60 * 1000 },
-      ['1 new feedback item'],
+      undefined,
     ],
   ];
   test.each(waitOnlyForWork)('the pr-feedback wait wakes only for work: %s', async (_name, nextFeedback, kind, statePatch, summaryContains) => {

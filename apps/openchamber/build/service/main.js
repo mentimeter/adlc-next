@@ -1121,17 +1121,17 @@ async function checkPrFeedback(wait) {
     const since = typeof previous?.since === "number" ? previous.since : now;
     return { id: wait.id, fired: false, state: { v: 1, seen: feedbackIds(reply), conflict, pending, head, since } };
   }
+  const previousHead = typeof previous.head === "string" && previous.head ? previous.head : null;
+  const since = previousHead !== head || typeof previous.since !== "number" ? now : previous.since;
+  if (now - since >= PR_FEEDBACK_WINDOW_MS) {
+    return { id: wait.id, complete: true };
+  }
   const seen = new Set(previous.seen.map(String));
   const fresh = items.filter((item) => typeof item.id === "string" && !seen.has(item.id));
   const newConflict = conflict && previous.conflict !== true;
   const settled = previous.pending === true && !pending;
   if (fresh.length || newConflict) {
     return { id: wait.id, fired: true, summary: feedbackSummary(run, reply, fresh, { conflict: newConflict, settled }) };
-  }
-  const previousHead = typeof previous.head === "string" && previous.head ? previous.head : null;
-  const since = previousHead !== head || typeof previous.since !== "number" ? now : previous.since;
-  if (now - since >= PR_FEEDBACK_WINDOW_MS) {
-    return { id: wait.id, complete: true };
   }
   return { id: wait.id, fired: false, state: { v: 1, seen: previous.seen, conflict, pending, head, since } };
 }
