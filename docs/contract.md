@@ -19067,7 +19067,8 @@ waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) a
   `{run}` and end its turn.
 - The `adlc/pr-feedback` wait wakes the chat when a fresh feedback item arrives, such as a failing check, a conflict, a
   review or a comment, or when a new merge conflict appears. Checks that settle with no new item and no new conflict
-  do not wake it. The wait ends when the pull request is merged or closed.
+  do not wake it. The wait ends 15 minutes after the last commit, or when the pull request is merged or closed. A new
+  commit starts a new 15-minute window. Pending checks do not extend the wait.
 - A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
   `args` `{run}` and end its turn.
 
