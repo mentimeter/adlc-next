@@ -1,0 +1,18 @@
+[
+  {
+    "id": "D3",
+    "text": "Today a failing check wakes the chat, even when the checks take longer than five minutes. Our full test checks often take longer. When checks still run at the five-minute mark, should the wait stop?",
+    "options": [
+      {
+        "label": "Stop at five minutes",
+        "effect": "The wait ends at five minutes. A check that fails later does not wake the chat."
+      },
+      {
+        "label": "Wait for running checks",
+        "effect": "The wait ends at five minutes or when the checks finish, whichever is later. A failing check still wakes the chat."
+      }
+    ],
+    "recommended": "Stop at five minutes",
+    "reason": "You asked for the wait to stop five minutes after the last commit."
+  }
+]
