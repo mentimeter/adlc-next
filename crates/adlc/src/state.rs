@@ -2316,7 +2316,8 @@ fn link_checked(common_dir: &Path, path: PathBuf) -> io::Result<Option<String>> 
     Ok(Some(parent))
 }
 
-pub(crate) fn valid_session_id(session: &str) -> bool {
+/// Whether `session` is a nonempty session id that is safe to use as a file name.
+pub fn valid_session_id(session: &str) -> bool {
     session.len() <= 512
         && !session.trim().is_empty()
         && !session.chars().any(char::is_control)
@@ -2369,7 +2370,7 @@ pub(crate) fn checked_ancestors(
 
 /// What ADLC knows about the session that started a session.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Ancestry {
+pub enum Ancestry {
     /// The harness reported that no session started this one.
     Root,
     /// The harness reported this parent session.
@@ -2472,7 +2473,7 @@ pub fn attended(common_dir: &Path, session: &str) -> bool {
 
 /// Like [`parent_checked`], but tells a reported root from a session whose
 /// ancestry was never reported.
-pub(crate) fn ancestry_checked(common_dir: &Path, session: &str) -> io::Result<Ancestry> {
+pub fn ancestry_checked(common_dir: &Path, session: &str) -> io::Result<Ancestry> {
     if let Some(parent) = parent_checked(common_dir, session)? {
         return Ok(Ancestry::Parent(parent));
     }
