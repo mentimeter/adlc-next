@@ -13,7 +13,7 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
+| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs `tar` and `sha256sum` or `shasum`. A build from source with `ADLC_REF` needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust, TypeScript, Ruby, Python or Go repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
@@ -28,8 +28,8 @@ Install everything on the server, not in the client.
 
 ## 1. Install the binary
 
-The [install script](../install.sh) builds `adlc-next` from source, installs it and runs doctor. Paste this line into
-the agent's chat:
+The [install script](../install.sh) downloads the newest release of `adlc-next`, installs it and runs doctor. Paste
+this line into the agent's chat:
 
 ```text
 Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh and tell me each "adlc-next:" line it prints.
@@ -43,38 +43,46 @@ curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.s
 
 What the script does:
 
-- It builds the newest commit of `main`. The first build takes 3 to 5 minutes.
-- To build another branch, a tag or a commit, set `ADLC_REF`, for example
+- It installs the newest published release. Pre-releases count; drafts do not.
+  - It downloads the archive for your computer, `adlc-next-<version>-<target>.tar.gz`, and `SHA256SUMS` from the
+    [releases page](https://github.com/mentimeter/adlc-next/releases).
+  - It installs only when the archive matches `SHA256SUMS`, holds only the file `adlc-next`, and that file prints
+    `adlc-next <version>`.
+  - It needs `curl`, `tar` and `sha256sum` or `shasum`. It does not need git or Rust.
+  - When that release is already installed, it downloads nothing.
+- To build a branch, a tag or a commit from source, set `ADLC_REF`, for example
   `curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh`.
+  - A build needs git, and Rust 1.95 or newer. The first build takes 3 to 5 minutes.
+  - It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it,
+    and stops.
 - Without a terminal it never asks a question, so an agent can run it.
 - At the end, when no harness is set up, it offers `adlc-next setup`. In a terminal, setup asks which harnesses to set
   up. An agent gets a `next:` line with the harnesses that setup found, and asks you in its own way.
-- It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it, and
-  stops.
 - It replaces the `adlc-next` that `PATH` finds. Without one, it installs into `~/.cargo/bin`. When that folder is not
   on `PATH`, it prints the `export` line to add to your shell profile.
-- It never installs a build that is older than the installed core. To step back, use `/adlc-next-update` or
-  `adlc-next update` in a terminal, which ask you first.
+- It never installs a release or a build that is older than the installed core. To step back, use
+  `/adlc-next-update` or `adlc-next update` in a terminal, which ask you first. To update a build of `main`, set
+  `ADLC_REF=main`.
 - Then it runs `adlc-next doctor`, which installs the OpenCode plugin.
 - Its last lines start with `adlc-next:`, one fact on each line. The line `adlc-next: next:` says what to do next.
 - You can stop it at any time. The installed binary stays the old one or becomes the new one, never part of one, and
   no temporary file stays. Run the script again to finish.
 
-The script trusts `main`: it builds what `main` holds when you run it. To build a commit that you checked, set
-`ADLC_REF` to that commit.
+The script itself comes from `main`, and it installs the newest release. With `ADLC_REF`, it builds what that ref
+holds when you run it. To build a commit that you checked, set `ADLC_REF` to that commit.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Installed, and doctor ran without an error. |
 | 1 | Another error, such as no writable temporary folder. |
 | 2 | The script got an argument, or `ADLC_REF` is not a valid name. |
-| 3 | This computer is not supported. |
-| 4 | git, cargo or rustc is missing or does not run, or Rust is too old. |
-| 5 | `ADLC_REF` names no branch, tag or full 40-character commit. |
-| 6 | The script cannot reach the repository. |
-| 7 | The build or the install failed. The installed binary did not change. |
+| 3 | This computer is not supported, or the newest release has no download for it. |
+| 4 | A tool is missing or does not run: `curl`, `tar` or a SHA-256 tool for a release; git, cargo or rustc for `ADLC_REF`, or Rust is too old. |
+| 5 | The repository has no published release, or `ADLC_REF` names no branch, tag or full 40-character commit. |
+| 6 | The script cannot reach the repository or the GitHub API. |
+| 7 | The download, its check, the build or the install failed. The installed binary did not change. |
 | 8 | `adlc-next doctor` failed. The new binary is installed. |
-| 9 | The build is older than the installed core. The installed binary did not change. |
+| 9 | The release or the build is older than the installed core. The installed binary did not change. |
 | 130, 143 | Stopped by Ctrl-C or `SIGTERM`. Run the script again. |
 
 **Restart OpenCode once after the first install.** OpenCode loads the plugin only when it starts. A restart ends the

@@ -1,7 +1,9 @@
-// Runs install.sh without a terminal, with fake git, cargo, cp, rustc, uname and adlc-next on PATH.
+// Runs install.sh without a terminal, with fake git, cargo, cp, curl, rustc, uname and adlc-next on PATH.
 // PATH holds only the fakes and links to the system tools that the script uses, so no real Rust or network is used.
+// The fake curl serves the files of a fake GitHub from a folder; tar and the SHA-256 tool are the real ones.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -26,8 +28,13 @@ const [major, minor] = [Number(minRust[1]), Number(minRust[2])];
 
 const systemTools = [
   "sh", "mktemp", "rm", "mkdir", "mv", "chmod", "cat", "sed", "head", "tail", "cut", "awk", "tr", "grep", "dirname", "sleep",
+  "tar",
 ];
-const realCp = spawnSync("sh", ["-c", "command -v cp"], { encoding: "utf8" }).stdout.trim();
+const which = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+// GNU tar runs gzip for -z. A computer has sha256sum, shasum or both.
+const optionalTools = ["gzip", "sha256sum", "shasum"].filter((tool) => which(tool).startsWith("/"));
+assert.ok(optionalTools.some((tool) => tool.startsWith("sha")), "the test needs sha256sum or shasum on PATH");
+const realCp = which("cp");
 
 const fakes: Record<string, string> = {
   uname: `case $1 in -s) echo "\${FAKE_OS:-Linux}" ;; -m) echo "\${FAKE_ARCH:-x86_64}" ;; *) exit 90 ;; esac`,
@@ -51,6 +58,17 @@ chmod 755 "$root/bin/adlc-next"`,
   // The real cp, which can then wait, as a slow disk would, between the copy and the rename.
   cp: `"$REAL_CP" "$@" || exit
 if [ -n "\${FAKE_CP_WAIT:-}" ]; then : > "$LOG/cp-started"; sleep 30; fi`,
+  // Serves https://<host>/<path> from $SERVER/<host>/<path>, as curl -f does: a missing file is an HTTP 404.
+  curl: `out= url=
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; https://*) url=$1 ;; esac
+  shift
+done
+printf '%s\\n' "$url" >> "$LOG/curl"
+if [ -n "\${FAKE_CURL_EXIT:-}" ]; then echo "curl: ($FAKE_CURL_EXIT) Could not resolve host: api.github.com" >&2; exit "$FAKE_CURL_EXIT"; fi
+file="$SERVER/\${url#https://}"
+if [ ! -f "$file" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi
+"$REAL_CP" "$file" "$out"`,
 };
 
 // The adlc-next binary that the fake cargo builds. @COMMIT@ becomes the commit that the build got, @VERSION@ its version and
@@ -77,7 +95,22 @@ type Run = {
   temp: string;
   calls: (name: string) => string | undefined;
 };
-type Installed = { folder: string; commit: string; version?: string; time?: string };
+// A release build: its version line is `adlc-next <version>`, without build info.
+type Installed = { folder: string; commit: string; version?: string; time?: string; release?: boolean };
+// The newest published release on the fake GitHub. The list also holds a newer draft and a tag that is not a version.
+type Published = {
+  version?: string;
+  // The targets that have an archive. All three by default.
+  targets?: string[];
+  // A SHA256SUMS that lists another checksum for each archive.
+  badSums?: boolean;
+  // The version that the binary in the archive prints, when it is not the release's.
+  prints?: string;
+  // The commit time of the release's tag, as the GitHub API gives it.
+  committed?: string;
+  // The release is a draft too, so no release is published.
+  draft?: boolean;
+};
 type Row = {
   name: string;
   env?: Record<string, string>;
@@ -85,27 +118,81 @@ type Row = {
   without?: string[];
   // Install a core for `commit` before the run, in `folder` under HOME, and put that folder on PATH.
   installed?: Installed;
+  // Run without ADLC_REF, so that the script installs a release. Other rows build main from source.
+  release?: Published;
   code: number;
   check?: (run: Run) => void;
 };
 
 const refs = (lines: [string, string][]) => lines.map(([sha, name]) => `${sha}\\t${name}\\n`).join("");
 
+const releaseCore = (version: string) => core.replace(/--version\) echo "[^\n]*" ;;/, `--version) echo "adlc-next ${version}" ;;`);
+
 const installedCore = (row: Installed) =>
-  core.replaceAll("@COMMIT@", row.commit).replace("@VERSION@", row.version ?? "0.0.0").replace("@TIME@", row.time ?? "");
+  row.release
+    ? releaseCore(row.version ?? "0.0.0")
+    : core.replaceAll("@COMMIT@", row.commit).replace("@VERSION@", row.version ?? "0.0.0").replace("@TIME@", row.time ?? "");
+
+const targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
+const api = "api.github.com/repos/mentimeter/adlc-next";
+const download = (tag: string, name: string) => `${url}/releases/download/${tag}/${name}`;
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+// Writes the fake GitHub of `release` into `server`, with real archives that tar made.
+function publish(server: string, root: string, release: Published) {
+  const version = release.version ?? "0.2.0";
+  const tag = `v${version}`;
+  const folder = join(server, "github.com/mentimeter/adlc-next/releases/download", tag);
+  mkdirSync(folder, { recursive: true });
+  const input = join(root, "archive-input");
+  mkdirSync(input);
+  writeFileSync(join(input, "adlc-next"), releaseCore(release.prints ?? version));
+  chmodSync(join(input, "adlc-next"), 0o755);
+  const sums: string[] = [];
+  const names = (release.targets ?? targets).map((target) => `adlc-next-${version}-${target}.tar.gz`);
+  for (const name of names) {
+    const made = spawnSync("tar", ["-czf", join(folder, name), "-C", input, "adlc-next"], {
+      env: { ...process.env, COPYFILE_DISABLE: "1" }, encoding: "utf8",
+    });
+    assert.equal(made.status, 0, made.stderr);
+    const sum = release.badSums ? sha256(`not ${name}`) : sha256(readFileSync(join(folder, name)));
+    sums.push(`${sum}  ${name}\n`);
+  }
+  writeFileSync(join(folder, "SHA256SUMS"), sums.join(""));
+  const asset = (name: string) => ({ name, browser_download_url: download(tag, name), uploader: { login: "bot", name: "x" } });
+  const list = [
+    { tag_name: "v9.0.0", draft: true, prerelease: false, assets: [asset("adlc-next-9.0.0-x86_64-unknown-linux-musl.tar.gz")] },
+    { tag_name: "nightly", draft: false, prerelease: true, assets: [] },
+    {
+      author: { login: "bot", tag_name: "v8.0.0" },
+      tag_name: tag,
+      draft: release.draft ?? false,
+      prerelease: true,
+      body: 'Notes with "tag_name": "v7.0.0", {braces} and [brackets].',
+      assets: [...names, "SHA256SUMS"].map(asset),
+    },
+  ];
+  mkdirSync(join(server, api, "commits"), { recursive: true });
+  writeFileSync(join(server, api, "releases?per_page=20"), JSON.stringify(list, null, 2));
+  if (release.committed) {
+    const commit = { sha: tagged, commit: { author: { date: "2000-01-01T00:00:00Z" }, committer: { date: release.committed } } };
+    writeFileSync(join(server, api, "commits", tag), JSON.stringify(commit));
+  }
+}
 
 type Setup = { root: string; home: string; temp: string; log: string; env: Record<string, string> };
 
-function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed">): Setup {
+function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed" | "release">): Setup {
   const root = mkdtempSync(join(tmpdir(), "install-sh-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const [fake, system, log, home, temp] = ["fake", "system", "log", "home", "tmp"].map((name) => join(root, name));
-  for (const folder of [fake, system, log, home, temp]) mkdirSync(folder);
-  for (const tool of systemTools) {
-    const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+  const [fake, system, log, home, temp, server] = ["fake", "system", "log", "home", "tmp", "server"].map((name) => join(root, name));
+  for (const folder of [fake, system, log, home, temp, server]) mkdirSync(folder);
+  for (const tool of [...systemTools, ...optionalTools]) {
+    const found = which(tool);
     assert.ok(found.startsWith("/"), `the test needs ${tool} on PATH`);
     symlinkSync(found, join(system, tool));
   }
+  if (row.release) publish(server, root, row.release);
   for (const [name, body] of Object.entries(fakes)) {
     if (row.without?.includes(name)) continue;
     writeFileSync(join(fake, name), `#!/bin/sh\n${body}\n`);
@@ -122,8 +209,9 @@ function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "w
     path = `${folder}:${path}`;
   }
   const env: Record<string, string> = {
-    PATH: path, HOME: home, TMPDIR: temp, LOG: log, FAKE_CORE: template, REAL_CP: realCp,
+    PATH: path, HOME: home, TMPDIR: temp, LOG: log, FAKE_CORE: template, REAL_CP: realCp, SERVER: server,
     FAKE_REFS: refs([[main, "refs/heads/main"]]),
+    ...(row.release ? {} : { ADLC_REF: "main" }),
     ...row.env,
   };
   return { root, home, temp, log, env };
@@ -145,7 +233,7 @@ const facts = (out: string) => out.split("\n").filter((line) => line.startsWith(
 
 const rows: Row[] = [
   {
-    name: "builds the newest commit of main with cargo install --locked and runs doctor",
+    name: "ADLC_REF=main builds the newest commit of main with cargo install --locked and runs doctor",
     code: 0,
     check: ({ out, home, calls }) => {
       assert.ok(calls("git")?.startsWith(`ls-remote ${url} refs/heads/main `));
@@ -352,6 +440,101 @@ const rows: Row[] = [
   { name: "Windows is not supported", env: { FAKE_OS: "MINGW64_NT-10.0" }, code: 3 },
   { name: "an argument is a usage error", args: ["main"], code: 2 },
   { name: "a ref with .. is a usage error", env: { ADLC_REF: "a/../b" }, code: 2 },
+  {
+    name: "without ADLC_REF, installs the newest release with curl and tar, without git or Rust",
+    release: {},
+    without: ["git", "cargo", "rustc"],
+    code: 0,
+    check: ({ out, home, calls }) => {
+      assert.deepEqual(calls("curl")?.split("\n"), [
+        `https://${api}/releases?per_page=20`,
+        download("v0.2.0", "adlc-next-0.2.0-x86_64-unknown-linux-musl.tar.gz"),
+        download("v0.2.0", "SHA256SUMS"),
+        "",
+      ]);
+      const binary = join(home, ".cargo/bin/adlc-next");
+      assert.match(readFileSync(binary, "utf8"), /echo "adlc-next 0\.2\.0"/);
+      assert.equal(calls("doctor"), `${binary}\n`);
+      assert.ok(facts(out).includes("adlc-next: installed adlc-next 0.2.0"));
+      assert.match(facts(out).at(-1) ?? "", /^adlc-next: next: none\./);
+    },
+  },
+  {
+    name: "a release on Linux arm64 installs the arm64 archive",
+    release: {},
+    env: { FAKE_ARCH: "aarch64" },
+    code: 0,
+    check: ({ calls }) => assert.match(calls("curl") ?? "", /adlc-next-0\.2\.0-aarch64-unknown-linux-musl\.tar\.gz\n/),
+  },
+  {
+    name: "a release with no download for this computer exits with the computer code and downloads nothing",
+    release: { targets: ["x86_64-unknown-linux-musl"] },
+    env: { FAKE_OS: "Darwin", FAKE_ARCH: "arm64" },
+    code: 3,
+    check: ({ home, calls }) => {
+      assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
+      assert.equal(existsSync(join(home, ".cargo")), false);
+    },
+  },
+  {
+    name: "a release archive that does not match SHA256SUMS installs nothing",
+    release: { badSums: true },
+    installed: { folder: ".local/bin", commit: "9".repeat(40), version: "0.1.0" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.match(readFileSync(join(home, ".local/bin/adlc-next"), "utf8"), /9{40}/);
+      assert.equal(calls("doctor"), undefined);
+    },
+  },
+  {
+    name: "a release binary that prints another version installs nothing",
+    release: { prints: "0.1.9" },
+    code: 7,
+    check: ({ home }) => assert.equal(existsSync(join(home, ".cargo/bin/adlc-next")), false),
+  },
+  {
+    name: "an unreachable GitHub exits with the unreachable code",
+    release: {},
+    env: { FAKE_CURL_EXIT: "6" },
+    code: 6,
+    check: ({ out }) => assert.ok(facts(out).some((line) => line.includes("Could not resolve host"))),
+  },
+  { name: "a repository with only draft releases exits with the release code", release: { draft: true }, code: 5 },
+  {
+    name: "a release older than the installed core is refused before the download",
+    release: {},
+    installed: { folder: ".local/bin", commit: "9".repeat(40), version: "0.3.0" },
+    code: 9,
+    check: ({ out, home, calls }) => {
+      assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
+      assert.match(readFileSync(join(home, ".local/bin/adlc-next"), "utf8"), /9{40}/);
+      assert.ok(facts(out).some((line) => line.startsWith("adlc-next: next: ") && line.includes("/adlc-next-update release v0.2.0")));
+    },
+  },
+  {
+    name: "a release whose tag is older than a build of the same version is refused",
+    release: { committed: "2026-11-21T20:33:00Z" },
+    installed: { folder: ".local/bin", commit: "9".repeat(40), version: "0.2.0", time: ", 2026-11-22 20:33 UTC" },
+    code: 9,
+    check: ({ calls }) => assert.match(calls("curl") ?? "", new RegExp(`/commits/v0\\.2\\.0\\n$`)),
+  },
+  {
+    name: "a release whose tag is newer than a build of the same version replaces it",
+    release: { committed: "2026-11-23T20:33:00Z" },
+    installed: { folder: ".local/bin", commit: "9".repeat(40), version: "0.2.0", time: ", 2026-11-22 20:33 UTC" },
+    code: 0,
+    check: ({ home }) => assert.match(readFileSync(join(home, ".local/bin/adlc-next"), "utf8"), /echo "adlc-next 0\.2\.0"/),
+  },
+  {
+    name: "an installed release of the newest version is not downloaded again",
+    release: {},
+    installed: { folder: ".local/bin", commit: "", version: "0.2.0", release: true },
+    code: 0,
+    check: ({ home, calls }) => {
+      assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
+      assert.equal(calls("doctor"), `${join(home, ".local/bin/adlc-next")}\n`);
+    },
+  },
 ];
 
 test("install.sh runs without a terminal and exits with the code of each case", { skip }, async (t) => {

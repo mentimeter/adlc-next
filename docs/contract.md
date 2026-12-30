@@ -12273,26 +12273,51 @@ with `adlc-next:`. The `update-older` refusal then names its code: `adlc-next: u
 **Install script.** [install.sh](../install.sh) at the repository root installs or updates ADLC without a question
 and without a terminal. An agent can run it.
 
-- It builds the newest commit of `main`, or of `ADLC_REF` (a branch, a tag or a full commit). It reads that commit with
+- Without `ADLC_REF`, it installs the newest published release of this repository, pre-releases included, drafts not.
+  - It reads the release list from the GitHub REST API with `curl`, without a sign-in. It takes the first release
+    that is not a draft and whose tag is `v<major>.<minor>.<patch>`, with an optional pre-release part.
+  - It maps this computer to its target: `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` or
+    `aarch64-unknown-linux-musl`.
+  - It downloads `adlc-next-<version>-<target>.tar.gz` and `SHA256SUMS` from the release. It installs only when
+    `SHA256SUMS` lists the archive with a matching SHA-256, the archive holds exactly one regular file, `adlc-next`,
+    and that file prints `adlc-next <version>`, as `update` requires (above).
+  - It needs `curl`, `tar` and `sha256sum` or `shasum`. It does not need `git`, `cargo` or `rustc`.
+  - When the installed core prints `adlc-next <version>` of that release, it downloads nothing.
+- With `ADLC_REF` (a branch, a tag or a full commit), it builds that ref from source. It reads the commit with
   `git ls-remote` first, then builds it with `cargo install --locked --git <repository> --rev <commit> adlc-next`, as a
   branch build does.
-- It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
-  names the `rustup` command and exits.
+  - It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
+    names the `rustup` command and exits.
+  - When that commit is already installed, it does not build. An empty `ADLC_REF` counts as unset.
 - It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs into
-  the `bin` folder of `CARGO_HOME`. When that commit is already installed, it does not build.
-- It never installs a build that is older than the installed core, in the order of the run's writer (§13). Nobody
-  confirms a step back without a terminal, as with `update-older` above. The next action names
+  the `bin` folder of `CARGO_HOME`.
+- It never installs a release or a build that is older than the installed core, in the order of the run's writer
+  (§13). Nobody confirms a step back without a terminal, as with `update-older` above. The next action names
   `/adlc-next-update` and `adlc-next update` in a terminal.
+  - It checks a release before the download. When the installed core has the release's version and a build time, it
+    reads the commit time of the release's tag, as `update` does. Without that time, a release is older only when its
+    version is lower.
 - Then it runs `adlc-next doctor`. Each of its own lines starts with `adlc-next:`. The last one, `adlc-next: next: …`,
   asks for one OpenCode restart only when doctor printed `plugin: installed` or `plugin: updated, restart OpenCode
   once`.
 - A stop at any point leaves the old binary or the new one, never part of one, and no temporary file:
   - All of its code runs from one function that its last line calls. A download that stops early runs nothing.
-  - It builds into a temporary folder. It copies the new binary beside the installed one and renames it over it.
+  - It downloads or builds into a temporary folder. It copies the new binary beside the installed one and renames it
+    over it.
   - On `SIGINT` or `SIGTERM` it removes its temporary folder and the staged copy, and exits 130 or 143.
-- Exit codes: 0 installed, 1 other error, 2 usage, 3 unsupported computer, 4 toolchain missing or too old, 5 ref not
-  found, 6 repository unreachable, 7 build or install failed (the installed binary did not change), 8 doctor failed
-  (the new binary is installed), 9 the build is older than the installed core (the installed binary did not change).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Installed. |
+| 1 | Another error. |
+| 2 | Usage. |
+| 3 | Unsupported computer, or the newest release has no archive for this computer's target. |
+| 4 | A tool is missing or does not run: `curl`, `tar` or a SHA-256 tool for a release; `git`, `cargo` or `rustc` for `ADLC_REF`, or `rustc` is too old. |
+| 5 | No published release that the script can read, or `ADLC_REF` names no branch, tag or full commit. |
+| 6 | The repository or the GitHub API cannot be reached, or the API refused the release list. |
+| 7 | The download, the checksum, the archive, the version check, the build or the install failed. The installed binary did not change. |
+| 8 | Doctor failed. The new binary is installed. |
+| 9 | The release or the build is older than the installed core. The installed binary did not change. |
 
 **Version line.** A build without a build commit prints `adlc-next <version>`. A branch build prints:
 
