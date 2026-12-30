@@ -1637,14 +1637,34 @@ mod settle_tests {
             0o755,
         );
         let release = top.join("release");
+        let log = top.join("command.log");
         let _watchdog = Watchdog::new(release.clone());
         let clock = Manual::new();
         let _clock = clock.install();
+        let read_log = log.clone();
         on_settle(Some(Box::new(move |moment| match moment {
             Settle::Exited => clock.advance(OUTPUT_SETTLE),
-            Settle::Decided => std::fs::write(&release, "").unwrap(),
+            Settle::Decided => {
+                // The background process also holds the standard error open, so its reader
+                // can still be behind on a loaded machine. Release the late line only after
+                // the reader took `last`, so the tail keeps the order of the writes.
+                let limit = std::time::Instant::now() + Duration::from_secs(20);
+                while !std::fs::read_to_string(&read_log).is_ok_and(|text| text.contains("last\n"))
+                {
+                    assert!(
+                        std::time::Instant::now() < limit,
+                        "the reader never took the standard error"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                std::fs::write(&release, "").unwrap();
+            }
         })));
-        let ran = run(&top, "./late", &Limits::default());
+        let limits = Limits {
+            log: Some(log),
+            ..Limits::default()
+        };
+        let ran = run(&top, "./late", &limits);
         on_settle(None);
         let ran = ran.unwrap();
         assert_eq!(ran.exit, Exit::Code(3));
