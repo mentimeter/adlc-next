@@ -501,9 +501,12 @@ pub(crate) fn retroactive_test_changes(
         return Ok((recorded, Vec::new()));
     }
     let tests = TestFiles::of_run(top, dir)?;
-    let diff =
+    let mut diff =
         adlc_signals::diff_between_matching(top, &recorded, head, |path: &str| tests.is_test(path))
             .map_err(diff_failure)?;
+    if let Some(side) = default_side(top, st, head, &tests)? {
+        side.drop_default_files(top, &recorded, head, &mut diff);
+    }
     let mut changes = Vec::new();
     for change in existing_test_change_details(&diff, &tests) {
         let blob =
@@ -556,9 +559,39 @@ pub(crate) fn removal_records(
     }
 }
 
+/// The default-branch side of `head` for a retroactive run: what origin's default branch
+/// changed in test files after the recorded base, when HEAD merged it after certification.
+/// `None` for any other run, or when the local tip of the default branch is unknown.
+fn default_side(
+    top: &Path,
+    st: &RunState,
+    head: &str,
+    tests: &TestFiles,
+) -> Result<Option<adlc_packs::default_side::DefaultSide>, Refusal> {
+    let Some(base) = st
+        .retroactive
+        .as_ref()
+        .and_then(|work| work["base"].as_str())
+    else {
+        return Ok(None);
+    };
+    let tip = crate::reopen::local_default(top);
+    adlc_packs::default_side::DefaultSide::read(
+        top,
+        base,
+        head,
+        tip.as_deref(),
+        tests.packs,
+        &tests.data,
+    )
+    .map_err(diff_failure)
+}
+
 /// Validate the removal records of a retroactive run against the tests that `H..head`
 /// removed. Returns the recorded head, the records and the removed tests when the run is
-/// retroactive and `head` differs from the recorded head.
+/// retroactive and `head` differs from the recorded head. A test that origin's default branch
+/// removed itself, and that HEAD merged, is not the run's removal (contract §6, "Retroactive
+/// mode").
 pub(crate) fn retroactive_removals(
     top: &Path,
     st: &RunState,
@@ -576,8 +609,13 @@ pub(crate) fn retroactive_removals(
     if recorded == head {
         return Ok(None);
     }
-    let diff = adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
-    let removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
+    let mut diff =
+        adlc_signals::diff_between_renames(top, &recorded, head).map_err(diff_failure)?;
+    let side = default_side(top, st, head, tests)?;
+    if let Some(side) = &side {
+        side.drop_default_files(top, &recorded, head, &mut diff);
+    }
+    let mut removed = test_removal::removed_tests(&diff, tests.packs, &tests.data);
     let records = removal_records(top, st.folder(), Some(&st.run))
         .map_err(|message| {
             Refusal::new(
@@ -595,6 +633,9 @@ pub(crate) fn retroactive_removals(
             schema: test_removal::SCHEMA.into(),
             removals: Vec::new(),
         });
+    if let Some(side) = &side {
+        side.drop_default_removals(&mut removed, &records);
+    }
     let spec = std::fs::read_to_string(
         top.join(".adlc")
             .join("changes")
@@ -730,12 +771,23 @@ fn committed_test_diffs(
     if let Some(work) = &st.retroactive
         && let (Some(base), Some(recorded)) = (work["base"].as_str(), work["head"].as_str())
     {
-        let mut diffs = Vec::new();
+        // A test file that only origin's default branch changed, and that HEAD merged, is not
+        // the run's change.
+        let side = default_side(top, st, head, tests)?;
+        let mut froms = Vec::new();
         if base != recorded {
-            diffs.push(diff(base)?);
+            froms.push(base);
         }
         if recorded != head {
-            diffs.push(diff(recorded)?);
+            froms.push(recorded);
+        }
+        let mut diffs = Vec::new();
+        for from in froms {
+            let mut found = diff(from)?;
+            if let Some(side) = &side {
+                side.drop_default_files(top, from, head, &mut found);
+            }
+            diffs.push(found);
         }
         return Ok(diffs);
     }

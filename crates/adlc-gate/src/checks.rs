@@ -837,20 +837,26 @@ fn branch_test_removals(
     statements: &[Statement],
     reader: &dyn git::GitRead,
     run: &str,
+    side: Option<&adlc_packs::default_side::DefaultSide>,
 ) -> Result<BranchTestRemovals, Error> {
     let mut changed_branch_tests = Vec::new();
     let mut removed_branch_tests = Vec::new();
-    let diff = adlc_signals::diff_between_renames(top, recorded, head).map_err(|_| {
+    let mut diff = adlc_signals::diff_between_renames(top, recorded, head).map_err(|_| {
         error(
             "Cannot read the committed test diff after the recorded head; fetch the commits and retry verify.",
             git::HISTORY_NEXT,
         )
     })?;
+    // The tests that origin's default branch changed or removed itself, and that HEAD merged,
+    // are not the run's (contract §6, "Retroactive mode").
+    if let Some(side) = side {
+        side.drop_default_files(top, recorded, head, &mut diff);
+    }
     for change in adlc_packs::existing_test_change::changes(&diff, packs, test_data) {
         let blob = git::text(top, &["rev-parse", &format!("{recorded}:{}", change.path)])?;
         changed_branch_tests.push((change.path.to_owned(), blob, recorded.to_owned()));
     }
-    let removed = adlc_packs::test_removal::removed_tests(&diff, packs, test_data);
+    let mut removed = adlc_packs::test_removal::removed_tests(&diff, packs, test_data);
     let record_path = format!(".adlc/changes/{folder}/test-removals.json");
     let mut record_bytes = git::file(top, head, &record_path)?;
     if record_bytes.is_none() {
@@ -889,6 +895,9 @@ fn branch_test_removals(
         schema: adlc_packs::test_removal::SCHEMA.into(),
         removals: Vec::new(),
     });
+    if let Some(side) = side {
+        side.drop_default_removals(&mut removed, &records);
+    }
     if !(records.removals.is_empty() && removed.is_empty()) {
         let spec_path = format!(".adlc/changes/{folder}/spec.md");
         let spec = git::file(top, head, &spec_path)?
@@ -1219,6 +1228,18 @@ pub(crate) fn check(
         None
     };
     let branch_removals = if let Some(summary) = &summary {
+        let side = match ticket["retroactive"]["base"].as_str() {
+            Some(base) => adlc_packs::default_side::DefaultSide::read(
+                top,
+                base,
+                head,
+                Some(&view.base),
+                packs,
+                &policy.test_data,
+            )
+            .map_err(|message| error(message, git::HISTORY_NEXT))?,
+            None => None,
+        };
         branch_test_removals(
             top,
             head,
@@ -1229,6 +1250,7 @@ pub(crate) fn check(
             &statements,
             reader,
             id,
+            side.as_ref(),
         )?
     } else {
         BranchTestRemovals::default()
