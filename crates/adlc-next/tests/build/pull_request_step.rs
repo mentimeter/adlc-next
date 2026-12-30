@@ -2861,6 +2861,53 @@ fn base_sync_pull(head: &str, draft: bool) -> PullRequest {
     }
 }
 
+struct SyncHost {
+    pulls: Vec<PullRequest>,
+    puts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl PullRequests for SyncHost {
+    fn for_commit(&self, _: &str) -> Result<Vec<PullRequest>, Refusal> {
+        Ok(self.pulls.clone())
+    }
+
+    fn put_artifact(
+        &self,
+        _: u64,
+        name: &str,
+        _: &serde_json::Value,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(serde_json::json!({"number": 3, "name": name}))
+    }
+}
+
+fn base_sync_check_on(
+    fixture: &BaseSyncRepo,
+    pulls: Vec<PullRequest>,
+    settings: Settings,
+    puts: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> Outcome {
+    let ctx_folder = adlc_evidence::run_folder::name(RUN, None);
+    let ctx = CheckCtx {
+        eval: None,
+        top: &fixture.repo.0,
+        run: RUN,
+        folder: &ctx_folder,
+        state_dir: &fixture.dir,
+        answers: &[],
+        on_done: true,
+    };
+    check_with(
+        &ctx,
+        &SyncHost {
+            pulls,
+            puts: puts.clone(),
+        },
+        &settings,
+    )
+}
+
 fn base_sync_check(fixture: &BaseSyncRepo, pulls: Vec<PullRequest>, settings: Settings) -> Outcome {
     let ctx_folder = adlc_evidence::run_folder::name(RUN, None);
     let ctx = CheckCtx {
@@ -2875,6 +2922,10 @@ fn base_sync_check(fixture: &BaseSyncRepo, pulls: Vec<PullRequest>, settings: Se
     check_with(&ctx, &Host(pulls), &settings)
 }
 
+fn base_sync_puts() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))
+}
+
 fn base_sync_events(dir: &std::path::Path) -> Vec<serde_json::Value> {
     std::fs::read_to_string(dir.join("log.jsonl"))
         .unwrap_or_default()
@@ -2882,6 +2933,15 @@ fn base_sync_events(dir: &std::path::Path) -> Vec<serde_json::Value> {
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|event| event["event"] == "base-sync")
         .collect()
+}
+
+fn pull_request_log_lines(dir: &std::path::Path) -> usize {
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "pull-request")
+        .count()
 }
 
 fn stack_signals(dir: &std::path::Path, base: &str) {
@@ -2900,18 +2960,16 @@ fn stack_signals(dir: &std::path::Path, base: &str) {
 #[test]
 fn base_sync_before_ready() {
     // Behind: ADLC merges origin's default branch, pushes the merge, keeps HEAD at the
-    // certified commit and asks for done again.
+    // certified commit and goes on in the same call with the pushed head.
     let behind = base_sync_repo(&[("default-only.md", "# Default branch\n")]);
-    let outcome = base_sync_check(
+    let puts = base_sync_puts();
+    let outcome = base_sync_check_on(
         &behind,
         vec![base_sync_pull(&behind.certified, false)],
         Settings::default(),
+        &puts,
     );
-    assert!(
-        matches!(outcome, Outcome::NotReady { ref next, .. }
-            if next.contains("ADLC updated the branch; call done again")),
-        "{outcome:?}"
-    );
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
     let pushed = git(&behind.repo.0, &["rev-parse", "refs/heads/change"]);
     let remote_path = behind.repo.0.join(".git/remote.git");
     let remote = git(&remote_path, &["rev-parse", "refs/heads/change"]);
@@ -2924,6 +2982,15 @@ fn base_sync_before_ready() {
     assert_eq!(
         git(&remote_path, &["rev-parse", "refs/heads/change^2"]),
         behind.default_tip
+    );
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(behind.dir.join("pull-request.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["headSha"], remote.as_str());
+    assert_eq!(
+        puts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the run report is published once"
     );
     let events = base_sync_events(&behind.dir);
     let event = events.last().expect("base-sync event");
@@ -2940,32 +3007,57 @@ fn base_sync_before_ready() {
         "{event}"
     );
     assert!(event["ms"].is_u64(), "{event}");
+    // A second done on the pushed head asks for the footer link and changes neither the log
+    // nor the artifacts.
+    let outcome = base_sync_check_on(
+        &behind,
+        vec![base_sync_pull(&remote, false)],
+        Settings::default(),
+        &puts,
+    );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, .. }
+            if message.contains("current footer block")),
+        "{outcome:?}"
+    );
+    let behind_body = std::fs::read_to_string(behind.dir.join("pull-request-body.md")).unwrap();
+    let mut pull = base_sync_pull(&remote, false);
+    pull.body = behind_body;
+    let outcome = base_sync_check_on(&behind, vec![pull], Settings::default(), &puts);
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
+    assert_eq!(puts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pull_request_log_lines(&behind.dir), 1);
 
     // A second update builds on the earlier update merge on origin and the run accepts it.
+    // The record carries the new pushed head without a second log line or a publish.
     let chained = base_sync_repo(&[("default-only.md", "one\n")]);
-    let outcome = base_sync_check(
+    let puts = base_sync_puts();
+    let outcome = base_sync_check_on(
         &chained,
         vec![base_sync_pull(&chained.certified, false)],
         Settings::default(),
+        &puts,
     );
-    assert!(
-        matches!(outcome, Outcome::NotReady { ref next, .. }
-            if next.contains("ADLC updated the branch; call done again")),
-        "{outcome:?}"
-    );
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
     let remote_path = chained.repo.0.join(".git/remote.git");
     let first_update = git(&remote_path, &["rev-parse", "refs/heads/change"]);
-    let second_default_tip = advance_default(&chained, "more-default.md", "two\n");
-    let outcome = base_sync_check(
+    let outcome = base_sync_check_on(
         &chained,
         vec![base_sync_pull(&first_update, false)],
         Settings::default(),
+        &puts,
     );
     assert!(
-        matches!(outcome, Outcome::NotReady { ref next, .. }
-            if next.contains("ADLC updated the branch; call done again")),
+        matches!(outcome, Outcome::NotReady { ref message, .. }
+            if message.contains("current footer block")),
         "{outcome:?}"
     );
+    let chained_body = std::fs::read_to_string(chained.dir.join("pull-request-body.md")).unwrap();
+    let second_default_tip = advance_default(&chained, "more-default.md", "two\n");
+    let mut pull = base_sync_pull(&first_update, false);
+    pull.body = chained_body.clone();
+    let outcome = base_sync_check_on(&chained, vec![pull], Settings::default(), &puts);
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
     let second_update = git(&remote_path, &["rev-parse", "refs/heads/change"]);
     assert_ne!(second_update, first_update);
     assert_eq!(
@@ -2980,12 +3072,18 @@ fn base_sync_before_ready() {
         git(&chained.repo.0, &["rev-parse", "refs/heads/change"]),
         chained.certified
     );
-    let outcome = base_sync_check(
-        &chained,
-        vec![base_sync_pull(&second_update, false)],
-        Settings::default(),
-    );
-    assert_eq!(outcome, Outcome::Pass);
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(chained.dir.join("pull-request.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["headSha"], second_update.as_str());
+    assert_eq!(puts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pull_request_log_lines(&chained.dir), 1);
+    let mut pull = base_sync_pull(&second_update, false);
+    pull.body = chained_body;
+    let outcome = base_sync_check_on(&chained, vec![pull], Settings::default(), &puts);
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
+    assert_eq!(puts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pull_request_log_lines(&chained.dir), 1);
 
     // Current: the default branch tip is already in the run branch, and the step passes.
     let current = base_sync_repo(&[]);
@@ -3211,11 +3309,7 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
         vec![base_sync_pull(&cleared.certified, true)],
         Settings::default(),
     );
-    assert!(
-        matches!(outcome, Outcome::NotReady { ref next, .. }
-            if next.contains("ADLC updated the branch; call done again")),
-        "{outcome:?}"
-    );
+    assert_eq!(outcome, Outcome::Pass, "{outcome:?}");
     assert!(!cleared.dir.join("base-sync-conflict.json").exists());
     let event = base_sync_events(&cleared.dir)
         .last()
