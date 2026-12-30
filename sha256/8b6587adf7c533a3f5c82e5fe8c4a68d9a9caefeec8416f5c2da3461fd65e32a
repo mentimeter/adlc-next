@@ -1,0 +1,1 @@
+{"schema":"adlc.gate-record/1","counts":{"person":1,"policy":1},"decisions":[{"gate":"planApproval.retroactive","question":"approval-ca76fb14baa4","answer":"approve","approver":"github","reason":"The author of the run's pull request approved the plan automatically. No person approved it in the run."}]}
