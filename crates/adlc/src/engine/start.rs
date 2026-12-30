@@ -1307,6 +1307,9 @@ impl Engine {
         // Both snapshots read live: a git process of this start can create a ref.
         let before = adlc_evidence::local_refs_live(&repo.top, &run);
         let id = run.clone();
+        // The release that an automatic update installs after the reply (contract §7.1,
+        // "Automatic updates").
+        let mut auto_update: Option<String> = None;
         let mut result: Result<_, Refusal> = (|| {
             check_start_git_deadline(phased)?;
             let recorded = if let Some(work) = &retroactive {
@@ -1685,8 +1688,26 @@ impl Engine {
             let core_notice = crate::stale_adlc::start_notice(repo, &st, claude_code);
             // A core built from another commit than the run's base.
             let build_notice = crate::stale_adlc::build_base_notice(repo, &st, claude_code);
-            // A newer build of this core's own source: a release, or main.
-            let old_adlc_notice = crate::stale_adlc::old_adlc_start_notice(repo, &st);
+            // One update check for this start: its notices and the automatic update share it,
+            // so a check file that cannot be written does not make each of them wait for GitHub.
+            let updates = crate::update_settings::UpdateSettings::at_run_base(repo, &st);
+            let update_check = crate::stale_adlc::check_with(repo, &st, &updates);
+            // A newer build of this ADLC's own source: a release, or main.
+            let old_adlc_notice = update_check
+                .as_ref()
+                .and_then(crate::stale_adlc::old_adlc_start_notice);
+            // An advisory that names this ADLC: a known problem, or a version below the minimum.
+            let advisory_notice = update_check
+                .as_ref()
+                .and_then(crate::stale_adlc::advisory_start_notice);
+            // What the last automatic update did, and the release to install after this reply.
+            let (update_notice, install) = crate::auto_update::at_start(
+                &st,
+                settings.update_auto,
+                &updates,
+                update_check.as_ref(),
+            );
+            auto_update = install;
             let origin_notice = start_origin
                 .as_deref()
                 .filter(|origin| {
@@ -1711,6 +1732,8 @@ impl Engine {
                 core_notice,
                 build_notice,
                 old_adlc_notice,
+                advisory_notice,
+                update_notice,
                 origin_notice,
                 worktree_notice.map(|why| {
                     format!("Could not prepare a worktree ({why}). The request runs here.")
@@ -1875,6 +1898,10 @@ impl Engine {
                 .as_str()
                 .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
             reply["notice"] = json!(combined);
+        }
+        // The install runs in a process of its own, never inside this request.
+        if let (Ok(_), Some(tag)) = (&result, &auto_update) {
+            crate::auto_update::spawn(&repo.top, tag);
         }
         result.map_err(report_repair)
     }

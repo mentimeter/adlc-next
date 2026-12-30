@@ -50,6 +50,16 @@ pub(crate) fn commit_time() -> Option<i64> {
     option_env!("ADLC_BUILD_COMMIT_TIME").and_then(|time| time.trim().parse().ok())
 }
 
+/// Whether this core is an official release build: it has no build commit, and the release
+/// workflow baked the commit of its tag. A branch build and a local build are not.
+pub(crate) fn release_build() -> bool {
+    Build::current().is_none()
+        && option_env!("ADLC_RELEASE_COMMIT").is_some_and(|commit| {
+            let commit = commit.trim();
+            commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
 /// A branch name that `update` accepts and that is safe to print: no leading `-`, no `..`, and only
 /// letters, digits and `._/-`.
 pub(crate) fn valid_branch(branch: &str) -> bool {

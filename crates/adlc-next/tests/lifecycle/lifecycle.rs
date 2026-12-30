@@ -1960,6 +1960,7 @@ struct OldCoreTools {
     wrapper: std::path::PathBuf,
     releases: std::path::PathBuf,
     compare: std::path::PathBuf,
+    advisories: std::path::PathBuf,
     log: std::path::PathBuf,
     state: std::path::PathBuf,
     repos: std::path::PathBuf,
@@ -1973,6 +1974,7 @@ impl OldCoreTools {
         let wrapper = tools.path.join("serve-core");
         let releases = tools.path.join("releases.json");
         let compare = tools.path.join("compare.json");
+        let advisories = tools.path.join("advisories.json");
         let log = tools.path.join("gh.log");
         let version = env!("CARGO_PKG_VERSION");
         let list = format!(
@@ -1986,7 +1988,7 @@ impl OldCoreTools {
         .unwrap();
         support::write_executable(
             &gh,
-            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\nprintf '%s\\n' \"$2\" >> \"$FAKE_GH_LOG\"\ncase \"$2\" in\n  repos/mentimeter/adlc-next/releases*)\n    IFS= read -r body < \"$FAKE_GH_RELEASES\"\n    printf '%s\\n' \"$body\" ;;\n  repos/mentimeter/adlc-next/compare/*)\n    IFS= read -r body < \"$FAKE_GH_COMPARE\"\n    printf '%s\\n' \"$body\" ;;\n  *) exit 1 ;;\nesac\n",
+            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\nprintf '%s\\n' \"$2\" >> \"$FAKE_GH_LOG\"\ncase \"$2\" in\n  repos/mentimeter/adlc-next/releases*)\n    IFS= read -r body < \"$FAKE_GH_RELEASES\"\n    printf '%s\\n' \"$body\" ;;\n  repos/mentimeter/adlc-next/compare/*)\n    IFS= read -r body < \"$FAKE_GH_COMPARE\"\n    printf '%s\\n' \"$body\" ;;\n  repos/mentimeter/adlc-next/contents/release/advisories.json*)\n    [ -f \"$FAKE_GH_ADVISORIES\" ] || exit 1\n    IFS= read -r body < \"$FAKE_GH_ADVISORIES\"\n    printf '%s\\n' \"$body\" ;;\n  *) exit 1 ;;\nesac\n",
             0o755,
         );
         support::write_executable(
@@ -2005,6 +2007,7 @@ impl OldCoreTools {
             wrapper,
             releases,
             compare,
+            advisories,
             log,
         }
     }
@@ -2029,6 +2032,10 @@ impl OldCoreTools {
             (
                 "FAKE_GH_COMPARE",
                 self.compare.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_GH_ADVISORIES",
+                self.advisories.to_string_lossy().into_owned(),
             ),
             ("FAKE_GH_LOG", self.log.to_string_lossy().into_owned()),
             (
@@ -2061,7 +2068,27 @@ fn old_core_start(serve: &mut adlc_conformance::core::Serve) -> Value {
 #[test]
 fn start_shows_when_the_core_is_behind_main() {
     let tools = OldCoreTools::new("old-core-behind");
+    // The public advisories file names a minimum above this core.
+    std::fs::write(
+        &tools.advisories,
+        r#"{"schema":"adlc.advisories/1","advisories":[{"id":"minimum-9","kind":"minimum","version":"9.0.0","summary":"Versions below 9.0.0 cannot read new run records."}]}"#,
+    )
+    .unwrap();
     let repo = run_documents_fixture::Repo::new("old-core-behind-repo");
+    // The run base's update settings name one more advisories file.
+    std::fs::write(
+        repo.0.join(".adlc/updates.json"),
+        r#"{"schema":"adlc.updates/1","advisories":{"repository":"example-org/example-private","path":"advisories.json"}}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "-f", ".adlc/updates.json"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "update settings"]);
+    // A check file that cannot be written: start still asks GitHub only once for each read.
+    std::fs::create_dir_all(&tools.state).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tools.state, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
     let mut serve = tools.serve(&repo);
     let reply = old_core_start(&mut serve);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2072,8 +2099,23 @@ fn start_shows_when_the_core_is_behind_main() {
         ),
         "{reply}"
     );
+    assert!(
+        notice.contains(&format!(
+            "An advisory names this core, adlc-next {}: minimum-9 (below the minimum version 9.0.0): \"Versions below 9.0.0 cannot read new run records.\" Run adlc-next update v0.2.0 --yes in the shell.",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{reply}"
+    );
     let calls = std::fs::read_to_string(&tools.log).unwrap();
-    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert_eq!(calls.lines().count(), 4, "{calls}");
+    assert!(
+        calls.contains("repos/mentimeter/adlc-next/contents/release/advisories.json?ref=main"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("repos/example-org/example-private/contents/advisories.json"),
+        "{calls}"
+    );
     assert!(
         calls.contains("repos/mentimeter/adlc-next/releases?per_page=20"),
         "{calls}"
@@ -2118,7 +2160,7 @@ fn blocker_handover_shows_when_the_core_is_behind_main() {
     let calls = std::fs::read_to_string(&tools.log).unwrap();
     assert_eq!(
         calls.lines().count(),
-        2,
+        3,
         "the blocker handover read GitHub again: {calls}"
     );
 }

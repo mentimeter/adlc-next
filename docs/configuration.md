@@ -626,6 +626,34 @@ built-in defaults. Remove such a section, or replace it with `families`.
 | `links.publicHosts` | Hosts, such as `"github.com"`, whose links the run record may hold. Each other link in the record becomes `[private link]`, so a link to a private host does not reach a public branch. At most 50 distinct host names; each matches only that exact host. Without the key, the record keeps every link. ADLC reads it from the run base. See [links that may not be committed](contract.md#links-that-may-not-be-committed). |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
 
+### Update settings
+
+`.adlc/updates.json` holds the repository's settings for ADLC updates. It is a separate file from `.adlc/config.json`
+on purpose: older cores never read it, so you can add it before every person has a core that knows it. Do not put
+these keys into `.adlc/config.json` or the organisation policy file, because older cores refuse unknown keys there.
+
+```json
+{
+  "schema": "adlc.updates/1",
+  "auto": "on",
+  "lock": true,
+  "waitHours": 2,
+  "advisories": { "repository": "example-org/example-private", "path": "advisories/advisories.json" }
+}
+```
+
+| Key | What it does |
+|---|---|
+| `schema` | Optional. `adlc.updates/1`. A file with another schema sets nothing. |
+| `auto` | `on` lets ADLC install a newer release by itself after a `start`, between runs. `off`, the default, only tells each person at `start` that a newer release exists. A person's [`update.auto`](#personal-settings) wins over it, unless `lock` is `true`. See [automatic updates](contract.md#automatic-updates). |
+| `lock` | `true` makes `auto` win over each person's `update.auto`. The default is `false`. |
+| `waitHours` | How long a new release waits after its publish time before it installs, from 0 to 72. The default is 2. A release that fixes a known problem of the installed core, or a core below the minimum version, does not wait. |
+| `advisories` | One extra [advisories](glossary.md) file to read besides the public one: a repository `owner/name` and a path in it. Each person reads it with their own `gh`. A file that a person cannot read gives one doctor line and nothing at `start`. |
+
+Every key is optional. ADLC ignores unknown keys and each value that it cannot read. `start` reads the file at the run
+base. Doctor reads it at the default branch, or at `HEAD` when there is no default branch. See
+[advisories](contract.md#advisories) and [update settings](contract.md#update-settings).
+
 ## Personal settings
 
 View your settings:
@@ -679,6 +707,7 @@ does not change. On the command line, use `adlc-next start --set <key>=<value>`.
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `questions.agentAnswers` | `true`, `false` | `true` | Counts an answer that your agent reports you gave earlier, without asking you again. This includes the decisions that the agent lists in the start context. The plan approval lists them. |
 | `notify.waiting` | `true`, `false` | `true` | Lets adlc-next send its own notification when a run finishes, and when it stops abruptly. Your harness may still notify you, whatever this setting is. |
+| `update.auto` | `on`, `off` | unset | Whether ADLC installs a newer release by itself after a `start`, between runs. Unset, the repository's `auto` in [`.adlc/updates.json`](#update-settings) applies, then `off`. A repository that sets `lock` wins over it. Only an official release build updates itself, and it never installs while an open run would go back a step. The next `start` says `Updated to v<x>.` See [automatic updates](contract.md#automatic-updates). |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
 | `planReview.diagram` | `off`, `complex`, `most`, `every` | `complex` | How often the planner lists the parts, flows and changes of the planned change for an architecture diagram. The agent draws the diagram from the list and shows it in the chat after the approval request and before the approval prompt. ○○○ `off` draws none. ●○○ `complex` and ●●○ `most` draw it only when the planner rates the change complex, or medium or more. ●●● `every` draws it for every plan. At a later approval request of the same run, the agent first asks whether to redraw it. Unset, the repository's value applies, and then `complex`. `adlc-next start --diagram <level>` sets it for one run. See [the plan diagram](contract.md#packet-field-plandiagram). |
 | `planReview.showSpec` | `off`, `chat`, `file`, `both` | `off` | Where the spec shows during plan approval, beside the approval prompt. `off` (Prompt only) shows only the prompt, `chat` (Chat) also shows the plan text in the chat, `file` (Open file) also opens the spec file, and `both` (Chat and file) shows the chat text and opens the file. For `off` and `file`, the chat shows only the notices, if any. Without an approval prompt, the plan text still shows in the chat. The approval prompt always holds a summary and a link to the full spec. See [plan approval in the chat](contract.md#plan-approval-in-the-chat). |

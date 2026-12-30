@@ -2790,6 +2790,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         if let Some(line) = crate::stale_adlc::doctor_line(&repo.top, claude_code) {
             writeln!(out, "{line}")?;
         }
+        for line in crate::stale_adlc::advisory_doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
         if let Some(line) = crate::grant::standing_line(&repo.top) {
             writeln!(out, "{line}")?;
         }

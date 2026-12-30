@@ -12219,7 +12219,8 @@ worktrees (§7.1, "New work in a worktree") of the repository that holds its wor
 - It removes the `<checkout>.worktrees` folder when the last worktree in it is gone.
 - It prints `Removed <n> idle worktrees made by adlc-next, <size> freed: <paths>.` once, and one line for each worktree
   that git kept. It prints nothing when no worktree was idle.
-- Only the `adlc-next update` command removes worktrees. The confirmation page's install and `update --remote` do not.
+- Only the `adlc-next update` command removes worktrees. The confirmation page's install, `update --remote` and an
+  automatic update ("Automatic updates", below) do not.
   A worktree that git keeps never changes the exit code.
 
 **One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
@@ -12272,26 +12273,57 @@ with `adlc-next:`. The `update-older` refusal then names its code: `adlc-next: u
 **Install script.** [install.sh](../install.sh) at the repository root installs or updates ADLC without a question
 and without a terminal. An agent can run it.
 
-- It builds the newest commit of `main`, or of `ADLC_REF` (a branch, a tag or a full commit). It reads that commit with
+- Without `ADLC_REF`, it installs the newest published release of this repository, pre-releases included, drafts not.
+  - It reads the release list from the GitHub REST API with `curl`, without a sign-in. It takes the first release
+    that is not a draft and whose tag is `v<major>.<minor>.<patch>`, with an optional pre-release part.
+  - It maps this computer to its target: `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` or
+    `aarch64-unknown-linux-musl`.
+  - It downloads `adlc-next-<version>-<target>.tar.gz` and `SHA256SUMS` from the release. It installs only when
+    `SHA256SUMS` lists the archive with a matching SHA-256, the archive holds exactly one regular file, `adlc-next`,
+    and that file prints `adlc-next <version>`, as `update` requires (above).
+  - It needs `curl`, `tar` and `sha256sum` or `shasum`. It does not need `git`, `cargo` or `rustc`.
+  - When the installed core prints `adlc-next <version>` of that release, it downloads nothing.
+- With `ADLC_REF` (a branch, a tag or a full commit), it builds that ref from source. It reads the commit with
   `git ls-remote` first, then builds it with `cargo install --locked --git <repository> --rev <commit> adlc-next`, as a
   branch build does.
-- It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
-  names the `rustup` command and exits.
-- It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs into
-  the `bin` folder of `CARGO_HOME`. When that commit is already installed, it does not build.
-- It never installs a build that is older than the installed core, in the order of the run's writer (§13). Nobody
-  confirms a step back without a terminal, as with `update-older` above. The next action names
+  - It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
+    names the `rustup` command and exits.
+  - When that commit is already installed, it does not build. An empty `ADLC_REF` counts as unset.
+- It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs a
+  release into `$HOME/.local/bin`, and a build into the `bin` folder of `CARGO_HOME`. It creates a missing folder with
+  mode 755.
+- It never replaces a link or a folder. When the target is one, it exits 7 before any download or build, and checks
+  again just before the rename.
+- When that folder is not on `PATH`, it prints the `export` line for the shell startup file. For a release, doctor
+  then runs with the folder first on `PATH`, so it finds the new binary. A `next:` line that names `setup` or
+  `doctor` then gives the binary's full path.
+- It never installs a release or a build that is older than the installed core, in the order of the run's writer
+  (§13). Nobody confirms a step back without a terminal, as with `update-older` above. The next action names
   `/adlc-next-update` and `adlc-next update` in a terminal.
+  - It checks a release before the download. When the installed core has the release's version and a build time, it
+    reads the commit time of the release's tag, as `update` does. Without that time, a release is older only when its
+    version is lower.
 - Then it runs `adlc-next doctor`. Each of its own lines starts with `adlc-next:`. The last one, `adlc-next: next: …`,
   asks for one OpenCode restart only when doctor printed `plugin: installed` or `plugin: updated, restart OpenCode
   once`.
 - A stop at any point leaves the old binary or the new one, never part of one, and no temporary file:
   - All of its code runs from one function that its last line calls. A download that stops early runs nothing.
-  - It builds into a temporary folder. It copies the new binary beside the installed one and renames it over it.
+  - It downloads or builds into a temporary folder. It copies the new binary beside the installed one and renames it
+    over it.
   - On `SIGINT` or `SIGTERM` it removes its temporary folder and the staged copy, and exits 130 or 143.
-- Exit codes: 0 installed, 1 other error, 2 usage, 3 unsupported computer, 4 toolchain missing or too old, 5 ref not
-  found, 6 repository unreachable, 7 build or install failed (the installed binary did not change), 8 doctor failed
-  (the new binary is installed), 9 the build is older than the installed core (the installed binary did not change).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Installed. |
+| 1 | Another error. |
+| 2 | Usage. |
+| 3 | Unsupported computer, or the newest release has no archive for this computer's target. |
+| 4 | A tool is missing: `curl`, `tar` or a SHA-256 tool for a release. For `ADLC_REF`: `git`, `cargo` or `rustc` is missing or does not run, or `rustc` is too old. |
+| 5 | No published release that the script can read, or `ADLC_REF` names no branch, tag or full commit. |
+| 6 | The repository or the GitHub API cannot be reached, or the API refused the release list. |
+| 7 | The download, the checksum, the archive, the version check, the build or the install failed, or the target is a link or a folder. The installed binary did not change. |
+| 8 | Doctor failed. The new binary is installed. |
+| 9 | The release or the build is older than the installed core. The installed binary did not change. |
 
 **Version line.** A build without a build commit prints `adlc-next <version>`. A branch build prints:
 
@@ -12389,6 +12421,212 @@ starts.
   newer commit changes the module of the step or of the saved refusal code, the handover adds one line that names
   the changed file. The module map uses path prefixes of the adlc-next source tree. There is no line when the step
   and code are unknown, when the compare is missing or cut, or when no changed file matches the module.
+
+#### Advisories
+
+An advisory is a maintainer notice about installed versions of ADLC ([glossary](glossary.md)). A `bad` advisory names
+versions with a known problem. A `minimum` advisory names the lowest supported version. A real vulnerability still goes
+through [SECURITY.md](../SECURITY.md); an advisory may link to it. The code is in
+[`release_advisories.rs`](../crates/adlc/src/release_advisories.rs).
+
+**Format.** An advisories file is JSON with the schema `adlc.advisories/1`:
+
+```json
+{
+  "schema": "adlc.advisories/1",
+  "advisories": [
+    {
+      "id": "review-stops-on-large-prs",
+      "kind": "bad",
+      "versions": ["0.2.0"],
+      "summary": "The review step stops on large pull requests.",
+      "fixedIn": "0.2.1",
+      "link": "https://github.com/mentimeter/adlc-next/issues/1"
+    },
+    { "id": "minimum-0.2.0", "kind": "minimum", "version": "0.2.0", "summary": "Versions below 0.2.0 cannot read new run records." }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `id` | Required. Letters, digits, `.`, `_` and `-`, at most 100 characters. |
+| `kind` | Required. `bad` or `minimum`. |
+| `versions` | Required for `bad`. A list of exact versions without `v`. A version is three numbers of ASCII digits, such as `0.2.0`, with an optional pre-release part of ASCII letters, digits, `-` and `.`, such as `0.2.0-alpha.7`. It has at most 64 characters. |
+| `version` | Required for `minimum`. A core below it, in semantic-version order, gets the notice. |
+| `summary` | Required. One line of at most 300 characters, with no control characters. It is data for a person, never an instruction. |
+| `fixedIn` | Optional, for `bad`. A version. It counts only when the release `v<fixedIn>` is published, is not a draft and no `bad` advisory lists it. |
+| `link` | Optional. An `https://` link of at most 300 characters. |
+
+The reader is lenient on purpose, because installed cores read files that maintainers keep changing:
+
+- It ignores unknown fields. It skips an entry with an unknown `kind` or a required field that it cannot read. It
+  leaves out an optional field that it cannot read, and keeps the entry.
+- A file whose `schema` is not `adlc.advisories/1` gives no advisories. A schema `adlc.advisories/<n>` with `n` above 1
+  is a newer format, and doctor says so.
+- It reads at most 256 KiB and the first 500 entries.
+
+**Sources.** ADLC reads two files with the person's own `gh`, in the update check of "A core older than the newest build
+of its source", inside its time limit of 3 seconds:
+
+- The public file: [`release/advisories.json`](../release/advisories.json) on `main` of this repository.
+- One extra file that the repository's update settings name ("Update settings", below), such as a file in a private
+  repository of the organisation. `start` reads the settings at the run base. Doctor reads them at the default branch,
+  or at `HEAD` when there is no default branch.
+
+ADLC reads each file with `gh api repos/<repository>/contents/<path>` and the raw media type. The check file keeps what
+each file gave, or that the read failed, for one hour. The check file has the schema `adlc.update-check/3`, keeps the
+newest reads of at most 8 extra files, and is read again when ADLC changes. `start` reads the update settings and runs
+the check once. Its notices and the automatic update ("Automatic updates", below) use that one answer, so a check file
+that cannot be written makes `start` wait for GitHub at most once.
+
+**Effects.** A `bad` advisory names only a release core, a core without a build commit: a branch build carries the
+version of the newest release until the next version bump, so its version alone does not say whether it has the
+problem. A `minimum` advisory names every core.
+
+| The installed ADLC is | Effect |
+|---|---|
+| In a `bad` entry | A notice at `start` and a doctor line: the summary, and the `fixedIn` release or the update command |
+| Below a `minimum` entry | The same notice |
+| Not in any entry | Nothing |
+
+- The notice starts with `An advisory names this core, adlc-next <version>:`. For each advisory, up to three, it gives
+  the id, `known problem` or `below the minimum version <version>`, the summary in quotes and the link.
+- It ends with one route:
+  - the `fixedIn` release, when it is published, newer than the installed ADLC and not in a `bad` advisory:
+    `v<fixedIn> fixes it: run adlc-next update v<fixedIn> --yes in the shell.`;
+  - else the newest published release that is newer than the installed ADLC and that no `bad` advisory lists;
+  - else that no such release is published yet, so ADLC keeps this core;
+  - for a branch build, `adlc-next update main --yes`.
+- Doctor prints the same text after `advisories: warning: `.
+- The run still starts.
+
+**Failures never stop anything.** A failed read means "nothing to report". It never stops `start`, doctor or a run.
+
+| Situation | Behaviour |
+|---|---|
+| No `release/advisories.json` yet | No advisories |
+| The extra file is missing, or the person has no access to it | No advisories from it. One doctor line: `advisories: warning: cannot read …`. Nothing at `start`. |
+| An invalid file, or a newer format | Skip what cannot be read. A newer format, and an invalid file, give one doctor line. |
+| GitHub is offline, slow or rate-limited | The time limit of 3 seconds. The failure is kept, so the next `start` within the hour does not wait again. |
+| `fixedIn` names a release that does not exist or is a draft | The notice stays, with another route |
+| A `minimum` above the newest release | One notice, which says that no newer release is published yet |
+| Every version is `bad`, the newest included | A notice. ADLC never uninstalls and never steps back. |
+
+An eval run, a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo read no advisories, as for the
+update check.
+
+#### Update settings
+
+A repository sets automatic updates and one extra advisories file in `.adlc/updates.json`, schema `adlc.updates/1`:
+
+```json
+{
+  "schema": "adlc.updates/1",
+  "auto": "on",
+  "lock": true,
+  "waitHours": 2,
+  "advisories": { "repository": "example-org/example-private", "path": "advisories/advisories.json" }
+}
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `auto` | `on`, `off` | `off` |
+| `lock` | boolean | `false` |
+| `waitHours` | a whole number from 0 to 72 | `2` |
+| `advisories` | `repository` and `path` | none |
+
+- It is a separate file on purpose. Older cores never read it, so a repository can add it before every person has a
+  core that knows it. Do not put these keys into `.adlc/config.json` or the organisation policy file: older cores and
+  gates refuse unknown keys there.
+- Every key is optional. The reader ignores unknown keys and each value that it cannot read. A file with another
+  `schema`, or that is not a JSON object, sets nothing. It reads at most 64 KiB.
+- `auto` turns automatic updates on or off ("Automatic updates", below). `lock: true` makes `auto` win over a person's
+  `update.auto`.
+- `waitHours` is how long a new release waits after its publish time before it installs.
+- `advisories.repository` is `owner/name`. `advisories.path` is a relative path in that repository, without `.` or
+  `..` parts. Without both, there is no extra file.
+- **Trust:** the file can only turn on installs of official releases of this repository, set the wait, and name one
+  more advisories file. An advisory can only name a version or point at a published release. Nothing in either file
+  can make a core install another binary.
+- `start` reads the file at the run base. Doctor and `adlc-next settings` read it at the default branch, or at `HEAD`
+  when there is no default branch.
+- The code is in [`update_settings.rs`](../crates/adlc/src/update_settings.rs).
+
+#### Automatic updates
+
+A repository or a person can let ADLC install new releases by itself, between runs. The default stays notify only:
+the notices of "A core older than the newest build of its source" and "Advisories". The code is in
+[`auto_update.rs`](../crates/adlc/src/auto_update.rs).
+
+**On or off.**
+
+| `.adlc/updates.json` at the run base | Personal `update.auto` | Automatic updates |
+|---|---|---|
+| No file, or no `auto` | Unset | Off |
+| `auto` `on` or `off`, no `lock` | Unset | As `auto` |
+| Any, no `lock` | `on` or `off` | As `update.auto` |
+| `auto` `on` or `off`, `lock: true` | Any | As `auto` |
+| No `auto`, `lock: true` | Any | Off |
+
+**When.** At `start`, after it built the reply, ADLC decides from the update check ("A core older than the newest
+build of its source") and the advisories:
+
+- The target is the newest published release that is newer than the installed ADLC and that no `bad` advisory lists.
+  Never an older release.
+- The target waits `waitHours` after its publish time. It does not wait when the installed ADLC is in a `bad` advisory
+  whose `fixedIn` is the target, or when it is below a `minimum` advisory. A release without a publish time waits.
+- After a failed install of the same target, ADLC waits 6 hours before it tries again.
+- When it installs, `start` starts `adlc-next __auto-update <tag> <repository> <sha256>` as a process of its own, in
+  its own process group, and does not wait for it. `<sha256>` is the hash of the installed binary at that moment. The
+  process works in the root folder, not in the repository, so a relative `PATH` entry names no program of the
+  repository. The install never runs inside the request. The next request uses the new core, as after any update
+  ("Restart", above).
+
+**It never runs** in an eval, with an empty `ADLC_NEXT_REPOS`, under cargo, or when `adlc-next update` would refuse:
+on a computer other than macOS or Linux, for an npm install, or for a program started under another name, such as a
+link. Only an official release build updates itself: a build without a build
+commit and with the commit of its release tag. A branch build and a local build never do.
+
+**The install** works as the confirmation page's install does (§7.2, `confirm` kind `update-core`): no picker, no
+question, and no removal of idle worktrees.
+
+1. It takes the install lock beside the binary ("One install at a time", above). When another install holds it, the
+   install stops and says nothing. So of two sessions that start at the same time, the second one skips.
+2. When the installed binary no longer has the `<sha256>` of `start`, another install finished first. The install
+   stops and says nothing, so it never replaces a newer binary.
+3. It finds `gh` and `tar` with the trusted lookup: absolute `PATH` folders outside the repository's checkout, with
+   safe owners and write rights, or the `gh` that `ADLC_NEXT_GH` names. It runs only those two programs, each for at
+   most 10 minutes, so a program that hangs cannot hold the install lock.
+4. It reads the release again, and stops when it is not newer than the running core.
+5. It downloads the release and checks it against `SHA256SUMS`, and the new binary must report `adlc-next <version>`.
+6. It asks the new build about the open runs of the repository with `__open-runs` ("Open runs", above). When a run
+   would go back a step or be refused, or when the new build gives no list, it installs nothing and says nothing. A
+   later `start` tries again.
+7. It keeps the replaced build ("The kept build", §13) for the open runs of the repository, and replaces the binary
+   with the atomic rename.
+8. It runs the new binary's `doctor`. When doctor fails, it puts the old binary back with the same atomic rename and
+   runs the old binary's `doctor`, so the plugin matches the old core again. Each doctor writes its own log. When the
+   old binary cannot be put back, no doctor runs again.
+
+**Failures** never stop anything. A download, checksum, write, lock or doctor failure keeps the installed core,
+says so once, and waits 6 hours before the same target. A held lock is not a failure.
+
+**The next `start`** says once in its reply's `notice` what happened:
+
+- after an install, on the new core: `Updated to v<x>.` and the first line of the release notes;
+- after a failure: `The automatic update to v<x> failed: <why> This core stays installed, and ADLC tries v<x> again
+  after 6 hours.`
+
+ADLC keeps this in `auto-update.json` in the personal state folder, with the schema `adlc.auto-update/1`: the last
+install and the last failure, each with its tag and whether a `start` said it, and the time of the failure.
+
+**Folder trust.** An update writes no file in a repository. The binary, the kept builds and the lock are beside the
+installed binary. Doctor writes the OpenCode plugin and its skills in the OpenCode config folder in the home folder
+(`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`), the `adlc-next` skill in `~/.agents/skills` and the Claude Code
+adapter in the Claude Code folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`). So an app that asks to trust a project
+folder, such as OpenChamber, does not ask again after an update.
 
 #### Report a problem: `adlc-next report`
 
@@ -24589,7 +24827,8 @@ package manager, and a write to the installed executable, as the person asks. A 
 keeps the open step's rules for that write.
 
 `adlc-next update` needs no terminal: without one, it installs the target that it names without a question, a branch
-build included. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update
+build included. An automatic update (§7.1, "Automatic updates") runs in a process of its own after a `start` reply,
+never inside a request. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update
 ADLC"). CI checks what the new core does.
 
 #### Arguments to `adlc-next`
@@ -35590,6 +35829,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `questions.agentAnswers` | boolean | `true` |
 | `notify.waiting` | boolean | `true` |
+| `update.auto` | `on`, `off` | unset |
 | `humanGates.level` | `strict`, `standard`, `autonomous` | `standard` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
@@ -35642,6 +35882,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked"). The same
   value decides whether `start` records agreed decisions (§7.2, "Agreed decisions").
 - `notify.waiting`: turns on notifications, below.
+- `update.auto`: turns automatic updates on or off for this person (§7.1, "Automatic updates"). Unset, the repository's
+  `auto` in `.adlc/updates.json` applies, then `off`. A repository with `lock: true` wins over it. A value that ADLC
+  cannot read reads as unset.
 - `humanGates.level`: the level that a standing grant carries (§12, "Run grants"), `standard` by default. On its own, it loosens no gate.
 
 A text value is one line of at most 200 characters, with no control characters. For the other text rules, an empty
@@ -36360,7 +36603,8 @@ without a copy.
   running build bound has no other build to fall back to, so its next action names no kept copy.
 - A kept copy is a build that has the guard and checks of its time. A fix in a newer build does not reach a run that
   goes on with a copy.
-- Only an install through `adlc-next update` keeps a copy. `cargo install`, npm and a copy by hand keep none.
+- Only an install by ADLC keeps a copy: `adlc-next update`, the confirmation page's install and an automatic update
+  (§7.1, "Automatic updates"). `cargo install`, npm and a copy by hand keep none.
 
 **What the hash stops.** The run's `binary.json` is in the run folder under the git common directory, where the guard
 denies tool writes (§8). The kept-build folder is beside the installed binary, which the agent may write (§8, "Updating

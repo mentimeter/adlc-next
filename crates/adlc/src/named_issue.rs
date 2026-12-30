@@ -757,6 +757,22 @@ pub(crate) fn gh_api_jq(
     gh_api_args(top, explicit, &["api", path, "--jq", jq], deadline)
 }
 
+/// `gh api <path>` with GitHub's raw media type: a file of the contents API comes back as its
+/// bytes, not as JSON with base64 content.
+pub(crate) fn gh_api_raw(
+    top: &std::path::Path,
+    explicit: Option<&std::path::Path>,
+    path: &str,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    gh_api_args(
+        top,
+        explicit,
+        &["api", path, "-H", "Accept: application/vnd.github.raw+json"],
+        deadline,
+    )
+}
+
 fn gh_api_args(
     top: &std::path::Path,
     explicit: Option<&std::path::Path>,

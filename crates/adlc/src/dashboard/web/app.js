@@ -2340,7 +2340,7 @@
   const PHASE_GROUPS = [
     { id: 'phase:Any', match: 'Any', title: '✨ Any phase' },
     { id: 'phase:UI', match: 'UI', title: '🖥️ App & UI', keys: ['session.titleRule', 'task.nameRule', 'notify.waiting'] },
-    { id: 'phase:P0', match: 'P0', title: '🏁 P0 • Start', keys: ['worktree.mode', 'branch.nameRule', 'commit.subjectRule'] },
+    { id: 'phase:P0', match: 'P0', title: '🏁 P0 • Start', keys: ['worktree.mode', 'branch.nameRule', 'commit.subjectRule', 'update.auto'] },
     { id: 'phase:P1', match: 'P1', title: '🗺️ P1 • Plan', keys: ['questions.level', 'approval.express', 'questions.agentAnswers', 'owner.away', 'planReview.showSpec', 'planReview.diagram', 'humanGates.level', 'planReview.team'] },
     { id: 'phase:P3', match: 'P3', title: '🧪 P3 • Test' },
     { id: 'phase:P4', match: 'P4', title: '🔨 P4 • Build' },

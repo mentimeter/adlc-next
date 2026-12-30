@@ -136,6 +136,10 @@ pub struct Settings {
     pub mutation_mode: Option<adlc_packs::config::MutationMode>,
     /// The personal `testFirst.mode`, or `None` when unset: the repository's value applies.
     pub test_first_mode: Option<adlc_packs::config::TestFirstMode>,
+    /// The personal `update.auto`: `Some(true)` for `on`, `Some(false)` for `off`, or `None`
+    /// when unset. It wins over the repository's `auto` in `.adlc/updates.json`, unless the
+    /// repository locks it (contract §7.1, "Automatic updates").
+    pub update_auto: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -164,6 +168,7 @@ impl Default for Settings {
             review_autofix: None,
             mutation_mode: None,
             test_first_mode: None,
+            update_auto: None,
         }
     }
 }
@@ -904,6 +909,24 @@ fn definitions() -> Vec<Definition> {
             ],
         },
         Definition {
+            key: "update.auto",
+            title: "⬆️ Automatic updates",
+            meaning: "Should adlc-next install a new release by itself, between runs? Unset, the repository decides; a repository can lock its choice.",
+            default: json!("off"),
+            options: vec![
+                option(
+                    json!("off"),
+                    "Off",
+                    "Only tell me at start that a newer release exists.",
+                ),
+                option(
+                    json!("on"),
+                    "On",
+                    "Install a new release after a start, when no open run would go back a step.",
+                ),
+            ],
+        },
+        Definition {
             key: "humanGates.level",
             title: "🛂 Standing grant level",
             meaning: "Which gate level should your standing grants carry? Without a standing grant, this opens no gate.",
@@ -964,7 +987,12 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "runs",
         "🌳 Where and when runs work",
-        &["worktree.mode", "owner.away", "notify.waiting"],
+        &[
+            "worktree.mode",
+            "owner.away",
+            "notify.waiting",
+            "update.auto",
+        ],
     ),
     (
         "names",
@@ -1118,6 +1146,11 @@ fn presentation(
             ],
             &[],
         ),
+        "update.auto" => (
+            "runs",
+            &["update", "upgrade", "auto", "release", "version", "install"],
+            &[],
+        ),
         "humanGates.level" => (
             "safety",
             &[
@@ -1233,6 +1266,9 @@ fn summary(key: &str) -> &'static str {
             "While you're away, a planning question that waits takes its recommended answer after the time you set. It never approves a plan or answers a handover for you."
         }
         "notify.waiting" => "Notify when a run finishes or stops abruptly.",
+        "update.auto" => {
+            "New releases install by themselves only when the repository turns automatic updates on."
+        }
         "pullRequest.titleRule" => "Pull request titles use {type}({scope}): {title-50}.",
         "pullRequest.descriptionRule" => {
             "Pull request descriptions follow the repository's conventions."
@@ -1278,7 +1314,7 @@ fn acts(key: &str) -> Acts {
         "review.autofix" => Acts::Steps(&["review"]),
         "mutation.mode" => Acts::Steps(&["mutation"]),
         "testFirst.mode" => Acts::Steps(&["test-first"]),
-        "worktree.mode" | "branch.nameRule" | "commit.subjectRule" => Acts::Start,
+        "worktree.mode" | "branch.nameRule" | "commit.subjectRule" | "update.auto" => Acts::Start,
         "session.titleRule" | "task.nameRule" | "notify.waiting" => Acts::Ui,
         // Most gates that a standing grant opens are planning ones; handovers can come at any step.
         "humanGates.level" => Acts::Mostly(
@@ -1542,7 +1578,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, off, chat, file or both for planReview.showSpec, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, on or off for testFirst.mode, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, off, chat, file or both for planReview.showSpec, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, off or on for mutation.mode, on or off for testFirst.mode and update.auto, default, close-calls or every-choice for questions.level, and strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{flag}}, {{ticket-id}}, {{phase-key}}, {{phase-value}}, {{status}}, {{title}}, {{pr}}, {{repo}} and {{id}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -1565,6 +1601,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "notify",
             "mutation",
             "testFirst",
+            "update",
         ],
     )
 }
@@ -1767,6 +1804,102 @@ mod test_path_tests {
         let personal = home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json"));
         assert!(configured_path().is_some());
         assert_ne!(configured_path(), personal);
+    }
+
+    #[test]
+    fn update_auto_follows_the_person_unless_the_repository_locks() {
+        let repo = crate::testutil::temp_repo("settings-update-auto");
+        let top: &Path = &repo;
+        let folder = crate::testutil::temp_dir("settings-update-auto-personal");
+        let personal = folder.join("s.json");
+        let _guard = test_settings(&personal);
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        let on = json!({"update": {"auto": "on"}});
+        let off = json!({"update": {"auto": "off"}});
+        // (name, .adlc/updates.json, personal file, update_auto as read, listed current, source)
+        type Row<'a> = (
+            &'a str,
+            Option<Value>,
+            Value,
+            Option<bool>,
+            &'a str,
+            &'a str,
+        );
+        let rows: [Row; 7] = [
+            ("nothing", None, json!({}), None, "off", "default"),
+            (
+                "repository on",
+                Some(json!({"auto": "on"})),
+                json!({}),
+                None,
+                "on",
+                "repository",
+            ),
+            (
+                "person off over repository on",
+                Some(json!({"auto": "on"})),
+                off.clone(),
+                Some(false),
+                "off",
+                "personal",
+            ),
+            ("person on", None, on.clone(), Some(true), "on", "personal"),
+            (
+                "locked on over person off",
+                Some(json!({"auto": "on", "lock": true})),
+                off,
+                Some(false),
+                "on",
+                "repository",
+            ),
+            (
+                "locked without auto",
+                Some(json!({"lock": true})),
+                on,
+                Some(true),
+                "off",
+                "repository",
+            ),
+            (
+                "a bad personal value reads as unset",
+                None,
+                json!({"update": {"auto": "yes"}}),
+                None,
+                "off",
+                "default",
+            ),
+        ];
+        for (name, updates, file, read, current, source) in rows {
+            let path = top.join(crate::update_settings::PATH);
+            match updates {
+                Some(updates) => std::fs::write(&path, updates.to_string()).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            git(&["add", "-A", "-f", ".adlc"]);
+            git(&["commit", "--allow-empty", "-q", "-m", name]);
+            std::fs::write(&personal, file.to_string()).unwrap();
+            assert_eq!(
+                Settings::read(&personal).unwrap().update_auto,
+                read,
+                "{name}"
+            );
+            let listed = list(top).unwrap();
+            let setting = listed["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setting| setting["key"] == "update.auto")
+                .unwrap()
+                .clone();
+            assert_eq!(
+                (&setting["current"], &setting["source"]),
+                (&json!(current), &json!(source)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1989,6 +2122,20 @@ impl Settings {
                             value
                                 .as_str()
                                 .and_then(adlc_packs::config::TestFirstMode::parse)
+                        })
+                    },
+                    update_auto: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "update.auto")
+                            .expect("known setting");
+                        // A bad value reads as unset: it never stops a start.
+                        selected_personal(&value, definition, path)?.and_then(|value| {
+                            match value.as_str() {
+                                Some("on") => Some(true),
+                                Some("off") => Some(false),
+                                _ => None,
+                            }
                         })
                     },
                     ..Self::default()
@@ -2342,6 +2489,10 @@ impl Context {
         let test_first = repository_test_first(&config)?;
         let artifacts = repository_artifacts(&config)?;
         let repository_gates = repository_human_gates(&config)?;
+        // The repository's update settings, as doctor reads them.
+        let updates = repo
+            .as_ref()
+            .map(|repo| crate::update_settings::UpdateSettings::for_doctor(&repo.top));
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
         let policy_path = config
@@ -2444,6 +2595,15 @@ impl Context {
             {
                 current = value;
                 source = "personal";
+            }
+            // A person's `update.auto` wins over the repository's `auto`, unless the repository
+            // locks it.
+            if definition.key == "update.auto"
+                && let Some(updates) = &updates
+                && (updates.lock || (source != "personal" && updates.auto.is_some()))
+            {
+                current = json!(if updates.auto_on(None) { "on" } else { "off" });
+                source = "repository";
             }
             // A repository `on` wins over a personal `off`: the gate refuses `off` there.
             if definition.key == "testFirst.mode"

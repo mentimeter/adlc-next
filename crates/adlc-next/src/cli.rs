@@ -175,6 +175,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc::update_preview::open_runs(&cwd, &table));
         return Ok(0);
     }
+    // `start` runs this verb as a process of its own to install a newer release after its reply
+    // (contract §7.1, "Automatic updates"). It prints nothing.
+    if verb == "__auto-update" {
+        return Ok(adlc::auto_update::main(&rest));
+    }
     // A build that passes a request of the MCP server to a kept copy of an older build runs this
     // verb on the copy (contract §13, "The kept build"). It is not a command for a person.
     if verb == "__forward" {
