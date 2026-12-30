@@ -144,8 +144,11 @@ fn approved_config_only_retroactive_passes_gate_without_a_test_claim() {
 }
 
 /// A retroactive run at `pull-request` resolves a base-sync conflict with a merge of the
-/// default branch. It passes `done` and the gate, and a rewrite after the certificate still
-/// refuses `retroactive-moved`. A merge-base change before certification refuses too.
+/// default branch. The default branch also deletes a test that the run never touched. The run
+/// passes `done`, its resolution round and the gate, and a rewrite after the certificate still
+/// refuses `retroactive-moved`. A builder commit in the resolution round is the tree that review
+/// checks. A resolution that drops a branch test without a removal record refuses
+/// `test-removal-record`. A merge-base change before certification refuses too.
 #[test]
 fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
     if fixture::isolated(
@@ -187,8 +190,12 @@ fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
         reply
     };
 
-    for (name, edited) in [("mechanical", false), ("edited", true)] {
-        let mut run = existing_steps::Run::open(true, false, false, false);
+    for (name, edited, drops_test) in [
+        ("mechanical", false, false),
+        ("edited", true, false),
+        ("drops-test", true, true),
+    ] {
+        let mut run = existing_steps::Run::open_with_unrelated_test();
         run.tail = true;
         run.finish(true);
         let branch = run.state()["branch"].as_str().unwrap().to_owned();
@@ -243,6 +250,18 @@ fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
             "pub fn answer() -> u32 { 7 }\n",
         )
         .unwrap();
+        // The default branch deletes a test that the run never touched.
+        git(&run.repo.0, &["rm", "--quiet", "--", "tests/unrelated.rs"]);
+        if drops_test {
+            // The default branch adds its own test file at the path of the branch test.
+            std::fs::create_dir_all(run.repo.0.join("tests")).unwrap();
+            std::fs::write(
+                run.repo.0.join("tests/expected.rs"),
+                "#[test]\nfn from_main() { assert!(synthetic_answer::answer() > 0); }\n",
+            )
+            .unwrap();
+            git(&run.repo.0, &["add", "--", "tests/expected.rs"]);
+        }
         git(
             &run.repo.0,
             &["commit", "--quiet", "-am", "Change the default branch"],
@@ -288,6 +307,14 @@ fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
         )
         .unwrap();
         git(&run.repo.0, &["add", "--", "src/lib.rs"]);
+        if drops_test {
+            // The resolution keeps the default branch's file and drops the branch test.
+            git(
+                &run.repo.0,
+                &["checkout", "--quiet", "--theirs", "--", "tests/expected.rs"],
+            );
+            git(&run.repo.0, &["add", "--", "tests/expected.rs"]);
+        }
         git(
             &run.repo.0,
             &["commit", "--quiet", "--no-edit", "--no-gpg-sign"],
@@ -319,7 +346,45 @@ fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
             }
             assert!(!run.dir().join("base-sync-conflict.json").exists());
 
+            let replay =
+                std::fs::read_to_string(run.dir().join(adlc_packs::mutation::LINE_BASE_FILE))
+                    .unwrap()
+                    .trim()
+                    .to_owned();
             run.models = empty_review(8);
+            if drops_test {
+                // The resolution removed the branch test `expected`; the default branch's
+                // deletion of `tests/unrelated.rs` is not the run's removal.
+                let refused = run.call(&["done"]);
+                assert_eq!(
+                    refused["refusal"]["code"], "test-removal-record",
+                    "{name}: {refused}"
+                );
+                let message = refused["refusal"]["message"].as_str().unwrap_or_default();
+                assert!(
+                    message.contains("`expected` in `tests/expected.rs`"),
+                    "{name}: {refused}"
+                );
+                assert!(!message.contains("unrelated"), "{name}: {refused}");
+                continue;
+            }
+            // The builder commits a change in the round before build passes.
+            std::fs::write(
+                run.repo.0.join("src/lib.rs"),
+                "pub fn answer() -> u32 { 42 } // Keeps the change after the merge.\n",
+            )
+            .unwrap();
+            git(
+                &run.repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-am",
+                    "Reword the resolution comment",
+                ],
+            );
+            let round_head = git(&run.repo.0, &["rev-parse", "HEAD"]);
             let mut packet = run.call(&["done"]);
             let mut steps = Vec::new();
             while let Some(step) = packet["step"].as_str() {
@@ -332,6 +397,32 @@ fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
             }
             assert_eq!(packet["step"], "pull-request", "{name}: {packet}");
             assert!(steps.contains(&"review".to_string()), "{name}: {steps:?}");
+            // Review read only the round's change, from the replay of the resolution to the
+            // tree with the builder's commit, and passed on that tree.
+            let review: Value =
+                serde_json::from_slice(&std::fs::read(run.dir().join("review.json")).unwrap())
+                    .unwrap();
+            assert_eq!(review["from"], replay.as_str(), "{name}: {review}");
+            assert_eq!(
+                review["to"],
+                git(
+                    &run.repo.0,
+                    &["rev-parse", &format!("{round_head}^{{tree}}")]
+                )
+                .as_str(),
+                "{name}: {review}"
+            );
+            let reviewed = run
+                .chain()
+                .into_iter()
+                .rev()
+                .find(|statement| statement.predicate.step == "review")
+                .unwrap();
+            assert_eq!(
+                reviewed.predicate.result,
+                adlc_evidence::StepResult::Pass,
+                "{name}"
+            );
             let ready_head = git(&run.repo.0, &["rev-parse", "HEAD"]);
             let body =
                 std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap_or(body);

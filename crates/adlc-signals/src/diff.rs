@@ -21,6 +21,17 @@ pub fn diff_between_renames(top: &Path, base: &str, head: &str) -> io::Result<Di
     diff_between_with(top, base, head, |_| true, true)
 }
 
+/// Like [`diff_between_renames`], but opens only the blobs of paths that `include` keeps. A
+/// rename is kept when either of its paths matches.
+pub fn diff_between_renames_matching(
+    top: &Path,
+    base: &str,
+    head: &str,
+    include: impl Fn(&str) -> bool,
+) -> io::Result<Diff> {
+    diff_between_with(top, base, head, include, true)
+}
+
 /// Like [`diff_between_renames`], but both sides are trees, as the review snapshots are.
 pub fn diff_between_trees_renames(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     diff_between_with_head(top, base, head, |_| true, true, true)

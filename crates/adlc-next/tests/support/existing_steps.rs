@@ -12,12 +12,15 @@ use std::path::PathBuf;
 pub(crate) use crate::pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+/// A passing test at the base that the commits do not touch.
+pub const UNRELATED_TEST: &str = "#[test]\nfn unrelated() { assert!(true); }\n";
 enum BaseTest {
     None,
     Red,
     Flaky,
     BrokenLegacy,
     Existing,
+    Unrelated,
 }
 pub struct Run {
     pub repo: Repo,
@@ -109,6 +112,27 @@ impl Run {
             false,
             None,
             true,
+        )
+    }
+    /// A retroactive behavior change whose base also holds `tests/unrelated.rs`, a passing test
+    /// that the commits do not touch.
+    pub fn open_with_unrelated_test() -> Self {
+        Self::open_options(
+            true,
+            BaseTest::Unrelated,
+            false,
+            false,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            false,
         )
     }
     /// A retroactive run whose base has one test that fails once and then passes.
@@ -291,6 +315,9 @@ impl Run {
                     "tests/expected.rs",
                     "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 0); }\n",
                 );
+            }
+            BaseTest::Unrelated => {
+                repo.commit("tests/unrelated.rs", UNRELATED_TEST);
             }
             BaseTest::Red => {
                 repo.commit(

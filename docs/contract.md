@@ -3509,6 +3509,17 @@ test can be restored. A test that keeps its name is an edit, not a removal. A te
 a removal, only when a new test in the same file or the git-renamed file has the same body after whitespace and test-name
 normalisation. A body change with the name is a removal plus an addition.
 
+When HEAD merges origin's default branch after the certificate, `H..HEAD` also holds the default branch's own commits.
+Let `T` be the merge base of HEAD and the tip of origin's default branch: the newest default-branch commit in HEAD's
+history. When `T` is not the recorded base `B` and `B` is an ancestor of `T`, ADLC and the gate leave out of `H..HEAD`:
+
+- each test file that `H` holds at its `B` version and HEAD holds at its `T` version, when `B..T` changed it;
+- each test that `B..T` removed, unless a removal record names it.
+
+A test that the merge or a later commit removes, and that the default branch kept, still needs a record. ADLC reads the
+tip from the local tracking ref of origin's default branch; the gate reads it from its `--base`. Without a tip, every
+change in `H..HEAD` counts as the run's.
+
 The builder may remove a branch test that exists at `H` only when one of these holds, and the record names it:
 
 - it is a semantic duplicate of another test that stays at `HEAD`;

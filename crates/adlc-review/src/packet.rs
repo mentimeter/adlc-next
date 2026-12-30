@@ -840,8 +840,21 @@ impl Packet {
         };
         let packs = adlc_pack_model::manifest::builtin().map_err(|e| e.to_string())?;
         let data = adlc_packs::test_data::TestData::default();
-        let diff = adlc_signals::diff_between_trees_renames(top, recorded, &self.to)
+        let mut diff = adlc_signals::diff_between_trees_renames(top, recorded, &self.to)
             .map_err(|e| format!("Cannot read the test diff after the recorded head: {e}"))?;
+        // A test file that only origin's default branch changed, and that HEAD merged, is not
+        // a branch test change (contract §6, "Retroactive mode").
+        if let Some(base) = ticket["retroactive"]["base"].as_str() {
+            let tip = match adlc_evidence::default_base(top) {
+                Ok(adlc_evidence::DefaultBase::Found(reference)) => Some(reference),
+                _ => None,
+            };
+            if let Some(side) =
+                adlc_packs::default_side::DefaultSide::read(top, base, "HEAD", tip, packs, &data)?
+            {
+                side.drop_default_files(top, recorded, &self.to, &mut diff);
+            }
+        }
         let changed = adlc_packs::existing_test_change::changes(&diff, packs, &data);
         let plain = snapshot::Plain::open(top)?;
         for entry in changed {
