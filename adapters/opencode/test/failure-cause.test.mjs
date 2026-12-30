@@ -11,7 +11,7 @@ import { fakeContext } from "./fake-context.mjs";
 
 const fixture = fileURLToPath(new URL("./fake-adlc.mjs", import.meta.url));
 const spawn = childProcess.spawn;
-const recovery = /Run adlc-next doctor or restart OpenCode\. Call status before retrying start or answer, and next before retrying done/;
+const recovery = /Ask the owner to run adlc-next doctor or restart OpenCode\. Call status before retrying start or answer, and next before retrying done, approve or confirm\. If the adlc_next tool fails again, stop and tell the owner\./;
 const causes = {
   timeout: /did not answer after its time limit/,
   exit: /adlc-next exited/,

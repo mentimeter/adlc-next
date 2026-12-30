@@ -117,7 +117,9 @@ The error names the cause, so you can tell the failures apart:
 | `adlc-next refused to serve:` | ADLC refused before it read a request, for example at its launch check. The error quotes ADLC's reason and its next action. |
 | `adlc-next sent a reply that is not JSON or breaks the protocol` | ADLC sent a line that the plugin cannot use. The plugin stopped it. |
 
-Run `adlc-next doctor` if the problem continues.
+After a stopped core, the error tells the agent to call `status` before retrying `start` or `answer`, and `next` before retrying
+`done`, `approve` or `confirm`. It asks the owner to run `adlc-next doctor` or restart OpenCode. If the `adlc_next` tool fails
+again, the agent stops and tells the owner.
 
 ### How the plugin finds the binary
 
