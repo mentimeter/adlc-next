@@ -1,0 +1,1 @@
+{"checks":[{"check":1,"command":"cargo nextest run -p adlc-gate exempt_paths","reason":"slow"}],"schema":"adlc.deferred-checks/1","step":"build","tree":"2cb5e6a1b6ba90db865f0ec5f1feedcabacba851"}
