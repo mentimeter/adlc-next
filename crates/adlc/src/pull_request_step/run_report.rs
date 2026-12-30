@@ -1846,7 +1846,7 @@ mod tests {
         assert!(!one.contains("<h3>"), "{one}");
         // A page without a spec has no Done-when table; a page with one has it in the summary.
         assert!(!one.contains("Done when"), "{one}");
-        let spec = "# T\n\n## Intent\nKeep rows.\n\n## Done when\n1. **Rows are kept.** [`rows.rs`](https://example.com/rows.rs#L1-L2) calls [`keep`](https://example.com/keep.rs), not `[skip](https://example.com/skip.rs)` or [ftp](ftp://example.com), and not ![diagram](https://example.com/diagram.png).\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test rows`\n";
+        let spec = "# T\n\n## Intent\nKeep rows.\n\n## Done when\n1. **Rows are kept.** [`rows.rs`](https://example.com/rows.rs#L1-L2) calls [`keep`](https://example.com/keep.rs), not `[skip](https://example.com/skip.rs)` or [ftp](ftp://example.com), and not ![diagram](https://example.com/diagram.png). See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) and ![See [guide](https://example.com)](https://example.com/a.png).\n\n## Out of scope\n- None.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test rows`\n";
         let backed = Report {
             evidence: super::super::evidence_table::rows(
                 spec,
@@ -1863,10 +1863,11 @@ mod tests {
             "{backed}"
         );
         assert!(!backed.contains("<details open"), "{backed}");
-        // A promise reads inline Markdown: bold, code and links to web addresses. A code span, an
-        // image and a link to another scheme stay text.
+        // A promise reads inline Markdown: bold, code and links to web addresses, also with
+        // balanced parentheses. A code span, an image with its text and a link to another scheme
+        // stay text.
         assert!(
-            backed.contains("<td><strong>Rows are kept.</strong> <a href=\"https://example.com/rows.rs#L1-L2\"><code>rows.rs</code></a> calls <a href=\"https://example.com/keep.rs\"><code>keep</code></a>, not <code>&#91;skip&#93;(https://example.com/skip.rs)</code> or &#91;ftp&#93;(ftp://example.com), and not !&#91;diagram&#93;(https://example.com/diagram.png).</td>"),
+            backed.contains("<td><strong>Rows are kept.</strong> <a href=\"https://example.com/rows.rs#L1-L2\"><code>rows.rs</code></a> calls <a href=\"https://example.com/keep.rs\"><code>keep</code></a>, not <code>&#91;skip&#93;(https://example.com/skip.rs)</code> or &#91;ftp&#93;(ftp://example.com), and not !&#91;diagram&#93;(https://example.com/diagram.png). See <a href=\"https://en.wikipedia.org/wiki/Rust_(programming_language)\">Rust</a> and !&#91;See &#91;guide&#93;(https://example.com)&#93;(https://example.com/a.png).</td>"),
             "{backed}"
         );
         assert_eq!(super::super::artifacts::host_filter_problem(&backed), None);
