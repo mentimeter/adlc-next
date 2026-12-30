@@ -299,8 +299,12 @@ pub fn serve_watched(
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let progress = Progress::default();
                 let mut written = Ok(());
+                // No work, progress or second publication frame may follow a publication frame.
+                // A done can recurse into the next step after it publishes, and that step announces
+                // its own progress frame.
+                let mut published = false;
                 let mut announce = |budget: ReplyBudget| {
-                    if written.is_err() || request["replyBudget"] != true {
+                    if written.is_err() || request["replyBudget"] != true || published {
                         return;
                     }
                     let (frame, publication) = match budget {
@@ -327,6 +331,7 @@ pub fn serve_watched(
                     };
                     if publication {
                         // No progress frame may follow a publication frame.
+                        published = true;
                         let mut writer = out.lock().unwrap_or_else(|e| e.into_inner());
                         progress.stop();
                         written = write_line(&mut *writer, &frame.to_string());

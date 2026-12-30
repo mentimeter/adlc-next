@@ -441,6 +441,58 @@ fn build_done_keeps_its_check_budget_and_announces_publication_separately() {
 }
 
 #[test]
+fn done_progress_does_not_follow_publication_when_done_opens_premortem() {
+    let repo = Repo::new();
+    repo.bare();
+    let steps = ["static-checks", "premortem", "after", "finish"]
+        .into_iter()
+        .map(|id| Step {
+            id,
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Exercise a done that publishes and recurses into the premortem step.",
+            check: |_| Outcome::Pass,
+            dispatch: None,
+        })
+        .collect();
+    let engine = Engine::new(repo.0.clone(), StepTable::new(steps).unwrap());
+    let started = call(&engine, "start");
+    assert_eq!(started["step"], "static-checks", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    adlc_evidence::put_evidence(
+        &repo.0,
+        &run,
+        adlc_evidence::EvidenceKind::Lesson,
+        b"Synthetic pending prompt evidence\n",
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    adlc::serve::serve(
+        &engine,
+        &b"{\"id\":1,\"session\":\"publication-test\",\"op\":\"done\",\"replyBudget\":true,\"replyProgress\":true}\n"[..],
+        &mut out,
+    )
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines[0],
+        json!({"id":1,"replyTimeoutMs":60000,"progress":true}),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1],
+        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"}),
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[2]["step"], "after", "{lines:?}");
+}
+
+#[test]
 fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
     let repo = signal_start_repo();
     let remote = repo.bare();
