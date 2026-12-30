@@ -325,7 +325,10 @@ pub(crate) fn check(
                                     ),
                                     comment: format!(
                                         "Producer disclosure: {} is not the commit of release tag {tag}; a local or fork build may have written the statement.",
-                                        name(&format!("build {build}"))
+                                        name(&format!(
+                                            "build {}+commit.{}",
+                                            parsed.version, parsed.commit
+                                        ))
                                     ),
                                 }
                             };
@@ -404,8 +407,24 @@ mod tests {
             format!("1.0.0+commit.{}", "A".repeat(40)),
             format!("1.0.0+binary.{}", "a".repeat(40)),
             "1.0.0+commit.abc".to_owned(),
+            format!("1.0.0+commit.{}`\n@team", sha),
+            format!("1.0.0`@team+commit.{sha}"),
+            format!("1.0.0\n@team+commit.{sha}"),
+            format!("1.0.0 <b>@team</b>+commit.{sha}"),
         ] {
             assert!(parse_build(&bad).is_none(), "{bad}");
+        }
+        for (raw, expected) in [
+            ("build 1.0.0+commit.abc", "`build 1.0.0+commit.abc`"),
+            ("build `x`", "`build 'x'`"),
+            ("build\nx", "`buildx`"),
+            ("build @team", "`build ＠team`"),
+        ] {
+            let escaped = report::name(raw);
+            assert_eq!(escaped, expected, "{raw}");
+            assert!(!escaped.contains('`') || escaped.matches('`').count() == 2);
+            assert!(!escaped.contains('@'), "{raw}");
+            assert!(!escaped.contains('\n'), "{raw}");
         }
         for (login, valid) in [
             ("builder-login", true),
