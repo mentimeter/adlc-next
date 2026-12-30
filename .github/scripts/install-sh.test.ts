@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,6 +79,8 @@ case $1 in
   doctor)
     if [ -t 0 ] || [ -t 1 ]; then echo terminal >> "$LOG/doctor"; fi
     echo "$0" >> "$LOG/doctor"
+    # The real doctor fails when PATH finds no adlc-next.
+    command -v adlc-next >> "$LOG/doctor-path" || echo none >> "$LOG/doctor-path"
     printf '%b' "\${FAKE_DOCTOR:-plugin: up to date (/config/plugins/adlc-next)\\nOK\\n}"
     exit "\${FAKE_DOCTOR_EXIT:-0}" ;;
   setup)
@@ -120,6 +122,8 @@ type Row = {
   installed?: Installed;
   // Run without ADLC_REF, so that the script installs a release. Other rows build main from source.
   release?: Published;
+  // Empty folders under HOME that come first on PATH.
+  onPath?: string[];
   code: number;
   check?: (run: Run) => void;
 };
@@ -182,7 +186,7 @@ function publish(server: string, root: string, release: Published) {
 
 type Setup = { root: string; home: string; temp: string; log: string; env: Record<string, string> };
 
-function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed" | "release">): Setup {
+function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed" | "release" | "onPath">): Setup {
   const root = mkdtempSync(join(tmpdir(), "install-sh-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const [fake, system, log, home, temp, server] = ["fake", "system", "log", "home", "tmp", "server"].map((name) => join(root, name));
@@ -207,6 +211,10 @@ function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "w
     writeFileSync(join(folder, "adlc-next"), installedCore(row.installed));
     chmodSync(join(folder, "adlc-next"), 0o755);
     path = `${folder}:${path}`;
+  }
+  for (const name of row.onPath ?? []) {
+    mkdirSync(join(home, name), { recursive: true });
+    path = `${join(home, name)}:${path}`;
   }
   const env: Record<string, string> = {
     PATH: path, HOME: home, TMPDIR: temp, LOG: log, FAKE_CORE: template, REAL_CP: realCp, SERVER: server,
@@ -241,6 +249,8 @@ const rows: Row[] = [
       assert.equal(calls("cargo-env"), `main ${main}\n`);
       const binary = join(home, ".cargo/bin/adlc-next");
       assert.equal(calls("doctor"), `${binary}\n`);
+      // A build keeps the PATH of the script for doctor.
+      assert.equal(calls("doctor-path"), "none\n");
       assert.ok(facts(out).includes(`adlc-next: installed adlc-next 0.0.0 (${main}) ${url}/commit/${main}`));
       assert.ok(facts(out).includes("adlc-next: doctor OK"));
       assert.ok(facts(out).some((line) => line.startsWith(`adlc-next: path: ${join(home, ".cargo/bin")} is not on PATH.`)));
@@ -441,7 +451,7 @@ const rows: Row[] = [
   { name: "an argument is a usage error", args: ["main"], code: 2 },
   { name: "a ref with .. is a usage error", env: { ADLC_REF: "a/../b" }, code: 2 },
   {
-    name: "without ADLC_REF, installs the newest release with curl and tar, without git or Rust",
+    name: "a fresh install without Rust and without adlc-next on PATH installs the newest release into ~/.local/bin",
     release: {},
     without: ["git", "cargo", "rustc"],
     code: 0,
@@ -452,11 +462,40 @@ const rows: Row[] = [
         download("v0.2.0", "SHA256SUMS"),
         "",
       ]);
-      const binary = join(home, ".cargo/bin/adlc-next");
+      const folder = join(home, ".local/bin");
+      const binary = join(folder, "adlc-next");
       assert.match(readFileSync(binary, "utf8"), /echo "adlc-next 0\.2\.0"/);
+      assert.equal(statSync(folder).mode & 0o777, 0o755);
+      assert.equal(existsSync(join(home, ".cargo")), false);
+      // Doctor finds the new binary on its PATH, so it passes and the setup offer comes next.
       assert.equal(calls("doctor"), `${binary}\n`);
+      assert.equal(calls("doctor-path"), `${binary}\n`);
       assert.ok(facts(out).includes("adlc-next: installed adlc-next 0.2.0"));
+      assert.ok(facts(out).includes("adlc-next: doctor OK"));
+      assert.ok(facts(out).some((line) => line.startsWith(`adlc-next: path: ${folder} is not on PATH.`) &&
+        line.endsWith(`export PATH="${folder}:$PATH"`)));
       assert.match(facts(out).at(-1) ?? "", /^adlc-next: next: none\./);
+    },
+  },
+  {
+    name: "a fresh install with no harness set up offers setup by the full path of the new binary",
+    release: {},
+    env: {
+      FAKE_DOCTOR: "plugin: not set up, so doctor wrote nothing under /config.\\nOK\\n",
+      FAKE_DETECT: '{"found": ["opencode"]}\\n',
+    },
+    code: 0,
+    check: ({ out, home }) =>
+      assert.ok((facts(out).at(-1) ?? "").endsWith(`for example: ${join(home, ".local/bin/adlc-next")} setup opencode`)),
+  },
+  {
+    name: "a release into a ~/.local/bin that is on PATH prints no export line",
+    release: {},
+    onPath: [".local/bin"],
+    code: 0,
+    check: ({ out, home, calls }) => {
+      assert.equal(calls("doctor-path"), `${join(home, ".local/bin/adlc-next")}\n`);
+      assert.equal(facts(out).some((line) => line.startsWith("adlc-next: path: ")), false);
     },
   },
   {
@@ -473,7 +512,7 @@ const rows: Row[] = [
     code: 3,
     check: ({ home, calls }) => {
       assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
-      assert.equal(existsSync(join(home, ".cargo")), false);
+      assert.equal(existsSync(join(home, ".local")), false);
     },
   },
   {
@@ -490,7 +529,7 @@ const rows: Row[] = [
     name: "a release binary that prints another version installs nothing",
     release: { prints: "0.1.9" },
     code: 7,
-    check: ({ home }) => assert.equal(existsSync(join(home, ".cargo/bin/adlc-next")), false),
+    check: ({ home }) => assert.equal(existsSync(join(home, ".local/bin/adlc-next")), false),
   },
   {
     name: "an unreachable GitHub exits with the unreachable code",

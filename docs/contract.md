@@ -12289,8 +12289,12 @@ and without a terminal. An agent can run it.
   - It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
     names the `rustup` command and exits.
   - When that commit is already installed, it does not build. An empty `ADLC_REF` counts as unset.
-- It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs into
-  the `bin` folder of `CARGO_HOME`.
+- It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs a
+  release into `$HOME/.local/bin`, and a build into the `bin` folder of `CARGO_HOME`. It creates a missing folder with
+  mode 755.
+- When that folder is not on `PATH`, it prints the `export` line for the shell startup file. For a release, doctor
+  then runs with the folder first on `PATH`, so it finds the new binary. A `next:` line that names `setup` then gives
+  the binary's full path.
 - It never installs a release or a build that is older than the installed core, in the order of the run's writer
   (§13). Nobody confirms a step back without a terminal, as with `update-older` above. The next action names
   `/adlc-next-update` and `adlc-next update` in a terminal.

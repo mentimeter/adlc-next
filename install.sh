@@ -8,8 +8,9 @@
 #   SHA256SUMS, and checks that the new binary prints "adlc-next <version>".
 # - Set ADLC_REF=<branch|tag|full commit> to build that ref from source instead. That needs git, cargo and rustc. It
 #   never installs Rust; it prints how to install it. It builds with cargo install --locked, as adlc-next update does.
-# - It replaces the adlc-next that PATH finds. Without one, it installs into the bin folder of CARGO_HOME
-#   (~/.cargo/bin).
+# - It replaces the adlc-next that PATH finds. Without one, it installs a release into ~/.local/bin, and a build into
+#   the bin folder of CARGO_HOME (~/.cargo/bin). When that folder is not on PATH, doctor gets it first on PATH, and the
+#   script prints the export line for the shell startup file.
 # - It never installs a binary that is older than the installed core. The owner does that with adlc-next update in a
 #   terminal, or with /adlc-next-update.
 # - Then it runs adlc-next doctor, which updates the harnesses that are set up. Run the script again to update.
@@ -477,8 +478,8 @@ pick_ref() {
   printf '%s\n' "$refs" | awk -F '\t' -v name="$1" '$2 == name { print $1; exit }'
 }
 
-# Sets target: the adlc-next that PATH finds when it is a file of its own, else the bin folder of CARGO_HOME.
-# A link, such as an npm install, stays.
+# Sets target: the adlc-next that PATH finds when it is a file of its own. Else a release goes into ~/.local/bin, which
+# needs no Rust, and a build goes into the bin folder of CARGO_HOME. A link, such as an npm install, stays.
 pick_target() {
   found=$(command -v adlc-next 2>/dev/null) || found=
   case $found in
@@ -487,6 +488,8 @@ pick_target() {
   esac
   if [ -n "$found" ] && [ -f "$found" ] && [ ! -L "$found" ] && [ -w "$(dirname "$found")" ]; then
     target=$found
+  elif [ -z "$ref" ]; then
+    target=$HOME/.local/bin/adlc-next
   else
     target=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/adlc-next
   fi
@@ -528,7 +531,8 @@ build_and_install() {
 # Copies the binary $1 beside the target and renames it over the target, so that a running adlc-next keeps its file
 # and never sees half a binary.
 install_binary() {
-  if ! mkdir -p "$target_dir" || ! staged=$(mktemp "$target_dir/.adlc-next.install.XXXXXX"); then
+  # shellcheck disable=SC2174 # Only the bin folder gets mode 755; a new parent such as ~/.local keeps the umask.
+  if ! mkdir -p -m 755 "$target_dir" || ! staged=$(mktemp "$target_dir/.adlc-next.install.XXXXXX"); then
     staged=
     fail 7 "cannot write to $target_dir. The installed binary did not change." \
       "make $target_dir writable, then run this install again."
@@ -577,10 +581,13 @@ nothing_set_up() {
 # Offer adlc-next setup. A person in a terminal answers setup's own questions. An agent gets the harnesses that setup
 # found, and asks the person in whatever way its harness can.
 offer_setup() {
+  # Before setup adds the folder to PATH, a shell finds the new binary only by its full path.
+  command=adlc-next
+  if [ "$on_path" = no ]; then command=$target; fi
   harnesses=$("$target" setup --detect </dev/null 2>/dev/null | tr -d ' \n' |
     sed -n 's/.*"found":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ')
   if [ -z "$harnesses" ]; then
-    say "next: no agent harness is set up, and none was found. Install OpenCode or Claude Code, then run adlc-next setup."
+    say "next: no agent harness is set up, and none was found. Install OpenCode or Claude Code, then run $command setup."
     return
   fi
   names=$(printf '%s' "$harnesses" | sed 's/ /, /g')
@@ -589,11 +596,11 @@ offer_setup() {
     if "$target" setup </dev/tty; then
       say "next: restart each harness that setup set up, as its lines above say."
     else
-      say "next: setup did not finish. Fix what its last line says, then run adlc-next setup."
+      say "next: setup did not finish. Fix what its last line says, then run $command setup."
     fi
     return
   fi
-  say "next: no agent harness is set up. Ask the person which of these to set up: $names. Then run adlc-next setup with the chosen names, for example: adlc-next setup $harnesses"
+  say "next: no agent harness is set up. Ask the person which of these to set up: $names. Then run $command setup with the chosen names, for example: $command setup $harnesses"
 }
 
 main() {
@@ -650,16 +657,25 @@ main() {
   version=$(printf '%s\n' "$version" | head -n 1)
 
   cd "$start" 2>/dev/null || cd "$HOME" || cd /
-  "$target" doctor </dev/null >"$work/doctor.log" 2>&1
+  case ":$PATH:" in
+    *":$target_dir:"*) on_path=yes ;;
+    *) on_path=no ;;
+  esac
+  # Doctor fails when PATH finds no adlc-next. A release installed into a new folder is not on PATH yet, so doctor
+  # gets the folder first on PATH, and the setup offer below adds it to the shell startup file.
+  if [ -z "$ref" ] && [ $on_path = no ]; then
+    PATH="$target_dir:$PATH" "$target" doctor </dev/null >"$work/doctor.log" 2>&1
+  else
+    "$target" doctor </dev/null >"$work/doctor.log" 2>&1
+  fi
   doctor=$?
   cat "$work/doctor.log"
 
   say "installed $version"
   say "binary: $target"
-  case ":$PATH:" in
-    *":$target_dir:"*) ;;
-    *) say "path: $target_dir is not on PATH. When $target setup connects a harness, it adds the folder to your shell startup file. Else add this line to it: export PATH=\"$target_dir:\$PATH\"" ;;
-  esac
+  if [ $on_path = no ]; then
+    say "path: $target_dir is not on PATH. When $target setup connects a harness, it adds the folder to your shell startup file. Else add this line to it: export PATH=\"$target_dir:\$PATH\""
+  fi
   if [ -n "$found" ] && [ "$found" != "$target" ]; then
     say "warning: $found comes first on PATH, so a shell runs that one. Remove it, or put $target_dir before it on PATH."
   fi

@@ -58,8 +58,11 @@ What the script does:
 - Without a terminal it never asks a question, so an agent can run it.
 - At the end, when no harness is set up, it offers `adlc-next setup`. In a terminal, setup asks which harnesses to set
   up. An agent gets a `next:` line with the harnesses that setup found, and asks you in its own way.
-- It replaces the `adlc-next` that `PATH` finds. Without one, it installs into `~/.cargo/bin`. When that folder is not
-  on `PATH`, it prints the `export` line to add to your shell profile.
+- It replaces the `adlc-next` that `PATH` finds. Without one, it installs a release into `~/.local/bin`, and a build
+  with `ADLC_REF` into `~/.cargo/bin`.
+- When that folder is not on `PATH`, it prints the `export` line to add to your shell profile. `adlc-next setup` adds
+  the line for you when it connects a harness. Until then, run the binary by its full path, as the script's last line
+  shows.
 - It never installs a release or a build that is older than the installed core. To step back, use
   `/adlc-next-update` or `adlc-next update` in a terminal, which ask you first. To update a build of `main`, set
   `ADLC_REF=main`.

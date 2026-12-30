@@ -29,6 +29,8 @@ Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/a
 
 - The [install script](install.sh) downloads the newest release of `adlc-next`, checks it against the release's
   `SHA256SUMS`, installs it and runs doctor. It needs no Rust.
+- It replaces the `adlc-next` that `PATH` finds. Without one, it installs into `~/.local/bin`, and prints the
+  `export` line when that folder is not on `PATH`.
 - After the first install, restart OpenCode once. The script's last lines tell you how.
 - To update, paste the same line again, or type `/adlc-next-update` in the chat. Running OpenCode sessions switch to
   the new core at their next request. A session that started with an older plugin needs one OpenCode restart; the
