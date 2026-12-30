@@ -71,6 +71,27 @@ describe('card menu', () => {
     }
   });
 
+  const goneTitle = "This run's chat is gone";
+  const goneDisabled = ['rename', 'export-json'];
+  const allMenus = ['stop', 'resume', 'replay', 'why', 'rename', 'export-json', 'copy-session-id', 'archive', 'delete'];
+  test.each([
+    ['gone chat disables Rename and Export JSON', true, goneDisabled, goneDisabled],
+    ['gone chat keeps the other items enabled', true, allMenus.filter((act) => !goneDisabled.includes(act)), []],
+    ['live chat keeps every item enabled', false, allMenus, []],
+  ] as const)('%s', (_name, sessionGone, checkedActs, disabledActs) => {
+    const doc = new Window().document as unknown as Document;
+    const menu = buildCardMenu(doc, 'T-1', 'ses_run', { canStop: true, canResume: true, sessionGone });
+    const byAct = new Map(
+      [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => [item.dataset.menuAct ?? '', item]),
+    );
+    for (const act of checkedActs) {
+      const item = byAct.get(act);
+      const disabled = (disabledActs as readonly string[]).includes(act);
+      expect(item?.getAttribute('aria-disabled')).toBe(disabled ? 'true' : null);
+      expect(item?.title).toBe(disabled ? goneTitle : '');
+    }
+  });
+
   const menu = { width: 200, height: 80 };
   const view = { width: 800, height: 600 };
   test.each([
