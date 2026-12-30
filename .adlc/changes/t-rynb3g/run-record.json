@@ -1,0 +1,307 @@
+{
+  "decisions": [
+    {
+      "answer": "All listed items",
+      "answeredAt": 1798608927481,
+      "askedAt": 1798608567132,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "All listed items",
+        "Wording changes only",
+        "Heading only"
+      ],
+      "question": "The request lists eight items. Three already work on main: four level dots, the commit link, and no reaction to CI results. The published release is older. Which items must this run ship?",
+      "source": "owner"
+    },
+    {
+      "answer": "Keep the note visible but shorten it to: Producer disclosure: `build <version>` is not the commit of release tag `<tag>`; a local or fork build may have written the statement. (drop the full release commit sha)",
+      "answeredAt": 1798608927546,
+      "askedAt": 1798608567132,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Keep visible note",
+        "Fold into Disclosures",
+        "Drop from comment"
+      ],
+      "question": "The request quotes the producer disclosure line but does not say what to change. The status comment shows it as a visible note when an unofficial build wrote the run. What should happen to it?",
+      "reply": "Becomes \"Producer disclosure: `build 0.1.0-alpha.7+commit.2c3dcd2e2c9a43cbfd21244ff2f591ea2872da2d` is not the commit of release tag `v0.1.0-alpha.7`; a local or fork build may have written the statement.\" It has less text",
+      "source": "owner"
+    },
+    {
+      "answer": "Both automatic approvals; and these automatic approvals alone no longer make the gate say Passed with warnings",
+      "answeredAt": 1798608927590,
+      "askedAt": 1798608567132,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Author approval only",
+        "Both automatic approvals"
+      ],
+      "question": "The plan-approval row shows a warning mark for two kinds of automatic approval: the pull request author's automatic approval, and the express lane. Which ones get the new ☑️ mark and the text \"Approved automatically\"?",
+      "reply": "Both. The gate doesn't say Approved with warnings just for these, then. They are OK",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798609163347,
+      "id": "approval-1550cc40299f",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "followUps": [
+    {
+      "fix": "Check that the name helper escapes backticks, line breaks and mentions, or that the build text is limited to a version pattern.",
+      "group": "followUps",
+      "id": "R1",
+      "impact": "A fork build could inject odd markdown or mentions into the comment if the name helper does not escape them.",
+      "line": 328,
+      "path": "crates/adlc-gate/src/producer.rs",
+      "problem": "A build name from an untrusted statement is now printed in the pull request comment; escaping is not visible.",
+      "reviewer": "security",
+      "risk": "comment-injection",
+      "severity": "low",
+      "step": "review",
+      "text": "The status comment now interpolates the build identity (`build {build}`), taken from the producer statement, into a public pull request comment. On this path the statement may come from a local or fork build, which is the very case the note warns about. The base wrote only the release tag in the comment, and the test asserted that the comment held no build commit. The packet does not show `report::name`, so it is not visible whether `name` escapes backticks, newlines, links, `@` mentions or HTML in the value. If it only wraps the text in one code span, a build string with a backtick or a line break could break out of the span and inject markdown or mentions into the comment. Check that `name` neutralizes these characters, or that the build field is validated to a strict version pattern before it is used. The plain-text report already used `name` for the same value, but it does not render as markdown on the pull request."
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "plan",
+        "from": "light",
+        "origin": "plan gate",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 2,
+      "lightLines": 150,
+      "lines": 45,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 4,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3145,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3145"
+  },
+  "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Ship the new heading, the auto-approval mark and text, and the new mutation text. Keep tests for the three items that main already does.",
+            "label": "All listed items"
+          },
+          {
+            "effect": "Ship the new heading, the auto-approval text and the mutation text. The auto-approval row keeps its warning mark.",
+            "label": "Wording changes only"
+          },
+          {
+            "effect": "Ship only the new heading. The other items wait for a later run.",
+            "label": "Heading only"
+          }
+        ],
+        "reason": "Each item is a short edit in one comment file, so one pull request holds them well.",
+        "recommended": "All listed items",
+        "text": "The request lists eight items. Three already work on main: four level dots, the commit link, and no reaction to CI results. The published release is older. Which items must this run ship?"
+      },
+      {
+        "id": "D2",
+        "options": [
+          {
+            "effect": "No change. The note stays in the comment bullets, and the plain-text report keeps it.",
+            "label": "Keep visible note"
+          },
+          {
+            "effect": "The note moves into the folded Disclosures block at the end of the comment. The report keeps it.",
+            "label": "Fold into Disclosures"
+          },
+          {
+            "effect": "The comment no longer shows the note. Only the plain-text report keeps it.",
+            "label": "Drop from comment"
+          }
+        ],
+        "reason": "It warns that an unofficial build wrote the run, and the request names no new behaviour for it.",
+        "recommended": "Keep visible note",
+        "text": "The request quotes the producer disclosure line but does not say what to change. The status comment shows it as a visible note when an unofficial build wrote the run. What should happen to it?"
+      },
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "Only the pull request author's automatic approval gets ☑️. An express lane approval keeps its warning.",
+            "label": "Author approval only"
+          },
+          {
+            "effect": "The author's automatic approval and the express lane approval both get ☑️ and the same text.",
+            "label": "Both automatic approvals"
+          }
+        ],
+        "reason": "That is the case in the quoted comment; the express lane is a separate opt-in with its own warning.",
+        "recommended": "Author approval only",
+        "text": "The plan-approval row shows a warning mark for two kinds of automatic approval: the pull request author's automatic approval, and the express lane. Which ones get the new ☑️ mark and the text \"Approved automatically\"?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check that the name helper escapes backticks, line breaks and mentions, or that the build text is limited to a version pattern.",
+          "impact": "A fork build could inject odd markdown or mentions into the comment if the name helper does not escape them.",
+          "line": 328,
+          "path": "crates/adlc-gate/src/producer.rs",
+          "problem": "A build name from an untrusted statement is now printed in the pull request comment; escaping is not visible.",
+          "risk": "comment-injection",
+          "severity": "low",
+          "tag": null,
+          "text": "The status comment now interpolates the build identity (`build {build}`), taken from the producer statement, into a public pull request comment. On this path the statement may come from a local or fork build, which is the very case the note warns about. The base wrote only the release tag in the comment, and the test asserted that the comment held no build commit. The packet does not show `report::name`, so it is not visible whether `name` escapes backticks, newlines, links, `@` mentions or HTML in the value. If it only wraps the text in one code span, a build string with a backtick or a line break could break out of the span and inject markdown or mentions into the comment. Check that `name` neutralizes these characters, or that the build field is validated to a strict version pattern before it is used. The plain-text report already used `name` for the same value, but it does not render as markdown on the pull request."
+        }
+      ]
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "addedAfterApproval": [
+      {
+        "reason": "crates/adlc-gate/src/matrix.rs changes code or executable data",
+        "signal": "behavior-change"
+      }
+    ],
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.0be031cc36df0a901e8d1f4febcb81c80cf6fd91",
+        "commitTime": 1798607653,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "id": "correctness"
+          },
+          {
+            "followUps": 1,
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [
+      {
+        "count": 2,
+        "key": "6c36d79b7733",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      },
+      {
+        "count": 2,
+        "key": "de4def5787d9",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      },
+      {
+        "count": 2,
+        "key": "4986c4c6a38a",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      },
+      {
+        "count": 2,
+        "key": "ff047e215591",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      },
+      {
+        "count": 2,
+        "key": "c2410eea2f5f",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      },
+      {
+        "count": 2,
+        "key": "5a72f9472da1",
+        "kind": "check",
+        "run": "T-01MB2PJCRK635MCN11K3RYNB3G",
+        "steps": [
+          "build"
+        ],
+        "tree": "b0a1d3c100a8"
+      }
+    ],
+    "scope": {
+      "changed": 11
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":6481,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":1},"startedAt":1798608337838,"step":"plan","testMs":0,"usage":[{"costUsd":1.4358627999999998,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":27,"ms":231196,"tokens":21323},"tokens":{"cacheRead":2068344,"cacheWrite":119102,"input":56,"output":14034,"reasoning":7289}}],"wallMs":229344},
+      {"adlcMs":6704,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"ownerWaitMs":362350,"phase":1,"refusals":{"plan-rules":1},"startedAt":1798608567182,"step":"questions","testMs":0,"usage":[{"costUsd":1.1080578,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":31,"ms":515286,"tokens":17499},"tokens":{"cacheRead":1666494,"cacheWrite":84903,"input":66,"output":13250,"reasoning":4249}}],"wallMs":513542},
+      {"adlcMs":3973,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"ownerWaitMs":88379,"phase":1,"startedAt":1798609080724,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.14770005,"role":"main","tokens":{"cacheRead":234550,"cacheWrite":11028,"input":59381,"output":1508,"reasoning":126}}],"wallMs":88379},
+      {"adlcMs":322350,"buildMs":22786,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":1,"otherChecks":1}},"phase":4,"rounds":[{"startedAt":1798609169103,"wallMs":456911},{"startedAt":1798609654824,"wallMs":52802},{"startedAt":1798609842664,"wallMs":34449}],"step":"build","testMs":121380,"usage":[{"costUsd":0.045462100000000005,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":2129920,"input":70270,"output":17245}}],"wallMs":544162},
+      {"adlcMs":3908,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.9,"otherActive":1,"otherChecks":0}},"phase":1,"startedAt":1798609626014,"step":"premortem","testMs":0,"usage":[{"costUsd":0.0036629799999999997,"role":"main","tokens":{"cacheRead":477696,"input":2614,"output":621}},{"costUsd":0.022680049999999997,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":3640,"tokens":184},"tokens":{"cacheRead":29171,"cacheWrite":16158,"input":9,"output":203}}],"wallMs":14846},
+      {"adlcMs":10123,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.7,"otherActive":1,"otherChecks":0}},"phase":3,"startedAt":1798609640860,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00149427,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":13946,"tokens":74},"tokens":{"cacheRead":66304,"input":4355,"output":74}}],"wallMs":13964},
+      {"adlcMs":74923,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798609707626,"wallMs":72131},{"startedAt":1798609877113,"wallMs":7322}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00081821,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":72122,"tokens":139},"tokens":{"cacheRead":91392,"input":889,"output":139}}],"wallMs":79453},
+      {"adlcMs":16062,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.6,"otherActive":1,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798609779757,"wallMs":27744},{"startedAt":1798609884435,"wallMs":163495}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00385757,"role":"main","tokens":{"cacheRead":555264,"input":2117,"output":552}},{"costUsd":0.000507405,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":2391,"tokens":166},"tokens":{"cacheRead":26018,"cacheWrite":1309,"input":6,"output":166}}],"wallMs":191239},
+      {"adlcMs":10419,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":1,"otherChecks":0}},"phase":5,"startedAt":1798609807501,"step":"review","testMs":0,"usage":[{"costUsd":0.00427296,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":3,"ms":9298,"tokens":1067},"tokens":{"cacheRead":462592,"input":3380,"output":1115}},{"costUsd":0.034721850000000005,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":3514,"tokens":173},"tokens":{"cacheRead":38507,"cacheWrite":25450,"input":9,"output":195}},{"costUsd":0.1245906,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":3,"ms":13565,"tokens":1372},"tokens":{"cacheRead":62196,"cacheWrite":41854,"input":8,"output":751,"reasoning":621}},{"costUsd":0.1348184,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":8396,"tokens":129},"tokens":{"cacheRead":41412,"input":30879,"output":151}}],"wallMs":35163}
+    ]
+  }
+}
