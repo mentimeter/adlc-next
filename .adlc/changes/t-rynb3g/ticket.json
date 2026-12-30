@@ -1,0 +1,76 @@
+{
+  "decisions": [
+    {
+      "answer": "All listed items",
+      "by": "owner",
+      "id": "D1",
+      "question": "The request lists eight items. Three already work on main: four level dots, the commit link, and no reaction to CI results. The published release is older. Which items must this run ship?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Keep the note visible but shorten it to: Producer disclosure: `build <version>` is not the commit of release tag `<tag>`; a local or fork build may have written the statement. (drop the full release commit sha)",
+      "by": "owner",
+      "id": "D2",
+      "question": "The request quotes the producer disclosure line but does not say what to change. The status comment shows it as a visible note when an unofficial build wrote the run. What should happen to it?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Both automatic approvals; and these automatic approvals alone no longer make the gate say Passed with warnings",
+      "by": "owner",
+      "id": "D3",
+      "question": "The plan-approval row shows a warning mark for two kinds of automatic approval: the pull request author's automatic approval, and the express lane. Which ones get the new ☑️ mark and the text \"Approved automatically\"?",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MB2PJCRK635MCN11K3RYNB3G",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(gate): simplify the status comment wording ☑️",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Changes from   the adlc gate comment from https://github.com/mentimeter/adlc-next/pull/3142 :\n\n- shows Level: full ●●● instead of Level: full ●●●○\n- title should just be 🧭 ADLC\n- when adlc auto approves it shows ⚠️. That should be ☑️\n- \"Approved, but the pull request author approved the plan automatically; no person approved it\" -> \"Approved automatically\"\n- \"The certificate leaves the broad tests to CI, but the CI check rust (ubuntu-latest) failed on the certified commit 9229800e26b6cfdc18a7ea19c45140f3998fc246; fix the broad tests in a new run, then certify again.\" this is a completely unrelated problem. That errors is always there. So i think adlc should not show these types of messages. If it trusts ci, just don't react to whether ci failed or not, as teams wouldn't get past if ci really failed. \n- Producer disclosure: `build 0.1.0-alpha.7+commit.2c3dcd2e2c9a43cbfd21244ff2f591ea2872da2d` is not the commit of release tag v0.1.0-alpha.7; a local or fork build may have written the statement.\n- \"Off for this run; no mutant tested the tests\" -> \"Disabled\"\n- \"Valid on 6d72239\" -> \"Valid on [6d72239](remote url)\""
+  },
+  "retractions": [
+    {
+      "id": "behavior-change",
+      "reason": "The gate on main already ignores CI check results for broad tests left to CI (crates/adlc-gate/src/broad_tests.rs check, test broad_tests_in_ci_never_read_ci_results). The rest are wording and mark changes in the status comment."
+    }
+  ],
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-gate/src/matrix.rs",
+    "crates/adlc-gate/src/producer.rs",
+    "docs/contract.md",
+    "crates/adlc-gate/tests/it/exempt_paths.rs",
+    "crates/adlc-gate/tests/it/bot_accounts.rs",
+    "crates/adlc-gate/tests/it/gate.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "No behavior-change signal"
+  },
+  "title": "Simplify the ADLC status comment wording"
+}
