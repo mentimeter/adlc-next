@@ -1376,10 +1376,12 @@ fn retroactive_always_needs_plan_approval() {
 #[test]
 fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_it() {
     // (label, whether the run is retroactive, config keys beside signing and test, the author of
-    // the open pull request, the login of the token's user, whether the author settles the plan
-    // approval, whether the approval question names the push to the author's branch). No author
-    // is a branch without a pull request. A retroactive run is `full`; its author's approval
-    // stands for the person's (contract §6). A normal run keeps a person's approval.
+    // the open pull request, the login of the token's user, whether the branch also changes an
+    // existing test, whether the author settles the plan approval, whether the approval question
+    // names the push to the author's branch). No author is a branch without a pull request. A
+    // retroactive run is `full`; its author's approval stands for the person's (contract §6). A
+    // normal run keeps a person's approval. A changed existing test puts `## Changed tests` in
+    // the plan, which adds no gate to the author's approval.
     let rows = [
         (
             "existing-author-default",
@@ -1387,6 +1389,7 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             json!({}),
             Some("writer"),
             "reader",
+            false,
             true,
             false,
         ),
@@ -1396,6 +1399,7 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             json!({}),
             None,
             "writer",
+            false,
             true,
             false,
         ),
@@ -1407,6 +1411,7 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             "reader",
             false,
             false,
+            false,
         ),
         (
             "existing-author-person",
@@ -1414,6 +1419,7 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
             Some("writer"),
             "reader",
+            false,
             false,
             true,
         ),
@@ -1425,6 +1431,17 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             "writer",
             false,
             false,
+            false,
+        ),
+        (
+            "existing-author-changed-test",
+            true,
+            json!({}),
+            Some("writer"),
+            "reader",
+            true,
+            true,
+            false,
         ),
         (
             "normal-author-asks",
@@ -1434,15 +1451,33 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             "reader",
             false,
             false,
+            false,
         ),
     ];
-    for (label, retroactive, extra, author, runner, settles, pushes) in rows {
+    for (label, retroactive, extra, author, runner, test_change, settles, pushes) in rows {
         let mut config =
             json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
         for (key, value) in extra.as_object().unwrap() {
             config[key] = value.clone();
         }
-        let mut f = Fixture::with_config(label, "Add CSV export for invoices", &config.to_string());
+        let test_file = ("expected.test.js", "if (1 !== 1) throw new Error();\n");
+        let base_files = [test_file];
+        let mut f = Fixture::with_base_files(
+            label,
+            "Add CSV export for invoices",
+            &config.to_string(),
+            if test_change { &base_files[..] } else { &[] },
+        );
+        if test_change {
+            std::fs::write(
+                f.repo.join(test_file.0),
+                "if (1 !== 2) throw new Error();\n",
+            )
+            .unwrap();
+            git(&f.repo, &["add", test_file.0]);
+            git(&f.repo, &["commit", "-m", "Expect two results"]);
+            f.head = git(&f.repo, &["rev-parse", "HEAD"]);
+        }
         let server = pull_server::Server::new();
         server.respond_path("/user", 200, json!({"login": runner}));
         // The gateway gets no call: the harness judge answers.
@@ -1534,6 +1569,16 @@ fn the_pull_request_author_settles_the_plan_approval_only_where_the_base_allows_
             );
             let reply = f.done_plan();
             assert_eq!(reply["step"], "base-proof", "{label}: {reply}");
+            let spec = std::fs::read_to_string(f.repo.join(format!(
+                ".adlc/changes/{}/spec.md",
+                adlc_evidence::run_folder::name(&run, None)
+            )))
+            .unwrap();
+            assert_eq!(
+                spec.contains("## Changed tests\n- `expected.test.js`:"),
+                test_change,
+                "{label}: {spec}"
+            );
             assert!(
                 actors.contains("Adlc-Actor: policy") && actors.contains("Adlc-Approver: github"),
                 "{label}: {actors}"
