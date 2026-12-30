@@ -6,6 +6,33 @@ use crate::{
 };
 use adlc_evidence::{Change, Digest, Error, Secret};
 use serde_json::Value;
+use std::path::Path;
+
+/// When `head` is one or more clean update merges of `default_tip` over an earlier branch commit,
+/// returns that pre-merge commit (contract §9.1, "Update merges").
+fn pre_update_merge(top: &Path, head: &str, default_tip: &str) -> Option<String> {
+    let mut current = head.to_owned();
+    let mut stepped = false;
+    for _ in 0..8 {
+        let line = git::text(top, &["rev-list", "--parents", "-n", "1", &current]).ok()?;
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        let [_, first, second] = ids.as_slice() else {
+            break;
+        };
+        if !git::is_ancestor(top, second, default_tip).ok()? {
+            break;
+        }
+        current = (*first).to_owned();
+        stepped = true;
+    }
+    if !stepped {
+        return None;
+    }
+    adlc_evidence::is_update_merge(top, head, &current, default_tip)
+        .ok()
+        .filter(|&ok| ok)
+        .map(|_| current)
+}
 
 pub(crate) fn check(
     view: &git::View,
@@ -37,7 +64,11 @@ pub(crate) fn check(
         if actual.patch_id.as_deref() != Some(patch) {
             findings.push("The retroactive run's recorded head has a different patch id; restart the run for this change.".into());
         }
-        if git::is_ancestor(top, original, &view.head)? && base != merge {
+        let update_merge_from_base = pre_update_merge(top, &view.head, &view.base)
+            .and_then(|pre| git::merge_base(top, &view.base, &pre).ok())
+            .is_some_and(|pre_base| pre_base == base);
+        if git::is_ancestor(top, original, &view.head)? && base != merge && !update_merge_from_base
+        {
             findings.push("The retroactive run's base differs from the gate's merge-base; restart the run from the trusted base.".into());
         }
     } else if git::resolve(top, base).is_err() || !git::is_ancestor(top, base, &merge)? {
@@ -91,8 +122,9 @@ pub(crate) fn check(
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
+    let head_base = git::merge_base(top, &view.base, &head)?;
     Ok(Some(Retroactive {
-        base: merge,
+        base: head_base,
         head,
         commit_count: history.lines().count(),
         commits,

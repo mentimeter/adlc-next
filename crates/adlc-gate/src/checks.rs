@@ -578,11 +578,13 @@ fn bounded_ticket_scope(
     .0
 }
 
-/// Resolve the base of each era from the signed move records, not the final merge base.
+/// Resolve the base of each era from the signed move records and each historical statement's
+/// fork point from that era's base, not the final merge base.
 fn historical_bases(
     top: &Path,
     head: &str,
     base: &str,
+    subject_base: Option<&str>,
     reader: &dyn git::GitRead,
     run: &str,
     statements: &[Statement],
@@ -621,11 +623,33 @@ fn historical_bases(
         .map_or(base, |(_, record)| record.from.as_str());
     let mut bases = Vec::with_capacity(statements.len());
     let mut moves = moves.iter().peekable();
-    for index in 0..statements.len() {
+    for (index, statement) in statements.iter().enumerate() {
         if moves.peek().is_some_and(|(boundary, _)| *boundary == index) {
             era = moves.next()?.1.to.as_str();
         }
-        bases.push(era.to_owned());
+        // An update merge advances `merge_base(base, head)` past commits the run certified
+        // earlier. Resolve each checked statement's own merge base with its era so later
+        // default-branch commits are not diffed in reverse against earlier statement trees.
+        let resolved = if bounded_history_step(&statement.predicate.step)
+            && let Some(commit) = statement
+                .subject
+                .iter()
+                .find(|subject| subject.name == "change")
+                .map(|subject| subject.digest.git_commit.as_str())
+        {
+            if let Some(parent_tip) = subject_base
+                && parent_tip != era
+                && !git::is_ancestor(top, era, commit).ok()?
+                && git::is_ancestor(top, parent_tip, commit).ok()?
+            {
+                parent_tip.to_owned()
+            } else {
+                git::merge_base(top, era, commit).ok()?
+            }
+        } else {
+            era.to_owned()
+        };
+        bases.push(resolved);
     }
     Some(bases)
 }
@@ -1217,9 +1241,18 @@ pub(crate) fn check(
     }
     // A ticket can claim any size. Only the trusted diff, the recorded chain,
     // and the committed plan may make the smaller schedule applicable.
-    let bases = merge
-        .as_ref()
-        .and_then(|base| historical_bases(top, head, base, reader, id, &statements));
+    let stacked_subject_base = (subject_base != base).then_some(subject_base);
+    let bases = merge.as_ref().and_then(|base| {
+        historical_bases(
+            top,
+            head,
+            base,
+            stacked_subject_base,
+            reader,
+            id,
+            &statements,
+        )
+    });
     let manifests = merge
         .as_ref()
         .and_then(|base| adlc_signals::manifests(top, base, diff));
@@ -2637,8 +2670,15 @@ pub(crate) fn check(
                     findings.push(message);
                 }
             }
-            let required_ci =
-                preserved_required_ci(top, trusted_base, &latest, clock, redactor, &mut findings);
+            let required_ci = preserved_required_ci(
+                top,
+                trusted_base,
+                head,
+                &latest,
+                clock,
+                redactor,
+                &mut findings,
+            );
             if !required_ci {
                 ok = false;
             }
@@ -4876,6 +4916,7 @@ fn preserved_tests_review(
 fn preserved_required_ci(
     top: &Path,
     base: &str,
+    head: &str,
     latest: &BTreeMap<&str, &Statement>,
     clock: &crate::times::Clock<'_>,
     redactor: &Secret,
@@ -4912,37 +4953,84 @@ fn preserved_required_ci(
         );
         return false;
     };
-    let shown = crate::report::name(commit);
-    let reported = match clock.ci_checks(commit) {
+    // When ADLC or the host writes an update merge over the certified commit, CI runs on the
+    // update merge head and often cancels the certified commit's run. Accept a passing check on
+    // the update merge head, and reject a failing one even if the certified commit passed.
+    let update_merge =
+        head != commit && adlc_evidence::is_update_merge(top, head, commit, base).unwrap_or(false);
+    let target = if update_merge { head } else { commit };
+    let shown = crate::report::name(target);
+    let place = if update_merge {
+        format!("the certified commit or its update merge {shown}")
+    } else {
+        format!("the certified commit {shown}")
+    };
+    let reported = match clock.ci_checks(target) {
         Ok(reported) => reported,
         Err(e) => {
             findings.push(format!(
-                "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit {shown}, but the host cannot report them: {} {}",
+                "The preserved-behaviour route needs the trusted base's required CI checks on {place}, but the host cannot report them: {} {}",
                 redactor.scrub(e.message.trim_end_matches('.')),
                 redactor.scrub(&e.next)
             ));
             return false;
         }
     };
+    let mut certified_reported: Option<Vec<crate::CiCheck>> = None;
     let before = findings.len();
     for name in &names {
         let states: Vec<_> = reported
             .iter()
-            .filter(|check| check.name == *name && check.commit == commit)
+            .filter(|check| check.name == *name && check.commit == target)
             .map(|check| &check.state)
             .collect();
         let check = crate::report::name(&redactor.scrub(name));
+        if states.contains(&&crate::CiState::Failed) {
+            findings.push(format!(
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on {place}, but it failed there; fix it and certify again."
+            ));
+            continue;
+        }
+        let passed_on_target = !states.is_empty() && !states.contains(&&crate::CiState::Pending);
+        if passed_on_target {
+            continue;
+        }
+        if update_merge {
+            if certified_reported.is_none() {
+                match clock.ci_checks(commit) {
+                    Ok(checks) => certified_reported = Some(checks),
+                    Err(e) => {
+                        let certified_shown = crate::report::name(commit);
+                        findings.push(format!(
+                            "The preserved-behaviour route needs the trusted base's required CI checks on the certified commit {certified_shown}, but the host cannot report them: {} {}",
+                            redactor.scrub(e.message.trim_end_matches('.')),
+                            redactor.scrub(&e.next)
+                        ));
+                        return false;
+                    }
+                }
+            }
+            let certified_states: Vec<_> = certified_reported
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|check| check.name == *name && check.commit == commit)
+                .map(|check| &check.state)
+                .collect();
+            if !certified_states.is_empty()
+                && !certified_states.contains(&&crate::CiState::Failed)
+                && !certified_states.contains(&&crate::CiState::Pending)
+            {
+                continue;
+            }
+        }
         if states.is_empty() {
             findings.push(format!(
-                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it did not run there; run it on that commit, then rerun the gate."
-            ));
-        } else if states.contains(&&crate::CiState::Failed) {
-            findings.push(format!(
-                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it failed there; fix it and certify again."
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on {place}, but it did not run there; run it on that commit, then rerun the gate."
             ));
         } else if states.contains(&&crate::CiState::Pending) {
             findings.push(format!(
-                "The preserved-behaviour route needs the trusted base's required CI check {check} on the certified commit {shown}, but it has not finished; wait for it, then rerun the gate."
+                "The preserved-behaviour route needs the trusted base's required CI check {check} on {place}, but it has not finished; wait for it, then rerun the gate."
             ));
         }
     }
@@ -4959,8 +5047,8 @@ fn config_only_exemption(
     recorded: &str,
     folder: &str,
 ) -> Result<bool, Error> {
-    let merge = git::merge_base(top, base, head)?;
     let config_only = |to| {
+        let merge = git::merge_base(top, base, to)?;
         adlc_signals::config_only_between(top, &merge, to, folder).map_err(|_| {
             error(
                 "Cannot read config-only diff objects; fetch base, head and proof history.",

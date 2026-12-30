@@ -1050,7 +1050,21 @@ pub(crate) fn require_clean_under_with(
     prefix: &str,
     next: impl Fn(&[String]) -> String,
 ) -> Result<(), Refusal> {
-    let (baseline, hidden, changed) = dirty_under(repo, step, prefix)?;
+    require_clean_under_with_ignoring(repo, step, prefix, next, &|_| false)
+}
+
+/// [`require_clean_under_with`], ignoring paths that `ignore` names (such as foldable step files
+/// that `done` takes from the working tree at a later step).
+pub(crate) fn require_clean_under_with_ignoring(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: impl Fn(&[String]) -> String,
+    ignore: &dyn Fn(&str) -> bool,
+) -> Result<(), Refusal> {
+    let (baseline, mut hidden, mut changed) = dirty_under(repo, step, prefix)?;
+    hidden.retain(|path| !ignore(path));
+    changed.retain(|path| !ignore(path));
     let hidden_next = format!(
         "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {}",
         next(&hidden)

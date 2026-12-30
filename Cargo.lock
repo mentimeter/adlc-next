@@ -191,6 +191,7 @@ dependencies = [
 name = "adlc-paths"
 version = "0.1.0-alpha.7"
 dependencies = [
+ "adlc-base",
  "adlc-conformance",
  "adlc-paths",
  "serde",

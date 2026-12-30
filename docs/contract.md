@@ -19067,7 +19067,8 @@ waits. The line is absent outside OpenChamber (`OPENCHAMBER_RUNTIME` is unset) a
   `{run}` and end its turn.
 - The `adlc/pr-feedback` wait wakes the chat when a fresh feedback item arrives, such as a failing check, a conflict, a
   review or a comment, or when a new merge conflict appears. Checks that settle with no new item and no new conflict
-  do not wake it. The wait ends when the pull request is merged or closed.
+  do not wake it. The wait ends 15 minutes after the last commit, or when the pull request is merged or closed. A new
+  commit starts a new 15-minute window. Pending checks do not extend the wait.
 - A leader chat's `status` reply with `leaderWait` also tells the leader to start the wait `adlc/child-run` with
   `args` `{run}` and end its turn.
 
@@ -20902,11 +20903,13 @@ them. A plan approval names the run base. A plan needs no commit of the agent an
   plan files still in the working tree, before the clean-tree check. A commit that holds work and plan files keeps
   the work subject. A pushed commit, a commit named by a statement, the run base and an early draft are never amended.
 - Team review, `approveElsewhere`, retroactive runs and feedback-round plan revisions keep one plan commit. At a
-  planning `done`, ADLC commits the plan files as `chore(plan): update plan files`. An unpushed, unrecorded plan commit
+  planning `done`, ADLC commits only the kept plan files (`ticket.json`, `spec.md` and `practices.json`, never
+  `questions.json`) as `chore(plan): update plan files`. An unpushed, unrecorded plan commit
   at the tip folds into the new one. When `ticket.json` is the only change and the folder was clean before ADLC's
   run-field write, the subject is `chore(plan): update run fields` instead.
 - A commit that holds plan files only has one parent and changes only regular plan files in the run folder. A locked
-  ticket at `plan-approval` is owned by the owner, so ADLC commits nothing then.
+  ticket at `plan-approval` is owned by the owner, so ADLC commits nothing then. The clean check after a plan commit
+  ignores foldable step files (`run_data::folds`), so `questions.json` stays uncommitted until `plan-approval` takes it.
 - ADLC commits with the repository's own Git configuration, as for the test command. So the commit is signed when Git
   is set to sign. ADLC never changes Git settings. It skips Git hooks, so a hook cannot refuse the commit.
 - The repository's `commit.subjectPattern` does not apply to either commit (§6, "`pull-request`: the title and commit
@@ -24644,7 +24647,10 @@ The forms qualify only when:
 - each command runs alone or as a part of a command list ("Command lists"), from the repository root;
 - the command has `--` and at least one literal relative path;
 - every path is inside the step's `mayWrite`, or is the exact path that the test-command repair allows (§6);
-- no protected path is at or below any named path.
+- no protected path is at or below any named path;
+- no folded run file of the open run (`run_data::folds`, §7.2, "Folded run files") is named or covered by a staged
+  folder path. The guard denies `git add` and `git commit` of folded run files in every step, including broad steps,
+  while still allowing agents to write them in the working tree.
 
 These do not qualify: other options, such as `-a`, `-f` or `--no-verify`, globs (even quoted), pathspec magic,
 parent components, `git -C`, leading assignments, redirects, pipes and background jobs. The signing denial still runs
@@ -24656,7 +24662,7 @@ alone, including staged deletions and untracked files. For an unquoted bracket, 
 shell matches, including ignored files. These checks use the worktree and index at the time of the tool call. The guard
 refuses when it cannot verify the path.
 
-- Name changed files, not a folder that holds a protected file.
+- Name changed files, not a folder that holds a protected file or a folded run file.
 - A folder path qualifies only when `mayWrite` covers everything below it.
 - Outside `minimal`, an ordinary `git commit -m x` stays unknown.
 - `test-first` gains no other commands and no plan-file write permission. Its packet's `mayWrite` holds only test
@@ -24664,9 +24670,9 @@ refuses when it cannot verify the path.
 - `base-proof` gains the same forms for the tests that the agent adds there. Its packet's `mayWrite` holds only test
   files.
 
-Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
-Build steps need them because a narrow step, or one with protected files, is not broad. Such a step denies other git
-commands.
+Review steps need these forms to commit fixes without widening `mayWrite`; answer and verdict files stay uncommitted
+for `done` to take. Build steps need them because a narrow step, or one with protected files, is not broad. Such a step
+denies other git commands.
 
 #### Plain commits in `minimal`
 
@@ -26349,7 +26355,8 @@ Where an update merge changes what ADLC does:
 | A conflict | A merge or a rebase that resolves a conflict is no update merge. See "Conflict resolutions" below. |
 
 The certificate stays valid through an update merge. Its patch id comes from the current merge base, and a clean merge
-of the base branch keeps it (§9.2, "Subject and patch id").
+of the base branch keeps it (§9.2, "Subject and patch id"). The gate also diffs each earlier statement against its own
+merge base with its era's base, so later commits on the default branch do not change the run's required level.
 
 #### Conflict resolutions
 
@@ -28106,8 +28113,8 @@ steps:
      below).
    - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Tests of
      test-first not proven" below).
-   - When the last certificate leaves the broad tests to CI, each CI check of the trusted base passed on the certified
-     commit (see "Broad tests in CI at the gate" below).
+   - When the last certificate leaves the broad tests to CI, its `broad-tests` evidence matches the trusted base config
+     (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - Each practice of the base pack's external packs that applies is covered by a measurement that holds up, and its
      plan records render to the approved spec section (see "Practices at the gate" below).
@@ -28200,9 +28207,10 @@ signer, so a forged value is attributable to that signer.
 - The gate reads `gate.requireOfficialBuild` and `gate.minToolVersion` from `.adlc/config.json` of the trusted base and
   from the organisation policy. The policy `lock["gate.requireOfficialBuild"]` and `lock["gate.minToolVersion"]` win
   over the base config. An invalid value refuses verification.
-- When the build commit is not the commit of its release tag, the status comment names only the release tag, such as
-  ``Producer disclosure: this is not the published `v0.1.0-alpha.7` release build; a local or fork build may have written the statement.``
-  The plain-text report keeps the build identity and both commit ids.
+- When the build commit is not the commit of its release tag, the status comment names the build and the release tag,
+  without the release tag commit, such as
+  ``Producer disclosure: `build 0.1.0-alpha.7+commit.0123456` is not the commit of release tag `v0.1.0-alpha.7`; a local or fork build may have written the statement.``
+  The plain-text report keeps both commit ids.
 - A statement written before `tool.build` existed has no build value. Its bytes do not change.
 - A statement from a newer adlc-next with a field, step or result that the gate does not know has the outcome
   `newer-writer`. The gate compares `predicate.tool.version` by version number only. A statement from the same or an
@@ -28233,7 +28241,7 @@ signer, so a forged value is attributable to that signer.
 
 The comment has these parts, in this order:
 
-1. The heading `### 🧭 ADLC gate`.
+1. The heading `### 🧭 ADLC`.
 2. The verdict line: `✅ **Passed**`, `⚠️ **Passed with warnings**` (`warn` mode), `❌ **Failed**` or
    `❌ **Refused**`.
 3. For a pass without a run (a bot account or an exempt path, see below): one line that says why the gate required no
@@ -28259,7 +28267,8 @@ The comment has these parts, in this order:
 | Result | Meaning |
 |---|---|
 | ✅ | The step passed with no caveat and no root cause names it. |
-| ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, a plan that no person approved, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
+| ☑️ | ADLC approved the plan automatically, by the pull request author or the express lane, with no caveat and no root cause names it. |
+| ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, an automatic plan approval with another caveat, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
 | ⚪ | The step is off, ran with 0 mutants, has a valid waiver, or the round scope skipped it. |
 | ❌ | The step failed, needs a person, has no passing statement that it requires, or a failing root cause names it. |
 
@@ -29365,8 +29374,10 @@ started, has not finished or failed.
   `Full test suite left to CI`. It does not read CI check results for this route.
 - When the trusted base runs the broad tests locally, a certificate without the entry adds no requirement; with the
   entry, the gate gives the "runs them locally" finding.
-- The preserved-behaviour route still checks the base CI checks on the certified commit; that is its proof. The gate
-  does not report one missing check twice.
+- The preserved-behaviour route still checks the base CI checks on the certified commit, or on the pull request's head
+  when that head is an update merge (§9.1, "Update merges") over the certified commit; that is its proof. A failure on
+  that update merge fails the check even when the certified commit passed. The gate does not report one missing check
+  twice.
 
 Each of the evidence cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode.
 
@@ -29376,8 +29387,8 @@ Each of the evidence cases is a finding. A finding warns in `warn` mode and fail
 | The base config has invalid `test.broadTests` or `test.ciChecks` | Fix the base config (§11.1, "Broad tests in CI") |
 | The `broad-tests` entry is present but missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
 
-The preserved-behaviour route's CI check reads CI results on the certified commit. On GitHub, the job token needs
-`checks: read` and `statuses: read` for that route.
+The preserved-behaviour route's CI check reads CI results on the certified commit and, for an update merge over it, on
+the head. On GitHub, the job token needs `checks: read` and `statuses: read` for that route.
 
 The checks are `broad_tests_in_ci_never_read_ci_results` and `broad_tests_evidence_checks_stay` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).

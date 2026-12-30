@@ -950,6 +950,7 @@ impl StoreLookup<'_> {
             restore,
             broad_test,
             base_sync_default: crate::pull_request_step::base_sync_conflict_default(&state_dir),
+            run_folder: Some(run.folder().to_owned()),
         })
     }
 }

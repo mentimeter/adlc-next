@@ -3154,7 +3154,7 @@ impl Engine {
                         // adlc-lint-ignore run-data-reference -- The clean check exempts the run's plan files.
                         let prefix = format!(".adlc/changes/{}", st.folder());
                         let run_id = st.folder().to_string();
-                        if let Err(refusal) = crate::statements::require_clean_under_with(
+                        if let Err(refusal) = crate::statements::require_clean_under_with_ignoring(
                             repo,
                             open.id,
                             &prefix,
@@ -3165,6 +3165,7 @@ impl Engine {
                                     crate::planning::commit_failed_next()
                                 }
                             },
+                            &ignore_step_files,
                         ) {
                             if refusal.code == "uncommitted-changes" {
                                 if plan_clean_before {

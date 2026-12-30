@@ -1558,15 +1558,15 @@ fn producer_disclosure_warns_or_fails_from_base_policy() {
                 );
             } else {
                 assert!(
-                    comment.contains(
-                        "Producer disclosure: this is not the published `v1.2.3` release build"
-                    ),
+                    comment.contains(&format!(
+                        "Producer disclosure: `build 1.2.3+commit.{PRODUCER_SHA}` is not the commit of release tag `v1.2.3`; a local or fork build may have written the statement."
+                    )),
                     "{}: {comment}",
                     row.name
                 );
             }
             assert!(
-                !comment.contains(PRODUCER_SHA) && !comment.contains(PRODUCER_OTHER_SHA),
+                !comment.contains(PRODUCER_OTHER_SHA),
                 "{}: {comment}",
                 row.name
             );
@@ -3256,6 +3256,42 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             Some("recorded run size is below the required full size"),
             STANDARD,
         ),
+        // An update merge after certification must not count later default-branch commits in
+        // reverse against earlier statements in bounded_history, ceiling_history or
+        // historical_deep (contract §9.1, "Update merges").
+        (
+            "light after update merge with another module on base",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
+        (
+            "light lines under a ceiling after update merge outside ceiling",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            CEILING,
+        ),
+        (
+            "full after update merge with deep change on base",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
     ] {
         let mut f = Fixture::new(config);
         if name.contains("organisation cap") {
@@ -3457,6 +3493,40 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
                 &["commit-tree", tree.trim(), "-m", "Synthetic evidence"],
             );
             git(&f.repo.0, &["update-ref", &reference, &commit]);
+        }
+        if name.contains("after update merge") {
+            git(
+                &f.repo.0,
+                &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+            );
+            f.base = if name.contains("another module") {
+                std::fs::create_dir_all(f.repo.0.join("other")).unwrap();
+                f.repo
+                    .commit("other/Cargo.toml", "[package]\nname = \"other\"\n");
+                f.repo
+                    .commit("other/lib.rs", "pub fn other() -> u8 { 1 }\n")
+            } else if name.contains("outside ceiling") {
+                std::fs::create_dir_all(f.repo.0.join("outside")).unwrap();
+                f.repo
+                    .commit("outside/lib.rs", "pub fn outside() -> u8 { 1 }\n")
+            } else {
+                f.repo
+                    .commit("unrelated.rs", &"const UNRELATED: u8 = 0;\n".repeat(4_100))
+            };
+            git(&f.repo.0, &["checkout", "--quiet", "main"]);
+            git(
+                &f.repo.0,
+                &[
+                    "merge",
+                    "--quiet",
+                    "--no-ff",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Merge synthetic base",
+                    &f.base,
+                ],
+            );
+            f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
         }
         let report = f.report(Mode::Enforce);
         if let Some(finding) = finding {
@@ -3889,16 +3959,23 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = head_covered(&f.repo.0, spec);
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
     reuse_object_reads(|| {
         f.chain_steps_scoped(&steps, true, true, |_, st| {
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
-                st.predicate.evidence = vec![EvidenceRef {
-                    name: "approved-plan".into(),
-                    digest: covered.hash(),
-                }];
+                st.predicate.evidence = vec![
+                    EvidenceRef {
+                        name: "approved-plan".into(),
+                        digest: covered.hash(),
+                    },
+                    EvidenceRef {
+                        name: "approved-checks".into(),
+                        digest: checks.clone(),
+                    },
+                ];
             }
         })
     });
@@ -3910,15 +3987,23 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     let report = f.report(Mode::Enforce);
     if report.verdict != Verdict::Refused {
         // The comment is the Markdown matrix of the report, not its plain text.
-        let heading = format!("{}\n### 🧭 ADLC gate\n", adlc_gate::comment::MARKER);
-        assert!(
-            f.comments
-                .entries
-                .borrow()
-                .iter()
-                .any(|comment| comment.body.starts_with(&heading))
-        );
+        let heading = format!("{}\n### 🧭 ADLC\n", adlc_gate::comment::MARKER);
+        let comment = f
+            .comments
+            .entries
+            .borrow()
+            .first()
+            .map(|comment| comment.body.clone())
+            .unwrap_or_default();
+        assert!(comment.starts_with(&heading), "{comment}");
         assert!(!report.text.contains("### 🧭"), "{}", report.text);
+        if report.verdict == Verdict::Pass {
+            assert!(comment.contains("✅ **Passed**\n"), "{comment}");
+            assert!(
+                comment.contains("| `plan-approval` | ☑️ | Approved automatically |"),
+                "{comment}"
+            );
+        }
     }
     report
 }
