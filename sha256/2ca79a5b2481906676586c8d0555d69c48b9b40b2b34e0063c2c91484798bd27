@@ -1,0 +1,58 @@
+[
+  {
+    "id": "D1",
+    "text": "The request lists eight items. Three already work on main: four level dots, the commit link, and no reaction to CI results. The published release is older. Which items must this run ship?",
+    "options": [
+      {
+        "label": "All listed items",
+        "effect": "Ship the new heading, the auto-approval mark and text, and the new mutation text. Keep tests for the three items that main already does."
+      },
+      {
+        "label": "Wording changes only",
+        "effect": "Ship the new heading, the auto-approval text and the mutation text. The auto-approval row keeps its warning mark."
+      },
+      {
+        "label": "Heading only",
+        "effect": "Ship only the new heading. The other items wait for a later run."
+      }
+    ],
+    "recommended": "All listed items",
+    "reason": "Each item is a short edit in one comment file, so one pull request holds them well."
+  },
+  {
+    "id": "D2",
+    "text": "The request quotes the producer disclosure line but does not say what to change. The status comment shows it as a visible note when an unofficial build wrote the run. What should happen to it?",
+    "options": [
+      {
+        "label": "Keep visible note",
+        "effect": "No change. The note stays in the comment bullets, and the plain-text report keeps it."
+      },
+      {
+        "label": "Fold into Disclosures",
+        "effect": "The note moves into the folded Disclosures block at the end of the comment. The report keeps it."
+      },
+      {
+        "label": "Drop from comment",
+        "effect": "The comment no longer shows the note. Only the plain-text report keeps it."
+      }
+    ],
+    "recommended": "Keep visible note",
+    "reason": "It warns that an unofficial build wrote the run, and the request names no new behaviour for it."
+  },
+  {
+    "id": "D3",
+    "text": "The plan-approval row shows a warning mark for two kinds of automatic approval: the pull request author's automatic approval, and the express lane. Which ones get the new ☑️ mark and the text \"Approved automatically\"?",
+    "options": [
+      {
+        "label": "Author approval only",
+        "effect": "Only the pull request author's automatic approval gets ☑️. An express lane approval keeps its warning."
+      },
+      {
+        "label": "Both automatic approvals",
+        "effect": "The author's automatic approval and the express lane approval both get ☑️ and the same text."
+      }
+    ],
+    "recommended": "Author approval only",
+    "reason": "That is the case in the quoted comment; the express lane is a separate opt-in with its own warning."
+  }
+]
