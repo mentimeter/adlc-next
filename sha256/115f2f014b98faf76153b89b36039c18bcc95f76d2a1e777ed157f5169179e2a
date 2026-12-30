@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "inline_links skips a match preceded by !, and the Done-when item test in crates/adlc/src/pull_request_step/run_report.rs asserts an image stays text"
+    }
+  ]
+}
