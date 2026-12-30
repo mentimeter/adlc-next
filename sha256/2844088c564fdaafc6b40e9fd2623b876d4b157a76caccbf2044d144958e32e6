@@ -1,0 +1,1 @@
+{"scopes":[{"command":"cargo nextest run --offline -p adlc-conformance -p adlc-packs -- --exact rule_pack_vectors::contract_lists_every_built_in_rule_pack vectors::cited_sections_exist_in_the_contract","paths":["docs/*"]},{"command":"cargo nextest run --offline -p adlc-gate","paths":["crates/adlc-gate/**","docs/decisions/**"]}]}
