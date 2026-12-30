@@ -3799,6 +3799,9 @@ pub fn decide_for_session(
         Ok(scoped) => scoped,
         Err(denial) => return denial,
     };
+    if let Some(denial) = foreign_session_denial(session, tool, args) {
+        return denial;
+    }
     let multiple = steps.len() + scoped.len() > 1;
     let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
     let mut warning: Option<String> = None;
@@ -3885,6 +3888,32 @@ pub fn decide_for_session(
     match warning {
         Some(warning) => Decision::AllowWithWarning { warning },
         None => Decision::Allow,
+    }
+}
+
+/// The denial of a shell command that runs an `adlc-next` agent verb with a `--session`
+/// value other than the calling session, or that the guard cannot read while it names both
+/// `adlc-next` and `--session`. This holds outside every run too, since such a call can name
+/// another session.
+fn foreign_session_denial(session: &str, tool: &str, args: &Value) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    match crate::shell::foreign_session(command, session)? {
+        crate::shell::ForeignSession::Named(other) => Some(deny(
+            format!(
+                "This shell command runs `adlc-next` as session `{other}`, not as the calling session `{session}`. A shell command runs an agent verb only as its own session."
+            ),
+            format!(
+                "Run the agent verb without `--session`, or with your own session id `{}`.",
+                crate::quote::shell_quote(session)
+            ),
+        )),
+        crate::shell::ForeignSession::Unreadable => Some(deny(
+            "Cannot read this shell command that names `adlc-next` and `--session`, so the guard cannot tell which session it runs as.".into(),
+            "Run the agent verb as one literal `adlc-next` command, without `--session`.".into(),
+        )),
     }
 }
 

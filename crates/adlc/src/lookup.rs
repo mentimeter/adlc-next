@@ -1615,6 +1615,59 @@ mod tests {
     }
 
     #[test]
+    fn tool_before_denies_a_shell_agent_verb_for_another_session() {
+        let top = temp_repo("foreign-session");
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"lead", "op":"start", "request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        for (session, parent, command, allow) in [
+            (
+                "child",
+                Some("lead"),
+                "adlc-next --session lead done",
+                false,
+            ),
+            (
+                "child",
+                Some("lead"),
+                "adlc-next --session child status",
+                true,
+            ),
+            ("stranger", None, "adlc-next --session lead done", false),
+            (
+                "stranger",
+                None,
+                "adlc-next --session stranger status",
+                true,
+            ),
+            ("lead", None, "adlc-next --session stranger done", false),
+        ] {
+            let mut request = json!({
+                "session": session, "op": "tool-before", "tool": "bash",
+                "args": {"command": command}
+            });
+            if let Some(parent) = parent {
+                request["parentSession"] = json!(parent);
+            }
+            let reply = engine.handle(&request);
+            assert_eq!(
+                reply["decision"] == "allow",
+                allow,
+                "{session}: {command}: {reply}"
+            );
+            if !allow {
+                assert!(
+                    reply["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("not as the calling session")),
+                    "{session}: {command}: {reply}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tool_before_denies_moving_or_deleting_the_run_state_folders() {
         let top = temp_repo("protect-run-parents");
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());

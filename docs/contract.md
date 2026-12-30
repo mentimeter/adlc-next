@@ -24590,6 +24590,10 @@ verbs that sign, decide for the owner or belong to the harness ("The signing che
 `grant`, `archive`, `reopen`, `delegate`, `countersign`, `repin`, `answer --remote`, `hook`, `mcp`, `serve`,
 `__forward`, `__complete` and the live dashboard.
 
+- A shell command that runs an agent verb with a `--session` value other than the calling session is denied. The
+  guard checks each `--session` value before the verb. This holds in every session, also one outside every run,
+  because a shell command can name another session there. A command that the guard cannot read and that names both
+  `adlc-next` and `--session` is denied too. A person at a terminal sees no change.
 - A dynamic verb, a substitution in the arguments, or an ambiguous global option value is denied when the guard cannot
   establish that the command avoids those verbs. The denial says "Cannot establish that this adlc-next command
   avoids a reserved action."

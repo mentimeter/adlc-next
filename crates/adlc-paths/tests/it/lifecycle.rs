@@ -300,3 +300,33 @@ fn an_unrelated_session_keeps_its_writes_while_another_run_is_open() {
         Decision::Allow
     );
 }
+
+#[test]
+fn shell_agent_verbs_run_only_as_the_calling_session() {
+    let fake = run();
+    for (session, command, allow) in [
+        ("main", "adlc-next done", true),
+        ("builder", "adlc-next --session builder done", true),
+        ("builder", "adlc-next --session main done", false),
+        ("main", "adlc-next --session builder done", false),
+        ("stranger", "adlc-next --session main done", false),
+        ("stranger", "adlc-next --session stranger done", true),
+        ("builder", "sh -c 'adlc-next --session main done'", false),
+        ("builder", "echo adlc-next --session main done", true),
+        ("builder", "adlc-next --session main done $(true)", false),
+    ] {
+        let args = json!({"command": command});
+        let decision = decide_for_session(&fake, session, "bash", &args);
+        assert_eq!(
+            decision == Decision::Allow,
+            allow,
+            "{session}: {command}: {decision:?}"
+        );
+        if !allow {
+            let Decision::Deny { reason, next } = decision else {
+                unreachable!("a denial");
+            };
+            assert!(!reason.is_empty() && !next.is_empty(), "{reason} {next}");
+        }
+    }
+}
