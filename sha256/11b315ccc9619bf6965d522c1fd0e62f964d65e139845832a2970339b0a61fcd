@@ -1,0 +1,13 @@
+[
+  {
+    "id": "D1",
+    "text": "The screenshot is not available to the planning agent. Bold and code already show formatted in these items. Which Markdown should the change add?",
+    "options": [
+      {"label": "Web links only", "effect": "Links to http or https addresses become clickable. Other addresses stay plain text, so no unsafe link reaches the page."},
+      {"label": "Links, lists and images", "effect": "Table cells also show lists and images. This is a larger change, and images may break the page layout."}
+    ],
+    "recommended": "Web links only",
+    "reason": "Links are the only common Markdown in these items that still shows as raw text.",
+    "scopeOnly": true
+  }
+]
