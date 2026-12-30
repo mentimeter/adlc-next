@@ -51,6 +51,9 @@ pub struct GuardedStep {
     pub broad_test: Option<BroadTestCommands>,
     /// Origin's default branch while a base-sync conflict is open at `pull-request`.
     pub base_sync_default: Option<String>,
+    /// The open run's folder name in the repository's run-data directory. When set, staging or
+    /// committing any foldable step file inside it (`adlc_base::run_data::folds`) is denied.
+    pub run_folder: Option<String>,
 }
 
 /// How the guard treats configured broad test commands at a builder step.
@@ -449,9 +452,11 @@ pub(crate) fn decide_guarded(
         test_config_repair,
         None,
         base_sync_default,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_guarded_broad(
     ctx: &StepContext,
     listed: &[Listed],
@@ -460,6 +465,7 @@ pub(crate) fn decide_guarded_broad(
     test_config_repair: TestConfigRepair,
     broad_test: Option<&BroadTestCommands>,
     base_sync_default: Option<&str>,
+    run_folder: Option<&str>,
 ) -> Decision {
     if let Some(broad) = broad_test
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -486,6 +492,7 @@ pub(crate) fn decide_guarded_broad(
                     test_config_repair,
                     home_folder().as_deref(),
                     base_sync_default,
+                    run_folder,
                 );
                 return match decision {
                     Decision::Allow => Decision::AllowWithWarning { warning: message },
@@ -503,6 +510,7 @@ pub(crate) fn decide_guarded_broad(
         test_config_repair,
         home_folder().as_deref(),
         base_sync_default,
+        run_folder,
     )
 }
 
@@ -511,6 +519,7 @@ pub(crate) fn decide_guarded_broad(
 /// redirect's file, so the line is judged with that folder in its place, as a leading `~` is
 /// (contract section 8, "Writes outside the worktree"). A line that names `HOME` in another
 /// place, or any other variable, stays as it is.
+#[allow(clippy::too_many_arguments)]
 fn decide_at_home(
     ctx: &StepContext,
     listed: &[Listed],
@@ -519,6 +528,7 @@ fn decide_at_home(
     test_config_repair: TestConfigRepair,
     home: Option<&std::path::Path>,
     base_sync_default: Option<&str>,
+    run_folder: Option<&str>,
 ) -> Decision {
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(command) = args.get("command").and_then(Value::as_str)
@@ -543,6 +553,7 @@ fn decide_at_home(
             &expanded_args,
             test_config_repair,
             base_sync_default,
+            run_folder,
         );
     }
     decide_expanded(
@@ -552,6 +563,7 @@ fn decide_at_home(
         args,
         test_config_repair,
         base_sync_default,
+        run_folder,
     )
 }
 
@@ -562,6 +574,7 @@ fn decide_expanded(
     args: &Value,
     test_config_repair: TestConfigRepair,
     base_sync_default: Option<&str>,
+    run_folder: Option<&str>,
 ) -> Decision {
     // A `PATH` prefix of allowed folders leaves the command to decide on its own (contract
     // section 8, "A `PATH` prefix").
@@ -590,6 +603,7 @@ fn decide_expanded(
                             &rest_args,
                             test_config_repair,
                             base_sync_default,
+                            run_folder,
                         );
                     }
                 }
@@ -603,6 +617,7 @@ fn decide_expanded(
                 args,
                 test_config_repair,
                 base_sync_default,
+                run_folder,
             ) {
                 Decision::Allow => Decision::Allow,
                 Decision::AllowWithWarning { warning } => Decision::AllowWithWarning { warning },
@@ -623,6 +638,7 @@ fn decide_expanded(
         args,
         test_config_repair,
         base_sync_default,
+        run_folder,
     )
 }
 
@@ -633,6 +649,7 @@ fn decide_unprefixed(
     args: &Value,
     test_config_repair: TestConfigRepair,
     base_sync_default: Option<&str>,
+    run_folder: Option<&str>,
 ) -> Decision {
     // A commit never skips the repository's hooks, in any step (contract section 8, "Commit
     // hooks").
@@ -646,6 +663,13 @@ fn decide_unprefixed(
             "Skipping the repository's commit hooks with `git commit --no-verify` or `-n` is refused in every step.".into(),
             "Commit without it and fix what the hook reports. When the hook needs a program that your shell does not find first, such as a newer Bash, put its folder before the command: `PATH=/opt/homebrew/bin:$PATH git commit -m \"<message>\" -- <paths>`.".into(),
         );
+    }
+    // Folded run files stay off the run branch: `done` takes them from the working tree
+    // (contract section 7.2, "Folded run files", and section 8).
+    if let Some(folder) = run_folder
+        && let Some(denial) = folded_commit_denial(ctx, folder, tool, args)
+    {
+        return denial;
     }
     // A planning step judges the command that a plain literal `timeout` prefix wraps (contract
     // section 8, "Commands under `timeout`").
@@ -665,6 +689,7 @@ fn decide_unprefixed(
             &inner_args,
             test_config_repair,
             base_sync_default,
+            run_folder,
         );
     }
     let decision = decide_line(
@@ -2071,6 +2096,106 @@ fn scoped_commit_step(step: &str) -> bool {
             | "review"
             | "second-opinion"
     )
+}
+
+/// Denies `git add` / `git commit` calls that would stage or commit a folded run file of
+/// `run_folder` (contract §7.2, "Folded run files").
+fn folded_commit_denial(
+    ctx: &StepContext,
+    run_folder: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    let mut workdir = args
+        .get("workdir")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let parts = crate::shell::top_level_parts(command).unwrap_or_else(|| vec![command.to_owned()]);
+    let deny_path = |folded_path: String| {
+        deny(
+            format!(
+                "`{folded_path}` is a folded run file; ADLC takes it off the branch at `done`."
+            ),
+            format!(
+                "Leave `{folded_path}` uncommitted in the working tree (run `git reset -- {folded_path}` if it is staged). Commit only your code or test changes, then call done."
+            ),
+        )
+    };
+    for part in parts {
+        if let Some(dir) = crate::shell::cd_target(&part) {
+            workdir = Some(dir);
+            continue;
+        }
+        let mut paths = Vec::new();
+        if let Some((scoped, _)) = shell::planning_commit(&part) {
+            paths.extend(scoped.into_iter().map(|entry| entry.path));
+        } else if let Some(plan) = shell::plain_commit(&part) {
+            paths.extend(plan.added);
+            if let Some(commit) = plan.commit {
+                if commit.paths.is_empty() {
+                    if let Ok(staged) = crate::staged::paths(&ctx.root, commit.all) {
+                        paths.extend(staged);
+                    }
+                } else {
+                    paths.extend(commit.paths);
+                }
+            }
+        } else if shell::git_add_all(&part) {
+            if let Some(folded_path) = folded_run_file_in_path(&ctx.root, run_folder, "") {
+                return Some(deny_path(folded_path));
+            }
+            continue;
+        } else {
+            continue;
+        }
+        for raw in paths {
+            let Ok(resolved) = resolve(&ctx.root, workdir.as_deref(), &raw) else {
+                continue;
+            };
+            for candidate in resolved.written.iter().chain(&resolved.text) {
+                if let Some(folded_path) = folded_run_file_in_path(&ctx.root, run_folder, candidate)
+                {
+                    return Some(deny_path(folded_path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns the repository-relative path of a folded run file when `path` names one directly,
+/// or when `path` is a folder covering the run folder and a folded run file exists on disk there.
+fn folded_run_file_in_path(root: &str, run_folder: &str, path: &str) -> Option<String> {
+    // adlc-lint-ignore run-data-reference -- The commit guard checks folded step files in the open run folder.
+    let prefix = format!(".adlc/changes/{run_folder}");
+    let with_slash = format!("{prefix}/");
+    if let Some(name) = path.strip_prefix(&with_slash) {
+        return (!name.contains('/') && adlc_base::run_data::folds(name)).then(|| path.to_owned());
+    }
+    let covers_folder = path.is_empty()
+        || path == "."
+        || path == prefix
+        || prefix
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if !covers_folder {
+        return None;
+    }
+    let mut names: Vec<String> = std::fs::read_dir(std::path::Path::new(root).join(&prefix))
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| adlc_base::run_data::folds(name))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .next()
+        .map(|name| format!("{with_slash}{name}"))
 }
 
 fn decide_scoped_commit(
@@ -3619,6 +3744,7 @@ pub trait RunLookup {
                             restore: None,
                             broad_test: None,
                             base_sync_default: None,
+                            run_folder: None,
                         },
                     )
                 })
@@ -3684,6 +3810,7 @@ pub fn decide_for_session(
             restore,
             broad_test,
             base_sync_default,
+            run_folder,
         },
         call_args,
     ) in steps
@@ -3697,6 +3824,7 @@ pub fn decide_for_session(
                 restore,
                 broad_test,
                 base_sync_default,
+                run_folder,
             } = guarded;
             (
                 run,
@@ -3706,6 +3834,7 @@ pub fn decide_for_session(
                     restore,
                     broad_test,
                     base_sync_default,
+                    run_folder,
                 },
                 args,
             )
@@ -3727,6 +3856,7 @@ pub fn decide_for_session(
                     test_config_repair,
                     broad_test.as_ref(),
                     base_sync_default.as_deref(),
+                    run_folder.as_deref(),
                 )
             });
         match decision {
@@ -4114,6 +4244,157 @@ mod home_variable_tests {
                 TestConfigRepair::Inactive,
                 Some(&root),
                 None,
+                None,
+            );
+            assert_eq!(decision == Decision::Allow, allowed, "{name}: {decision:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod folded_commit_tests {
+    use super::*;
+
+    #[test]
+    fn guard_denies_staging_or_committing_folded_run_files_across_steps() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("adlc-paths-folded-commit");
+        let root = scratch.path.canonicalize().unwrap();
+        // adlc-lint-ignore run-data-reference -- Synthetic run folder for guard unit test.
+        let run_dir = root.join(".adlc/changes/t-run1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(run_dir.join("spec.md"), "# Spec\n").unwrap();
+        std::fs::write(run_dir.join("ticket.json"), "{}\n").unwrap();
+        std::fs::write(run_dir.join("practices.json"), "{}\n").unwrap();
+        std::fs::write(run_dir.join("questions.json"), "[]\n").unwrap();
+        std::fs::write(run_dir.join("review-verdicts.json"), "{}\n").unwrap();
+        std::fs::write(run_dir.join("premortem-cover.json"), "{}\n").unwrap();
+        std::fs::write(run_dir.join("mutation.json"), "{}\n").unwrap();
+
+        let root_str = root.to_string_lossy().into_owned();
+        // adlc-lint-ignore run-data-reference -- Synthetic run folder paths for guard unit tests.
+        let run_rel = ".adlc/changes/t-run1";
+        let path = |file: &str| format!("{run_rel}/{file}");
+        let rows = [
+            // Narrow steps: writing folded files is allowed, committing them is denied.
+            (
+                "review verifier writes verdicts",
+                "review",
+                vec![path("review-verdicts.json")],
+                "write",
+                serde_json::json!({"filePath": path("review-verdicts.json"), "content": "{}"}),
+                true,
+            ),
+            (
+                "review verifier commits verdicts",
+                "review",
+                vec![path("review-verdicts.json")],
+                "bash",
+                serde_json::json!({"command": format!("git commit -m Review -- {}", path("review-verdicts.json")), "workdir": root_str}),
+                false,
+            ),
+            (
+                "review verifier stages verdicts",
+                "review",
+                vec![path("review-verdicts.json")],
+                "bash",
+                serde_json::json!({"command": format!("git add -- {}", path("review-verdicts.json")), "workdir": root_str}),
+                false,
+            ),
+            (
+                "plan commits questions.json",
+                "plan",
+                vec![format!("{run_rel}/**")],
+                "bash",
+                serde_json::json!({"command": format!("git add -- {} && git commit -m Plan -- {}", path("questions.json"), path("questions.json")), "workdir": root_str}),
+                false,
+            ),
+            (
+                "plan commits kept files only",
+                "plan",
+                vec![format!("{run_rel}/**")],
+                "bash",
+                serde_json::json!({"command": format!("git add -- {} {} {}", path("spec.md"), path("ticket.json"), path("practices.json")), "workdir": root_str}),
+                true,
+            ),
+            (
+                "plan commits whole folder containing questions.json",
+                "plan",
+                vec![format!("{run_rel}/**")],
+                "bash",
+                serde_json::json!({"command": format!("git add -- {run_rel}"), "workdir": root_str}),
+                false,
+            ),
+            (
+                "mutation commits mutation.json",
+                "mutation",
+                vec!["tests/**".into(), path("mutation.json")],
+                "bash",
+                serde_json::json!({"command": format!("git commit -m Notes -- {}", path("mutation.json")), "workdir": root_str}),
+                false,
+            ),
+            // Broad step (`build`): code commit allowed; staging folded file or whole tree with folded file denied.
+            (
+                "build commits code",
+                "build",
+                vec!["**".into()],
+                "bash",
+                serde_json::json!({"command": "git add -- src/a.rs && git commit -m Build -- src/a.rs", "workdir": root_str}),
+                true,
+            ),
+            (
+                "build stages premortem-cover.json",
+                "build",
+                vec!["**".into()],
+                "bash",
+                serde_json::json!({"command": format!("git add -- {}", path("premortem-cover.json")), "workdir": root_str}),
+                false,
+            ),
+            (
+                "build runs git add . with folded files present",
+                "build",
+                vec!["**".into()],
+                "bash",
+                serde_json::json!({"command": "git add .", "workdir": root_str}),
+                false,
+            ),
+            (
+                "build runs git add -A with folded files present",
+                "build",
+                vec!["**".into()],
+                "bash",
+                serde_json::json!({"command": "git add -A", "workdir": root_str}),
+                false,
+            ),
+            (
+                "run-record.json removal commit is not treated as folded",
+                "build",
+                vec!["**".into()],
+                "bash",
+                serde_json::json!({"command": format!("git commit -m Clean -- {}", path("run-record.json")), "workdir": root_str}),
+                true,
+            ),
+        ];
+        for (name, step, may_write, tool, args, allowed) in rows {
+            let ctx = StepContext {
+                harness: "opencode".into(),
+                root: root_str.clone(),
+                step: step.into(),
+                may_write,
+                protected: vec![],
+                harness_owned: vec![],
+                scratchpad: None,
+            };
+            let decision = decide_guarded_broad(
+                &ctx,
+                &[],
+                tool,
+                &args,
+                TestConfigRepair::Inactive,
+                None,
+                None,
+                Some("t-run1"),
             );
             assert_eq!(decision == Decision::Allow, allowed, "{name}: {decision:?}");
         }

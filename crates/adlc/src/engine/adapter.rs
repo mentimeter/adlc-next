@@ -486,7 +486,7 @@ pub fn hook_commit_rule(step: &str) -> Option<&'static str> {
             "In this step, commit nothing, unless the packet says the ticket is locked: ADLC adds the plan files to the first work commit."
         }
         "premortem" => {
-            "In this step, commit only premortem.json, after the premortem dispatch writes it."
+            "In this step, commit nothing: write premortem.json without committing it, then call done."
         }
         "test-first" => "In this step, commit only the test files you changed, then call done.",
         _ => return None,

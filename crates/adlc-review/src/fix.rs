@@ -105,7 +105,7 @@ pub fn parse_reply(bytes: &[u8], confirmed: &[Finding], rerun_failed: bool) -> R
         }
         if entry.reason == FAILS_CHECKS_REASON && !rerun_failed {
             return Err(format!(
-                "Entry {n} of review-fixes.json has the reason {FAILS_CHECKS_REASON}, but the test rerun after the last fix did not fail. Use the reason {OWNER_REASON}, commit the file, then call done."
+                "Entry {n} of review-fixes.json has the reason {FAILS_CHECKS_REASON}, but the test rerun after the last fix did not fail. Use the reason {OWNER_REASON}, then call done."
             ));
         }
         if !confirmed.iter().any(|finding| finding.id == entry.id) {

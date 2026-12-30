@@ -110,6 +110,7 @@ fn one_plan_commit_cases() {
         }
         std::fs::write(changes.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(changes.join("spec.md"), support::planning::SPEC).unwrap();
+        std::fs::write(changes.join("questions.json"), "[]\n").unwrap();
         let state_dir = repo.join(".git/adlc-next/runs").join(run);
         adlc_packs::test_record::accept_planner_ticket(&repo, &folder, &state_dir).unwrap();
         if case == "retroactive" {
@@ -181,6 +182,19 @@ fn one_plan_commit_cases() {
             )
             .contains(run),
             "{case}: ticket"
+        );
+        let committed = git(
+            &repo,
+            &[
+                "ls-tree",
+                "--name-only",
+                "HEAD",
+                &format!(".adlc/changes/{folder}/"),
+            ],
+        );
+        assert!(
+            !committed.contains("questions.json"),
+            "{case}: plan commit must not include questions.json: {committed}"
         );
     }
 }
@@ -974,6 +988,10 @@ fn plan_files_ride_in_the_first_work_commit_before_build() {
     ] {
         assert!(files.lines().any(|file| file == name), "{name}: {files}");
     }
+    assert!(
+        !files.lines().any(|file| file.ends_with("questions.json")),
+        "questions.json must stay off the branch: {files}"
+    );
     assert!(git(&repo, &["status", "--porcelain"]).is_empty());
     // Build may commit a test that test-first wrote.
     for command in [

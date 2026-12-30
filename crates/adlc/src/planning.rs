@@ -485,7 +485,9 @@ pub fn commits_plan_files_at_done(_step: &str) -> bool {
     false
 }
 
-/// The run files that a plan commit holds.
+/// The run files that a plan commit (including earlier runs) may hold, and that
+/// [`crate::engine::handover::plan_digest`] hashes. New plan commits write only
+/// [`adlc_evidence::run_data::KEPT`], never `questions.json` (contract §7.2, "Plan files commit").
 pub(crate) const PLAN_COMMIT_FILES: &[&str] =
     &["ticket.json", "spec.md", "questions.json", "practices.json"];
 
@@ -665,10 +667,10 @@ fn plan_only_commit(top: &std::path::Path, folder: &str, commit: &str) -> Option
     .then(|| parent.to_owned())
 }
 
-/// The plan files in the working tree that differ from `HEAD`, through one `git status`.
+/// The kept plan files in the working tree that differ from `HEAD`, through one `git ls-files`.
 fn plan_status_paths(repo: &crate::git::Repo, prefix: &str) -> Option<Vec<String>> {
-    let files: Vec<String> = ["ticket.json", "spec.md", "questions.json", "practices.json"]
-        .into_iter()
+    let files: Vec<String> = adlc_evidence::run_data::KEPT
+        .iter()
         .map(|name| format!("{prefix}/{name}"))
         .collect();
     let mut command = adlc_evidence::git_read_command(&repo.top).ok()?;
@@ -707,7 +709,7 @@ fn plan_changed_paths(repo: &crate::git::Repo, step: &str, prefix: &str) -> Opti
             .into_iter()
             .filter(|path| {
                 path.strip_prefix(&format!("{prefix}/"))
-                    .is_some_and(|name| PLAN_COMMIT_FILES.contains(&name))
+                    .is_some_and(|name| adlc_evidence::run_data::KEPT.contains(&name))
             })
             .collect(),
     )

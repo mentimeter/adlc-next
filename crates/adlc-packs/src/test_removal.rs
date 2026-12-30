@@ -620,23 +620,23 @@ pub fn validate(
         }
         let Some(entry) = matching_removed(removed, &record.path, &record.test) else {
             problems.push(format!(
-                "The removal record for {label} does not name a test that `{recorded_head}` has and `HEAD` lacks. Correct the path and test name, commit the record, then call done."
+                "The removal record for {label} does not name a test that `{recorded_head}` has and `HEAD` lacks. Correct the path and test name, then call done."
             ));
             continue;
         };
         if !matched.insert(entry.test.as_str()) {
             problems.push(format!(
-                "The removal record for {label} repeats another record for the same removal. Keep one record for it, commit the record, then call done."
+                "The removal record for {label} repeats another record for the same removal. Keep one record for it, then call done."
             ));
         }
         match (facts.blob)(recorded_head, &record.path) {
             Ok(Some(blob)) if blob == record.blob => {}
             Ok(Some(blob)) => problems.push(format!(
-                "The removal record for {label} gives blob `{}`, but the blob at the recorded head is `{blob}`. Correct the blob id, commit the record, then call done.",
+                "The removal record for {label} gives blob `{}`, but the blob at the recorded head is `{blob}`. Correct the blob id, then call done.",
                 record.blob
             )),
             Ok(None) => problems.push(format!(
-                "The removal record for {label} names a path that the recorded head does not have. Correct the path, commit the record, then call done."
+                "The removal record for {label} names a path that the recorded head does not have. Correct the path, then call done."
             )),
             Err(error) => problems.push(format!(
                 "Cannot read the blob for {label} at the recorded head: {error}"
@@ -646,7 +646,7 @@ pub fn validate(
             Ok(true) => match (facts.commit_touches)(&record.commit, &record.path) {
                 Ok(true) => {}
                 Ok(false) => problems.push(format!(
-                    "The removing commit `{}` in the removal record for {label} does not change `{}`. Name the commit that removes the test, commit the record, then call done.",
+                    "The removing commit `{}` in the removal record for {label} does not change `{}`. Name the commit that removes the test, then call done.",
                     record.commit, record.path
                 )),
                 Err(error) => problems.push(format!(
@@ -654,7 +654,7 @@ pub fn validate(
                 )),
             },
             Ok(false) => problems.push(format!(
-                "The removing commit `{}` in the removal record for {label} is not in `{recorded_head}..HEAD`. Name the commit that removes the test, commit the record, then call done.",
+                "The removing commit `{}` in the removal record for {label} is not in `{recorded_head}..HEAD`. Name the commit that removes the test, then call done.",
                 record.commit
             )),
             Err(error) => problems.push(format!(
@@ -663,24 +663,24 @@ pub fn validate(
         }
         if record.base.result.trim().is_empty() || record.base.log.trim().is_empty() {
             problems.push(format!(
-                "The removal record for {label} needs the base result and its log. Add both, commit the record, then call done."
+                "The removal record for {label} needs the base result and its log. Add both, then call done."
             ));
         }
         if record.head.result.trim().is_empty() || record.head.log.trim().is_empty() {
             problems.push(format!(
-                "The removal record for {label} needs the HEAD result and its log. Add both, commit the record, then call done."
+                "The removal record for {label} needs the HEAD result and its log. Add both, then call done."
             ));
         }
         if record.reason.detail.trim().is_empty() {
             problems.push(format!(
-                "The removal record for {label} needs a reason that names why the test may go. Add the reason, commit the record, then call done."
+                "The removal record for {label} needs a reason that names why the test may go. Add the reason, then call done."
             ));
         }
         match record.reason.kind {
             ReasonKind::Duplicate => {
                 if record.replacement.is_none() {
                     problems.push(format!(
-                        "The removal record for {label} says it is a duplicate, so it needs the replacement test that stays. Add `replacement`, commit the record, then call done."
+                        "The removal record for {label} says it is a duplicate, so it needs the replacement test that stays. Add `replacement`, then call done."
                     ));
                 }
             }
@@ -692,13 +692,13 @@ pub fn validate(
                     .is_some_and(|quote| !quote.trim().is_empty());
                 if !quoted {
                     problems.push(format!(
-                        "The removal record for {label} says the test is incorrect against the approved spec, so it needs the `spec` quote it breaks. Add the quote, commit the record, then call done."
+                        "The removal record for {label} says the test is incorrect against the approved spec, so it needs the `spec` quote it breaks. Add the quote, then call done."
                     ));
                 } else if let Some(quote) = &record.reason.spec
                     && !spec_contains(approved_spec, quote)
                 {
                     problems.push(format!(
-                        "The `spec` quote in the removal record for {label} is not in the approved spec. Quote the approved words, commit the record, then call done."
+                        "The `spec` quote in the removal record for {label} is not in the approved spec. Quote the approved words, then call done."
                     ));
                 }
             }
@@ -706,12 +706,12 @@ pub fn validate(
         if let Some(replacement) = &record.replacement {
             if !valid_path(&replacement.path) || !name_parts(&replacement.test) {
                 problems.push(format!(
-                    "The replacement test in the removal record for {label} needs a path and test name. Correct it, commit the record, then call done."
+                    "The replacement test in the removal record for {label} needs a path and test name. Correct it, then call done."
                 ));
             } else if replacement.path == record.path && names_test(&entry.test, &replacement.test)
             {
                 problems.push(format!(
-                    "The replacement test in the removal record for {label} is the removed test itself. Name a test that stays, commit the record, then call done."
+                    "The replacement test in the removal record for {label} is the removed test itself. Name a test that stays, then call done."
                 ));
             } else {
                 match (facts.text)(head, &replacement.path) {
@@ -723,13 +723,13 @@ pub fn validate(
                             && !mentions_name(&text, &replacement.test)
                         {
                             problems.push(format!(
-                                "The replacement test `{}` in `{}` from the removal record for {label} does not stay at HEAD. Name a test that stays, commit the record, then call done.",
+                                "The replacement test `{}` in `{}` from the removal record for {label} does not stay at HEAD. Name a test that stays, then call done.",
                                 replacement.test, replacement.path
                             ));
                         }
                     }
                     Ok(None) => problems.push(format!(
-                        "The replacement test `{}` in `{}` from the removal record for {label} does not stay at HEAD. Name a test that stays, commit the record, then call done.",
+                        "The replacement test `{}` in `{}` from the removal record for {label} does not stay at HEAD. Name a test that stays, then call done.",
                         replacement.test, replacement.path
                     )),
                     Err(error) => problems.push(format!(

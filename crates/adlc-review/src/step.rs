@@ -1653,8 +1653,8 @@ fn answer_path(folder: &str, round: u8, id: &str) -> String {
     format!(".adlc/changes/{folder}/review-r{round}-{id}.json")
 }
 /// Write each pre-review answer to its round-1 answer file, with the records that `done`
-/// reads for a reviewer: its call and its model. The agent commits the files with the other
-/// answers, and `done` checks them as any answer.
+/// reads for a reviewer: its call and its model. `done` takes the files from the working tree
+/// and checks them as any answer.
 fn stage(ctx: &StepContext, state: &mut State, answers: Vec<(String, Vec<u8>)>) -> Result<()> {
     for (id, bytes) in answers {
         let path = ctx.top.join(answer_path(ctx.folder, 1, &id));
@@ -1930,11 +1930,11 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 },
                 error: if let Some((_, model)) = fell_back {
                     format!(
-                        "reviewer.{id} did not answer in time. Dispatch reviewer.{id} with its fallback model {model} as given, commit {path}, then call done."
+                        "reviewer.{id} did not answer in time. Dispatch reviewer.{id} with its fallback model {model} as given so it writes {path} without committing it, then call done."
                     )
                 } else {
                     format!(
-                        "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
+                        "reviewer.{id} has not answered. Dispatch it as given so it writes {path} without committing it, then call done."
                     )
                 },
                 id,
@@ -2518,7 +2518,9 @@ fn dismiss(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ));
     }
     if !changed.contains(&path) {
-        let next = format!("Dispatch {role} as given, commit {path}, then call done.");
+        let next = format!(
+            "Dispatch {role} as given so it writes {path} without committing it, then call done."
+        );
         return Ok(Action::WaitingForReviewers {
             message: format!("{role} has not answered. {next}"),
             next,
@@ -3065,7 +3067,9 @@ fn fix_review_answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ));
     }
     if !changed.contains(&path) {
-        let next = format!("Dispatch reviewer.fix as given, commit {path}, then call done.");
+        let next = format!(
+            "Dispatch reviewer.fix as given so it writes {path} without committing it, then call done."
+        );
         return Ok(Action::WaitingForReviewers {
             message: format!("reviewer.fix has not answered. {next}"),
             next,
@@ -3368,7 +3372,7 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
         crate::eval_harness::Step::Done(report) => *report,
         crate::eval_harness::Step::Dispatched => return Ok(Action::Continue),
         crate::eval_harness::Step::Waiting(paths) => {
-            let next = "Dispatch every review eval entry that has not answered, as given, commit the answers, then call done.".to_string();
+            let next = "Dispatch every review eval entry that has not answered, as given, without committing the answers, then call done.".to_string();
             return Ok(Action::WaitingForReviewers {
                 message: format!(
                     "The review eval of this change to team rules waits for {} reviewer answer(s): {}. {next}",

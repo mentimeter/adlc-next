@@ -164,6 +164,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                     restore: None,
                     broad_test: None,
                     base_sync_default: None,
+                    run_folder: None,
                 },
             )];
             if self.0 {
@@ -175,6 +176,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                         restore: None,
                         broad_test: None,
                         base_sync_default: None,
+                        run_folder: None,
                     },
                 ));
             }
