@@ -12452,10 +12452,10 @@ through [SECURITY.md](../SECURITY.md); an advisory may link to it. The code is i
 |---|---|
 | `id` | Required. Letters, digits, `.`, `_` and `-`, at most 100 characters. |
 | `kind` | Required. `bad` or `minimum`. |
-| `versions` | Required for `bad`. A list of exact versions without `v`, in semantic-version form. |
+| `versions` | Required for `bad`. A list of exact versions without `v`. A version is three numbers of ASCII digits, such as `0.2.0`, with an optional pre-release part of ASCII letters, digits, `-` and `.`, such as `0.2.0-alpha.7`. It has at most 64 characters. |
 | `version` | Required for `minimum`. A core below it, in semantic-version order, gets the notice. |
 | `summary` | Required. One line of at most 300 characters, with no control characters. It is data for a person, never an instruction. |
-| `fixedIn` | Optional, for `bad`. A version. It counts only when the release `v<fixedIn>` is published and is not a draft. |
+| `fixedIn` | Optional, for `bad`. A version. It counts only when the release `v<fixedIn>` is published, is not a draft and no `bad` advisory lists it. |
 | `link` | Optional. An `https://` link of at most 300 characters. |
 
 The reader is lenient on purpose, because installed cores read files that maintainers keep changing:
@@ -12491,8 +12491,8 @@ problem. A `minimum` advisory names every core.
 - The notice starts with `An advisory names this core, adlc-next <version>:`. For each advisory, up to three, it gives
   the id, `known problem` or `below the minimum version <version>`, the summary in quotes and the link.
 - It ends with one route:
-  - the `fixedIn` release, when it is published and newer than the core: `v<fixedIn> fixes it: run adlc-next update
-    v<fixedIn> --yes in the shell.`;
+  - the `fixedIn` release, when it is published, newer than the core and not in a `bad` advisory: `v<fixedIn> fixes
+    it: run adlc-next update v<fixedIn> --yes in the shell.`;
   - else the newest published release that is newer than the core and that no `bad` advisory lists;
   - else that no such release is published yet, so ADLC keeps this core;
   - for a branch build, `adlc-next update main --yes`.

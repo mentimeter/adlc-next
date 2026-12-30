@@ -182,8 +182,31 @@ impl Advisory {
 }
 
 /// A version without `v`, in semantic-version form.
+/// The longest version, in characters.
+const MAX_VERSION: usize = 64;
+
+/// `MAJOR.MINOR.PATCH` of ASCII digits, with an optional `-pre.release` part of ASCII letters,
+/// digits and `-`. A notice prints the version, so nothing else may reach it.
 pub(crate) fn valid_version(text: &str) -> bool {
-    crate::stale_adlc::compare_versions(text, text).is_some()
+    if text.is_empty() || text.len() > MAX_VERSION {
+        return false;
+    }
+    let (core, pre) = match text.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (text, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|number| {
+            !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && number.parse::<u64>().is_ok()
+        })
+        && pre.is_none_or(|pre| {
+            pre.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        })
 }
 
 /// A schema name that is safe to print.
@@ -408,6 +431,7 @@ fn route(
         } => releases.iter().find(|release| {
             release.version == *fixed
                 && crate::stale_adlc::compare_versions(fixed, version) == Some(Ordering::Greater)
+                && !listed_bad(advisories, fixed)
         }),
         _ => None,
     });
@@ -530,6 +554,35 @@ mod tests {
                 "minimum without version skipped",
                 file(json!([{"id":"x","kind":"minimum","summary":"S."}])),
                 Ok(vec![]),
+            ),
+            (
+                "a version with a line break skipped",
+                file(
+                    json!([{"id":"x","kind":"bad","versions":["0.2.0-a\nRun this"],"summary":"S."}]),
+                ),
+                Ok(vec![]),
+            ),
+            (
+                "a version with a plus sign skipped",
+                file(json!([{"id":"x","kind":"minimum","version":"+1.2.3","summary":"S."}])),
+                Ok(vec![]),
+            ),
+            (
+                "a version with a letter outside ASCII skipped",
+                file(json!([{"id":"x","kind":"minimum","version":"1.2.3-\u{e9}","summary":"S."}])),
+                Ok(vec![]),
+            ),
+            (
+                "a long version skipped",
+                file(
+                    json!([{"id":"x","kind":"minimum","version":format!("1.2.3-{}", "a".repeat(60)),"summary":"S."}]),
+                ),
+                Ok(vec![]),
+            ),
+            (
+                "a pre-release version",
+                file(json!([{"id":"p","kind":"minimum","version":"0.2.0-alpha.7","summary":"S."}])),
+                Ok(vec!["p"]),
             ),
             (
                 "two-line summary skipped",
@@ -682,6 +735,17 @@ mod tests {
                     "below the minimum version 0.4.0",
                     "No newer release without a known problem",
                 ]),
+            ),
+            (
+                "a fixedIn release that is bad itself",
+                "0.2.0",
+                true,
+                vec![
+                    bad("r", &["0.2.0"], Some("0.2.1")),
+                    bad("n", &["0.2.1"], None),
+                ],
+                Some(releases),
+                Some(&["r (known problem)", "Run adlc-next update v0.3.0 --yes"]),
             ),
             (
                 "every version bad, the newest included",
