@@ -1,0 +1,12 @@
+[
+  {
+    "id": "D1",
+    "text": "When a run's chat is gone, should Copy session ID stay enabled? It still copies the stored ID, but that chat no longer opens.",
+    "options": [
+      { "label": "Keep it enabled", "effect": "Copy session ID still copies the stored ID. Only Rename and Export JSON turn off." },
+      { "label": "Disable it too", "effect": "Rename, Export JSON and Copy session ID all turn off for a run whose chat is gone." }
+    ],
+    "recommended": "Keep it enabled",
+    "reason": "Copying the ID still works, and the ID helps to find the run's logs."
+  }
+]
