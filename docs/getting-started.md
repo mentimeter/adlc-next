@@ -59,7 +59,7 @@ What the script does:
 - At the end, when no harness is set up, it offers `adlc-next setup`. In a terminal, setup asks which harnesses to set
   up. An agent gets a `next:` line with the harnesses that setup found, and asks you in its own way.
 - It replaces the `adlc-next` that `PATH` finds. Without one, it installs a release into `~/.local/bin`, and a build
-  with `ADLC_REF` into `~/.cargo/bin`.
+  with `ADLC_REF` into `~/.cargo/bin`. It never replaces a link or a folder at that path: it stops with exit code 7.
 - When that folder is not on `PATH`, it prints the `export` line to add to your shell profile. `adlc-next setup` adds
   the line for you when it connects a harness. Until then, run the binary by its full path, as the script's last line
   shows.
@@ -80,10 +80,10 @@ holds when you run it. To build a commit that you checked, set `ADLC_REF` to tha
 | 1 | Another error, such as no writable temporary folder. |
 | 2 | The script got an argument, or `ADLC_REF` is not a valid name. |
 | 3 | This computer is not supported, or the newest release has no download for it. |
-| 4 | A tool is missing or does not run: `curl`, `tar` or a SHA-256 tool for a release; git, cargo or rustc for `ADLC_REF`, or Rust is too old. |
+| 4 | A tool is missing: `curl`, `tar` or a SHA-256 tool for a release. For `ADLC_REF`: git, cargo or rustc is missing or does not run, or Rust is too old. |
 | 5 | The repository has no published release, or `ADLC_REF` names no branch, tag or full 40-character commit. |
 | 6 | The script cannot reach the repository or the GitHub API. |
-| 7 | The download, its check, the build or the install failed. The installed binary did not change. |
+| 7 | The download, its check, the build or the install failed, or the target is a link or a folder. The installed binary did not change. |
 | 8 | `adlc-next doctor` failed. The new binary is installed. |
 | 9 | The release or the build is older than the installed core. The installed binary did not change. |
 | 130, 143 | Stopped by Ctrl-C or `SIGTERM`. Run the script again. |

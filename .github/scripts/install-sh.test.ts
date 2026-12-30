@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,9 +56,11 @@ mkdir -p "$root/bin"
 sed -e "s/@COMMIT@/$ADLC_BUILD_COMMIT/g" -e "s/@VERSION@/\${FAKE_BUILT_VERSION:-0.0.0}/" -e "s/@TIME@/\${FAKE_BUILT_TIME:-}/" \
   "$FAKE_CORE" > "$root/bin/adlc-next"
 chmod 755 "$root/bin/adlc-next"`,
-  // The real cp, which can then wait, as a slow disk would, between the copy and the rename.
+  // The real cp, which can then wait, as a slow disk would, between the copy and the rename. Or another process makes
+  // a folder at the target in that moment.
   cp: `"$REAL_CP" "$@" || exit
-if [ -n "\${FAKE_CP_WAIT:-}" ]; then : > "$LOG/cp-started"; sleep 30; fi`,
+if [ -n "\${FAKE_CP_WAIT:-}" ]; then : > "$LOG/cp-started"; sleep 30; fi
+if [ -n "\${FAKE_CP_OCCUPY:-}" ]; then mkdir "$HOME/.local/bin/adlc-next"; fi`,
   // Serves https://<host>/<path> from $SERVER/<host>/<path>, as curl -f does: a missing file is an HTTP 404.
   curl: `out= url=
 while [ $# -gt 0 ]; do
@@ -104,8 +107,12 @@ type Published = {
   version?: string;
   // The targets that have an archive. All three by default.
   targets?: string[];
-  // A SHA256SUMS that lists another checksum for each archive.
-  badSums?: boolean;
+  // A SHA256SUMS with another checksum for each archive, one that lists other files only, or none in the release.
+  sums?: "bad" | "unlisted" | "none";
+  // An archive that holds a second file, or whose only entry is a link to a binary that would pass every other check.
+  archive?: "extra" | "link";
+  // Serve the release list indented. GitHub serves it on one line or indented, by the client.
+  pretty?: boolean;
   // The version that the binary in the archive prints, when it is not the release's.
   prints?: string;
   // The commit time of the release's tag, as the GitHub API gives it.
@@ -124,6 +131,8 @@ type Row = {
   release?: Published;
   // Empty folders under HOME that come first on PATH.
   onPath?: string[];
+  // A link to a working core, or a folder, at `folder`/adlc-next under HOME, with `folder` first on PATH.
+  occupied?: { folder: string; kind: "link" | "folder" };
   code: number;
   check?: (run: Run) => void;
 };
@@ -150,19 +159,31 @@ function publish(server: string, root: string, release: Published) {
   mkdirSync(folder, { recursive: true });
   const input = join(root, "archive-input");
   mkdirSync(input);
-  writeFileSync(join(input, "adlc-next"), releaseCore(release.prints ?? version));
-  chmodSync(join(input, "adlc-next"), 0o755);
+  const binary = releaseCore(release.prints ?? version);
+  const entries = ["adlc-next"];
+  if (release.archive === "link") {
+    writeFileSync(join(root, "outside"), binary);
+    chmodSync(join(root, "outside"), 0o755);
+    symlinkSync(join(root, "outside"), join(input, "adlc-next"));
+  } else {
+    writeFileSync(join(input, "adlc-next"), binary);
+    chmodSync(join(input, "adlc-next"), 0o755);
+  }
+  if (release.archive === "extra") {
+    writeFileSync(join(input, "README"), "more\n");
+    entries.push("README");
+  }
   const sums: string[] = [];
   const names = (release.targets ?? targets).map((target) => `adlc-next-${version}-${target}.tar.gz`);
   for (const name of names) {
-    const made = spawnSync("tar", ["-czf", join(folder, name), "-C", input, "adlc-next"], {
+    const made = spawnSync("tar", ["-czf", join(folder, name), "-C", input, ...entries], {
       env: { ...process.env, COPYFILE_DISABLE: "1" }, encoding: "utf8",
     });
     assert.equal(made.status, 0, made.stderr);
-    const sum = release.badSums ? sha256(`not ${name}`) : sha256(readFileSync(join(folder, name)));
-    sums.push(`${sum}  ${name}\n`);
+    const sum = release.sums === "bad" ? sha256(`not ${name}`) : sha256(readFileSync(join(folder, name)));
+    sums.push(`${sum}  ${release.sums === "unlisted" ? `other-${name}` : name}\n`);
   }
-  writeFileSync(join(folder, "SHA256SUMS"), sums.join(""));
+  if (release.sums !== "none") writeFileSync(join(folder, "SHA256SUMS"), sums.join(""));
   const asset = (name: string) => ({ name, browser_download_url: download(tag, name), uploader: { login: "bot", name: "x" } });
   const list = [
     { tag_name: "v9.0.0", draft: true, prerelease: false, assets: [asset("adlc-next-9.0.0-x86_64-unknown-linux-musl.tar.gz")] },
@@ -173,11 +194,11 @@ function publish(server: string, root: string, release: Published) {
       draft: release.draft ?? false,
       prerelease: true,
       body: 'Notes with "tag_name": "v7.0.0", {braces} and [brackets].',
-      assets: [...names, "SHA256SUMS"].map(asset),
+      assets: [...names, ...(release.sums === "none" ? [] : ["SHA256SUMS"])].map(asset),
     },
   ];
   mkdirSync(join(server, api, "commits"), { recursive: true });
-  writeFileSync(join(server, api, "releases?per_page=20"), JSON.stringify(list, null, 2));
+  writeFileSync(join(server, api, "releases?per_page=20"), release.pretty ? JSON.stringify(list, null, 2) : JSON.stringify(list));
   if (release.committed) {
     const commit = { sha: tagged, commit: { author: { date: "2000-01-01T00:00:00Z" }, committer: { date: release.committed } } };
     writeFileSync(join(server, api, "commits", tag), JSON.stringify(commit));
@@ -186,12 +207,13 @@ function publish(server: string, root: string, release: Published) {
 
 type Setup = { root: string; home: string; temp: string; log: string; env: Record<string, string> };
 
-function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed" | "release" | "onPath">): Setup {
+function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "without" | "installed" | "release" | "onPath" | "occupied">): Setup {
   const root = mkdtempSync(join(tmpdir(), "install-sh-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const [fake, system, log, home, temp, server] = ["fake", "system", "log", "home", "tmp", "server"].map((name) => join(root, name));
   for (const folder of [fake, system, log, home, temp, server]) mkdirSync(folder);
   for (const tool of [...systemTools, ...optionalTools]) {
+    if (row.without?.includes(tool)) continue;
     const found = which(tool);
     assert.ok(found.startsWith("/"), `the test needs ${tool} on PATH`);
     symlinkSync(found, join(system, tool));
@@ -215,6 +237,18 @@ function setup(t: { after: (fn: () => void) => void }, row: Pick<Row, "env" | "w
   for (const name of row.onPath ?? []) {
     mkdirSync(join(home, name), { recursive: true });
     path = `${join(home, name)}:${path}`;
+  }
+  if (row.occupied) {
+    const folder = join(home, row.occupied.folder);
+    mkdirSync(folder, { recursive: true });
+    if (row.occupied.kind === "folder") {
+      mkdirSync(join(folder, "adlc-next"));
+    } else {
+      writeFileSync(join(root, "linked"), installedCore({ folder: "", commit: "", version: "0.1.0", release: true }));
+      chmodSync(join(root, "linked"), 0o755);
+      symlinkSync(join(root, "linked"), join(folder, "adlc-next"));
+    }
+    path = `${folder}:${path}`;
   }
   const env: Record<string, string> = {
     PATH: path, HOME: home, TMPDIR: temp, LOG: log, FAKE_CORE: template, REAL_CP: realCp, SERVER: server,
@@ -475,6 +509,8 @@ const rows: Row[] = [
       assert.ok(facts(out).some((line) => line.startsWith(`adlc-next: path: ${folder} is not on PATH.`) &&
         line.endsWith(`export PATH="${folder}:$PATH"`)));
       assert.match(facts(out).at(-1) ?? "", /^adlc-next: next: none\./);
+      // The JSON reader prints nothing on stderr, such as an awk warning about an escape in its pattern.
+      assert.doesNotMatch(out, /awk/i);
     },
   },
   {
@@ -499,8 +535,8 @@ const rows: Row[] = [
     },
   },
   {
-    name: "a release on Linux arm64 installs the arm64 archive",
-    release: {},
+    name: "a release on Linux arm64 installs the arm64 archive, from an indented release list",
+    release: { pretty: true },
     env: { FAKE_ARCH: "aarch64" },
     code: 0,
     check: ({ calls }) => assert.match(calls("curl") ?? "", /adlc-next-0\.2\.0-aarch64-unknown-linux-musl\.tar\.gz\n/),
@@ -517,7 +553,7 @@ const rows: Row[] = [
   },
   {
     name: "a release archive that does not match SHA256SUMS installs nothing",
-    release: { badSums: true },
+    release: { sums: "bad" },
     installed: { folder: ".local/bin", commit: "9".repeat(40), version: "0.1.0" },
     code: 7,
     check: ({ home, calls }) => {
@@ -539,6 +575,94 @@ const rows: Row[] = [
     check: ({ out }) => assert.ok(facts(out).some((line) => line.includes("Could not resolve host"))),
   },
   { name: "a repository with only draft releases exits with the release code", release: { draft: true }, code: 5 },
+  {
+    name: "a release archive with a second file installs nothing",
+    release: { archive: "extra" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.equal(existsSync(join(home, ".local/bin/adlc-next")), false);
+      assert.equal(calls("doctor"), undefined);
+    },
+  },
+  {
+    name: "a release archive whose only entry is a link installs nothing",
+    release: { archive: "link" },
+    code: 7,
+    check: ({ home }) => assert.equal(existsSync(join(home, ".local/bin/adlc-next")), false),
+  },
+  {
+    name: "a SHA256SUMS that does not list the archive installs nothing",
+    release: { sums: "unlisted" },
+    code: 7,
+    check: ({ home }) => assert.equal(existsSync(join(home, ".local/bin/adlc-next")), false),
+  },
+  {
+    name: "a release without SHA256SUMS is refused before the download",
+    release: { sums: "none" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
+      assert.equal(existsSync(join(home, ".local")), false);
+    },
+  },
+  {
+    name: "a release install without curl exits with the tool code",
+    release: {},
+    without: ["curl"],
+    code: 4,
+    check: ({ calls }) => assert.equal(calls("curl"), undefined),
+  },
+  {
+    name: "a release install without a SHA-256 tool exits with the tool code before the download",
+    release: {},
+    without: ["sha256sum", "shasum"],
+    code: 4,
+    check: ({ calls }) => assert.equal(calls("curl"), undefined),
+  },
+  {
+    name: "a release replaces a writable adlc-next that PATH finds outside ~/.local/bin",
+    release: {},
+    installed: { folder: ".cargo/bin", commit: "", version: "0.1.0", release: true },
+    code: 0,
+    check: ({ out, home, calls }) => {
+      const binary = join(home, ".cargo/bin/adlc-next");
+      assert.match(readFileSync(binary, "utf8"), /echo "adlc-next 0\.2\.0"/);
+      assert.equal(existsSync(join(home, ".local")), false);
+      assert.equal(calls("doctor-path"), `${binary}\n`);
+      assert.equal(facts(out).some((line) => line.startsWith("adlc-next: path: ")), false);
+    },
+  },
+  {
+    name: "a link at ~/.local/bin/adlc-next is refused before the download and stays",
+    release: {},
+    occupied: { folder: ".local/bin", kind: "link" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.equal(calls("curl"), `https://${api}/releases?per_page=20\n`);
+      assert.ok(lstatSync(join(home, ".local/bin/adlc-next")).isSymbolicLink());
+      assert.deepEqual(readdirSync(join(home, ".local/bin")), ["adlc-next"]);
+    },
+  },
+  {
+    name: "a folder that appears at the target between the copy and the rename is not replaced",
+    release: {},
+    env: { FAKE_CP_OCCUPY: "1" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.deepEqual(readdirSync(join(home, ".local/bin")), ["adlc-next"]);
+      assert.deepEqual(readdirSync(join(home, ".local/bin/adlc-next")), []);
+      assert.equal(calls("doctor"), undefined);
+    },
+  },
+  {
+    name: "a folder at ~/.cargo/bin/adlc-next is refused before the build and stays empty",
+    occupied: { folder: ".cargo/bin", kind: "folder" },
+    code: 7,
+    check: ({ home, calls }) => {
+      assert.equal(calls("cargo"), undefined);
+      assert.deepEqual(readdirSync(join(home, ".cargo/bin/adlc-next")), []);
+    },
+  },
   {
     name: "a release older than the installed core is refused before the download",
     release: {},

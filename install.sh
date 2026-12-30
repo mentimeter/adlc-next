@@ -30,11 +30,12 @@
 #   1  Another error, such as no writable temporary folder.
 #   2  Usage: the script got an argument, or ADLC_REF is not a valid ref name.
 #   3  This computer is not supported, or the newest release has no download for it.
-#   4  A tool is missing or does not run: curl, tar or a SHA-256 tool for a release; git, cargo or rustc for ADLC_REF,
-#      or rustc is too old.
+#   4  A tool is missing: curl, tar or a SHA-256 tool for a release. For ADLC_REF: git, cargo or rustc is missing or
+#      does not run, or rustc is too old.
 #   5  The repository has no release to install, or ADLC_REF names no branch, tag or full commit of the repository.
 #   6  The repository or the GitHub API cannot be reached.
-#   7  The download, its check, the build or the install of the binary failed. The installed binary did not change.
+#   7  The download, its check, the build or the install of the binary failed, or the target is a link or a folder.
+#      The installed binary did not change.
 #   8  adlc-next doctor failed. The new binary is installed.
 #   9  The release or the build is older than the installed core. The installed binary did not change.
 #   130, 143  Stopped by SIGINT or SIGTERM. The installed binary is the old one or the new one.
@@ -248,7 +249,9 @@ fetch() {
 # 0.assets.1.name. A string keeps its JSON escapes. It builds only the values that match, so a long release note
 # costs little. Input that is not JSON gives no line or lines that the caller's checks refuse.
 json_values() {
-  LC_ALL=C awk -v want="$1" '
+  # awk -v would read the backslashes of the pattern as escapes, so the pattern comes through the environment.
+  WANT=$1 LC_ALL=C awk '
+    BEGIN { want = ENVIRON["WANT"] }
     function path(   part) {
       if (depth == 0) return ""
       part = (kind[depth] == "{") ? key[depth] : count[depth]
@@ -537,10 +540,28 @@ install_binary() {
     fail 7 "cannot write to $target_dir. The installed binary did not change." \
       "make $target_dir writable, then run this install again."
   fi
-  if ! cp "$1" "$staged" || ! chmod 755 "$staged" || ! mv -f "$staged" "$target"; then
+  if ! cp "$1" "$staged" || ! chmod 755 "$staged"; then
+    fail 7 "cannot install the binary as $target." "make $target_dir writable, then run this install again."
+  fi
+  # Check again just before the rename: mv -f replaces a link and moves the file into a folder.
+  refuse_unsafe_target
+  if ! mv -f "$staged" "$target"; then
     fail 7 "cannot install the binary as $target." "make $target_dir writable, then run this install again."
   fi
   staged=
+}
+
+# True when the target is a link, or exists and is not a regular file, such as a folder. mv -f would replace the link
+# or move the new binary into the folder.
+unsafe_target() {
+  [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }
+}
+
+refuse_unsafe_target() {
+  if unsafe_target; then
+    fail 7 "$target is a link or a folder, not a file, so the install does not replace it. The installed binary did not change." \
+      "move $target away, or put a writable adlc-next file first on PATH, then run this install again."
+  fi
 }
 
 report_restart() {
@@ -581,13 +602,10 @@ nothing_set_up() {
 # Offer adlc-next setup. A person in a terminal answers setup's own questions. An agent gets the harnesses that setup
 # found, and asks the person in whatever way its harness can.
 offer_setup() {
-  # Before setup adds the folder to PATH, a shell finds the new binary only by its full path.
-  command=adlc-next
-  if [ "$on_path" = no ]; then command=$target; fi
   harnesses=$("$target" setup --detect </dev/null 2>/dev/null | tr -d ' \n' |
     sed -n 's/.*"found":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ')
   if [ -z "$harnesses" ]; then
-    say "next: no agent harness is set up, and none was found. Install OpenCode or Claude Code, then run $command setup."
+    say "next: no agent harness is set up, and none was found. Install OpenCode or Claude Code, then run $run_as setup."
     return
   fi
   names=$(printf '%s' "$harnesses" | sed 's/ /, /g')
@@ -596,11 +614,11 @@ offer_setup() {
     if "$target" setup </dev/tty; then
       say "next: restart each harness that setup set up, as its lines above say."
     else
-      say "next: setup did not finish. Fix what its last line says, then run $command setup."
+      say "next: setup did not finish. Fix what its last line says, then run $run_as setup."
     fi
     return
   fi
-  say "next: no agent harness is set up. Ask the person which of these to set up: $names. Then run $command setup with the chosen names, for example: $command setup $harnesses"
+  say "next: no agent harness is set up. Ask the person which of these to set up: $names. Then run $run_as setup with the chosen names, for example: $run_as setup $harnesses"
 }
 
 main() {
@@ -632,6 +650,8 @@ main() {
     find_release
   fi
   pick_target
+  # Before any download or build.
+  refuse_unsafe_target
 
   current=
   if [ -x "$target" ]; then
@@ -661,6 +681,9 @@ main() {
     *":$target_dir:"*) on_path=yes ;;
     *) on_path=no ;;
   esac
+  # Until setup adds the folder to PATH, a shell finds the new binary only by its full path.
+  run_as=adlc-next
+  if [ $on_path = no ]; then run_as=$target; fi
   # Doctor fails when PATH finds no adlc-next. A release installed into a new folder is not on PATH yet, so doctor
   # gets the folder first on PATH, and the setup offer below adds it to the shell startup file.
   if [ -z "$ref" ] && [ $on_path = no ]; then
@@ -682,13 +705,13 @@ main() {
 
   if [ "$doctor" -ne 0 ]; then
     say "doctor failed with exit code $doctor: $(tail -n 1 "$work/doctor.log")"
-    say "next: fix what the doctor line says, then run adlc-next doctor again."
+    say "next: fix what the doctor line says, then run $run_as doctor again."
     exit 8
   fi
   if [ "$(tail -n 1 "$work/doctor.log")" = OK ]; then
     say "doctor OK"
   else
-    say "doctor: some checks are not OK yet. Fix each doctor line above that says missing, then run adlc-next doctor again."
+    say "doctor: some checks are not OK yet. Fix each doctor line above that says missing, then run $run_as doctor again."
   fi
   if nothing_set_up "$work/doctor.log"; then
     offer_setup

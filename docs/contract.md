@@ -12292,9 +12292,11 @@ and without a terminal. An agent can run it.
 - It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs a
   release into `$HOME/.local/bin`, and a build into the `bin` folder of `CARGO_HOME`. It creates a missing folder with
   mode 755.
+- It never replaces a link or a folder. When the target is one, it exits 7 before any download or build, and checks
+  again just before the rename.
 - When that folder is not on `PATH`, it prints the `export` line for the shell startup file. For a release, doctor
-  then runs with the folder first on `PATH`, so it finds the new binary. A `next:` line that names `setup` then gives
-  the binary's full path.
+  then runs with the folder first on `PATH`, so it finds the new binary. A `next:` line that names `setup` or
+  `doctor` then gives the binary's full path.
 - It never installs a release or a build that is older than the installed core, in the order of the run's writer
   (§13). Nobody confirms a step back without a terminal, as with `update-older` above. The next action names
   `/adlc-next-update` and `adlc-next update` in a terminal.
@@ -12316,10 +12318,10 @@ and without a terminal. An agent can run it.
 | 1 | Another error. |
 | 2 | Usage. |
 | 3 | Unsupported computer, or the newest release has no archive for this computer's target. |
-| 4 | A tool is missing or does not run: `curl`, `tar` or a SHA-256 tool for a release; `git`, `cargo` or `rustc` for `ADLC_REF`, or `rustc` is too old. |
+| 4 | A tool is missing: `curl`, `tar` or a SHA-256 tool for a release. For `ADLC_REF`: `git`, `cargo` or `rustc` is missing or does not run, or `rustc` is too old. |
 | 5 | No published release that the script can read, or `ADLC_REF` names no branch, tag or full commit. |
 | 6 | The repository or the GitHub API cannot be reached, or the API refused the release list. |
-| 7 | The download, the checksum, the archive, the version check, the build or the install failed. The installed binary did not change. |
+| 7 | The download, the checksum, the archive, the version check, the build or the install failed, or the target is a link or a folder. The installed binary did not change. |
 | 8 | Doctor failed. The new binary is installed. |
 | 9 | The release or the build is older than the installed core. The installed binary did not change. |
 
