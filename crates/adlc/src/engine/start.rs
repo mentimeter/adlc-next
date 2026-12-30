@@ -1687,6 +1687,8 @@ impl Engine {
             let build_notice = crate::stale_adlc::build_base_notice(repo, &st, claude_code);
             // A newer build of this core's own source: a release, or main.
             let old_adlc_notice = crate::stale_adlc::old_adlc_start_notice(repo, &st);
+            // An advisory that names this core: a known problem, or a version below the minimum.
+            let advisory_notice = crate::stale_adlc::advisory_start_notice(repo, &st);
             let origin_notice = start_origin
                 .as_deref()
                 .filter(|origin| {
@@ -1711,6 +1713,7 @@ impl Engine {
                 core_notice,
                 build_notice,
                 old_adlc_notice,
+                advisory_notice,
                 origin_notice,
                 worktree_notice.map(|why| {
                     format!("Could not prepare a worktree ({why}). The request runs here.")

@@ -10,6 +10,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - release/**
+      # The advisories file changes no binary.
+      - '!release/advisories.json'
       - scripts/check-no-fixture-tables.sh
       - Cargo.toml
       - Cargo.lock

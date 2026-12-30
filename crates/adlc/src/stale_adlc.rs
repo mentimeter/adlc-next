@@ -3,6 +3,7 @@
 //! uses a newer adlc-next. So `doctor` and `start` name the update routes, not "remove the key".
 
 use crate::refusal::Refusal;
+use crate::release_advisories::{Advisory, Outcome, Published, Source};
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -339,7 +340,7 @@ const CHECK_EVERY: i64 = 3600;
 const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The schema of the cached update check file.
-const CHECK_SCHEMA: &str = "adlc.update-check/2";
+const CHECK_SCHEMA: &str = "adlc.update-check/3";
 /// The most changed files that the compare read keeps, and the count that GitHub returns
 /// when it cuts the list.
 const MAX_COMPARE_FILES: usize = 300;
@@ -381,25 +382,205 @@ fn short_day(seconds: i64) -> Option<String> {
     )
 }
 
-/// The update check that the start notice and the blocker handover use.
-fn check(repo: &crate::git::Repo, st: &crate::state::RunState) -> Option<Dates> {
+/// Whether the update check may run. An eval, a core with an empty `ADLC_NEXT_REPOS` and a core
+/// that runs under cargo, such as a test, never ask.
+pub(crate) fn check_allowed(eval: bool) -> bool {
     // An empty `ADLC_NEXT_REPOS` turns the personal state folder off, as test harnesses and
     // adapter drivers do, so the check neither writes its file nor asks GitHub.
     let state_off = std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| path.is_empty());
-    if st.eval || state_off || std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+    !(eval || state_off || std::env::var_os("CARGO_MANIFEST_DIR").is_some())
+}
+
+/// Whether this core is a release core: it has no build commit. Only such a core compares with
+/// releases, and only such a core can be in a `bad` advisory.
+fn release_core() -> bool {
+    crate::build_info::Build::current().is_none()
+}
+
+/// What the update check knows: the dates of the newest build, the published releases and the
+/// advisories of each source.
+pub(crate) struct Check {
+    dates: Dates,
+    /// The published releases, newest first. Only a release core reads them. `None` when the
+    /// read failed.
+    pub(crate) releases: Option<Vec<Published>>,
+    /// Each source of advisories, with what it gave.
+    pub(crate) sources: Vec<(Source, Outcome)>,
+}
+
+impl Check {
+    /// Every advisory that the sources gave.
+    pub(crate) fn advisories(&self) -> Vec<Advisory> {
+        self.sources
+            .iter()
+            .flat_map(|(_, outcome)| outcome.advisories().iter().cloned())
+            .collect()
+    }
+
+    /// The notice when an advisory names this core.
+    pub(crate) fn advisory_notice(&self) -> Option<String> {
+        crate::release_advisories::notice(
+            VERSION,
+            release_core(),
+            &self.advisories(),
+            self.releases.as_deref(),
+        )
+    }
+}
+
+/// The update check that the start notices and the blocker handover use. The sources are the
+/// public advisories file and the file that `.adlc/updates.json` at the run base names.
+pub(crate) fn check(repo: &crate::git::Repo, st: &crate::state::RunState) -> Option<Check> {
+    if !check_allowed(st.eval) {
         return None;
     }
+    let extra = crate::update_settings::UpdateSettings::at_run_base(repo, st).advisories;
+    check_at(&repo.top, extra)
+}
+
+fn check_at(top: &Path, extra: Option<Source>) -> Option<Check> {
     let core = adlc_packs::binary_version();
     let now = jiff::Timestamp::now().as_second();
     let file = crate::dashboard::repos::state_folder()?.join("update-check.json");
-    Some(match read_check(&file, core, now) {
-        Some(dates) => dates,
-        None => {
-            let dates = fetch_dates(&repo.top);
-            write_check(&file, core, now, &dates);
-            dates
+    let mut sources = vec![Source::public()];
+    sources.extend(extra.filter(|extra| *extra != Source::public()));
+    Some(run_check(&file, core, now, &sources, &GhFetch::new(top)))
+}
+
+/// The reads of the update check. A core asks GitHub; a test answers from a table.
+trait Fetch {
+    /// The dates of the newest build and, for a release core, the published releases.
+    fn dates(&self) -> (Dates, Option<Vec<Published>>);
+    /// One advisories file.
+    fn source(&self, source: &Source) -> Outcome;
+}
+
+/// The reads through the person's own `gh`. Every read shares one time limit, so a check waits
+/// at most `CHECK_LIMIT`.
+struct GhFetch<'a> {
+    top: &'a Path,
+    /// The `gh` that `ADLC_NEXT_GH` names, or `None` when that value cannot be used.
+    explicit: Option<Option<std::path::PathBuf>>,
+    deadline: std::time::Instant,
+}
+
+impl<'a> GhFetch<'a> {
+    fn new(top: &'a Path) -> Self {
+        Self {
+            top,
+            explicit: crate::github_token::explicit_gh().ok(),
+            deadline: adlc_base::clock::now() + CHECK_LIMIT,
         }
-    })
+    }
+}
+
+impl Fetch for GhFetch<'_> {
+    fn dates(&self) -> (Dates, Option<Vec<Published>>) {
+        match &self.explicit {
+            Some(explicit) => fetch_dates(self.top, explicit.as_deref(), self.deadline),
+            None => (Dates::none(), None),
+        }
+    }
+
+    fn source(&self, source: &Source) -> Outcome {
+        let Some(explicit) = &self.explicit else {
+            return Outcome::Unreadable;
+        };
+        crate::named_issue::gh_api_raw(
+            self.top,
+            explicit.as_deref(),
+            &source.api_path(),
+            self.deadline,
+        )
+        .map_or(Outcome::Unreadable, |bytes| {
+            crate::release_advisories::parse(&bytes)
+        })
+    }
+}
+
+/// The most extra sources that the check file keeps, besides the public one.
+const MAX_EXTRA_SOURCES: usize = 8;
+
+/// Run the check: each part that the file at `file` does not hold fresh is read again, and the
+/// file is written when anything was read. A failed read is kept too, so the next check does
+/// not wait for GitHub again within the hour.
+fn run_check(file: &Path, core: &str, now: i64, sources: &[Source], fetch: &dyn Fetch) -> Check {
+    let cached = read_check(file, core, now);
+    let mut changed = false;
+    let (dates_at, dates, releases) = match cached.dates {
+        Some(found) => found,
+        None => {
+            changed = true;
+            let (dates, releases) = fetch.dates();
+            (now, dates, releases)
+        }
+    };
+    let mut kept = cached.sources;
+    let mut read = Vec::new();
+    for source in sources {
+        let key = source.key();
+        let outcome = match kept.get(&key) {
+            Some((_, outcome)) => outcome.clone(),
+            None => {
+                changed = true;
+                let outcome = fetch.source(source);
+                kept.insert(key, (now, outcome.clone()));
+                outcome
+            }
+        };
+        read.push((source.clone(), outcome));
+    }
+    if changed {
+        // Keep the public file and the newest reads of other files.
+        let public = Source::public().key();
+        let mut extra: Vec<(String, i64)> = kept
+            .iter()
+            .filter(|(key, _)| **key != public)
+            .map(|(key, (at, _))| (key.clone(), *at))
+            .collect();
+        extra.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        for (key, _) in extra.into_iter().skip(MAX_EXTRA_SOURCES) {
+            kept.remove(&key);
+        }
+        write_check(file, core, dates_at, &dates, releases.as_deref(), &kept);
+    }
+    Check {
+        dates,
+        releases,
+        sources: read,
+    }
+}
+
+/// The `start` notice when an advisory names this core (§7.1, "Advisories"). The run still
+/// starts. Any failure gives no notice.
+pub(crate) fn advisory_start_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+) -> Option<String> {
+    check(repo, st)?.advisory_notice()
+}
+
+/// Doctor's `advisories` lines: the notice when an advisory names this core, and a line for each
+/// source that a repository names and that cannot be read, or that has a newer format. Doctor
+/// reads `.adlc/updates.json` from the default branch, or from `HEAD` without one.
+pub(crate) fn advisory_doctor_lines(top: &Path) -> Vec<String> {
+    if !check_allowed(crate::eval::process_env().is_some()) {
+        return Vec::new();
+    }
+    let extra = crate::update_settings::UpdateSettings::for_doctor(top).advisories;
+    let Some(check) = check_at(top, extra) else {
+        return Vec::new();
+    };
+    let sources: Vec<(Source, &Outcome)> = check
+        .sources
+        .iter()
+        .map(|(source, outcome)| (source.clone(), outcome))
+        .collect();
+    let mut lines = crate::release_advisories::doctor_source_lines(&sources);
+    if let Some(notice) = check.advisory_notice() {
+        lines.insert(0, format!("advisories: warning: {notice}"));
+    }
+    lines
 }
 
 /// The `start` notice when a newer build of this core's own source exists. The run still starts.
@@ -410,7 +591,7 @@ pub(crate) fn old_adlc_start_notice(
     repo: &crate::git::Repo,
     st: &crate::state::RunState,
 ) -> Option<String> {
-    let dates = check(repo, st)?;
+    let dates = check(repo, st)?.dates;
     old_adlc_notice(
         dates.core_time,
         dates
@@ -430,7 +611,7 @@ pub(crate) fn old_adlc_blocker_notice(
     step: &str,
     code: Option<&str>,
 ) -> Option<String> {
-    let dates = check(repo, st)?;
+    let dates = check(repo, st)?.dates;
     let notice = old_adlc_notice(
         dates.core_time,
         dates
@@ -448,6 +629,7 @@ pub(crate) fn old_adlc_blocker_notice(
 }
 
 /// The dates that the check compares, and the compare read of the commits behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Dates {
     core_time: Option<i64>,
     newest: Option<(String, i64)>,
@@ -457,49 +639,134 @@ struct Dates {
     files: Option<Vec<String>>,
 }
 
-fn read_check(file: &Path, core: &str, now: i64) -> Option<Dates> {
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    if value["schema"].as_str()? != CHECK_SCHEMA {
-        return None;
+impl Dates {
+    fn none() -> Self {
+        Self {
+            core_time: None,
+            newest: None,
+            behind: None,
+            files: None,
+        }
     }
-    let checked = value["checkedAt"].as_i64()?;
+}
+
+/// What the check file holds for this core, fresh reads only.
+#[derive(Default)]
+struct Cached {
+    /// The time of the dates read, the dates and the releases.
+    dates: Option<(i64, Dates, Option<Vec<Published>>)>,
+    /// Each source by key: the time of its read and what it gave.
+    sources: std::collections::BTreeMap<String, (i64, Outcome)>,
+}
+
+/// Whether a read at `checked` still counts at `now`.
+fn fresh(now: i64, checked: i64) -> bool {
+    (0..CHECK_EVERY).contains(&(now - checked))
+}
+
+fn read_check(file: &Path, core: &str, now: i64) -> Cached {
+    let Some(value) = std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return Cached::default();
+    };
     let recorded = value
         .get("adlc")
         .or_else(|| value.get("core"))
-        .and_then(serde_json::Value::as_str)?;
-    if recorded != core || !(0..CHECK_EVERY).contains(&(now - checked)) {
-        return None;
+        .and_then(serde_json::Value::as_str);
+    if value["schema"].as_str() != Some(CHECK_SCHEMA) || recorded != Some(core) {
+        return Cached::default();
     }
-    let newest = match (value["target"].as_str(), value["newest"].as_i64()) {
-        (Some(target), Some(time)) => Some((target.to_owned(), time)),
-        _ => None,
-    };
-    let files = value["files"].as_array().map(|list| {
-        list.iter()
-            .filter_map(|file| file.as_str().map(str::to_owned))
-            .collect()
-    });
-    Some(Dates {
-        core_time: value
-            .get("adlcTime")
-            .or_else(|| value.get("coreTime"))
-            .and_then(serde_json::Value::as_i64),
-        newest,
-        behind: value["behind"].as_u64(),
-        files,
-    })
+    let dates = value["checkedAt"]
+        .as_i64()
+        .filter(|checked| fresh(now, *checked))
+        .map(|checked| {
+            let newest = match (value["target"].as_str(), value["newest"].as_i64()) {
+                (Some(target), Some(time)) => Some((target.to_owned(), time)),
+                _ => None,
+            };
+            let files = value["files"].as_array().map(|list| {
+                list.iter()
+                    .filter_map(|file| file.as_str().map(str::to_owned))
+                    .collect()
+            });
+            let releases = value["releases"].as_array().map(|list| {
+                list.iter()
+                    .filter_map(|release| {
+                        let tag = release["tag"]
+                            .as_str()
+                            .filter(|tag| crate::update::is_release_tag(tag))?;
+                        Some(Published {
+                            tag: tag.to_owned(),
+                            version: tag[1..].to_owned(),
+                            published: release["published"].as_i64(),
+                        })
+                    })
+                    .collect()
+            });
+            (
+                checked,
+                Dates {
+                    core_time: value
+                        .get("adlcTime")
+                        .or_else(|| value.get("coreTime"))
+                        .and_then(serde_json::Value::as_i64),
+                    newest,
+                    behind: value["behind"].as_u64(),
+                    files,
+                },
+                releases,
+            )
+        });
+    let sources = value["sources"]
+        .as_object()
+        .map(|sources| {
+            sources
+                .iter()
+                .filter_map(|(key, entry)| {
+                    let checked = entry["checkedAt"]
+                        .as_i64()
+                        .filter(|checked| fresh(now, *checked))?;
+                    Some((key.clone(), (checked, Outcome::from_json(entry)?)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Cached { dates, sources }
 }
 
-fn write_check(file: &Path, core: &str, now: i64, dates: &Dates) {
+fn write_check(
+    file: &Path,
+    core: &str,
+    checked: i64,
+    dates: &Dates,
+    releases: Option<&[Published]>,
+    sources: &std::collections::BTreeMap<String, (i64, Outcome)>,
+) {
+    let sources: serde_json::Map<String, serde_json::Value> = sources
+        .iter()
+        .map(|(key, (at, outcome))| {
+            let mut entry = outcome.to_json();
+            entry["checkedAt"] = serde_json::json!(at);
+            (key.clone(), entry)
+        })
+        .collect();
     let value = serde_json::json!({
         "schema": CHECK_SCHEMA,
         "adlc": core,
-        "checkedAt": now,
+        "checkedAt": checked,
         "adlcTime": dates.core_time,
         "target": dates.newest.as_ref().map(|(target, _)| target),
         "newest": dates.newest.as_ref().map(|(_, time)| time),
         "behind": dates.behind,
         "files": dates.files,
+        "releases": releases.map(|list| {
+            list.iter()
+                .map(|release| serde_json::json!({"tag": release.tag, "published": release.published}))
+                .collect::<Vec<_>>()
+        }),
+        "sources": sources,
     });
     if let Some(folder) = file.parent()
         && std::fs::create_dir_all(folder).is_ok()
@@ -566,25 +833,18 @@ fn compare_commits(
 
 /// Ask GitHub for the newest build of ADLC's own source, and for ADLC's own date when the
 /// build does not hold it. A branch core compares with main. A release core, which has no build
-/// commit, compares with the newest release.
-fn fetch_dates(top: &Path) -> Dates {
-    let none = Dates {
-        core_time: None,
-        newest: None,
-        behind: None,
-        files: None,
-    };
-    let Ok(explicit) = crate::github_token::explicit_gh() else {
-        return none;
-    };
-    let deadline = adlc_base::clock::now() + CHECK_LIMIT;
-    let get =
-        |path: &str| crate::named_issue::gh_api(top, explicit.as_deref(), path, deadline).ok();
+/// commit, compares with the newest release, and keeps the list of published releases.
+fn fetch_dates(
+    top: &Path,
+    explicit: Option<&Path>,
+    deadline: std::time::Instant,
+) -> (Dates, Option<Vec<Published>>) {
+    let get = |path: &str| crate::named_issue::gh_api(top, explicit, path, deadline).ok();
     let repository = crate::build_info::REPOSITORY;
     match crate::build_info::Build::current() {
         Some(build) => {
             let Some(core_time) = build.time else {
-                return none;
+                return (Dates::none(), None);
             };
             let newest = get(&format!("repos/{repository}/branches/main"))
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -596,27 +856,25 @@ fn fetch_dates(top: &Path) -> Dates {
                 })
                 .map(|time| ("main".to_owned(), time.as_second()));
             let (behind, files) = match &newest {
-                Some((target, time)) if *time > core_time => compare_commits(
-                    top,
-                    explicit.as_deref(),
-                    repository,
-                    &build.commit,
-                    target,
-                    deadline,
-                ),
+                Some((target, time)) if *time > core_time => {
+                    compare_commits(top, explicit, repository, &build.commit, target, deadline)
+                }
                 _ => (None, None),
             };
-            Dates {
-                core_time: Some(core_time),
-                newest,
-                behind,
-                files,
-            }
+            (
+                Dates {
+                    core_time: Some(core_time),
+                    newest,
+                    behind,
+                    files,
+                },
+                None,
+            )
         }
         None => {
-            let releases = get(&format!("repos/{repository}/releases?per_page=20"))
-                .and_then(|bytes| crate::update::releases_from_json(&bytes))
-                .unwrap_or_default();
+            let read = get(&format!("repos/{repository}/releases?per_page=20"))
+                .and_then(|bytes| crate::update::releases_from_json(&bytes));
+            let releases = read.clone().unwrap_or_default();
             let tag = format!("v{VERSION}");
             let core_time = releases
                 .iter()
@@ -627,16 +885,27 @@ fn fetch_dates(top: &Path) -> Dates {
                 .and_then(|release| Some((release.tag.clone(), release.published?)));
             let (behind, files) = match (&newest, core_time) {
                 (Some((target, time)), Some(core)) if *time > core => {
-                    compare_commits(top, explicit.as_deref(), repository, &tag, target, deadline)
+                    compare_commits(top, explicit, repository, &tag, target, deadline)
                 }
                 _ => (None, None),
             };
-            Dates {
-                core_time,
-                newest,
-                behind,
-                files,
-            }
+            (
+                Dates {
+                    core_time,
+                    newest,
+                    behind,
+                    files,
+                },
+                read.map(|list| {
+                    list.into_iter()
+                        .map(|release| Published {
+                            tag: release.tag,
+                            version: release.version,
+                            published: release.published,
+                        })
+                        .collect()
+                }),
+            )
         }
     }
 }
@@ -1066,6 +1335,165 @@ mod tests {
                 "{core:?} {newest:?}"
             );
         }
+    }
+
+    /// A check that answers from fixed values and counts its reads.
+    struct Table {
+        dates: std::cell::Cell<u32>,
+        sources: std::cell::RefCell<Vec<String>>,
+        outcome: Outcome,
+    }
+
+    impl Fetch for Table {
+        fn dates(&self) -> (Dates, Option<Vec<Published>>) {
+            self.dates.set(self.dates.get() + 1);
+            (
+                Dates {
+                    newest: Some(("v0.2.0".into(), DEC_21)),
+                    ..Dates::none()
+                },
+                Some(vec![Published {
+                    tag: "v0.2.0".into(),
+                    version: "0.2.0".into(),
+                    published: Some(DEC_21),
+                }]),
+            )
+        }
+
+        fn source(&self, source: &Source) -> Outcome {
+            self.sources.borrow_mut().push(source.key());
+            self.outcome.clone()
+        }
+    }
+
+    /// The check file keeps each read for an hour, a failed read included, so a check within
+    /// the hour asks GitHub nothing.
+    #[test]
+    fn the_check_file_keeps_each_read_for_an_hour() {
+        let scratch = crate::testutil::temp_dir("update-check-cache");
+        let file = scratch.join("update-check.json");
+        let public = Source::public();
+        let extra = Source::named("example-org/example-private", "a.json").unwrap();
+        let other = Source::named("example-org/example-other", "a.json").unwrap();
+        let advisory = crate::release_advisories::parse(
+            br#"{"schema":"adlc.advisories/1","advisories":[{"id":"m","kind":"minimum","version":"9.0.0","summary":"S."}]}"#,
+        );
+        // (name, core, time, sources, what the reads give, dates read, sources read)
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            i64,
+            Vec<Source>,
+            Outcome,
+            u32,
+            Vec<Source>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "an empty file reads everything",
+                "0.1.0+a",
+                DEC_18,
+                vec![public.clone(), extra.clone()],
+                advisory.clone(),
+                1,
+                vec![public.clone(), extra.clone()],
+            ),
+            (
+                "within the hour nothing",
+                "0.1.0+a",
+                DEC_18 + 3599,
+                vec![public.clone(), extra.clone()],
+                Outcome::Read(vec![]),
+                0,
+                vec![],
+            ),
+            (
+                "another repository's file only that file",
+                "0.1.0+a",
+                DEC_18 + 10,
+                vec![public.clone(), other.clone()],
+                Outcome::Unreadable,
+                0,
+                vec![other.clone()],
+            ),
+            (
+                "a failed read counts for the hour",
+                "0.1.0+a",
+                DEC_18 + 20,
+                vec![public.clone(), other.clone()],
+                Outcome::Read(vec![]),
+                0,
+                vec![],
+            ),
+            (
+                "after the hour everything again",
+                "0.1.0+a",
+                DEC_18 + 3600,
+                vec![public.clone()],
+                Outcome::Read(vec![]),
+                1,
+                vec![public.clone()],
+            ),
+            (
+                "another core everything again",
+                "0.2.0+b",
+                DEC_18 + 3601,
+                vec![public.clone()],
+                Outcome::Read(vec![]),
+                1,
+                vec![public.clone()],
+            ),
+        ];
+        for (name, core, now, sources, outcome, dates, read) in rows {
+            let table = Table {
+                dates: std::cell::Cell::new(0),
+                sources: std::cell::RefCell::new(Vec::new()),
+                outcome,
+            };
+            let check = run_check(&file, core, now, &sources, &table);
+            assert_eq!(table.dates.get(), dates, "{name}");
+            let keys: Vec<String> = read.iter().map(Source::key).collect();
+            assert_eq!(*table.sources.borrow(), keys, "{name}");
+            assert_eq!(check.sources.len(), sources.len(), "{name}");
+            assert_eq!(
+                check.releases.as_ref().map(Vec::len),
+                Some(1),
+                "{name}: the releases come from the read or the file"
+            );
+        }
+        // The first read's advisories came back from the file within the hour.
+        let table = Table {
+            dates: std::cell::Cell::new(0),
+            sources: std::cell::RefCell::new(Vec::new()),
+            outcome: Outcome::Unreadable,
+        };
+        std::fs::remove_file(&file).unwrap();
+        run_check(
+            &file,
+            "0.1.0+a",
+            DEC_18,
+            std::slice::from_ref(&extra),
+            &Table {
+                outcome: advisory,
+                ..table
+            },
+        );
+        let table = Table {
+            dates: std::cell::Cell::new(0),
+            sources: std::cell::RefCell::new(Vec::new()),
+            outcome: Outcome::Unreadable,
+        };
+        let check = run_check(&file, "0.1.0+a", DEC_18 + 1, &[extra], &table);
+        assert_eq!(check.advisories().len(), 1);
+        assert!(table.sources.borrow().is_empty());
+        // A file of the older schema is read again.
+        std::fs::write(
+            &file,
+            r#"{"schema":"adlc.update-check/2","adlc":"0.1.0+a","checkedAt":1797595200}"#,
+        )
+        .unwrap();
+        run_check(&file, "0.1.0+a", DEC_18 + 2, &[public], &table);
+        assert_eq!(table.dates.get(), 1);
     }
 
     /// The changed-module line: a matching file gives a line, an unknown step or code, a

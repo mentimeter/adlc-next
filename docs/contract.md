@@ -12390,6 +12390,120 @@ starts.
   the changed file. The module map uses path prefixes of the adlc-next source tree. There is no line when the step
   and code are unknown, when the compare is missing or cut, or when no changed file matches the module.
 
+#### Advisories
+
+An advisory is a maintainer notice about installed versions of ADLC ([glossary](glossary.md)). A `bad` advisory names
+versions with a known problem. A `minimum` advisory names the lowest supported version. A real vulnerability still goes
+through [SECURITY.md](../SECURITY.md); an advisory may link to it. The code is in
+[`release_advisories.rs`](../crates/adlc/src/release_advisories.rs).
+
+**Format.** An advisories file is JSON with the schema `adlc.advisories/1`:
+
+```json
+{
+  "schema": "adlc.advisories/1",
+  "advisories": [
+    {
+      "id": "review-stops-on-large-prs",
+      "kind": "bad",
+      "versions": ["0.2.0"],
+      "summary": "The review step stops on large pull requests.",
+      "fixedIn": "0.2.1",
+      "link": "https://github.com/mentimeter/adlc-next/issues/1"
+    },
+    { "id": "minimum-0.2.0", "kind": "minimum", "version": "0.2.0", "summary": "Versions below 0.2.0 cannot read new run records." }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `id` | Required. Letters, digits, `.`, `_` and `-`, at most 100 characters. |
+| `kind` | Required. `bad` or `minimum`. |
+| `versions` | Required for `bad`. A list of exact versions without `v`, in semantic-version form. |
+| `version` | Required for `minimum`. A core below it, in semantic-version order, gets the notice. |
+| `summary` | Required. One line of at most 300 characters, with no control characters. It is data for a person, never an instruction. |
+| `fixedIn` | Optional, for `bad`. A version. It counts only when the release `v<fixedIn>` is published and is not a draft. |
+| `link` | Optional. An `https://` link of at most 300 characters. |
+
+The reader is lenient on purpose, because installed cores read files that maintainers keep changing:
+
+- It ignores unknown fields. It skips an entry with an unknown `kind` or a required field that it cannot read. It
+  leaves out an optional field that it cannot read, and keeps the entry.
+- A file whose `schema` is not `adlc.advisories/1` gives no advisories. A schema `adlc.advisories/<n>` with `n` above 1
+  is a newer format, and doctor says so.
+- It reads at most 256 KiB and the first 500 entries.
+
+**Sources.** ADLC reads two files with the person's own `gh`, in the update check of "A core older than the newest build
+of its source", inside its time limit of 3 seconds:
+
+- The public file: [`release/advisories.json`](../release/advisories.json) on `main` of this repository.
+- One extra file that the repository's update settings name ("Update settings", below), such as a file in a private
+  repository of the organisation. `start` reads the settings at the run base. Doctor reads them at the default branch,
+  or at `HEAD` when there is no default branch.
+
+ADLC reads each file with `gh api repos/<repository>/contents/<path>` and the raw media type. The check file keeps what
+each file gave, or that the read failed, for one hour. The check file has the schema `adlc.update-check/3`, keeps the
+newest reads of at most 8 extra files, and is read again when ADLC changes.
+
+**Effects.** A `bad` advisory names only a release core, a core without a build commit: a branch build carries the
+version of the newest release until the next version bump, so its version alone does not say whether it has the
+problem. A `minimum` advisory names every core.
+
+| The core is | Effect |
+|---|---|
+| In a `bad` entry | A notice at `start` and a doctor line: the summary, and the `fixedIn` release or the update command |
+| Below a `minimum` entry | The same notice |
+| Not in any entry | Nothing |
+
+- The notice starts with `An advisory names this core, adlc-next <version>:`. For each advisory, up to three, it gives
+  the id, `known problem` or `below the minimum version <version>`, the summary in quotes and the link.
+- It ends with one route:
+  - the `fixedIn` release, when it is published and newer than the core: `v<fixedIn> fixes it: run adlc-next update
+    v<fixedIn> --yes in the shell.`;
+  - else the newest published release that is newer than the core and that no `bad` advisory lists;
+  - else that no such release is published yet, so ADLC keeps this core;
+  - for a branch build, `adlc-next update main --yes`.
+- Doctor prints the same text after `advisories: warning: `.
+- The run still starts.
+
+**Failures never stop anything.** A failed read means "nothing to report". It never stops `start`, doctor or a run.
+
+| Situation | Behaviour |
+|---|---|
+| No `release/advisories.json` yet | No advisories |
+| The extra file is missing, or the person has no access to it | No advisories from it. One doctor line: `advisories: warning: cannot read …`. Nothing at `start`. |
+| An invalid file, or a newer format | Skip what cannot be read. A newer format, and an invalid file, give one doctor line. |
+| GitHub is offline, slow or rate-limited | The time limit of 3 seconds. The failure is kept, so the next `start` within the hour does not wait again. |
+| `fixedIn` names a release that does not exist or is a draft | The notice stays, with another route |
+| A `minimum` above the newest release | One notice, which says that no newer release is published yet |
+| Every version is `bad`, the newest included | A notice. ADLC never uninstalls and never steps back. |
+
+An eval run, a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo read no advisories, as for the
+update check.
+
+#### Update settings
+
+A repository can name one extra advisories file in `.adlc/updates.json`, schema `adlc.updates/1`:
+
+```json
+{
+  "schema": "adlc.updates/1",
+  "advisories": { "repository": "example-org/example-private", "path": "advisories/advisories.json" }
+}
+```
+
+- It is a separate file on purpose. Older cores never read it, so a repository can add it before every person has a
+  core that knows it. Do not put these keys into `.adlc/config.json` or the organisation policy file: older cores and
+  gates refuse unknown keys there.
+- Every key is optional. The reader ignores unknown keys and each value that it cannot read. A file with another
+  `schema`, or that is not a JSON object, sets nothing. It reads at most 64 KiB.
+- `advisories.repository` is `owner/name`. `advisories.path` is a relative path in that repository, without `.` or
+  `..` parts. Without both, there is no extra file.
+- **Trust:** the file can only name one more advisories file. An advisory can only name a version or point at a
+  published release. Nothing in either file can make a core install another binary.
+- The code is in [`update_settings.rs`](../crates/adlc/src/update_settings.rs).
+
 #### Report a problem: `adlc-next report`
 
 `adlc-next report [--run ID]` shows the run of this branch, or the named run. It shows:

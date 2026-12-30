@@ -626,6 +626,28 @@ built-in defaults. Remove such a section, or replace it with `families`.
 | `links.publicHosts` | Hosts, such as `"github.com"`, whose links the run record may hold. Each other link in the record becomes `[private link]`, so a link to a private host does not reach a public branch. At most 50 distinct host names; each matches only that exact host. Without the key, the record keeps every link. ADLC reads it from the run base. See [links that may not be committed](contract.md#links-that-may-not-be-committed). |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
 
+### Update settings
+
+`.adlc/updates.json` holds the repository's settings for ADLC updates. It is a separate file from `.adlc/config.json`
+on purpose: older cores never read it, so you can add it before every person has a core that knows it. Do not put
+these keys into `.adlc/config.json` or the organisation policy file, because older cores refuse unknown keys there.
+
+```json
+{
+  "schema": "adlc.updates/1",
+  "advisories": { "repository": "example-org/example-private", "path": "advisories/advisories.json" }
+}
+```
+
+| Key | What it does |
+|---|---|
+| `schema` | Optional. `adlc.updates/1`. A file with another schema sets nothing. |
+| `advisories` | One extra [advisories](glossary.md) file to read besides the public one: a repository `owner/name` and a path in it. Each person reads it with their own `gh`. A file that a person cannot read gives one doctor line and nothing at `start`. |
+
+Every key is optional. ADLC ignores unknown keys and each value that it cannot read. `start` reads the file at the run
+base. Doctor reads it at the default branch, or at `HEAD` when there is no default branch. See
+[advisories](contract.md#advisories) and [update settings](contract.md#update-settings).
+
 ## Personal settings
 
 View your settings:
