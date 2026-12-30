@@ -3663,6 +3663,8 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             opt("fix", Ty::NonEmptyStr),
             opt("reply", Ty::Obj),
+            opt("staleReply", Ty::Obj),
+            opt("findings", Ty::StrList),
             opt("rerun", Ty::OneOf(&["failed"])),
             req("expect", Ty::Obj),
         ],
