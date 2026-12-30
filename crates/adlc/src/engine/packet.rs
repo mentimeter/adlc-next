@@ -56,6 +56,38 @@ fn signing_fell_back(repo: &Repo, run: &str) -> bool {
     })
 }
 
+/// The live instruction and derived state of the open step, shared by the packet and the
+/// turn-end nudge.
+pub(super) struct StepText {
+    pub(super) step: Value,
+    pub(super) instruction: String,
+    pub(super) may_write: Vec<String>,
+    pub(super) run_top: Option<std::path::PathBuf>,
+    pub(super) test_modules: Vec<String>,
+    pub(super) pending_existing_read: bool,
+    pub(super) existing_build: bool,
+    pub(super) existing_build_dispatch_brief: &'static str,
+    pub(super) review_rebuild: bool,
+    pub(super) feedback_round: Option<Value>,
+    pub(super) measure_revision: Option<Value>,
+    pub(super) joined: bool,
+    pub(super) late_test_first: bool,
+    pub(super) questions: Value,
+    pub(super) question_prompt: Option<Value>,
+    pub(super) question_page: Option<Value>,
+    pub(super) owner_prompt: bool,
+    pub(super) owner_prompt_instruction: String,
+    pub(super) nothing_to_relay: bool,
+    pub(super) eval_approved: bool,
+    pub(super) test_command_question: bool,
+    pub(super) issue_question: bool,
+    pub(super) host_question: bool,
+    pub(super) model_question: bool,
+    pub(super) selecting_tests: bool,
+    pub(super) relay: bool,
+    pub(super) relay_questions_empty: bool,
+}
+
 impl Engine {
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
@@ -179,49 +211,21 @@ impl Engine {
         Ok(packet)
     }
 
-    fn packet_body(
+    /// The live instruction and derived state of the open step, shared by the packet and the
+    /// turn-end nudge so they never disagree about what the step asks for.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn step_text(
         &self,
         st: &RunState,
         repo: &Repo,
         settings: &Settings,
-    ) -> Result<Value, Refusal> {
-        let mut finished_message = None;
-        let (step, mut instruction, mut may_write) = match self.open_step(st, repo) {
-            Some(step) => (
-                json!(step.id),
-                step.instruction_for(&st.run, st.folder()),
-                step.may_write_for(
-                    &st.run,
-                    st.folder(),
-                    Some(&state::run_dir(&repo.common_dir, &st.run)),
-                ),
-            ),
-            None if st.status == RunStatus::Stopped => (
-                Value::Null,
-                match crate::unresolved::report_of(st) {
-                    Some(report) => format!(
-                        "ADLC ended this run. Show the owner the text below, word for word, and do no more work on it.\n\n{report}"
-                    ),
-                    None => match crate::restart::folder_removal(repo, &st.run) {
-                        Some(removal) => format!(
-                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {} {removal}",
-                            crate::resume::resume_sentence(st)
-                        ),
-                        None => format!(
-                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {}",
-                            crate::resume::resume_sentence(st)
-                        ),
-                    },
-                },
-                Vec::new(),
-            ),
-            None => {
-                let finished = self.finished_instruction(st, repo);
-                finished_message = finished.message;
-                (Value::Null, finished.text, Vec::new())
-            }
-        };
-        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        ctx: &CheckCtx,
+        state_dir: &Path,
+        step: Value,
+        mut instruction: String,
+        mut may_write: Vec<String>,
+    ) -> Result<StepText, Refusal> {
+        let state_dir = state_dir.to_path_buf();
         let run_top = (step == "pull-request" && !st.eval)
             .then(|| crate::git::run_checkout(&repo.top, st.branch.as_deref()));
         let selecting_tests = st.status == RunStatus::Open
@@ -233,61 +237,6 @@ impl Engine {
                 step.as_str().unwrap_or_default(),
                 st.open,
             )?;
-        let finished = st.status == RunStatus::Finished;
-        let message_last = finished_message.is_some();
-        let mutation_error = finished
-            .then(|| crate::statements::current_mutation_tool_error(&repo.top, &st.run))
-            .flatten();
-        if let Some(error) = &mutation_error {
-            push_finished(
-                &mut instruction,
-                &format!(
-                    " Tell the owner that mutation did not complete: {} The run did not record a mutation pass.",
-                    error.reason
-                ),
-                message_last,
-            );
-        }
-        if finished {
-            let lead = if message_last {
-                " Show these review findings to the owner, in their groups. The run did not fix them. Show each finding as a short card: a heading line with its id, severity and place, then three bullets: Problem, Why it matters and Fix. Use the quoted words as given, add nothing, and do not show the finding's full text. If the owner asks for the full text of one finding, call status and show that finding's text from reviewFindings:"
-            } else {
-                " Then show these review findings to the owner, in their groups. The run did not fix them. Show each finding as a short card: a heading line with its id, severity and place, then three bullets: Problem, Why it matters and Fix. Use the quoted words as given, add nothing, and do not show the finding's full text. If the owner asks for the full text of one finding, call status and show that finding's text from reviewFindings:"
-            };
-            if let Some(findings) = crate::review_findings::sentence(&state_dir, lead) {
-                push_finished(&mut instruction, &findings, message_last);
-            }
-        }
-        if finished {
-            let lead = if message_last {
-                " List these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts. Name covered items in one line with their tests, and list dismissed and unrecorded items as open:"
-            } else {
-                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts. Name covered items in one line with their tests, and list dismissed and unrecorded items as open:"
-            };
-            if let Some(premortem) = crate::premortem_step::sentence(&state_dir, lead) {
-                push_finished(&mut instruction, &premortem, message_last);
-            }
-        }
-        // Report only: ADLC never stops a process (contract §6, "The run end: local servers").
-        if finished && let Some(listeners) = crate::listeners::sentence(&repo.top) {
-            let listeners = if message_last {
-                listeners.replacen(" Then tell", " Tell", 1)
-            } else {
-                listeners
-            };
-            push_finished(&mut instruction, &listeners, message_last);
-        }
-        if let Some(message) = finished_message {
-            if instruction.is_empty() {
-                instruction = format!(
-                    "Tell the owner the run is finished with this exact message:\n\n{message}"
-                );
-            } else {
-                instruction.push_str(&format!(
-                    " Last, end your reply with this exact message:\n\n{message}"
-                ));
-            }
-        }
         // Surface owner-approved explicit fix scope when build is open after `fix`.
         if step == "build"
             && st.questions.is_empty()
@@ -376,18 +325,9 @@ impl Engine {
                     .collect::<Vec<_>>()
             )
         };
-        let ctx = CheckCtx {
-            eval: self.eval.as_ref(),
-            top: &repo.top,
-            run: &st.run,
-            folder: st.folder(),
-            state_dir: &state_dir,
-            answers: &st.answers,
-            on_done: false,
-        };
         if crate::second_opinion_step::review_like(step.as_str().unwrap_or_default()) {
             may_write =
-                crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
+                crate::second_opinion_step::may_write(ctx, step.as_str().unwrap_or_default());
         }
         if step == "review"
             && let Some(text) = crate::review_step::phase_instruction(&state_dir)
@@ -423,7 +363,7 @@ impl Engine {
             test_modules = adlc_packs::steps::test_module_files(&repo.top);
         }
         if step == "plan-approval"
-            && let Some(paths) = crate::planning::locked_approval_writes(&ctx)
+            && let Some(paths) = crate::planning::locked_approval_writes(ctx)
         {
             may_write = paths;
             instruction.push_str(" The ticket is locked. If the owner asks for a change, edit only spec.md and practices.json and scope both git commands to the changed files, not the run folder.");
@@ -451,12 +391,12 @@ impl Engine {
         let existing_build_brief = crate::build_steps::existing_build_brief(
             existing_request,
             existing_build && crate::premortem_step::has_items(&state_dir),
-            existing_build && crate::build_steps::build_repairs(&ctx),
+            existing_build && crate::build_steps::build_repairs(ctx),
         );
         let existing_build_dispatch_brief = crate::build_steps::existing_build_dispatch_brief(
             existing_request,
             existing_build && crate::premortem_step::has_items(&state_dir),
-            existing_build && crate::build_steps::build_repairs(&ctx),
+            existing_build && crate::build_steps::build_repairs(ctx),
         );
         if existing_build {
             let items = state_dir.join(crate::premortem_step::ITEMS_FILE);
@@ -709,7 +649,7 @@ impl Engine {
             );
         }
         if step == "base-proof" && st.retroactive.is_some() {
-            let repair_paths: Vec<String> = crate::build_steps::planned_repairs(&ctx)
+            let repair_paths: Vec<String> = crate::build_steps::planned_repairs(ctx)
                 .all()
                 .cloned()
                 .collect();
@@ -739,7 +679,7 @@ impl Engine {
             });
             if existing_request {
                 instruction.push_str(&format!(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. When the approved spec marks that work `Not built yet:`, the selected test command must also fail at HEAD until build writes it. Other new tests check the commits and must pass at HEAD. Write tests only in files that the selected test command collects; ADLC refuses a file the runner does not collect and names the command, the file and the log.{names}"));
-            } else if crate::build_steps::repair_tests_needed(&ctx) {
+            } else if crate::build_steps::repair_tests_needed(ctx) {
                 instruction.push_str(&names);
             }
         }
@@ -782,6 +722,228 @@ impl Engine {
                 )
             };
         }
+        if st.builder.as_deref() == Some(st.session.as_str()) {
+            instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
+                let mut text = crate::build_steps::builder_packet(
+                    ctx,
+                    step.as_str().unwrap_or_default(),
+                    joined,
+                    st.builder_step.as_deref(),
+                    st.retroactive.is_some(),
+                    late_test_first,
+                    &st.request,
+                );
+                if st.retroactive.is_some() && step.as_str() == Some("build") {
+                    text.push_str(
+                        &crate::build_steps::EXISTING_REMOVAL_RULE.replace("{folder}", st.folder()),
+                    );
+                }
+                text
+            } else {
+                crate::build_steps::HAND_BACK.into()
+            };
+        } else if Self::is_planner_session(st) {
+            // The planner works only while the plan step waits for it (contract §7.2).
+            instruction = if st.questions.is_empty()
+                && st.waiting_for == WaitingFor::Agent
+                && matches!(step.as_str(), Some("plan" | "questions" | "plan-approval"))
+            {
+                crate::planning::PLANNER_CONTINUE.into()
+            } else {
+                crate::build_steps::HAND_BACK.into()
+            };
+        }
+        if selecting_tests && Self::is_subagent_holder(st) {
+            instruction = crate::build_steps::HAND_BACK.into();
+        } else if selecting_tests {
+            instruction = "Related-test selection is pending. If the selection subagent is still working, wait for its reply. Otherwise call done to see the selection task; do not dispatch a builder or ask the owner to classify tests.".into();
+        }
+        if step == "test-first" {
+            instruction = crate::build_steps::without_missing_formatter(instruction, &repo.top);
+        }
+        if step == "plan-approval" {
+            instruction = super::approval_text(repo, st, &instruction);
+        }
+        let relay = st.questions.iter().any(|q| {
+            !st.eval && !q.id.starts_with("approval-") && !crate::agent_question::marked(st, q)
+        });
+        let owner_prompt_instruction = super::owner_prompt_instruction(&owner_chat);
+        Ok(StepText {
+            step,
+            instruction,
+            may_write,
+            run_top,
+            test_modules,
+            pending_existing_read,
+            existing_build,
+            existing_build_dispatch_brief,
+            review_rebuild,
+            feedback_round,
+            measure_revision,
+            joined,
+            late_test_first,
+            questions,
+            question_prompt,
+            question_page,
+            owner_prompt,
+            owner_prompt_instruction,
+            nothing_to_relay,
+            eval_approved,
+            test_command_question,
+            issue_question,
+            host_question: host_question.is_some(),
+            model_question: model_question.is_some(),
+            selecting_tests,
+            relay,
+            relay_questions_empty: relay_state.questions.is_empty(),
+        })
+    }
+
+    fn packet_body(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        settings: &Settings,
+    ) -> Result<Value, Refusal> {
+        let mut finished_message = None;
+        let (step, mut instruction, may_write) = match self.open_step(st, repo) {
+            Some(step) => (
+                json!(step.id),
+                step.instruction_for(&st.run, st.folder()),
+                step.may_write_for(
+                    &st.run,
+                    st.folder(),
+                    Some(&state::run_dir(&repo.common_dir, &st.run)),
+                ),
+            ),
+            None if st.status == RunStatus::Stopped => (
+                Value::Null,
+                match crate::unresolved::report_of(st) {
+                    Some(report) => format!(
+                        "ADLC ended this run. Show the owner the text below, word for word, and do no more work on it.\n\n{report}"
+                    ),
+                    None => match crate::restart::folder_removal(repo, &st.run) {
+                        Some(removal) => format!(
+                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {} {removal}",
+                            crate::resume::resume_sentence(st)
+                        ),
+                        None => format!(
+                            "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {}",
+                            crate::resume::resume_sentence(st)
+                        ),
+                    },
+                },
+                Vec::new(),
+            ),
+            None => {
+                let finished = self.finished_instruction(st, repo);
+                finished_message = finished.message;
+                (Value::Null, finished.text, Vec::new())
+            }
+        };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let finished = st.status == RunStatus::Finished;
+        let message_last = finished_message.is_some();
+        let mutation_error = finished
+            .then(|| crate::statements::current_mutation_tool_error(&repo.top, &st.run))
+            .flatten();
+        if let Some(error) = &mutation_error {
+            push_finished(
+                &mut instruction,
+                &format!(
+                    " Tell the owner that mutation did not complete: {} The run did not record a mutation pass.",
+                    error.reason
+                ),
+                message_last,
+            );
+        }
+        if finished {
+            let lead = if message_last {
+                " Show these review findings to the owner, in their groups. The run did not fix them. Show each finding as a short card: a heading line with its id, severity and place, then three bullets: Problem, Why it matters and Fix. Use the quoted words as given, add nothing, and do not show the finding's full text. If the owner asks for the full text of one finding, call status and show that finding's text from reviewFindings:"
+            } else {
+                " Then show these review findings to the owner, in their groups. The run did not fix them. Show each finding as a short card: a heading line with its id, severity and place, then three bullets: Problem, Why it matters and Fix. Use the quoted words as given, add nothing, and do not show the finding's full text. If the owner asks for the full text of one finding, call status and show that finding's text from reviewFindings:"
+            };
+            if let Some(findings) = crate::review_findings::sentence(&state_dir, lead) {
+                push_finished(&mut instruction, &findings, message_last);
+            }
+        }
+        if finished {
+            let lead = if message_last {
+                " List these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts. Name covered items in one line with their tests, and list dismissed and unrecorded items as open:"
+            } else {
+                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts. Name covered items in one line with their tests, and list dismissed and unrecorded items as open:"
+            };
+            if let Some(premortem) = crate::premortem_step::sentence(&state_dir, lead) {
+                push_finished(&mut instruction, &premortem, message_last);
+            }
+        }
+        // Report only: ADLC never stops a process (contract §6, "The run end: local servers").
+        if finished && let Some(listeners) = crate::listeners::sentence(&repo.top) {
+            let listeners = if message_last {
+                listeners.replacen(" Then tell", " Tell", 1)
+            } else {
+                listeners
+            };
+            push_finished(&mut instruction, &listeners, message_last);
+        }
+        if let Some(message) = finished_message {
+            if instruction.is_empty() {
+                instruction = format!(
+                    "Tell the owner the run is finished with this exact message:\n\n{message}"
+                );
+            } else {
+                instruction.push_str(&format!(
+                    " Last, end your reply with this exact message:\n\n{message}"
+                ));
+            }
+        }
+        let ctx = CheckCtx {
+            eval: self.eval.as_ref(),
+            top: &repo.top,
+            run: &st.run,
+            folder: st.folder(),
+            state_dir: &state_dir,
+            answers: &st.answers,
+            on_done: false,
+        };
+        let StepText {
+            step,
+            mut instruction,
+            may_write,
+            run_top,
+            test_modules,
+            pending_existing_read,
+            existing_build,
+            existing_build_dispatch_brief,
+            review_rebuild,
+            feedback_round,
+            measure_revision,
+            joined,
+            late_test_first,
+            questions,
+            question_prompt,
+            question_page,
+            owner_prompt,
+            owner_prompt_instruction,
+            nothing_to_relay,
+            eval_approved,
+            test_command_question,
+            issue_question,
+            host_question,
+            model_question,
+            selecting_tests,
+            relay,
+            relay_questions_empty,
+        } = self.step_text(
+            st,
+            repo,
+            settings,
+            &ctx,
+            &state_dir,
+            step,
+            instruction,
+            may_write,
+        )?;
         // While the owner answers a handover of the open step, nothing is dispatched again.
         let handover_open = step.as_str().is_some_and(|step| {
             st.questions
@@ -794,8 +956,8 @@ impl Engine {
                 !pending_existing_read
                     && !test_command_question
                     && !issue_question
-                    && host_question.is_none()
-                    && model_question.is_none()
+                    && !host_question
+                    && !model_question
                     && !review_rebuild
                     && !handover_open
                     && !selecting_tests
@@ -881,49 +1043,12 @@ impl Engine {
             ),
             _ => String::new(),
         };
-        let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
-            instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
-                let mut text = crate::build_steps::builder_packet(
-                    &ctx,
-                    step.as_str().unwrap_or_default(),
-                    joined,
-                    st.builder_step.as_deref(),
-                    st.retroactive.is_some(),
-                    late_test_first,
-                    &st.request,
-                );
-                if st.retroactive.is_some() && step.as_str() == Some("build") {
-                    text.push_str(
-                        &crate::build_steps::EXISTING_REMOVAL_RULE.replace("{folder}", st.folder()),
-                    );
-                }
-                text
+        let dispatch =
+            if st.builder.as_deref() == Some(st.session.as_str()) || Self::is_planner_session(st) {
+                None
             } else {
-                crate::build_steps::HAND_BACK.into()
+                dispatch
             };
-            None
-        } else if Self::is_planner_session(st) {
-            // The planner works only while the plan step waits for it (contract §7.2).
-            instruction = if st.questions.is_empty()
-                && st.waiting_for == WaitingFor::Agent
-                && matches!(step.as_str(), Some("plan" | "questions" | "plan-approval"))
-            {
-                crate::planning::PLANNER_CONTINUE.into()
-            } else {
-                crate::build_steps::HAND_BACK.into()
-            };
-            None
-        } else {
-            dispatch
-        };
-        if selecting_tests && Self::is_subagent_holder(st) {
-            instruction = crate::build_steps::HAND_BACK.into();
-        } else if selecting_tests {
-            instruction = "Related-test selection is pending. If the selection subagent is still working, wait for its reply. Otherwise call done to see the selection task; do not dispatch a builder or ask the owner to classify tests.".into();
-        }
-        if step == "test-first" {
-            instruction = crate::build_steps::without_missing_formatter(instruction, &repo.top);
-        }
         let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
             dispatch.as_ref().is_some_and(|d| {
                 matches!(d.role.as_str(), "planner" | "builder")
@@ -1705,7 +1830,6 @@ impl Engine {
             packet["instruction"] = json!(format!("{text} {instruction}"));
             packet["mutantLeftover"] = leftover;
         }
-        let relay = st.questions.iter().any(can_relay);
         if let Some((place, note)) = crate::proxy_answer::packet_note(repo, st, step_name) {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(match place {
@@ -1784,7 +1908,7 @@ impl Engine {
                     marked.join(", ")
                 )
             };
-            let rest = if relay_state.questions.is_empty() {
+            let rest = if relay_questions_empty {
                 ""
             } else {
                 packet["instruction"].as_str().unwrap_or_default()
@@ -1817,7 +1941,7 @@ impl Engine {
                 }
                 packet["instruction"] = json!(crate::build_steps::HAND_BACK);
             } else if packet.get("questionPrompt").is_some() {
-                packet["instruction"] = json!(super::owner_prompt_instruction(&owner_chat));
+                packet["instruction"] = json!(owner_prompt_instruction);
                 owner_instruction_written = true;
             } else {
                 packet["instruction"] =
@@ -1834,7 +1958,7 @@ impl Engine {
                 .as_str()
                 .is_some_and(|text| text.starts_with(crate::build_steps::HAND_BACK))
         {
-            let text = super::owner_prompt_instruction(&owner_chat);
+            let text = &owner_prompt_instruction;
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!("{} {text}", instruction.trim_end()));
         }

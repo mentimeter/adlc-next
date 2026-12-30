@@ -674,6 +674,15 @@ fn start_without_request_asks_nothing() {
         state["request"],
         "Check the 1 commits on this branch that no run has checked."
     );
+    // A turn end before the first done repeats the live step instruction, not a planner dispatch.
+    let ended = f.ask("turn-ended", json!({}));
+    let nudge = ended["nudge"].as_str().unwrap_or_else(|| panic!("{ended}"));
+    assert!(nudge.contains("The open step is `plan`."), "{ended}");
+    assert!(
+        nudge.contains("Call done: ADLC reads the pull request and the commit messages first."),
+        "{ended}"
+    );
+    assert!(!nudge.contains("Dispatch the planner"), "{ended}");
 }
 
 #[test]
