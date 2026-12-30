@@ -1,7 +1,7 @@
 //! A small Markdown reader for the text of a finding on the run report page: code spans, bold,
 //! italics, bullet lists, fenced code and paragraphs. It reads text that the caller has already
-//! scrubbed and HTML-escaped, so it adds only tags it writes itself, and a link or an image stays
-//! plain text.
+//! scrubbed and HTML-escaped, so it adds only tags it writes itself. A link or an image stays
+//! plain text, except a web link that [`inline_links`] reads.
 
 /// `escaped` as HTML. One paragraph gives inline HTML with no wrapper; more gives blocks.
 pub(crate) fn render(escaped: &str) -> String {
@@ -105,6 +105,35 @@ pub(crate) fn inline(text: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// [`inline`], and each `[label](url)` with an `http://` or `https://` url as a link. It reads
+/// text that the escape of the run report wrote, where `[` and `]` are `&#91;` and `&#93;`. A
+/// link inside a code span, or with another url, stays text.
+pub(crate) fn inline_links(text: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| {
+        Regex::new(r"&#91;((?:[^&]|&(?:[^#]|#[^9]|#9[^13]))+?)&#93;\((https?://[^\s()<>]+)\)")
+            .unwrap()
+    });
+    let html = inline(text);
+    let mut out = String::with_capacity(html.len());
+    let mut end = 0;
+    for found in link.captures_iter(&html) {
+        let whole = found.get(0).unwrap();
+        let before = &html[..whole.start()];
+        if before.matches("<code>").count() > before.matches("</code>").count() {
+            continue;
+        }
+        out.push_str(&html[end..whole.start()]);
+        out.push_str(&format!("<a href=\"{}\">{}</a>", &found[2], &found[1]));
+        end = whole.end();
+    }
+    out.push_str(&html[end..]);
     out
 }
 
