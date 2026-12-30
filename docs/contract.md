@@ -12576,9 +12576,11 @@ build of its source") and the advisories:
 - The target waits `waitHours` after its publish time. It does not wait when the core is in a `bad` advisory whose
   `fixedIn` is the target, or when the core is below a `minimum` advisory. A release without a publish time waits.
 - After a failed install of the same target, ADLC waits 6 hours before it tries again.
-- When it installs, `start` starts `adlc-next __auto-update <tag>` as a process of its own, in its own process group,
-  in the repository's folder, and does not wait for it. The install never runs inside the request. The next request
-  uses the new core, as after any update ("Restart", above).
+- When it installs, `start` starts `adlc-next __auto-update <tag> <repository> <sha256>` as a process of its own, in
+  its own process group, and does not wait for it. `<sha256>` is the hash of the installed binary at that moment. The
+  process works in the root folder, not in the repository, so a relative `PATH` entry names no program of the
+  repository. The install never runs inside the request. The next request uses the new core, as after any update
+  ("Restart", above).
 
 **It never runs** in an eval, with an empty `ADLC_NEXT_REPOS`, under cargo, or when `adlc-next update` would refuse:
 on a computer other than macOS or Linux, for an npm install, or for a program started under another name, such as a
@@ -12590,13 +12592,21 @@ question, and no removal of idle worktrees.
 
 1. It takes the install lock beside the binary ("One install at a time", above). When another install holds it, the
    install stops and says nothing. So of two sessions that start at the same time, the second one skips.
-2. It reads the release again, and stops when it is not newer than the running core.
-3. It downloads the release and checks it against `SHA256SUMS`, and the new binary must report `adlc-next <version>`.
-4. It asks the new build about the open runs of the repository with `__open-runs` ("Open runs", above). When a run
-   would go back a step or be refused, it installs nothing and says nothing. A later `start` tries again.
-5. It keeps the replaced build ("The kept build", §13) and replaces the binary with the atomic rename.
-6. It runs the new binary's `doctor`. When doctor fails, it puts the old binary back with the same atomic rename and
-   runs the old binary's `doctor`, so the plugin matches the old core again.
+2. When the installed binary no longer has the `<sha256>` of `start`, another install finished first. The install
+   stops and says nothing, so it never replaces a newer binary.
+3. It finds `gh` and `tar` with the trusted lookup: absolute `PATH` folders outside the repository's checkout, with
+   safe owners and write rights, or the `gh` that `ADLC_NEXT_GH` names. It runs only those two programs, each for at
+   most 10 minutes, so a program that hangs cannot hold the install lock.
+4. It reads the release again, and stops when it is not newer than the running core.
+5. It downloads the release and checks it against `SHA256SUMS`, and the new binary must report `adlc-next <version>`.
+6. It asks the new build about the open runs of the repository with `__open-runs` ("Open runs", above). When a run
+   would go back a step or be refused, or when the new build gives no list, it installs nothing and says nothing. A
+   later `start` tries again.
+7. It keeps the replaced build ("The kept build", §13) for the open runs of the repository, and replaces the binary
+   with the atomic rename.
+8. It runs the new binary's `doctor`. When doctor fails, it puts the old binary back with the same atomic rename and
+   runs the old binary's `doctor`, so the plugin matches the old core again. Each doctor writes its own log. When the
+   old binary cannot be put back, no doctor runs again.
 
 **Failures** never stop anything. A download, checksum, write, lock or doctor failure keeps the installed core,
 says so once, and waits 6 hours before the same target. A held lock is not a failure.

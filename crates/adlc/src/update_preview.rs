@@ -164,7 +164,7 @@ pub fn warning_for(
 
 /// What the new build at `binary` says about the open runs of the repository that holds `cwd`,
 /// or `None` when it gives no answer: a path that is not absolute, a build that does not start,
-/// that fails or that does not know the verb.
+/// that fails, that does not know the verb or that prints no JSON.
 pub(crate) fn answer(binary: &Path, cwd: Option<&Path>) -> Option<Value> {
     if !binary.is_absolute() {
         return None;
@@ -177,11 +177,12 @@ pub(crate) fn answer(binary: &Path, cwd: Option<&Path>) -> Option<Value> {
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    let output = command.output().ok()?;
+    // A new binary that was just written can be busy for a moment.
+    let output = crate::update::retry_busy(|| command.output()).ok()?;
     if !output.status.success() {
         return None;
     }
-    Some(serde_json::from_slice(&output.stdout).unwrap_or_default())
+    serde_json::from_slice(&output.stdout).ok()
 }
 
 /// Whether the answer of [`open_runs`] names a run that goes back a step or that the new build

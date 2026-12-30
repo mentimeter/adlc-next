@@ -431,13 +431,20 @@ fn only_a_run_that_goes_back_or_is_refused_holds_an_update_back() {
     }
 }
 
-/// A fake installed core of version 0.1.0 and a release v0.2.0 with a raw download, its
-/// checksum and a fake `gh`. The new core fails doctor when `doctor-fail` exists, and answers
-/// `__open-runs` from `open-runs.json`.
+/// A fake installed adlc-next of version 0.1.0 and a release v0.2.0 with a raw download, its
+/// checksum and a fake `gh` that only the install's own tool list names.
+///
+/// - The new binary fails doctor when `doctor-fail` exists. The old one writes `old-doctor` when
+///   its doctor runs.
+/// - The new binary answers `__open-runs` from `open-runs.json`, fails when `open-runs-fail`
+///   exists and prints no JSON when `open-runs-bad` exists.
+/// - `gh` hangs when `hang` exists, and fails a download when `offline` exists.
 struct Fixture {
     _outside: testutil::Scratch,
     fix: PathBuf,
     exe: PathBuf,
+    /// The SHA-256 of the installed binary when the fixture was made.
+    expected: String,
 }
 
 impl Drop for Fixture {
@@ -448,7 +455,20 @@ impl Drop for Fixture {
 
 fn core_script(version: &str, fix: &Path) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo \"adlc-next {version}\";;\ndoctor) if [ '{version}' = 0.2.0 ] && [ -e '{fix}/doctor-fail' ]; then echo 'the plugin pin is wrong'; exit 1; fi; echo ok;;\n__open-runs) if [ -f '{fix}/open-runs.json' ]; then cat '{fix}/open-runs.json'; else echo '[]'; fi;;\nesac\n",
+        r#"#!/bin/sh
+FIX='{fix}'
+case "$1" in
+--version) echo "adlc-next {version}";;
+doctor)
+  if [ '{version}' = 0.1.0 ]; then : > "$FIX/old-doctor"; fi
+  if [ '{version}' = 0.2.0 ] && [ -e "$FIX/doctor-fail" ]; then echo 'the plugin pin is wrong'; exit 1; fi
+  echo ok;;
+__open-runs)
+  if [ -e "$FIX/open-runs-fail" ]; then exit 1; fi
+  if [ -e "$FIX/open-runs-bad" ]; then echo 'not json'; exit 0; fi
+  if [ -f "$FIX/open-runs.json" ]; then cat "$FIX/open-runs.json"; else echo '[]'; fi;;
+esac
+"#,
         fix = fix.display()
     )
 }
@@ -484,6 +504,7 @@ fn fixture(label: &str) -> Option<Fixture> {
     let gh = format!(
         r#"#!/bin/sh
 FIX='{fix}'
+if [ -e "$FIX/hang" ]; then exec sleep 30; fi
 if [ "$1" = api ]; then
   f="$FIX/release-${{2##*/}}.json"
   if [ -f "$f" ]; then cat "$f"; exit 0; fi
@@ -505,29 +526,57 @@ exit 1
 "#,
         fix = fix.display()
     );
+    // The fake `gh` is not on PATH and not a test hook: only the install's tool list names it.
     testutil::write_executable(&fix.join("gh"), &gh, 0o755);
-    test_hooks::set_program("gh", fix.join("gh"));
     let exe = exe.canonicalize().unwrap();
     test_hooks::set_exe(Some(exe.clone()));
+    let expected = update::sha256_file(&exe).ok().unwrap();
     Some(Fixture {
         _outside: outside,
         fix,
         exe,
+        expected,
     })
 }
 
 impl Fixture {
-    fn install(&self, now: i64) -> Done {
+    fn tools(&self) -> Result<Vec<(&'static str, PathBuf)>, Failure> {
+        if self.fix.join("no-tools").exists() {
+            return Err(Failure::new(
+                "Cannot find gh outside the checkout.",
+                "Install gh.",
+            ));
+        }
+        Ok(vec![
+            ("gh", self.fix.join("gh")),
+            ("tar", PathBuf::from("/usr/bin/tar")),
+        ])
+    }
+
+    fn install_as(&self, core: &str, now: i64) -> Done {
+        let tools = || self.tools();
+        let limit = if self.fix.join("hang").exists() {
+            Duration::ZERO
+        } else {
+            TOOL_LIMIT
+        };
         Install {
             tag: "v0.2.0",
-            core: "0.1.0",
+            core,
             exe: &self.exe,
-            cwd: &self.fix,
+            expected: &self.expected,
+            repo: &self.fix,
             state: &self.fix.join("state/auto-update.json"),
             now,
             notes: Some("Faster review.".into()),
+            tools: &tools,
+            limit,
         }
         .run()
+    }
+
+    fn install(&self, now: i64) -> Done {
+        self.install_as("0.1.0", now)
     }
 
     fn installed(&self) -> String {
@@ -539,73 +588,140 @@ impl Fixture {
     }
 }
 
+/// A file that a row writes in the fixture folder.
+fn touch(name: &'static str) -> impl Fn(&Fixture) {
+    move |f: &Fixture| std::fs::write(f.fix.join(name), "").unwrap()
+}
+
 #[test]
 fn an_install_replaces_the_core_or_keeps_it_and_waits() {
-    // (name, set-up, result, installed core after, a failure kept)
-    type Row = (
-        &'static str,
-        &'static dyn Fn(&Fixture),
-        &'static str,
-        &'static str,
+    let checksum = |f: &Fixture| {
+        std::fs::write(
+            f.fix.join("assets/SHA256SUMS"),
+            format!("{}  x\n", "0".repeat(64)),
+        )
+        .unwrap()
+    };
+    let refused = |f: &Fixture| {
+        std::fs::write(
+            f.fix.join("open-runs.json"),
+            json!([{"run":"R-1","result":"refuse"}]).to_string(),
+        )
+        .unwrap()
+    };
+    let back = |f: &Fixture| {
+        std::fs::write(
+            f.fix.join("open-runs.json"),
+            json!([{"run":"R-1","result":"back","step":"build"}]).to_string(),
+        )
+        .unwrap()
+    };
+    // Another install put a newer binary in place after `start` decided.
+    let replaced = |f: &Fixture| {
+        testutil::write_executable(&f.exe, &core_script("0.3.0", &f.fix), 0o755);
+    };
+    let (offline, doctor, preview_fails, preview_bad, hang, no_tools) = (
+        touch("offline"),
+        touch("doctor-fail"),
+        touch("open-runs-fail"),
+        touch("open-runs-bad"),
+        touch("hang"),
+        touch("no-tools"),
+    );
+    // (name, set-up, result, the words of a failure, installed binary after, the old doctor ran)
+    type Row<'a> = (
+        &'a str,
+        &'a dyn Fn(&Fixture),
+        &'a str,
+        &'a str,
+        &'a str,
         bool,
     );
-    let rows: [Row; 6] = [
-        ("success", &|_| {}, "installed", "adlc-next 0.2.0", false),
+    let rows: [Row; 11] = [
+        // Only the tool list names the fake `gh`: without the pin, `gh` on PATH would run.
+        (
+            "success",
+            &|_| {},
+            "installed",
+            "",
+            "adlc-next 0.2.0",
+            false,
+        ),
         (
             "checksum mismatch",
-            &|f| {
-                std::fs::write(
-                    f.fix.join("assets/SHA256SUMS"),
-                    format!("{}  x\n", "0".repeat(64)),
-                )
-                .unwrap()
-            },
+            &checksum,
             "failed",
+            "",
             "adlc-next 0.1.0",
-            true,
+            false,
         ),
-        (
-            "offline",
-            &|f| std::fs::write(f.fix.join("offline"), "").unwrap(),
-            "failed",
-            "adlc-next 0.1.0",
-            true,
-        ),
+        ("offline", &offline, "failed", "", "adlc-next 0.1.0", false),
         (
             "doctor fails, the old core comes back",
-            &|f| std::fs::write(f.fix.join("doctor-fail"), "").unwrap(),
+            &doctor,
             "failed",
+            "The old core is back.",
             "adlc-next 0.1.0",
             true,
         ),
         (
             "an open run is refused",
-            &|f| {
-                std::fs::write(
-                    f.fix.join("open-runs.json"),
-                    json!([{"run":"R-1","result":"refuse"}]).to_string(),
-                )
-                .unwrap()
-            },
+            &refused,
             "skipped",
+            "",
             "adlc-next 0.1.0",
             false,
         ),
         (
             "an open run goes back",
-            &|f| {
-                std::fs::write(
-                    f.fix.join("open-runs.json"),
-                    json!([{"run":"R-1","result":"back","step":"build"}]).to_string(),
-                )
-                .unwrap()
-            },
+            &back,
             "skipped",
+            "",
+            "adlc-next 0.1.0",
+            false,
+        ),
+        (
+            "the preview fails",
+            &preview_fails,
+            "skipped",
+            "",
+            "adlc-next 0.1.0",
+            false,
+        ),
+        (
+            "the preview prints no JSON",
+            &preview_bad,
+            "skipped",
+            "",
+            "adlc-next 0.1.0",
+            false,
+        ),
+        (
+            "another install replaced the binary",
+            &replaced,
+            "skipped",
+            "",
+            "adlc-next 0.3.0",
+            false,
+        ),
+        (
+            "gh hangs",
+            &hang,
+            "failed",
+            "did not finish within",
+            "adlc-next 0.1.0",
+            false,
+        ),
+        (
+            "no trusted gh",
+            &no_tools,
+            "failed",
+            "Cannot find gh outside the checkout.",
             "adlc-next 0.1.0",
             false,
         ),
     ];
-    for (name, set_up, result, after, failure) in rows {
+    for (name, set_up, result, words, after, old_doctor) in rows {
         let Some(f) = fixture(&format!("auto-update-{}", name.replace([' ', ','], "-"))) else {
             return;
         };
@@ -613,12 +729,17 @@ fn an_install_replaces_the_core_or_keeps_it_and_waits() {
         let done = f.install(PUBLISHED);
         let got = match &done {
             Done::Installed => "installed",
-            Done::Failed(_) => "failed",
+            Done::Failed(why) => {
+                assert!(why.contains(words), "{name}: {why}");
+                "failed"
+            }
             Done::Skipped(_) => "skipped",
         };
         assert_eq!(got, result, "{name}: {done:?}");
         assert_eq!(f.installed(), after, "{name}");
+        assert_eq!(f.fix.join("old-doctor").exists(), old_doctor, "{name}");
         let state = f.state();
+        let failure = result == "failed";
         assert_eq!(state.failed.is_some(), failure, "{name}: {state:?}");
         if result == "installed" {
             assert_eq!(
@@ -651,16 +772,125 @@ fn a_held_lock_or_an_older_release_changes_nothing() {
     let lock = UpdateLock::take(&f.exe).ok().unwrap();
     assert_eq!(f.install(PUBLISHED), Done::Skipped("another install runs"));
     drop(lock);
-    let newer = Install {
-        tag: "v0.2.0",
-        core: "0.2.0",
-        exe: &f.exe,
-        cwd: &f.fix,
-        state: &f.fix.join("state/auto-update.json"),
-        now: PUBLISHED,
-        notes: None,
-    };
-    assert_eq!(newer.run(), Done::Skipped("not newer"));
+    assert_eq!(f.install_as("0.2.0", PUBLISHED), Done::Skipped("not newer"));
     assert_eq!(f.installed(), "adlc-next 0.1.0");
     assert_eq!(f.state(), State::default());
+}
+
+#[test]
+fn the_tools_come_only_from_trusted_folders_outside_the_checkout() {
+    if !cfg!(unix) {
+        return;
+    }
+    let repo = testutil::temp_repo("auto-update-tools-repo");
+    let outside = testutil::temp_dir("auto-update-tools-outside");
+    let inside = repo.join("bin");
+    std::fs::create_dir_all(&inside).unwrap();
+    for folder in [&inside, &outside.to_path_buf()] {
+        for name in ["gh", "tar"] {
+            testutil::write_executable(&folder.join(name), "#!/bin/sh\nexit 0\n", 0o755);
+        }
+    }
+    let outside = outside.canonicalize().unwrap();
+    let explicit = outside.join("gh");
+    // (name, PATH folders, ADLC_NEXT_GH, the folder of gh and tar, or none)
+    type Row<'a> = (&'a str, Vec<PathBuf>, Option<&'a Path>, Option<PathBuf>);
+    let rows: [Row; 4] = [
+        (
+            "the checkout's folder is skipped",
+            vec![inside.clone(), outside.clone()],
+            None,
+            Some(outside.clone()),
+        ),
+        (
+            "a relative folder is skipped",
+            vec![PathBuf::from("bin"), outside.clone()],
+            None,
+            Some(outside.clone()),
+        ),
+        (
+            "only the checkout's folder",
+            vec![inside.clone()],
+            None,
+            None,
+        ),
+        (
+            "ADLC_NEXT_GH names gh",
+            vec![outside.clone()],
+            Some(&explicit),
+            Some(outside.clone()),
+        ),
+    ];
+    for (name, paths, explicit, folder) in rows {
+        let found = resolve_tools(&repo, paths, explicit);
+        match folder {
+            Some(folder) => {
+                let found = found.unwrap_or_else(|failure| panic!("{name}: {}", failure.message));
+                assert_eq!(
+                    found,
+                    vec![("gh", folder.join("gh")), ("tar", folder.join("tar"))],
+                    "{name}"
+                );
+            }
+            None => assert!(found.is_err(), "{name}"),
+        }
+    }
+}
+
+#[test]
+fn only_a_process_that_update_accepts_updates_itself() {
+    let accepted = Process {
+        check_allowed: true,
+        eval: false,
+        unix: true,
+        named_core: true,
+        npm: false,
+    };
+    // (name, process, refused)
+    let rows = [
+        ("accepted", accepted, false),
+        (
+            "empty ADLC_NEXT_REPOS or cargo",
+            Process {
+                check_allowed: false,
+                ..accepted
+            },
+            true,
+        ),
+        (
+            "eval",
+            Process {
+                eval: true,
+                ..accepted
+            },
+            true,
+        ),
+        (
+            "not macOS or Linux",
+            Process {
+                unix: false,
+                ..accepted
+            },
+            true,
+        ),
+        (
+            "a link of another name",
+            Process {
+                named_core: false,
+                ..accepted
+            },
+            true,
+        ),
+        (
+            "npm",
+            Process {
+                npm: true,
+                ..accepted
+            },
+            true,
+        ),
+    ];
+    for (name, process, refused) in rows {
+        assert_eq!(process.refused(), refused, "{name}");
+    }
 }

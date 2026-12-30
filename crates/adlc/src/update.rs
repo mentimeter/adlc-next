@@ -766,16 +766,14 @@ fn extract(archive: &Path, into: &Path) -> Result<PathBuf, Failure> {
         )
     };
     let tar = |args: &[&std::ffi::OsStr]| {
-        Command::new(program("tar"))
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| {
-                Failure::new(
-                    format!("Cannot run tar: {error}."),
-                    "Install tar and put it on PATH, then retry.",
-                )
-            })
+        let mut command = Command::new(program("tar"));
+        command.args(args).stdin(Stdio::null());
+        output_within_limit(&mut command).map_err(|error| {
+            Failure::new(
+                format!("Cannot run tar: {error}."),
+                "Install tar and put it on PATH, then retry.",
+            )
+        })
     };
     let listing = tar(&["-tzf".as_ref(), archive.as_os_str()])?;
     if !listing.status.success() {
@@ -1505,26 +1503,41 @@ pub(crate) fn check_version(binary: &Path, expected: Option<&str>) -> Result<Str
 /// Before the rename, the replaced build is kept for the open runs that it started (contract §13, "The kept
 /// build"). The answer holds the lines to print when that failed: the update goes on without a copy.
 pub(crate) fn swap(new: &Path, target: &Path) -> Result<Vec<String>, Failure> {
-    replace(new, target, None, true)
+    let cwd = std::env::current_dir().ok();
+    replace(new, target, None, Some(cwd.as_deref()))
 }
 
 /// [`swap`], but only when the new binary's bytes have the SHA-256 `expected`. The bytes are read once:
 /// the hash and the staged copy come from the same read, so a file changed after its check is not installed.
 pub(crate) fn swap_checked(new: &Path, target: &Path, expected: &str) -> Result<(), Failure> {
-    replace(new, target, Some(expected), true).map(|_| ())
+    let cwd = std::env::current_dir().ok();
+    replace(new, target, Some(expected), Some(cwd.as_deref())).map(|_| ())
+}
+
+/// [`swap_checked`], with the kept build recording the open runs of the repository that holds
+/// `cwd`, not of the process's working folder.
+pub(crate) fn swap_checked_for(
+    new: &Path,
+    target: &Path,
+    expected: &str,
+    cwd: &Path,
+) -> Result<(), Failure> {
+    replace(new, target, Some(expected), Some(Some(cwd))).map(|_| ())
 }
 
 /// Put the build that a failed automatic update replaced back in place, with the same atomic
 /// rename. It keeps no copy: the build that it replaces never ran a request.
 pub(crate) fn put_back(old: &Path, target: &Path) -> Result<(), Failure> {
-    replace(old, target, None, false).map(|_| ())
+    replace(old, target, None, None).map(|_| ())
 }
 
+/// `keep` is `None` to keep no copy of the replaced build, or the folder whose repository's open
+/// runs the kept copy records.
 fn replace(
     new: &Path,
     target: &Path,
     expected: Option<&str>,
-    keep: bool,
+    keep: Option<Option<&Path>>,
 ) -> Result<Vec<String>, Failure> {
     use sha2::{Digest, Sha256};
     let folder = target.parent().unwrap_or(Path::new("."));
@@ -1549,14 +1562,9 @@ fn replace(
         }
     }
     // Keep the build that this rename replaces, then clean up the folder of kept builds.
-    let notes = if keep {
-        crate::kept_build::keep_replaced(
-            target,
-            std::env::current_dir().ok().as_deref(),
-            crate::worktree::now_secs(),
-        )
-    } else {
-        Vec::new()
+    let notes = match keep {
+        Some(cwd) => crate::kept_build::keep_replaced(target, cwd, crate::worktree::now_secs()),
+        None => Vec::new(),
     };
     let nanos = adlc_base::clock::system_now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1795,6 +1803,75 @@ impl UpdateLock {
 thread_local! {
     static PINNED: std::cell::RefCell<std::collections::BTreeMap<&'static str, PathBuf>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static LIMIT: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// A time limit for each `gh` and `tar` that this thread runs while the guard lives. An install
+/// that nobody watches, such as an automatic update, sets one, so a program that hangs cannot
+/// hold the install lock forever. The previous limit comes back on drop.
+pub(crate) struct Limited(Option<std::time::Duration>);
+
+impl Limited {
+    pub(crate) fn new(limit: std::time::Duration) -> Self {
+        Self(LIMIT.with(|cell| cell.replace(Some(limit))))
+    }
+}
+
+impl Drop for Limited {
+    fn drop(&mut self) {
+        LIMIT.with(|cell| cell.set(self.0));
+    }
+}
+
+/// The command's output, within the thread's [`Limited`] limit when one is set. At the limit,
+/// the program is killed and the answer is a `TimedOut` error.
+fn output_within_limit(command: &mut Command) -> io::Result<std::process::Output> {
+    let Some(limit) = LIMIT.with(std::cell::Cell::get) else {
+        return retry_busy(|| command.output());
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = retry_busy(|| command.spawn())?;
+    let read = |pipe: Option<Box<dyn io::Read + Send>>| {
+        let (send, receive) = std::sync::mpsc::channel();
+        if let Some(mut pipe) = pipe {
+            let _ = std::thread::Builder::new().spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                let _ = send.send(bytes);
+            });
+        }
+        receive
+    };
+    let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let deadline = adlc_base::clock::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("it did not finish within {} s", limit.as_secs()),
+            ));
+        }
+        std::thread::sleep(adlc_base::clock::poll_slice(
+            std::time::Duration::from_millis(20).min(remaining),
+        ));
+    };
+    // A child of the program may keep a pipe open; wait for the output only until the limit.
+    let take = |receive: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let remaining = deadline.saturating_duration_since(adlc_base::clock::now());
+        receive.recv_timeout(remaining).unwrap_or_default()
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: take(stdout),
+        stderr: take(stderr),
+    })
 }
 
 /// Programs that this thread must run by an exact path while the guard lives: the ones that an owner's
@@ -1951,17 +2028,17 @@ impl GhError {
 
 fn gh(args: &[&str]) -> Result<Vec<u8>, GhError> {
     let action = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-    let output = Command::new(program("gh"))
+    let mut command = Command::new(program("gh"));
+    command
         .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| GhError {
-            action: action.clone(),
-            stderr: error.to_string(),
-            missing: error.kind() == io::ErrorKind::NotFound,
-        })?;
+        .stdin(Stdio::null());
+    let output = output_within_limit(&mut command).map_err(|error| GhError {
+        action: action.clone(),
+        stderr: error.to_string(),
+        missing: error.kind() == io::ErrorKind::NotFound,
+    })?;
     if output.status.success() {
         Ok(output.stdout)
     } else {

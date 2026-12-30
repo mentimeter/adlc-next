@@ -194,15 +194,39 @@ fn state_file() -> Option<PathBuf> {
     crate::dashboard::repos::state_folder().map(|folder| folder.join(STATE_FILE))
 }
 
-/// Whether `adlc-next update` would refuse in this process, or the process must never update:
-/// an eval, an empty `ADLC_NEXT_REPOS` or cargo (as for the update check), a computer other than
-/// macOS or Linux, an npm install, or a program started under another name, such as a link.
-fn refused_here(eval: bool) -> bool {
-    !crate::stale_adlc::check_allowed(eval)
-        || crate::eval::process_env().is_some()
-        || !cfg!(unix)
-        || !update::started_as_core()
-        || update::running_exe().map_or(true, |exe| update::installed_by_npm(&exe))
+/// What this process is, for the cases where an automatic update never runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Process {
+    /// The update check may run: no eval run, a personal state folder, and not under cargo.
+    pub check_allowed: bool,
+    /// The process is an eval process.
+    pub eval: bool,
+    /// The computer is macOS or Linux.
+    pub unix: bool,
+    /// The program was started under the name `adlc-next`, not through a link of another name.
+    pub named_core: bool,
+    /// The binary is in an npm platform package.
+    pub npm: bool,
+}
+
+impl Process {
+    fn current(eval: bool) -> Self {
+        Self {
+            check_allowed: crate::stale_adlc::check_allowed(eval),
+            eval: eval || crate::eval::process_env().is_some(),
+            unix: cfg!(unix),
+            named_core: update::started_as_core(),
+            npm: update::running_exe().map_or(true, |exe| update::installed_by_npm(&exe)),
+        }
+    }
+
+    /// Whether `adlc-next update` would refuse in this process, or the process must never update:
+    /// an eval, an empty `ADLC_NEXT_REPOS` or cargo (as for the update check), a computer other
+    /// than macOS or Linux, an npm install, or a program started under another name, such as a
+    /// link.
+    pub(crate) fn refused(self) -> bool {
+        !self.check_allowed || self.eval || !self.unix || !self.named_core || self.npm
+    }
 }
 
 /// At `start`: the notice of the last automatic update, and the release to install after the
@@ -227,7 +251,7 @@ pub(crate) fn at_start(
     let facts = Facts {
         on: settings.auto_on(personal),
         release_build: crate::build_info::release_build(),
-        refused: refused_here(st.eval),
+        refused: Process::current(st.eval).refused(),
         core: core.to_owned(),
         now: jiff::Timestamp::now().as_second(),
         wait_hours: settings.wait_hours,
@@ -255,8 +279,11 @@ pub(crate) fn at_start(
     }
 }
 
-/// Start `adlc-next __auto-update <tag>` in the repository's folder, as a process of its own.
-/// ADLC does not wait for it: the reply goes out at once. Any failure to start is silent.
+/// Start `adlc-next __auto-update <tag> <repository> <sha256>` as a process of its own, in a
+/// neutral working folder, so a relative `PATH` entry cannot name a program of the repository.
+/// `<sha256>` is the hash of the installed binary now: the install changes nothing when another
+/// install replaced it first. ADLC does not wait for the process: the reply goes out at once.
+/// Any failure to start is silent.
 pub(crate) fn spawn(top: &Path, tag: &str) {
     if !update::is_release_tag(tag) {
         return;
@@ -264,11 +291,16 @@ pub(crate) fn spawn(top: &Path, tag: &str) {
     let Ok(exe) = update::running_exe() else {
         return;
     };
+    let Ok(expected) = update::sha256_file(&exe) else {
+        return;
+    };
     let mut command = std::process::Command::new(exe);
     command
         .arg(VERB)
         .arg(tag)
-        .current_dir(top)
+        .arg(top)
+        .arg(expected)
+        .current_dir(std::path::MAIN_SEPARATOR_STR)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -285,12 +317,42 @@ pub(crate) fn spawn(top: &Path, tag: &str) {
     }
 }
 
+/// How long each `gh` and `tar` of an automatic update may run. Nobody watches the install, so a
+/// program that hangs must not hold the install lock forever.
+const TOOL_LIMIT: Duration = Duration::from_secs(600);
+
+/// The `gh` and `tar` that an automatic update runs, by the trusted lookup: absolute `PATH`
+/// folders outside the repository's checkout, owned by the person or the system, and the `gh`
+/// that `ADLC_NEXT_GH` names.
+pub(crate) fn resolve_tools(
+    repo: &Path,
+    paths: Vec<PathBuf>,
+    explicit_gh: Option<&Path>,
+) -> Result<Vec<(&'static str, PathBuf)>, Failure> {
+    let failed =
+        |error: adlc_base::Error| Failure::new(error.message.trim_end(), error.next.trim_end());
+    adlc_base::program::with_working_directory(repo, || {
+        let gh = adlc_base::program::trusted_program_on_path(
+            "gh",
+            repo,
+            paths.clone(),
+            false,
+            explicit_gh,
+        )
+        .map_err(failed)?;
+        let tar = adlc_base::program::trusted_program_on_path("tar", repo, paths, false, None)
+            .map_err(failed)?;
+        Ok(vec![("gh", gh.executable), ("tar", tar.executable)])
+    })
+}
+
 /// What one install did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Done {
     Installed,
-    /// Nothing changed, and nothing is said: another install holds the lock, an open run would go
-    /// back a step or be refused, the target is not newer, or the last failure is recent.
+    /// Nothing changed, and nothing is said: another install holds the lock or replaced the core
+    /// first, an open run would go back a step or be refused, the new build did not say what it
+    /// does with the open runs, the target is not newer, or the last failure is recent.
     Skipped(&'static str),
     /// Nothing changed, or the old core is back. The next `start` says why once.
     Failed(String),
@@ -302,22 +364,27 @@ pub(crate) struct Install<'a> {
     /// The version of the running core.
     pub core: &'a str,
     pub exe: &'a Path,
-    /// The folder whose repository's open runs the new build must keep.
-    pub cwd: &'a Path,
+    /// The SHA-256 of the binary at `exe` when `start` decided. Another binary there means that
+    /// another install finished first.
+    pub expected: &'a str,
+    /// The repository whose open runs the new build must keep.
+    pub repo: &'a Path,
     pub state: &'a Path,
     pub now: i64,
     /// The first line of the release notes, from the update check.
     pub notes: Option<String>,
+    /// The `gh` and `tar` to run, found by [`resolve_tools`].
+    pub tools: &'a dyn Fn() -> Result<Vec<(&'static str, PathBuf)>, Failure>,
+    /// How long each `gh` and `tar` may run: [`TOOL_LIMIT`].
+    pub limit: Duration,
 }
 
 impl Install<'_> {
     pub(crate) fn run(&self) -> Done {
         let mut state = State::read(self.state);
-        if state
-            .failed
-            .as_ref()
-            .is_some_and(|(tag, at, _, _)| tag == self.tag && self.now - at < BACKOFF_SECONDS)
-        {
+        if state.failed.as_ref().is_some_and(|(tag, at, _, _)| {
+            tag == self.tag && self.now.saturating_sub(*at) < BACKOFF_SECONDS
+        }) {
             return Done::Skipped("failed recently");
         }
         let done = match self.install() {
@@ -344,6 +411,13 @@ impl Install<'_> {
         let Some(_lock) = UpdateLock::try_take(self.exe)? else {
             return Ok(Done::Skipped("another install runs"));
         };
+        // Another install finished before this one took the lock: its core stays.
+        if update::sha256_file(self.exe)? != self.expected {
+            return Ok(Done::Skipped("another install replaced the core"));
+        }
+        let tools = (self.tools)()?;
+        let _pinned = update::Pinned::new(&tools);
+        let _limited = update::Limited::new(self.limit);
         let release: Release = update::release_by_tag(self.tag)?;
         // Never an older release, and never the same one.
         if update::compare_versions(&release.version, self.core)
@@ -354,11 +428,17 @@ impl Install<'_> {
         let folder = TempFolder::new()?;
         let fetched = update::fetch_release(&release, &folder.0, &mut |_| {})?;
         update::check_version(&fetched.binary, Some(&release.version))?;
-        // The new build must keep every open run of this repository where it is.
-        if crate::update_preview::answer(&fetched.binary, Some(self.cwd))
-            .is_some_and(|runs| crate::update_preview::holds_back(&runs))
-        {
-            return Ok(Done::Skipped("an open run would go back or be refused"));
+        // The new build must say that it keeps every open run of this repository where it is.
+        match crate::update_preview::answer(&fetched.binary, Some(self.repo)) {
+            Some(runs) if runs.is_array() && !crate::update_preview::holds_back(&runs) => {}
+            Some(runs) if runs.is_array() => {
+                return Ok(Done::Skipped("an open run would go back or be refused"));
+            }
+            _ => {
+                return Ok(Done::Skipped(
+                    "the new build did not answer about open runs",
+                ));
+            }
         }
         // A copy of the running build, to put back when doctor fails.
         let old = folder.0.join("previous-adlc-next");
@@ -368,57 +448,99 @@ impl Install<'_> {
                 "Check the temporary folder.",
             )
         })?;
-        update::swap_checked(&fetched.binary, self.exe, &fetched.binary_sha256)?;
-        let (passed, output) = update::doctor_quiet(self.exe, &folder.0, DOCTOR_LIMIT);
+        update::swap_checked_for(&fetched.binary, self.exe, &fetched.binary_sha256, self.repo)?;
+        // Each doctor writes its log in a folder of its own.
+        let doctor_folder = |name: &str| {
+            let path = folder.0.join(name);
+            std::fs::create_dir(&path).map(|()| path).map_err(|error| {
+                Failure::new(
+                    format!("Cannot make a folder for doctor's log: {error}."),
+                    "Check the temporary folder.",
+                )
+            })
+        };
+        let (passed, output) = update::doctor_quiet(self.exe, &doctor_folder("new")?, DOCTOR_LIMIT);
         if passed {
             return Ok(Done::Installed);
         }
-        let back = update::put_back(&old, self.exe);
-        // The old core's doctor puts its own plugin code back.
-        let _ = update::doctor_quiet(self.exe, &folder.0, DOCTOR_LIMIT);
         let why: String = output
             .chars()
             .filter(|c| !c.is_control())
             .take(300)
             .collect();
-        Err(match back {
-            Ok(()) => Failure::new(
-                format!("doctor of {} reported a problem: {why}", self.tag),
-                "The old core is back.",
-            ),
-            Err(failure) => Failure::new(
+        if let Err(failure) = update::put_back(&old, self.exe) {
+            // The new core stays: its doctor must not run again, and the old one is not there.
+            return Err(Failure::new(
                 format!(
                     "doctor of {} reported a problem: {why} The old core could not be put back: {}",
                     self.tag, failure.message
                 ),
                 "Run adlc-next doctor.",
-            ),
+            ));
+        }
+        // The old core's doctor puts its own plugin code back.
+        let (old_passed, old_output) =
+            update::doctor_quiet(self.exe, &doctor_folder("old")?, DOCTOR_LIMIT);
+        Err(if old_passed {
+            Failure::new(
+                format!("doctor of {} reported a problem: {why}", self.tag),
+                "The old core is back.",
+            )
+        } else {
+            let old_why: String = old_output
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(300)
+                .collect();
+            Failure::new(
+                format!(
+                    "doctor of {} reported a problem: {why} The old core is back, but its doctor reported a problem too: {old_why}",
+                    self.tag
+                ),
+                "Run adlc-next doctor.",
+            )
         })
     }
 }
 
-/// The hidden verb: install `tag` when this process may. It prints nothing and exits 0, so a
-/// detached run leaves no trace but the state file.
+/// The hidden verb `__auto-update <tag> <repository> <sha256>`: install `tag` when this process
+/// may. It prints nothing and exits 0, so a detached run leaves no trace but the state file.
 pub fn main(args: &[String]) -> i32 {
-    let [tag] = args else {
+    let [tag, repo, expected] = args else {
         return 2;
     };
-    if !update::is_release_tag(tag) || refused_here(false) || !crate::build_info::release_build() {
+    let repo = Path::new(repo);
+    if !update::is_release_tag(tag)
+        || !repo.is_absolute()
+        || !crate::kept_build::is_sha256(expected)
+        || Process::current(false).refused()
+        || !crate::build_info::release_build()
+    {
         return 0;
     }
-    let (Some(state), Ok(exe), Ok(cwd)) =
-        (state_file(), update::running_exe(), std::env::current_dir())
-    else {
+    let (Some(state), Ok(exe)) = (state_file(), update::running_exe()) else {
         return 0;
+    };
+    let tools = || {
+        let explicit = crate::github_token::explicit_gh()
+            .map_err(|why| Failure::new(format!("{why}."), "Fix ADLC_NEXT_GH."))?;
+        resolve_tools(
+            repo,
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect(),
+            explicit.as_deref(),
+        )
     };
     Install {
         tag,
         core: crate::version(),
         exe: &exe,
-        cwd: &cwd,
+        expected,
+        repo,
         state: &state,
         now: jiff::Timestamp::now().as_second(),
         notes: crate::stale_adlc::release_notes(tag),
+        tools: &tools,
+        limit: TOOL_LIMIT,
     }
     .run();
     0
