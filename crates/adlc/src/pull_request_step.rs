@@ -217,12 +217,54 @@ fn kept_as_built(dir: &std::path::Path, ids: &[String], checks: &[HeldCheck]) ->
     ids_known && checks_known
 }
 
+/// Records that a refusal asked the agent to turn this pull request back into a draft, so the
+/// final check asks to mark it ready again (contract §6, "Base-sync conflicts").
+fn log_draft_undo(dir: &Path, number: u64) -> Result<(), Refusal> {
+    state::append_log(
+        dir,
+        &json!({
+            "ts": crate::engine::now_millis(),
+            "event": "draft-undo",
+            "number": number,
+        }),
+    )
+    .map_err(|_| host_error("Make log.jsonl writable, then call done."))
+}
+
+/// Records that the pull request is ready again, so the agent no longer owes the draft.
+fn clear_draft_undo(dir: &Path, number: u64) -> Result<(), Refusal> {
+    state::append_log(
+        dir,
+        &json!({
+            "ts": crate::engine::now_millis(),
+            "event": "draft-undo-done",
+            "number": number,
+        }),
+    )
+    .map_err(|_| host_error("Make log.jsonl writable, then call done."))
+}
+
+/// Whether a refusal asked the agent to turn this pull request back into a draft and the pull
+/// request has not been ready since.
+fn draft_undo_logged(dir: &Path, number: u64) -> bool {
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["number"].as_u64() == Some(number))
+        .fold(false, |active, line| match line["event"].as_str() {
+            Some("draft-undo") => true,
+            Some("draft-undo-done") => false,
+            _ => active,
+        })
+}
+
 /// The refusal of a pull request whose draft state does not match what the run wants. A ready
 /// pull request is refused while the run leaves a decision for the owner: a design change, a
 /// changed check, or a failed step whose tests fail the same way on the run base. The owner can
 /// keep the first two as built at a feedback round, never the last (contract §6, "Tests that
 /// fail the same way on the run base"). A draft is refused when the run opened this pull
-/// request as a draft and wants it ready for review.
+/// request as a draft or asked to turn it into a draft, and wants it ready for review.
 fn ready_refusal(
     dir: &Path,
     number: u64,
@@ -233,9 +275,9 @@ fn ready_refusal(
     setting: bool,
 ) -> Option<(String, String)> {
     if draft {
-        if opened_draft(dir).is_some_and(|opened| opened.number == number)
-            && expected_draft(dir, checks, on_base, setting) == Some(false)
-        {
+        let asked = opened_draft(dir).is_some_and(|opened| opened.number == number)
+            || draft_undo_logged(dir, number);
+        if asked && expected_draft(dir, checks, on_base, setting) == Some(false) {
             return Some((
                 format!("Pull request {number} is still a draft, but nothing holds it as a draft."),
                 format!("Run `gh pr ready {number}`, then call done."),
@@ -1324,6 +1366,7 @@ fn base_sync_conflict_refusal(
             resolve,
         ))
     } else {
+        log_draft_undo(dir, number)?;
         Ok(not_ready(
             format!(
                 "The run branch conflicts with origin's `{default}` branch in: {list}. ADLC did not update the branch, and pull request {number} is ready for review."
@@ -1550,6 +1593,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }],
             });
         }
+        // A ready pull request retires an earlier draft request, so a later draft made by the
+        // owner stays as it is.
+        if !pr.draft && draft_undo_logged(ctx.state_dir, pr.number) {
+            clear_draft_undo(ctx.state_dir, pr.number)?;
+        }
         // ADLC's close-time merge of an update from the default branch keeps the certified
         // change (contract §9.3, "The run branch"). A conflict resolution merge over it is
         // accepted too (contract §6, "Conflict resolutions after the certificate").
@@ -1604,6 +1652,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             log_resolution(ctx.state_dir, found, certified, tip_cache.as_deref())?;
         }
         if resolution_tier == Some(Tier::Edited) && !pr.draft {
+            log_draft_undo(ctx.state_dir, pr.number)?;
             return Ok(not_ready(
                 format!(
                     "Pull request {} is ready for review, but the run branch holds an edited conflict resolution that ADLC has not checked.",
@@ -1707,6 +1756,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                             "Run `git push origin HEAD`, then call done.",
                                         )
                                     } else {
+                                        log_draft_undo(ctx.state_dir, pr.number)?;
                                         not_ready(
                                             format!(
                                                 "{message} Pull request {} is ready for review.",
