@@ -9691,7 +9691,8 @@ rewritten.
 When the merge conflicts, the pull request stays a draft and a ready pull request is refused with `gh pr ready <n>
 --undo`. A refusal that names `gh pr ready <n> --undo` for a base-sync conflict or its resolution logs a `draft-undo`
 event for the pull request number. Once the run wants the pull request ready for review, the final check refuses the
-draft and names `gh pr ready <n>` until the pull request is ready again. ADLC writes `base-sync-conflict.json` in the
+draft and names `gh pr ready <n>` until the pull request is ready again. A check that sees the pull request ready
+retires the request, so a later draft made by the owner stays as it is. ADLC writes `base-sync-conflict.json` in the
 run folder with the conflicting files, the default branch name and its commit, and logs `result: conflict`. When
 origin's run branch holds an earlier update merge over the
 certified commit, ADLC first moves the local checkout to that merge, so the resolution builds on it and the push is a

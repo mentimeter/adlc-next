@@ -230,13 +230,32 @@ fn log_draft_undo(dir: &Path, number: u64) -> Result<(), Refusal> {
     .map_err(|_| host_error("Make log.jsonl writable, then call done."))
 }
 
-/// Whether a refusal already asked the agent to turn this pull request back into a draft.
+/// Records that the pull request is ready again, so the agent no longer owes the draft.
+fn clear_draft_undo(dir: &Path, number: u64) -> Result<(), Refusal> {
+    state::append_log(
+        dir,
+        &json!({
+            "ts": crate::engine::now_millis(),
+            "event": "draft-undo-done",
+            "number": number,
+        }),
+    )
+    .map_err(|_| host_error("Make log.jsonl writable, then call done."))
+}
+
+/// Whether a refusal asked the agent to turn this pull request back into a draft and the pull
+/// request has not been ready since.
 fn draft_undo_logged(dir: &Path, number: u64) -> bool {
     std::fs::read_to_string(dir.join("log.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|line| line["event"] == "draft-undo" && line["number"].as_u64() == Some(number))
+        .filter(|line| line["number"].as_u64() == Some(number))
+        .fold(false, |active, line| match line["event"].as_str() {
+            Some("draft-undo") => true,
+            Some("draft-undo-done") => false,
+            _ => active,
+        })
 }
 
 /// The refusal of a pull request whose draft state does not match what the run wants. A ready
@@ -1555,6 +1574,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                     ..Default::default()
                 }],
             });
+        }
+        // A ready pull request retires an earlier draft request, so a later draft made by the
+        // owner stays as it is.
+        if !pr.draft && draft_undo_logged(ctx.state_dir, pr.number) {
+            clear_draft_undo(ctx.state_dir, pr.number)?;
         }
         // ADLC's close-time merge of an update from the default branch keeps the certified
         // change (contract §9.3, "The run branch"). A conflict resolution merge over it is

@@ -3487,6 +3487,13 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
         Settings::default(),
     );
     assert_eq!(outcome, Outcome::Pass);
+    // A later draft made by the owner stays a draft.
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&resolution, true)],
+        Settings::default(),
+    );
+    assert_eq!(outcome, Outcome::Pass);
 
     // A hard conflict after an earlier update can still be aborted from the moved checkout.
     let chained_hard = base_sync_repo(&[("default-only.md", "one\n")]);
