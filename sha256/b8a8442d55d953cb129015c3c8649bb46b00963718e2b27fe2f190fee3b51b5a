@@ -1,0 +1,38 @@
+[
+  {
+    "id": "D1",
+    "text": "In a retroactive run, a test from before the run's starting commit can change during the run. Where should ADLC show that, now that the pull request body stops showing it?",
+    "options": [
+      {
+        "label": "Gate comment only",
+        "effect": "The body drops the line. The gate status comment keeps the file and the id to restore it."
+      },
+      {
+        "label": "Gate comment and report",
+        "effect": "As above, and the run report page also lists each changed test with its restore id."
+      },
+      {
+        "label": "Body, only when weakened",
+        "effect": "The body keeps the line only for a test that lost an assertion or was gutted. This needs a finer test-change check."
+      }
+    ],
+    "recommended": "Gate comment only",
+    "reason": "The gate comment already lists each changed test and its restore id, so nothing is lost."
+  },
+  {
+    "id": "D2",
+    "text": "The body also lists each test that the run removed with the tests reviewer's confirmation. Should that removal line stay in the body?",
+    "options": [
+      {
+        "label": "Keep removal lines",
+        "effect": "A removed test stays listed in the body with its record. Only the changed-test notice goes."
+      },
+      {
+        "label": "Drop them too",
+        "effect": "The body lists no removed tests. The gate status comment still names each removal."
+      }
+    ],
+    "recommended": "Keep removal lines",
+    "reason": "A removed test is rare and is a real fact for the human reviewer to weigh."
+  }
+]
