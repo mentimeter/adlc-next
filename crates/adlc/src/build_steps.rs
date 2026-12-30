@@ -162,6 +162,7 @@ macro_rules! existing_build_brief {
             adlc_review::core_only!(),
             " ",
             run_checks_here!(),
+            "After build passes, keep calling done while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
             blocker_note!(full)
         )
     };
@@ -2718,6 +2719,39 @@ mod tests {
             STATIC_FIX_BRIEF,
         ] {
             assert!(brief.contains("waiting-for-…"));
+        }
+        let continue_and_stop = "After build passes, keep calling done while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+        assert!(BUILD_BRIEF.contains(continue_and_stop));
+        for brief in [
+            EXISTING_BUILD_BRIEF,
+            EXISTING_REQUEST_BUILD_BRIEF,
+            EXISTING_COVER_BUILD_BRIEF,
+            EXISTING_REQUEST_COVER_BUILD_BRIEF,
+            EXISTING_REPAIRS_BUILD_BRIEF,
+            EXISTING_REQUEST_REPAIRS_BUILD_BRIEF,
+            EXISTING_COVER_REPAIRS_BUILD_BRIEF,
+            EXISTING_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
+            EXISTING_DISPATCH_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_BUILD_BRIEF,
+            EXISTING_DISPATCH_COVER_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_COVER_BUILD_BRIEF,
+            EXISTING_DISPATCH_REPAIRS_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_REPAIRS_BUILD_BRIEF,
+            EXISTING_DISPATCH_COVER_REPAIRS_BUILD_BRIEF,
+            EXISTING_DISPATCH_REQUEST_COVER_REPAIRS_BUILD_BRIEF,
+        ] {
+            assert!(
+                brief.contains(continue_and_stop),
+                "every retroactive build brief carries the continue and stop rules: {brief}"
+            );
+            assert!(
+                crate::steps::word_count(brief) <= crate::steps::MAX_BRIEF_WORDS,
+                "{brief}"
+            );
+            assert!(
+                crate::steps::word_count(brief) <= crate::steps::MAX_INSTRUCTION_WORDS,
+                "{brief}"
+            );
         }
         assert!(JOINED_TEST_BRIEF.contains("do not dispatch"));
         assert!(crate::steps::word_count(HAND_BACK) <= crate::steps::MAX_INSTRUCTION_WORDS);
