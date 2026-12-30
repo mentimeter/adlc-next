@@ -19,6 +19,7 @@ fn text_that_adlc_writes_passes_the_checks_that_read_it() {
     failures.extend(footer_rows());
     failures.extend(run_record_rows());
     failures.extend(premortem_cover_rows());
+    failures.extend(fixer_brief_rows());
     failures.extend(run_field_rows());
     assert!(
         failures.is_empty(),
@@ -495,6 +496,132 @@ fn premortem_cover_rows() -> Vec<String> {
                 "{name}: a build after the finish cannot read the taken record: {}",
                 refusal.message
             ));
+        }
+    }
+    failures
+}
+
+/// The fixer brief of each review kind. ADLC writes the reply example in the brief, the fixer
+/// writes the reply file, and ADLC's reply check reads it.
+fn fixer_brief_rows() -> Vec<String> {
+    use adlc_review::{
+        findings::{Finding, Severity},
+        fix::{Left, parse_reply},
+        state::{self, State},
+        step::{self, Kind},
+    };
+    let mut failures = Vec::new();
+    for kind in [Kind::Review, Kind::SecondOpinion] {
+        let name = format!("fixer brief: {}", kind.id());
+        let dir = crate::testutil::temp_dir("round-trip-fixer-brief");
+        let tree = "0".repeat(40);
+        let finding = Finding {
+            id: format!("{}1-correctness-1", kind.id_prefix()),
+            reviewer: "correctness".into(),
+            severity: Severity::High,
+            path: "src/a.rs".into(),
+            line: 1,
+            text: "Synthetic bug".into(),
+            problem: None,
+            impact: None,
+            fix: None,
+            risk: None,
+            tag: None,
+            merged: vec![],
+        };
+        let confirmed = vec![finding.clone()];
+        let state: State = match serde_json::from_value(json!({
+            "schema": "adlc.review/1",
+            "round": 1,
+            "phase": "fixing",
+            "from": tree.clone(),
+            "to": tree.clone(),
+            "documents_from": tree,
+            "snapshot_commit": null,
+            "reviewers": [],
+            "may_write": ["src/**"],
+            "frozen": [],
+            "results": [],
+            "history": [],
+            "verdicts": [],
+            "follow_ups": [],
+            "confirmed": confirmed.clone(),
+            "evidence": [],
+            "owner_reason": null,
+            "final_fix": false,
+        })) {
+            Ok(state) => state,
+            Err(error) => {
+                failures.push(format!("{name}: the fixing state is invalid: {error}"));
+                continue;
+            }
+        };
+        if let Err(error) = state::save_kind(&dir, &state, kind) {
+            failures.push(format!("{name}: ADLC could not save the state: {error}"));
+            continue;
+        }
+        let handoff = match step::dispatch_kind(&dir, kind) {
+            Ok(Some(handoff)) if handoff.role == "fixer" => handoff,
+            Ok(Some(handoff)) => {
+                failures.push(format!(
+                    "{name}: ADLC dispatched {} instead of a fixer",
+                    handoff.role
+                ));
+                continue;
+            }
+            Ok(None) => {
+                failures.push(format!("{name}: ADLC dispatched no fixer"));
+                continue;
+            }
+            Err(error) => {
+                failures.push(format!("{name}: ADLC could not build the brief: {error}"));
+                continue;
+            }
+        };
+        let brief = handoff.brief;
+        let fixes = kind.file("-fixes.json");
+        for required in [
+            fixes.as_str(),
+            "only when you leave a finding",
+            "When you fixed every finding, write no reply file.",
+        ] {
+            if !brief.contains(required) {
+                failures.push(format!("{name}: the brief lacks {required:?}: {brief}"));
+            }
+        }
+        let other = if kind == Kind::Review {
+            "second-opinion-fixes.json"
+        } else {
+            "review-fixes.json"
+        };
+        if brief.contains(other) {
+            failures.push(format!("{name}: the brief names {other}: {brief}"));
+        }
+        let example = brief
+            .find("{\"notFixed\"")
+            .and_then(|start| {
+                let text = &brief[start..];
+                text.find("}]}").map(|end| &text[..end + 3])
+            })
+            .map(|text| text.replace("the finding id", &finding.id));
+        let Some(example) = example else {
+            failures.push(format!("{name}: the brief holds no reply example: {brief}"));
+            continue;
+        };
+        match parse_reply(example.as_bytes(), &confirmed, false) {
+            Ok(left) => {
+                let expected = vec![Left {
+                    id: finding.id.clone(),
+                    reason: "needs-owner: what the fix needs and why the plan does not cover it"
+                        .into(),
+                }];
+                if left != expected {
+                    failures.push(format!("{name}: the brief example reads back as {left:?}"));
+                }
+            }
+            Err(error) => failures.push(format!(
+                "{name}: ADLC refuses the reply example from its own brief: {error}"
+            )),
         }
     }
     failures

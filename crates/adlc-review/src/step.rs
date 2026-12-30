@@ -552,7 +552,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     }
     if state.phase == Phase::Fixing {
         brief.push_str(&format!(
-            " Write a fixer reply to `.adlc/changes/{{folder}}/{}`, not ADLC's state folder.",
+            " Write a fixer reply to `.adlc/changes/{{folder}}/{}` only when you leave a finding, not ADLC's state folder. When you fixed every finding, write no reply file.",
             kind.file("-fixes.json")
         ));
     }

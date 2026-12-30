@@ -9392,6 +9392,8 @@ the plan does not cover goes to the owner:
 - The fixer does not make that fix. It writes `review-fixes.json` (`second-opinion-fixes.json` for `second-opinion`)
   in the run folder: `{"notFixed":[{"id":"<finding id>","reason":"needs-owner","detail":"<what the fix needs>"}]}`.
   The same holds for a fix that needs `.adlc/config.json`, `spec.md` or `ticket.json`.
+- The fixer writes the reply file only when it leaves a finding. A full fix needs no reply file: a fix that leaves no
+  reply file fixes every confirmed finding.
 - The file is run data (§9.2). ADLC reads it only when the fix wrote or changed it.
 - Each entry names one confirmed finding of the round, once. The reason is `needs-owner`, or `fails-checks` after a
   failed test rerun in this fix round, and the detail is not empty. Any other reason refuses, names the entry by its
