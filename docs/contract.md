@@ -12484,7 +12484,7 @@ that cannot be written makes `start` wait for GitHub at most once.
 version of the newest release until the next version bump, so its version alone does not say whether it has the
 problem. A `minimum` advisory names every core.
 
-| The core is | Effect |
+| The installed ADLC is | Effect |
 |---|---|
 | In a `bad` entry | A notice at `start` and a doctor line: the summary, and the `fixedIn` release or the update command |
 | Below a `minimum` entry | The same notice |
@@ -12493,9 +12493,9 @@ problem. A `minimum` advisory names every core.
 - The notice starts with `An advisory names this core, adlc-next <version>:`. For each advisory, up to three, it gives
   the id, `known problem` or `below the minimum version <version>`, the summary in quotes and the link.
 - It ends with one route:
-  - the `fixedIn` release, when it is published, newer than the core and not in a `bad` advisory: `v<fixedIn> fixes
-    it: run adlc-next update v<fixedIn> --yes in the shell.`;
-  - else the newest published release that is newer than the core and that no `bad` advisory lists;
+  - the `fixedIn` release, when it is published, newer than the installed ADLC and not in a `bad` advisory:
+    `v<fixedIn> fixes it: run adlc-next update v<fixedIn> --yes in the shell.`;
+  - else the newest published release that is newer than the installed ADLC and that no `bad` advisory lists;
   - else that no such release is published yet, so ADLC keeps this core;
   - for a branch build, `adlc-next update main --yes`.
 - Doctor prints the same text after `advisories: warning: `.
@@ -12573,10 +12573,10 @@ the notices of "A core older than the newest build of its source" and "Advisorie
 **When.** At `start`, after it built the reply, ADLC decides from the update check ("A core older than the newest
 build of its source") and the advisories:
 
-- The target is the newest published release that is newer than the core and that no `bad` advisory lists. Never an
-  older release.
-- The target waits `waitHours` after its publish time. It does not wait when the core is in a `bad` advisory whose
-  `fixedIn` is the target, or when the core is below a `minimum` advisory. A release without a publish time waits.
+- The target is the newest published release that is newer than the installed ADLC and that no `bad` advisory lists.
+  Never an older release.
+- The target waits `waitHours` after its publish time. It does not wait when the installed ADLC is in a `bad` advisory
+  whose `fixedIn` is the target, or when it is below a `minimum` advisory. A release without a publish time waits.
 - After a failed install of the same target, ADLC waits 6 hours before it tries again.
 - When it installs, `start` starts `adlc-next __auto-update <tag> <repository> <sha256>` as a process of its own, in
   its own process group, and does not wait for it. `<sha256>` is the hash of the installed binary at that moment. The

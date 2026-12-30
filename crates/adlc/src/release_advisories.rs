@@ -371,7 +371,7 @@ pub(crate) fn target<'a>(
 
 /// The `start` notice and doctor text for a core of `version` that an advisory names, or `None`.
 ///
-/// - `release_core`: the core is a release build. Only such a core can be in a `bad` entry.
+/// - `release_core`: this ADLC is a release build. Only such a build can be in a `bad` entry.
 /// - `releases`: the published releases, newest first, or `None` when the check did not read them,
 ///   as for a branch build.
 pub(crate) fn notice(

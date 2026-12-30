@@ -50,11 +50,11 @@ pub(crate) struct Facts {
 /// What ADLC does at a `start`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Decision {
-    /// Something stops every update here, or the core is not a release build.
+    /// Something stops every update here, or this ADLC is not a release build.
     Never,
     /// Automatic updates are off.
     Off,
-    /// No published release is newer than the core and free of a `bad` advisory.
+    /// No published release is newer than this ADLC and free of a `bad` advisory.
     NoTarget,
     /// The target waits until its publish time plus the wait.
     Wait(String),
@@ -81,7 +81,7 @@ pub(crate) fn decide(
     let Some(target) = crate::release_advisories::target(&facts.core, releases, advisories) else {
         return Decision::NoTarget;
     };
-    // The core has a known problem that the target fixes, or it is below the minimum: no wait.
+    // This ADLC has a known problem that the target fixes, or it is below the minimum: no wait.
     let urgent = advisories.iter().any(|advisory| match &advisory.kind {
         Kind::Bad {
             versions,
@@ -166,7 +166,7 @@ impl State {
     }
 
     /// The notice that a `start` shows once, and the state after it. `core` is the running
-    /// version: an install notice shows only on the core that it installed.
+    /// version: an install notice shows only on the ADLC that it installed.
     pub(crate) fn notice(mut self, core: &str) -> (Option<String>, Self) {
         let mut lines = Vec::new();
         if let Some((tag, notes, said)) = &mut self.installed
@@ -353,7 +353,7 @@ pub(crate) fn resolve_tools(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Done {
     Installed,
-    /// Nothing changed, and nothing is said: another install holds the lock or replaced the core
+    /// Nothing changed, and nothing is said: another install holds the lock or replaced the binary
     /// first, an open run would go back a step or be refused, the new build did not say what it
     /// does with the open runs, the target is not newer, or the last failure is recent.
     Skipped(&'static str),
@@ -416,7 +416,7 @@ impl Install<'_> {
         };
         // Another install finished before this one took the lock: its core stays.
         if update::sha256_file(self.exe)? != self.expected {
-            return Ok(Done::Skipped("another install replaced the core"));
+            return Ok(Done::Skipped("another install replaced the binary"));
         }
         let tools = (self.tools)()?;
         let _pinned = update::Pinned::new(&tools);
