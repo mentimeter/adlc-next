@@ -241,6 +241,50 @@ impl BuilderRun {
         self.ask(session, "done", json!({}))
     }
 
+    /// Runs `adlc-next done` in the shell of an OpenCode session without `--session`.
+    fn shell_done(&mut self, session: &str) -> Value {
+        let top = self.top.clone();
+        let stub_url = self._stub.url();
+        let token = ["synthetic", "fixture", "key"].join("-");
+        let settings = top.join(".git/settings.json");
+        let path_env = crate::fake_cargo::path_env();
+        let mut reply_number = 0u32;
+        self.judge.ask_with(
+            |request| {
+                let mut command = support::command();
+                command
+                    .env("ADLC_NEXT_STEP_TABLE", "builtin")
+                    .env("ADLC_AI_GATEWAY_URL", &stub_url)
+                    .env("AI_GATEWAY_API_KEY", &token)
+                    .env("ADLC_NEXT_SETTINGS", &settings)
+                    .env("PATH", &path_env)
+                    .env("CARGO_BUILD_JOBS", "4")
+                    .env("OPENCODE_SESSION_ID", session)
+                    .current_dir(&top)
+                    .arg("done");
+                let replies = request
+                    .get("judgeReplies")
+                    .or_else(|| request.get("triageReplies"))
+                    .and_then(Value::as_object);
+                if let Some(replies) = replies {
+                    let dir = top.join(".git/adlc-next/test-replies");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    for (id, text) in replies {
+                        reply_number += 1;
+                        let path = dir.join(format!("{reply_number}.json"));
+                        std::fs::write(&path, text.as_str().unwrap_or_default()).unwrap();
+                        command
+                            .arg("--triage-reply")
+                            .arg(format!("{id}={}", path.display()));
+                    }
+                }
+                let output = command.output().expect("cannot run adlc-next");
+                serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+            },
+            json!({"session": session, "op": "done"}),
+        )
+    }
+
     fn state(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.dir().join("state.json")).unwrap()).unwrap()
     }
@@ -521,6 +565,37 @@ fn main_session_next_after_a_continue_gets_the_dispatch() {
 }
 
 #[test]
+fn shell_done_in_a_recorded_opencode_child_continues_as_builder_then_hands_back() {
+    let (mut f, planned) = BuilderRun::new(false);
+    assert_eq!(planned["step"], "test-first", "{planned}");
+    assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        "#[test]\nfn ready_is_true() {\n    assert!(builder_fixture::ready());\n}\n",
+    )
+    .unwrap();
+    commit(&f.top);
+    let continued = f.shell_done("b");
+    assert_eq!(f.state()["builder"], "b");
+    continues(&continued, "build");
+    std::fs::write(
+        f.top.join("src/lib.rs"),
+        "pub fn ready() -> bool {\n    true\n}\n",
+    )
+    .unwrap();
+    commit(&f.top);
+    continues(&f.shell_done("b"), "static-checks");
+    continues(&f.shell_done("b"), "mutation");
+    let handed = f.shell_done("b");
+    assert_eq!(handed["step"], "review", "{handed}");
+    hand_back(&handed);
+    // A builder that calls done during review is told to return, as with `--session b`.
+    let during_review = f.shell_done("b");
+    assert_eq!(during_review["step"], "review", "{during_review}");
+    hand_back(&during_review);
+}
+
+#[test]
 fn unrelated_session_is_not_the_builder() {
     for parent in [None, Some("other-holder")] {
         let (mut f, _) = BuilderRun::new(false);
@@ -532,6 +607,13 @@ fn unrelated_session_is_not_the_builder() {
         let packet = f.red("b");
         assert_eq!(packet["step"], "build", "{packet}");
         assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+        assert!(
+            !packet["instruction"]
+                .as_str()
+                .unwrap()
+                .starts_with("Continue as the builder"),
+            "{packet}"
+        );
         assert!(f.state().get("builder").is_none());
     }
 }

@@ -11,6 +11,27 @@ use adlc::serve::{ExeIdentity, ParentWatch, serve_watched};
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Read, Write};
 
+/// The OpenCode session id that OpenCode sets in the shell of a session.
+const OPENCODE_SESSION_ENV: &str = "OPENCODE_SESSION_ID";
+
+/// The OpenCode session that an agent verb from a shell belongs to. The call names a valid
+/// session id whose parent or root record is in this repository.
+fn opencode_session(verb: &str, env: Option<&str>, cwd: &std::path::Path) -> Option<String> {
+    if !adlc::claude_code::AGENT_VERBS.contains(&verb) {
+        return None;
+    }
+    let id = env?;
+    if !adlc::state::valid_session_id(id) {
+        return None;
+    }
+    let repo = adlc::git::discover(cwd).ok()?;
+    matches!(
+        adlc::state::ancestry_checked(&repo.common_dir, id),
+        Ok(adlc::state::Ancestry::Parent(_) | adlc::state::Ancestry::Root)
+    )
+    .then(|| id.to_owned())
+}
+
 /// Runs the command line and returns the exit code: 0 ok, 1 refusal, 2 usage.
 pub fn main(args: Vec<String>) -> i32 {
     match run(args) {
@@ -682,6 +703,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         && let Some(id) = &claude.session
     {
         session = id.clone();
+    }
+    // Under OpenCode, an agent verb from the shell keeps the session id that OpenCode set
+    // when the session has an ancestry record in this repository. Other calls stay `cli`.
+    if claude.is_none()
+        && !explicit_session
+        && let Some(id) = opencode_session(
+            &verb,
+            std::env::var(OPENCODE_SESSION_ENV).ok().as_deref(),
+            &cwd,
+        )
+    {
+        session = id;
     }
     // Under Claude Code, a verb that changes run state runs only in the repository that the
     // session was started for, wherever the shell line ran it from (contract §8).
@@ -2898,5 +2931,49 @@ mod tests {
             assert_eq!(table.ids(), adlc::steps::builtin().ids());
             assert!(table.signal_driven());
         }
+    }
+
+    #[test]
+    fn opencode_session_is_only_for_agent_verbs_with_a_repository_record() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("opencode-session-helper");
+        adlc_conformance::test_env::init_repo(&scratch.path);
+        let common = adlc::git::discover(&scratch.path).unwrap().common_dir;
+        adlc::state::record_parent(&common, "child", "holder").unwrap();
+        adlc::state::record_root(&common, "root").unwrap();
+        for verb in adlc::claude_code::AGENT_VERBS {
+            assert_eq!(
+                opencode_session(verb, Some("child"), &scratch.path),
+                Some("child".into()),
+                "{verb}"
+            );
+        }
+        assert_eq!(
+            opencode_session("status", Some("root"), &scratch.path),
+            Some("root".into())
+        );
+        for verb in ["approve", "stop", "confirm"] {
+            assert_eq!(
+                opencode_session(verb, Some("child"), &scratch.path),
+                None,
+                "{verb}"
+            );
+        }
+        for id in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("../child"),
+            Some("a/b"),
+            Some("bad\nid"),
+            Some("unrecorded"),
+        ] {
+            assert_eq!(
+                opencode_session("status", id, &scratch.path),
+                None,
+                "{id:?}"
+            );
+        }
+        let long = "x".repeat(513);
+        assert_eq!(opencode_session("status", Some(&long), &scratch.path), None);
     }
 }

@@ -698,7 +698,7 @@ pub fn help() -> String {
         text.push_str(verb.help);
         text.push('\n');
     }
-    text.push_str("\nThe session defaults to `cli`, or to ADLC_NEXT_SESSION under the Claude Code hooks. A local --run takes a run id, or a run's handle (ABC-12, #242, t-k7q2mp), code or folder name. Exit codes: 0 ok, 1 refused, 2 usage.");
+    text.push_str("\nThe session defaults to `cli`, or to ADLC_NEXT_SESSION under the Claude Code hooks, or to OPENCODE_SESSION_ID on agent verbs in an OpenCode shell whose session has a record in this repository. A local --run takes a run id, or a run's handle (ABC-12, #242, t-k7q2mp), code or folder name. Exit codes: 0 ok, 1 refused, 2 usage.");
     text
 }
 

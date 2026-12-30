@@ -651,6 +651,63 @@ fn cli_verbs_round_trip() {
 }
 
 #[test]
+fn opencode_session_resolution_stays_cli_unless_recorded_in_the_repository() {
+    let long = "x".repeat(513);
+    // (case, created session id, arguments, expected session)
+    let cases: [(&str, Option<&str>, &[&str], &str); 14] = [
+        ("no-env", None, &["next"], "cli"),
+        ("empty", Some(""), &["next"], "cli"),
+        ("space", Some("  "), &["next"], "cli"),
+        ("slash", Some("a/b"), &["next"], "cli"),
+        ("backslash", Some("a\\b"), &["next"], "cli"),
+        ("parent-dir", Some("../child"), &["next"], "cli"),
+        ("control", Some("bad\nid"), &["next"], "cli"),
+        ("too-long", Some(long.as_str()), &["next"], "cli"),
+        ("no-record", Some("unrecorded"), &["next"], "cli"),
+        ("child", Some("child"), &["next"], "child"),
+        ("root", Some("root"), &["next"], "root"),
+        ("unrelated", Some("unrelated"), &["next"], "unrelated"),
+        (
+            "explicit-cli",
+            Some("child"),
+            &["--session", "cli", "next"],
+            "cli",
+        ),
+        (
+            "explicit-session",
+            Some("child"),
+            &["--session", "root", "next"],
+            "root",
+        ),
+    ];
+    for (name, id, args, expected) in cases {
+        let repo = scratch_repo(&format!("cli-opencode-session-{name}"));
+        let (code, started) = run(&repo, &["start", "Export rows"]);
+        assert_eq!(code, 0, "{name}: {started}");
+        let common = adlc::git::discover(&repo).unwrap().common_dir;
+        adlc::state::record_root(&common, "root").unwrap();
+        adlc::state::record_parent(&common, "child", "cli").unwrap();
+        adlc::state::record_parent(&common, "unrelated", "other-holder").unwrap();
+        let envs: Vec<(&str, &str)> = id
+            .map(|value| ("OPENCODE_SESSION_ID", value))
+            .into_iter()
+            .collect();
+        let (code, reply) = run_env(&repo, &envs, args);
+        assert_eq!(code, 0, "{name}: {reply}");
+        assert!(
+            reply["instruction"]
+                .as_str()
+                .is_some_and(|text| text.contains("stub-one.md")),
+            "{name}: {reply}"
+        );
+        assert!(reply["dispatch"].is_null(), "{name}: {reply}");
+        let (code, status) = run(&repo, &["status"]);
+        assert_eq!(code, 0, "{name}: {status}");
+        assert_eq!(status["session"], expected, "{name}: {status}");
+    }
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let repo = scratch_repo("cli-usage");
     for args in [
