@@ -1586,8 +1586,10 @@ mod tests {
         .unwrap();
         git(&["add", "."]);
         git(&["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
-        let recorded = git(&["rev-parse", "HEAD"]);
-        let blob = git(&["rev-parse", &format!("{recorded}:tests/behavior.rs")]);
+        let recorded = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let blob = git(&["rev-parse", &format!("{recorded}:tests/behavior.rs")])
+            .trim()
+            .to_owned();
         let run = "T-0000000000000000000000000E";
         let dir = repo.join(".git/adlc-next/runs").join(run);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1601,7 +1603,7 @@ mod tests {
             "-m",
             "remove duplicate test",
         ]);
-        let head = git(&["rev-parse", "HEAD"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
         let folder = repo.join(".adlc/changes").join(run);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
