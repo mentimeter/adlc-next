@@ -110,7 +110,7 @@ pub(crate) fn inline(text: &str) -> String {
 
 /// [`inline`], and each `[label](url)` with an `http://` or `https://` url as a link. It reads
 /// text that the escape of the run report wrote, where `[` and `]` are `&#91;` and `&#93;`. A
-/// link inside a code span, or with another url, stays text.
+/// link inside a code span, an image, or a link with another url stays text.
 pub(crate) fn inline_links(text: &str) -> String {
     use regex::Regex;
     use std::sync::OnceLock;
@@ -126,6 +126,9 @@ pub(crate) fn inline_links(text: &str) -> String {
     for found in link.captures_iter(&html) {
         let whole = found.get(0).unwrap();
         let before = &html[..whole.start()];
+        if before.ends_with('!') {
+            continue;
+        }
         if before.matches("<code>").count() > before.matches("</code>").count() {
             continue;
         }
