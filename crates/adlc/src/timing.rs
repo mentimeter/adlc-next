@@ -7,7 +7,11 @@
 // mutants-survived, mutation-runaway, reviewer-not-answered, unclassified. Other refusal codes are their own causes.
 use adlc_packs::trace;
 use serde_json::{Map, Value, json};
-use std::{cell::RefCell, collections::BTreeMap, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 struct Timing {
     started: Instant,
@@ -17,25 +21,59 @@ struct Timing {
 
 thread_local! {
     static ACTIVE: RefCell<Option<Timing>> = const { RefCell::new(None) };
+    static REPLY_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Timing>);
+    struct Restore(Option<Timing>, Option<Instant>);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.with(|active| *active.borrow_mut() = self.0.take());
+            REPLY_DEADLINE.with(|slot| slot.set(self.1));
         }
     }
     // A sample that an earlier request took and did not log is not this request's.
     crate::host_load::forget();
-    let _restore = Restore(ACTIVE.with(|active| {
-        active.replace(Some(Timing {
-            started: adlc_base::clock::now(),
-            phases: BTreeMap::new(),
-            step: None,
-        }))
-    }));
+    let deadline = REPLY_DEADLINE.with(|slot| slot.replace(None));
+    let _restore = Restore(
+        ACTIVE.with(|active| {
+            active.replace(Some(Timing {
+                started: adlc_base::clock::now(),
+                phases: BTreeMap::new(),
+                step: None,
+            }))
+        }),
+        deadline,
+    );
     trace::recording(f).0
+}
+
+/// Sets the instant when the adapter stops waiting for the current reply. `None` when no
+/// fixed reply limit applies, such as when progress frames renew the limit.
+pub(crate) fn set_reply_deadline(deadline: Option<Instant>) {
+    REPLY_DEADLINE.with(|slot| slot.set(deadline));
+}
+
+/// How much of the adapter's reply limit is left, or `None` when no fixed limit applies.
+pub(crate) fn reply_time_left() -> Option<Duration> {
+    REPLY_DEADLINE.with(|slot| {
+        slot.get()
+            .map(|deadline| deadline.saturating_duration_since(adlc_base::clock::now()))
+    })
+}
+
+/// Runs `f` with `deadline` as the reply deadline, then restores the previous one.
+#[cfg(test)]
+pub(crate) fn with_reply_deadline<T>(deadline: Option<Instant>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REPLY_DEADLINE.with(|slot| slot.set(self.0));
+        }
+    }
+    let previous = REPLY_DEADLINE.with(|slot| slot.replace(deadline));
+    let _restore = Restore(previous);
+    f()
 }
 
 pub(crate) fn step(step: Option<&str>) {
