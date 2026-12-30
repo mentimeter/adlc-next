@@ -1,0 +1,190 @@
+{
+  "decisions": [
+    {
+      "answer": "Agent runs gh pr ready",
+      "answeredAt": 1798612994012,
+      "askedAt": 1798612591302,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Agent runs gh pr ready",
+        "ADLC marks it ready",
+        "Only tell the owner"
+      ],
+      "question": "After the conflict fix, how does the pull request get back to ready for review?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798613097945,
+      "id": "approval-7c08585e4c0d",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 1,
+      "lightLines": 150,
+      "lines": 58,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3158,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3158"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MB2TGESBC86WGE5RR5TFW2T4",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "The step refuses the draft and tells the agent to run `gh pr ready <n>`, as it already does for a draft that ADLC opened.",
+            "label": "Agent runs gh pr ready"
+          },
+          {
+            "effect": "ADLC calls GitHub itself to mark the pull request ready. This adds a new GitHub write that ADLC does not have today.",
+            "label": "ADLC marks it ready"
+          },
+          {
+            "effect": "The finished message tells the owner that the pull request is still a draft. Nobody marks it ready.",
+            "label": "Only tell the owner"
+          }
+        ],
+        "reason": "It reuses the existing draft refusal and adds no new GitHub write.",
+        "recommended": "Agent runs gh pr ready",
+        "text": "After the conflict fix, how does the pull request get back to ready for review?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how to retire the request once the pull request has been restored to ready.",
+          "impact": "A later draft made by the owner can be incorrectly marked ready for review.",
+          "line": 239,
+          "path": "crates/adlc/src/pull_request_step.rs",
+          "problem": "An old request to make a draft is treated as active forever.",
+          "risk": "stale-draft-request",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "`draft_undo_logged` accepts any matching historical event and never retires it. If the agent follows the conflict request and restores the pull request to ready, then the owner makes it a draft again before a later final check, this old event makes `ready_refusal` ask the agent to mark the owner's draft ready. This violates the choice that owner-made drafts stay as they are. Check how to distinguish a completed undo request from a later owner-made draft."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch (in the supplied parent directory)",
+                "exit": 128
+              },
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "git log -5 --oneline",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc-next --test build pull_request_step::base_sync_conflict_asks_the_agent_to_resolve -- --exact",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/pull_request_step.rs",
+              ".adlc/changes/3150-tfw2t4/spec.md",
+              "docs/contract.md",
+              "crates/adlc-next/tests/build/pull_request_step.rs",
+              "crates/adlc/src/state.rs",
+              "crates/adlc/src/reopen.rs"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The spec says a draft made by the owner stays as it is, and the contract says the refusal lasts until the pull request is ready again. The scoped Cargo test passed: it records the undo request, checks the draft refusal after the push, and checks that the restored ready state passes on the same fixture. It does not check a later owner-made draft. Reading the same path shows why that next check fails: the log is append-only, the ready check never retires the event, and draft_undo_logged matches any historical undo for that number. With no holds and no opened-draft record, the next check of a draft still tells the agent to run gh pr ready. A per-number completion entry in the existing log can retire the request once the post-sync check sees the PR ready, before later checks such as footer validation can ask for another done. Recording completion merely on seeing a ready PR before base sync would be too early; it could still be the unresolved conflict. A ready-to-draft flip entirely between ADLC observations is not distinguishable from the draft bit alone. The approved nextest command was blocked before execution; cargo test ran the same test instead.",
+          "tagVerdict": {
+            "reason": "The stale request changes the public final-check behavior and overrides the approved protection for owner-made drafts.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.4f1be89c447676797ad8708acf29ad5b15d580c7",
+        "commitTime": 1798612260,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 5
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":2325,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":1},"startedAt":1798612469591,"step":"plan","testMs":0,"usage":[{"costUsd":0.11951,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":1,"ms":22679,"tokens":3312},"tokens":{"cacheRead":66970,"cacheWrite":7876,"input":4,"output":3255,"reasoning":81}},{"costUsd":0.672921,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":15,"ms":99212,"tokens":9204},"tokens":{"cacheRead":703215,"cacheWrite":69614,"input":32,"output":6071,"reasoning":3133}}],"wallMs":121748},
+      {"adlcMs":1669,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"ownerWaitMs":403113,"phase":1,"startedAt":1798612591339,"step":"questions","testMs":0,"usage":[{"costUsd":0.052991199999999995,"role":"main","tokens":{"cacheRead":138080,"cacheWrite":36028,"input":15,"output":1583}},{"costUsd":0.2892686,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":8,"ms":35561,"tokens":3336},"tokens":{"cacheRead":225558,"cacheWrite":35473,"input":18,"output":2240,"reasoning":1096}}],"wallMs":437102},
+      {"adlcMs":5143,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"ownerWaitMs":75736,"phase":1,"startedAt":1798613028441,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.010667300000000001,"role":"main","tokens":{"cacheRead":149566,"cacheWrite":7040,"input":25290,"output":4001}},{"costUsd":0.0814338,"model":"vercel/vmc/adlc-frontier","role":"unknown","speed":{"messages":4,"ms":12179,"tokens":1134},"tokens":{"cacheRead":96119,"cacheWrite":7898,"input":10,"output":901,"reasoning":233}}],"wallMs":75736},
+      {"adlcMs":317594,"buildMs":57497,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798613104177,"wallMs":495996},{"startedAt":1798614173867,"wallMs":54233}],"step":"build","testMs":72103,"usage":[{"costUsd":0.00052476,"model":"vercel/vmc/adlc-mid","role":"builder","speed":{"messages":1,"ms":54174,"tokens":130},"tokens":{"cacheRead":55552,"input":468,"output":130}},{"costUsd":0.03574507,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":1099264,"input":57615,"output":15845}}],"wallMs":550229},
+      {"adlcMs":98450,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798613600173,"wallMs":39312},{"startedAt":1798614228100,"wallMs":62113}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00064503,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":39296,"tokens":142},"tokens":{"cacheRead":70656,"input":599,"output":142}},{"costUsd":0.00059107,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":1,"ms":62113,"tokens":126},"tokens":{"cacheRead":56064,"input":739,"output":126}}],"wallMs":101425},
+      {"adlcMs":10096,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798613639485,"wallMs":14511},{"startedAt":1798614290213,"wallMs":185553}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00186917,"role":"main","tokens":{"cacheRead":118784,"input":1729,"output":843}},{"costUsd":0.00098616,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":1,"ms":127662,"tokens":116},"tokens":{"cacheRead":114432,"input":1040,"output":154}}],"wallMs":200064},
+      {"adlcMs":221309,"buildMs":72996,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"unclassified":2},"startedAt":1798613653996,"step":"review","testMs":109966,"usage":[{"costUsd":0.06713051999999996,"role":"main","tokens":{"cacheRead":6562304,"input":58952,"output":19581}},{"costUsd":0.06245089999999999,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","tokens":{"cacheRead":128201,"cacheWrite":28740,"input":18739,"output":12212}},{"costUsd":0.00479839,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":17762,"tokens":3717},"tokens":{"cacheRead":48128,"input":3271,"output":3740}},{"costUsd":0.00802323,"model":"vercel/vmc/adlc-mid","role":"reviewer.security","speed":{"messages":3,"ms":14629,"tokens":2897},"tokens":{"cacheRead":42496,"input":19655,"output":2897}},{"costUsd":0.19743159999999998,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":4,"ms":46808,"tokens":1165},"tokens":{"cacheRead":82238,"input":39111,"output":1227}},{"costUsd":0.02300389,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":22,"ms":187122,"tokens":9808},"tokens":{"cacheRead":931328,"input":34045,"output":9836}},{"costUsd":0.1330138,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":10,"ms":72405,"tokens":1983},"tokens":{"cacheRead":214313,"cacheWrite":36677,"input":30,"output":1983}}],"wallMs":519871}
+    ]
+  }
+}
