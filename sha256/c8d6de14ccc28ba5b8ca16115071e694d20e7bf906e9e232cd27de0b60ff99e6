@@ -1,0 +1,1 @@
+{"items":[{"kind":"failure-cause","text":"The proposed link pattern also matches the bracketed portion of an image such as ![alt](https://example.com/image.png), turning it into a link even though image syntax must stay text. The implementation and coverage need to distinguish images from links."}]}
