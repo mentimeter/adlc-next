@@ -1,0 +1,1 @@
+{"fixes":[{"carried":["frozen-test"],"review":"ran","size":"light","tier":"mid"}],"paths":["apps/openchamber/build/service/main.js","apps/openchamber/service/main.ts","apps/openchamber/test/service.test.ts"],"schema":"adlc.fix-paths/1"}
