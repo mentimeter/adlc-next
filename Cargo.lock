@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "adlc"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc",
  "adlc-base",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-base"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-conformance",
  "serde",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-conformance"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-evidence",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-evidence"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-evidence-fixtures"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-conformance",
  "adlc-evidence",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-gate"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-lint"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-mutator",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-models"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-conformance",
  "serde_json",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-mutator"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-next"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc",
  "adlc-base",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-pack-model"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-paths",
  "adlc-signals",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-packs"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-paths"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-review"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-review-fixtures"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-conformance",
  "adlc-models",
@@ -230,14 +230,14 @@ dependencies = [
 
 [[package]]
 name = "adlc-schema"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "adlc-signals"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "adlc-ticket"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 dependencies = [
  "adlc-base",
  "adlc-conformance",
