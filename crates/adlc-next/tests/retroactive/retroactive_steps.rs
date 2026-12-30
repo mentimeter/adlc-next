@@ -1217,9 +1217,9 @@ fn base_proof_handover_shows_the_uncommitted_refusal() {
 }
 
 #[test]
-fn a_branch_test_gutted_after_the_recorded_head_raises_the_signal_and_lists_its_blob() {
+fn a_branch_test_gutted_after_the_recorded_head_lists_its_blob_in_the_run_report() {
     if fixture::isolated(
-        "retroactive_steps::a_branch_test_gutted_after_the_recorded_head_raises_the_signal_and_lists_its_blob",
+        "retroactive_steps::a_branch_test_gutted_after_the_recorded_head_lists_its_blob_in_the_run_report",
     ) {
         return;
     }
@@ -1279,8 +1279,26 @@ fn a_branch_test_gutted_after_the_recorded_head_raises_the_signal_and_lists_its_
     run.pull_request();
     let body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
     assert!(
-        body.contains("tests/expected.rs") && body.contains(&blob),
-        "the pull request lists the changed branch test with its blob at the recorded head: {body}"
+        !body.contains(&blob) && !body.contains("changed branch test"),
+        "the pull request body leaves out the changed branch test: {body}"
+    );
+    let page = run.dir().join("artifacts/adlc-run-report.html");
+    if !page.is_file() {
+        let output = support::command()
+            .current_dir(&run.repo.0)
+            .args(["artifacts", "--run", &run.id])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "artifacts: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let page = std::fs::read_to_string(&page).unwrap();
+    assert!(
+        page.contains("tests/expected.rs") && page.contains(&blob),
+        "the run report lists the changed branch test with its blob at the recorded head: {page}"
     );
     assert!(
         run.chain().iter().any(|statement| {

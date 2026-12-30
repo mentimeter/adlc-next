@@ -3504,9 +3504,9 @@ author cannot settle it, a person approves the plan (§6, "`plan-approval`: GitH
 The tests that exist at the recorded head `H` follow the prefix rule of `existing-test-change` (§5) for commits in
 `H..HEAD`. Deleting, renaming or gutting such a test, including a deleted assertion in a surviving file, or adding a
 focus or skip marker raises `existing-test-change` and adds the `tests` reviewer. An appended repair test and a new test
-file raise nothing. The pull request description lists each changed path with its blob id at `H`, so the test can be
-restored. A test that keeps its name is an edit, not a removal. A test whose name is gone is a rename, not a removal,
-only when a new test in the same file or the git-renamed file has the same body after whitespace and test-name
+file raise nothing. The run report and the gate status comment list each changed path with its blob id at `H`, so the
+test can be restored. A test that keeps its name is an edit, not a removal. A test whose name is gone is a rename, not
+a removal, only when a new test in the same file or the git-renamed file has the same body after whitespace and test-name
 normalisation. A body change with the name is a removal plus an addition.
 
 The builder may remove a branch test that exists at `H` only when one of these holds, and the record names it:
@@ -3538,7 +3538,7 @@ at `H`, and each removal record in `branchTestRemovals` (§6, "`tests` reviewer:
 and a `reason` that coverage stays. A missing confirmation or `confirmed: false` refuses. ADLC records the
 confirmations in the review statement's `test-removal-confirmations` evidence.
 
-The pull request description lists each confirmed removal with its record. The gate checks each removal against the
+The run report lists each confirmed removal with its record. The gate checks each removal against the
 record and the `tests` reviewer's confirmation. A removal without a record, or one that the reviewer does not confirm,
 fails the gate.
 
@@ -3682,7 +3682,7 @@ nonzero exit whose whole log names each failed test records those tests as the h
 log, and the run goes on. The builder can change the code of the commits, or change a test of the commits only when
 that test is wrong, by the rules of `existing-test-change` (§5). Step `build` must make each head failure pass.
 A test that exists at `H` may be removed after `H` only with the record and `tests` reviewer confirmation of §6,
-"Retroactive mode". A test change after `H` that is not a removal keeps the notice of the pull request description
+"Retroactive mode". A test change after `H` that is not a removal keeps the notice of the run report
 and the gate status comment.
 
 A nonzero exit whose log does not name each failed test refuses `base-proof-repair-red-at-head`:

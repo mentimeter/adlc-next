@@ -1,0 +1,72 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [
+    {
+      "id": "D1",
+      "question": "In a retroactive run, a test from before the run's starting commit can change during the run. Where should ADLC show that, now that the pull request body stops showing it?",
+      "answer": "Drop from the body; show in the generated pull request artifact instead (low priority)",
+      "by": "owner",
+      "specSection": "Done when"
+    },
+    {
+      "id": "D2",
+      "question": "The body also lists each test that the run removed with the tests reviewer's confirmation. Should that removal line stay in the body?",
+      "answer": "Drop them from the body; show removed tests in the pull request artifact instead",
+      "by": "owner",
+      "specSection": "Done when"
+    }
+  ],
+  "id": "T-01MB2QHYWGW5KD5A2BPCZ4JXDY",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(pull-request): move branch test notices to the run report 🧹",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Stop putting run warnings like \"⚠️ The run changed branch test <file> after the recorded head <sha>: restore blob <sha>.\" into pull request bodies. The owner said: \"I just dont want that type of messages polluting my pr bodies. They are noise.\""
+  },
+  "scope": [
+    "crates/adlc/src/pull_request_step/guide.rs",
+    "crates/adlc/src/pull_request_step/run_report.rs",
+    "crates/adlc-next/tests/retroactive/retroactive_steps.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Changing whether warnings appear in pull request bodies changes runtime behavior."
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Move branch test notices from the pull request body to the run report"
+}
