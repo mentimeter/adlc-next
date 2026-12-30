@@ -306,6 +306,34 @@ impl Fixture {
         assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
         assert!(report.text.contains(finding), "{}", report.text);
     }
+    /// Certifies the current head, advances the base with an unrelated commit, and merges it
+    /// cleanly into the branch as an update merge. Returns the certified commit id.
+    fn certify_then_update_merge(&mut self) -> String {
+        let certified = self.head.clone();
+        self.chain();
+        adlc_conformance::repo::git(
+            &self.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &self.base],
+        );
+        self.base = self
+            .repo
+            .commit("upstream.md", "# Independent base change\n");
+        adlc_conformance::repo::git(&self.repo.0, &["checkout", "--quiet", "main"]);
+        adlc_conformance::repo::git(
+            &self.repo.0,
+            &[
+                "merge",
+                "--quiet",
+                "--no-ff",
+                "--no-gpg-sign",
+                "-m",
+                "Merge synthetic base",
+                &self.base,
+            ],
+        );
+        self.head = adlc_conformance::repo::git(&self.repo.0, &["rev-parse", "HEAD"]);
+        certified
+    }
 }
 
 fn row_pass() {
@@ -472,6 +500,90 @@ fn row_fail_required_ci_missing() {
     f.fails("needs the trusted base's required CI check `ci-test` on the certified commit");
 }
 
+fn row_pass_required_ci_on_update_merge() {
+    let mut f = Fixture::with_config(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["ci-test"]}}"#,
+    );
+    let certified = f.certify_then_update_merge();
+    // Simulate CI cancelled on the certified commit after base-sync pushed the update merge,
+    // while CI passed on the update merge head.
+    f.ci = vec![
+        CiCheck {
+            name: "ci-test".into(),
+            commit: certified,
+            state: CiState::Failed,
+        },
+        CiCheck {
+            name: "ci-test".into(),
+            commit: f.head.clone(),
+            state: CiState::Passed,
+        },
+    ];
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+fn row_pass_required_ci_certified_while_update_merge_pending() {
+    let mut f = Fixture::with_config(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["ci-test"]}}"#,
+    );
+    let certified = f.certify_then_update_merge();
+    f.ci = vec![
+        CiCheck {
+            name: "ci-test".into(),
+            commit: certified,
+            state: CiState::Passed,
+        },
+        CiCheck {
+            name: "ci-test".into(),
+            commit: f.head.clone(),
+            state: CiState::Pending,
+        },
+    ];
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+fn row_fail_required_ci_failed_on_update_merge() {
+    let mut f = Fixture::with_config(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["ci-test"]}}"#,
+    );
+    let certified = f.certify_then_update_merge();
+    f.ci = vec![
+        CiCheck {
+            name: "ci-test".into(),
+            commit: certified,
+            state: CiState::Passed,
+        },
+        CiCheck {
+            name: "ci-test".into(),
+            commit: f.head.clone(),
+            state: CiState::Failed,
+        },
+    ];
+    f.fails("but it failed there");
+}
+
+fn row_fail_required_ci_pending_on_update_merge_after_certified_cancelled() {
+    let mut f = Fixture::with_config(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["ci-test"]}}"#,
+    );
+    let certified = f.certify_then_update_merge();
+    f.ci = vec![
+        CiCheck {
+            name: "ci-test".into(),
+            commit: certified,
+            state: CiState::Failed,
+        },
+        CiCheck {
+            name: "ci-test".into(),
+            commit: f.head.clone(),
+            state: CiState::Pending,
+        },
+    ];
+    f.fails("but it has not finished");
+}
+
 /// A retroactive plan whose preserved-behaviour line is ignored by ADLC because it lists a
 /// changed test in `## Changed tests`, with the normal proof ADLC records for that run.
 fn ignored_route_plan_changed_tests(f: &mut Fixture) {
@@ -586,6 +698,22 @@ fn preserved_behaviour_route_checks_each_condition() {
         ("weakened test verdict", row_fail_tests_review_weakened_test),
         ("required CI failed", row_fail_required_ci_failed),
         ("required CI missing", row_fail_required_ci_missing),
+        (
+            "pass required CI on update merge",
+            row_pass_required_ci_on_update_merge,
+        ),
+        (
+            "pass required CI certified while update merge pending",
+            row_pass_required_ci_certified_while_update_merge_pending,
+        ),
+        (
+            "required CI failed on update merge",
+            row_fail_required_ci_failed_on_update_merge,
+        ),
+        (
+            "required CI pending on update merge after certified cancelled",
+            row_fail_required_ci_pending_on_update_merge_after_certified_cancelled,
+        ),
         (
             "ignored route changed tests",
             row_pass_ignored_route_changed_tests,

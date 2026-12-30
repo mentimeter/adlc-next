@@ -3256,6 +3256,42 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
             Some("recorded run size is below the required full size"),
             STANDARD,
         ),
+        // An update merge after certification must not count later default-branch commits in
+        // reverse against earlier statements in bounded_history, ceiling_history or
+        // historical_deep (contract §9.1, "Update merges").
+        (
+            "light after update merge with another module on base",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
+        (
+            "light lines under a ceiling after update merge outside ceiling",
+            "light",
+            None,
+            "light",
+            "none",
+            "second-opinion",
+            "",
+            None,
+            CEILING,
+        ),
+        (
+            "full after update merge with deep change on base",
+            "full",
+            None,
+            "full",
+            "before",
+            "second-opinion",
+            "",
+            None,
+            STANDARD,
+        ),
     ] {
         let mut f = Fixture::new(config);
         if name.contains("organisation cap") {
@@ -3457,6 +3493,40 @@ fn a_signal_after_approval_keeps_the_approval_of_the_same_plan_contract() {
                 &["commit-tree", tree.trim(), "-m", "Synthetic evidence"],
             );
             git(&f.repo.0, &["update-ref", &reference, &commit]);
+        }
+        if name.contains("after update merge") {
+            git(
+                &f.repo.0,
+                &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+            );
+            f.base = if name.contains("another module") {
+                std::fs::create_dir_all(f.repo.0.join("other")).unwrap();
+                f.repo
+                    .commit("other/Cargo.toml", "[package]\nname = \"other\"\n");
+                f.repo
+                    .commit("other/lib.rs", "pub fn other() -> u8 { 1 }\n")
+            } else if name.contains("outside ceiling") {
+                std::fs::create_dir_all(f.repo.0.join("outside")).unwrap();
+                f.repo
+                    .commit("outside/lib.rs", "pub fn outside() -> u8 { 1 }\n")
+            } else {
+                f.repo
+                    .commit("unrelated.rs", &"const UNRELATED: u8 = 0;\n".repeat(4_100))
+            };
+            git(&f.repo.0, &["checkout", "--quiet", "main"]);
+            git(
+                &f.repo.0,
+                &[
+                    "merge",
+                    "--quiet",
+                    "--no-ff",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Merge synthetic base",
+                    &f.base,
+                ],
+            );
+            f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
         }
         let report = f.report(Mode::Enforce);
         if let Some(finding) = finding {
