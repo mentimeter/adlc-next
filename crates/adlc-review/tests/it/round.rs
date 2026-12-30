@@ -270,6 +270,8 @@ fn fixer_brief_puts_tests_in_scope() {
         "add a new test file",
         "do not ask for leave",
         "Never weaken a test",
+        "Write the reply file only when you leave a finding",
+        "when you fixed every finding, write no reply file",
         "Write only inside mayWrite and do not edit those files",
         "Do not change review verdicts or run state",
         "Do not run the test command or the test scopes yourself",
@@ -993,10 +995,44 @@ fn fix_review_vectors_pass() {
     assert_eq!(check.effort, None);
 }
 
+/// Fill the finding id placeholders of a synthetic fixer reply.
+fn fill_findings(value: &serde_json::Value, ids: &[String]) -> String {
+    let mut text = value.to_string().replace("{finding}", &ids[0]);
+    if let Some(second) = ids.get(1) {
+        text = text.replace("{second}", second);
+    }
+    text
+}
+/// A provider for the fixer-reply rows: the correctness reviewer reports the row's findings,
+/// and every other request is clean.
+struct FindingsProvider(Vec<serde_json::Value>);
+impl adlc_models::Provider for FindingsProvider {
+    fn send(
+        &self,
+        request: &adlc_models::ModelRequest,
+    ) -> std::result::Result<adlc_models::ModelReply, adlc_models::ProviderError> {
+        let findings = if request.system.contains("reviewer.correctness") {
+            self.0.clone()
+        } else {
+            Vec::new()
+        };
+        Ok(adlc_models::ModelReply {
+            answer: json!({"findings": findings}),
+            usage: adlc_models::Usage {
+                tokens_in: 1,
+                tokens_out: 1,
+                cost_usd: Some(0.0),
+            },
+            model: request.model.as_str().into(),
+            id: None,
+        })
+    }
+}
+
 /// Contract §6, "Review: fixes": the fixer fixes only what a finding needs, inside the plan.
 /// Its reply leaves a finding for the owner with the reason `needs-owner`, and the finding
 /// becomes not fixed with that reason. Each row of `fixer-replies.jsonl` checks its reply
-/// rules directly. Three rows also run the full step, so the fixer wiring stays covered.
+/// rules directly. The listed rows also run the full step, so the fixer wiring stays covered.
 #[test]
 fn fixer_reply_vectors_pass() {
     let vectors = include_str!("../../../../conformance/vectors/review/fixer-replies.jsonl");
@@ -1012,24 +1048,37 @@ fn fixer_reply_vectors_pass() {
                     .collect()
             })
             .unwrap_or_default();
-        let finding = "R1-correctness-1";
-        let confirmed = vec![adlc_review::findings::Finding {
-            id: finding.into(),
-            reviewer: "correctness".into(),
-            severity: adlc_review::findings::Severity::High,
-            path: "src/a.rs".into(),
-            line: 1,
-            text: "Synthetic bug".into(),
-            problem: None,
-            impact: None,
-            fix: None,
-            risk: None,
-            tag: None,
-            merged: vec![],
-        }];
+        let paths: Vec<String> = v["findings"]
+            .as_array()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .map(|path| path.as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["src/a.rs".into()]);
+        let confirmed: Vec<adlc_review::findings::Finding> = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| adlc_review::findings::Finding {
+                id: format!("R1-correctness-{}", index + 1),
+                reviewer: "correctness".into(),
+                severity: adlc_review::findings::Severity::High,
+                path: path.clone(),
+                line: 1,
+                text: format!("Synthetic bug {}", index + 1),
+                problem: None,
+                impact: None,
+                fix: None,
+                risk: None,
+                tag: None,
+                merged: vec![],
+            })
+            .collect();
+        let ids: Vec<String> = confirmed.iter().map(|finding| finding.id.clone()).collect();
         let rerun_failed = v["rerun"] == "failed";
         if let Some(reply) = v.get("reply") {
-            let bytes = reply.to_string().replace("{finding}", finding);
+            let bytes = fill_findings(reply, &ids);
             let parsed = adlc_review::fix::parse_reply(bytes.as_bytes(), &confirmed, rerun_failed);
             match v["expect"]["error"].as_str() {
                 Some(error) if id != "fixer-replies.empty-reply-without-fix" => {
@@ -1050,17 +1099,36 @@ fn fixer_reply_vectors_pass() {
             "fixer-replies.owner-reason-no-fix"
                 | "fixer-replies.empty-reply-without-fix"
                 | "fixer-replies.no-reply-fixes"
+                | "fixer-replies.full-fix-ignores-stale-reply"
+                | "fixer-replies.partial-fix-with-valid-reply"
                 | "fixer-replies.fails-checks-after-rerun"
                 | "fixer-replies.fails-checks-all-with-code"
         ) {
             continue;
         }
         let repo = Repo::default();
-        repo.write("src/a.rs", "first change\n");
-        let provider = StandIn {
-            finding: true,
-            ..Default::default()
-        };
+        for path in &paths {
+            repo.write(path, "first change\n");
+        }
+        if let Some(stale) = v.get("staleReply") {
+            repo.write(
+                &format!(".adlc/changes/{RUN}/review-fixes.json"),
+                &fill_findings(stale, &ids),
+            );
+        }
+        let claims: Vec<serde_json::Value> = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                json!({
+                    "severity": "high",
+                    "path": path,
+                    "line": 1,
+                    "text": format!("Synthetic bug {}", index + 1),
+                })
+            })
+            .collect();
+        let provider = FindingsProvider(claims);
         let advance = || {
             step::advance_with_tests(
                 &Context {
@@ -1095,14 +1163,18 @@ fn fixer_reply_vectors_pass() {
         let fixer = step::dispatch(&repo.dir).unwrap().unwrap();
         assert_eq!(fixer.role, "fixer", "{id}");
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-        let finding = state.confirmed[0].id.clone();
+        let ids: Vec<String> = state
+            .confirmed
+            .iter()
+            .map(|finding| finding.id.clone())
+            .collect();
         if let Some(path) = v["fix"].as_str() {
             repo.write(path, "fixed change\n");
         }
         if let Some(reply) = v.get("reply") {
             repo.write(
                 &format!(".adlc/changes/{RUN}/review-fixes.json"),
-                &reply.to_string().replace("{finding}", &finding),
+                &fill_findings(reply, &ids),
             );
         }
         if rerun_failed {

@@ -102,6 +102,17 @@ fn confirmed_second_opinion_fixes_once_and_a_reviewer_reads_the_fix() {
         )));
         assert!(!fixer.brief.contains("second-opinion-verdicts.json"));
         assert!(!fixer.brief.contains("Write verifier output"));
+        assert!(
+            fixer
+                .brief
+                .contains("second-opinion-fixes.json` only when you leave a finding")
+        );
+        assert!(
+            fixer
+                .brief
+                .contains("When you fixed every finding, write no reply file.")
+        );
+        assert!(!fixer.brief.contains("review-fixes.json"));
         assert_eq!(
             step::dispatch_kind(&repo.dir, Kind::SecondOpinion)
                 .unwrap()
