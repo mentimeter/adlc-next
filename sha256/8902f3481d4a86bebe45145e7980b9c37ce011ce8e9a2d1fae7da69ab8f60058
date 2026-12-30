@@ -1,0 +1,1 @@
+{"schema":"adlc.unproven-tests/1","step":"build","tree":"8ea37bcb10c64f8d043fcad7a68d309aabe13da0","files":["apps/openchamber/test/card-menu.test.ts"],"commands":["bun test ./apps/openchamber/test/card-menu.test.ts"]}
