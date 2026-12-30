@@ -176,6 +176,36 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     )
 }
 
+/// The commits that the run's checked statement chain certifies, oldest first. Empty until the
+/// run has a certificate.
+fn certified_commits(top: &Path, run: &str) -> Vec<String> {
+    let Ok(entries) = adlc_evidence::checked_chain(top, run) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(_, bytes)| {
+            let statement: adlc_evidence::Statement = serde_json::from_slice(bytes).ok()?;
+            if !["certificate", "minimal"].contains(&statement.predicate.step.as_str()) {
+                return None;
+            }
+            let commit = statement
+                .subject
+                .first()
+                .map(|subject| subject.digest.git_commit.clone())?;
+            crate::pull_request_step::valid_commit(&commit).then_some(commit)
+        })
+        .collect()
+}
+
+fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Refusal> {
+    Ok(
+        output(top, &["merge-base", "--is-ancestor", ancestor, descendant])?
+            .status
+            .success(),
+    )
+}
+
 /// Drops a leading conventional-commit prefix such as `feat(core): ` or `fix!: ` from a commit
 /// subject so the suggested branch name leads with the issue or summary words.
 pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
@@ -195,18 +225,40 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     let base = work["base"]
         .as_str()
         .ok_or_else(|| refused("the saved base is missing"))?;
-    if !output(&repo.top, &["merge-base", "--is-ancestor", head, "HEAD"])?
-        .status
-        .success()
-    {
-        return Err(refused(
-            "the original head is no longer an ancestor of HEAD",
-        ));
-    }
-    if merge_bases(&repo.top, "HEAD").map_err(|_| refused("the merge-base cannot be read"))?
-        != [base]
-    {
-        return Err(refused("the merge-base changed"));
+    let certified = certified_commits(&repo.top, &st.run);
+    if let Some(certified_head) = certified.last() {
+        // After certification the branch may carry an update merge or a conflict resolution
+        // over a certified commit. The certified history must still hold the run's work and
+        // base, and the latest certificate must remain in HEAD's history.
+        if !is_ancestor(&repo.top, head, certified_head)? {
+            return Err(refused(
+                "the original head is no longer an ancestor of HEAD",
+            ));
+        }
+        if !is_ancestor(&repo.top, certified_head, "HEAD")? {
+            return Err(refused(
+                "the certified commit is no longer an ancestor of HEAD",
+            ));
+        }
+        let at_base = certified.iter().any(|commit| {
+            is_ancestor(&repo.top, head, commit).unwrap_or(false)
+                && is_ancestor(&repo.top, commit, certified_head).unwrap_or(false)
+                && merge_bases(&repo.top, commit).is_ok_and(|bases| bases == [base])
+        });
+        if !at_base {
+            return Err(refused("the merge-base changed"));
+        }
+    } else {
+        if !is_ancestor(&repo.top, head, "HEAD")? {
+            return Err(refused(
+                "the original head is no longer an ancestor of HEAD",
+            ));
+        }
+        if merge_bases(&repo.top, "HEAD").map_err(|_| refused("the merge-base cannot be read"))?
+            != [base]
+        {
+            return Err(refused("the merge-base changed"));
+        }
     }
     let dir = crate::state::run_dir(&repo.common_dir, &st.run);
     let steps = crate::signals::load(&dir)?;

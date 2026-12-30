@@ -1207,7 +1207,14 @@ pub(crate) fn check(
     let existing = signals.contains(SignalId::Retroactive);
     let mut retroactive_findings = Vec::new();
     let summary = if existing {
-        crate::retroactive::check(view, id, ticket, &mut retroactive_findings, redactor)?
+        crate::retroactive::check(
+            view,
+            id,
+            ticket,
+            &statements,
+            &mut retroactive_findings,
+            redactor,
+        )?
     } else {
         None
     };
@@ -2137,6 +2144,18 @@ pub(crate) fn check(
             None => {}
         }
     }
+    // A resolution or feedback round keeps the earlier base-proof statement of a retroactive
+    // run. Its patch id belongs to the certificate that preceded the round.
+    let certified_patch_ids: Vec<&str> = statements
+        .iter()
+        .filter(|statement| matches!(statement.predicate.step.as_str(), "certificate" | "minimal"))
+        .filter_map(|statement| {
+            statement
+                .subject
+                .first()
+                .and_then(|subject| subject.digest.patch_id.as_deref())
+        })
+        .collect();
     let mut express_approved = false;
     let mut approved_config_reason = false;
     let mut approved_preserved_reason = false;
@@ -2181,7 +2200,12 @@ pub(crate) fn check(
                 | "minimal"
         ) && (digest.patch_id.is_none()
             || (digest.patch_id != expected.patch_id
-                && digest.patch_id.as_deref() != recorded_patch_id))
+                && digest.patch_id.as_deref() != recorded_patch_id
+                && !(statement.predicate.step == "base-proof"
+                    && digest
+                        .patch_id
+                        .as_deref()
+                        .is_some_and(|patch| certified_patch_ids.contains(&patch)))))
             && !mutation_covers(
                 reader,
                 top,

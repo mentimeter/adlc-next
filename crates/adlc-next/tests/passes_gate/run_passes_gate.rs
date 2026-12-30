@@ -143,6 +143,280 @@ fn approved_config_only_retroactive_passes_gate_without_a_test_claim() {
     );
 }
 
+/// A retroactive run at `pull-request` resolves a base-sync conflict with a merge of the
+/// default branch. It passes `done` and the gate, and a rewrite after the certificate still
+/// refuses `retroactive-moved`. A merge-base change before certification refuses too.
+#[test]
+fn a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate() {
+    if fixture::isolated(
+        "run_passes_gate::a_retroactive_base_sync_conflict_resolution_passes_pull_request_and_gate",
+    ) {
+        return;
+    }
+    let empty_review = |responses: usize| {
+        Stub::start(
+            (0..responses)
+                .map(|_| {
+                    Response::json(
+                        200,
+                        json!({
+                            "model": "synthetic/reviewer",
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                            "choices": [{"message": {"content": "{\"findings\":[]}"}}],
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let settle_pull = |run: &existing_steps::Run, head: &str, draft: bool, mut body: String| {
+        run.respond_pull(head, draft, &body);
+        let mut reply = run.call(&["done"]);
+        let mut guard = 0;
+        while reply["refusal"]["code"] == "not-ready"
+            && reply["refusal"]["next"]
+                .as_str()
+                .is_some_and(|next| next.contains("--body-file"))
+        {
+            body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
+            run.respond_pull(head, draft, &body);
+            reply = run.call(&["done"]);
+            guard += 1;
+            assert!(guard < 6, "{reply}");
+        }
+        reply
+    };
+
+    for (name, edited) in [("mechanical", false), ("edited", true)] {
+        let mut run = existing_steps::Run::open(true, false, false, false);
+        run.tail = true;
+        run.finish(true);
+        let branch = run.state()["branch"].as_str().unwrap().to_owned();
+        let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+
+        if !edited {
+            // An unrelated commit after certification is not a retroactive move; the
+            // pull-request step refuses it as a moved head.
+            run.repo
+                .commit("unrelated.txt", "Synthetic unrelated change.\n");
+            let reply = run.call(&["done"]);
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("HEAD moved after the certificate"),
+                "{name}: {reply}"
+            );
+            git(&run.repo.0, &["reset", "--quiet", "--hard", &certified]);
+
+            // Amending the certified commit rewrites certified history.
+            git(
+                &run.repo.0,
+                &["commit", "--quiet", "--amend", "--no-edit", "--no-gpg-sign"],
+            );
+            let reply = run.call(&["done"]);
+            assert_eq!(
+                reply["refusal"]["code"], "retroactive-moved",
+                "{name}: {reply}"
+            );
+            git(&run.repo.0, &["reset", "--quiet", "--hard", &certified]);
+        }
+
+        git(
+            &run.repo.0,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("HEAD:refs/heads/{branch}"),
+            ],
+        );
+
+        // A person changes the same line on origin's default branch.
+        git(
+            &run.repo.0,
+            &["checkout", "--quiet", "-b", "advance", &run.base],
+        );
+        std::fs::write(
+            run.repo.0.join("src/lib.rs"),
+            "pub fn answer() -> u32 { 7 }\n",
+        )
+        .unwrap();
+        git(
+            &run.repo.0,
+            &["commit", "--quiet", "-am", "Change the default branch"],
+        );
+        let main = git(&run.repo.0, &["rev-parse", "HEAD"]);
+        git(
+            &run.repo.0,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        git(&run.repo.0, &["checkout", "--quiet", &branch]);
+
+        let draft = edited;
+        let refused = settle_pull(&run, &certified, draft, run.spec_body(&certified));
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{name}: {refused}");
+        let next = refused["refusal"]["next"].as_str().unwrap_or_default();
+        assert!(
+            next.contains("git merge origin/main") && next.contains("src/lib.rs"),
+            "{name}: {refused}"
+        );
+        assert!(run.dir().join("base-sync-conflict.json").exists());
+
+        // The agent merges the default branch and resolves the conflict.
+        let started = fixture::output(
+            &run.repo.0,
+            &[
+                "merge",
+                "--quiet",
+                "--no-edit",
+                "--no-ff",
+                "--no-gpg-sign",
+                "origin/main",
+            ],
+            &[],
+        );
+        assert!(!started.status.success(), "{name}: the two sides conflict");
+        std::fs::write(
+            run.repo.0.join("src/lib.rs"),
+            if edited {
+                "pub fn answer() -> u32 { 42 } // Keeps the change.\n"
+            } else {
+                "pub fn answer() -> u32 { 42 }\n"
+            },
+        )
+        .unwrap();
+        git(&run.repo.0, &["add", "--", "src/lib.rs"]);
+        git(
+            &run.repo.0,
+            &["commit", "--quiet", "--no-edit", "--no-gpg-sign"],
+        );
+        let resolution = git(&run.repo.0, &["rev-parse", "HEAD"]);
+        git(
+            &run.repo.0,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("HEAD:refs/heads/{branch}"),
+            ],
+        );
+
+        let reply = if edited {
+            run.respond_pull(&resolution, true, &run.spec_body(&resolution));
+            let mut reply = run.call(&["done"]);
+            let mut body = run.spec_body(&resolution);
+            let mut guard = 0;
+            while reply["step"] != "build" {
+                let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+                assert!(next.contains("--body-file"), "{name}: {reply}");
+                body = std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap();
+                run.respond_pull(&resolution, true, &body);
+                reply = run.call(&["done"]);
+                guard += 1;
+                assert!(guard < 6, "{name}: {reply}");
+            }
+            assert!(!run.dir().join("base-sync-conflict.json").exists());
+
+            run.models = empty_review(8);
+            let mut packet = run.call(&["done"]);
+            let mut steps = Vec::new();
+            while let Some(step) = packet["step"].as_str() {
+                assert_eq!(packet["ok"], true, "{name}: {packet}");
+                if step == "pull-request" {
+                    break;
+                }
+                steps.push(step.to_owned());
+                packet = run.call(&["done"]);
+            }
+            assert_eq!(packet["step"], "pull-request", "{name}: {packet}");
+            assert!(steps.contains(&"review".to_string()), "{name}: {steps:?}");
+            let ready_head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+            let body =
+                std::fs::read_to_string(run.dir().join("pull-request-body.md")).unwrap_or(body);
+            settle_pull(&run, &ready_head, false, body)
+        } else {
+            settle_pull(&run, &resolution, false, run.spec_body(&resolution))
+        };
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        assert!(reply["step"].is_null(), "{name}: {reply}");
+
+        let server = gate_server::Server::new();
+        let token = ["synthetic", "retroactive", "gate"].join("-");
+        let output = support::command()
+            .current_dir(&run.repo.0)
+            .env("GITHUB_API_URL", &server.url)
+            .env("GITHUB_TOKEN", token)
+            .env_remove("GH_TOKEN")
+            .env_remove("ADLC_NEXT_BIN")
+            .args([
+                "verify",
+                "--base",
+                &main,
+                "--head",
+                "HEAD",
+                "--pr",
+                "7",
+                "--repo",
+                "example/project",
+                "--remote",
+                "offline",
+                "--mode",
+                "enforce",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{name}: {text}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            text.contains(&format!(
+                "Certificate carried through conflict resolution at `{resolution}`"
+            )),
+            "{name}: {text}"
+        );
+        let expected = if edited {
+            "resolution round"
+        } else {
+            "mechanical"
+        };
+        assert!(text.contains(expected), "{name}: {text}");
+    }
+
+    // A merge-base change before certification still refuses `retroactive-moved`.
+    let pre = existing_steps::Run::open_config_only(false);
+    let branch = pre.state()["branch"].as_str().unwrap().to_owned();
+    git(
+        &pre.repo.0,
+        &["checkout", "--quiet", "-b", "advance", &pre.base],
+    );
+    let advanced = pre
+        .repo
+        .commit("advance.txt", "Synthetic new base commit.\n");
+    git(&pre.repo.0, &["checkout", "--quiet", &branch]);
+    git(
+        &pre.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &advanced],
+    );
+    git(
+        &pre.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-edit",
+            "--no-ff",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+    );
+    let reply = pre.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "retroactive-moved", "{reply}");
+}
+
 /// The model replies of a new run: every reviewer finds nothing. Behavior changes run
 /// correctness and tests, and every full run adds security; trust-root changes run
 /// second-opinion.
