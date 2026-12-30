@@ -212,6 +212,7 @@ pub(crate) fn save_on(
 
 /// The mutation step with mutation off: it writes the preview and gives the totals of the step,
 /// which hold `off`. It never refuses: a part that fails leaves a partial preview.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn off(
     ctx: &Ctx,
     packs: &[Pack],
@@ -220,6 +221,7 @@ pub(crate) fn off(
     base: &str,
     source: &str,
     started: Instant,
+    changed: &mut changes::ChangeSnapshot<'_>,
 ) -> Value {
     // An off step has no survivor, so it lists none of an older call.
     let _ = save_explained(&ctx.run_dir.join("mutation"), &[]);
@@ -231,45 +233,34 @@ pub(crate) fn off(
             None
         }
     };
-    let generated = match changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, base) {
-        Ok(mut changed) => {
-            let limit = started + LIMIT;
-            let ci_only = chosen
-                .as_ref()
-                .map(|chosen| chosen.ci_only.as_slice())
-                .unwrap_or(&[]);
-            let result = generate(ctx, packs, &mut changed, base, ci_only, |pack| {
-                if adlc_base::clock::now() >= limit {
-                    return Err(format!(
-                        "The preview reached its time limit of {} s before it generated every mutant.",
-                        LIMIT.as_secs()
-                    ));
-                }
-                load_staged(pack, |name| read(pack, name)).map_err(|failure| {
-                    format!(
-                        "The mutator of pack {} did not load: {}",
-                        pack.id, failure.error.message
-                    )
-                })
-            });
-            match result {
-                Ok(Ok(generated)) => Some(generated),
-                Ok(Err((_, reason))) => {
-                    partial.get_or_insert(reason);
-                    None
-                }
-                Err(e) => {
-                    partial.get_or_insert(format!(
-                        "ADLC could not generate the mutants: {}",
-                        e.message
-                    ));
-                    None
-                }
-            }
+    let limit = started + LIMIT;
+    let ci_only = chosen
+        .as_ref()
+        .map(|chosen| chosen.ci_only.as_slice())
+        .unwrap_or(&[]);
+    let result = generate(ctx, packs, changed, base, ci_only, |pack| {
+        if adlc_base::clock::now() >= limit {
+            return Err(format!(
+                "The preview reached its time limit of {} s before it generated every mutant.",
+                LIMIT.as_secs()
+            ));
+        }
+        load_staged(pack, |name| read(pack, name)).map_err(|failure| {
+            format!(
+                "The mutator of pack {} did not load: {}",
+                pack.id, failure.error.message
+            )
+        })
+    });
+    let generated = match result {
+        Ok(Ok(generated)) => Some(generated),
+        Ok(Err((_, reason))) => {
+            partial.get_or_insert(reason);
+            None
         }
         Err(e) => {
             partial.get_or_insert(format!(
-                "ADLC could not read the changed files: {}",
+                "ADLC could not generate the mutants: {}",
                 e.message
             ));
             None

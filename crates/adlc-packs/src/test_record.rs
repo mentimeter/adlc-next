@@ -386,9 +386,19 @@ impl Record {
     /// The paths of the files that [`Self::at`] freezes, sorted, after the same checks. It
     /// reads no digests, so a caller that freezes the files itself hashes them only once.
     pub(crate) fn paths_at(ctx: &crate::steps::Ctx) -> Result<Vec<String>, PackError> {
+        Self::paths_at_with_changed(ctx, None)
+    }
+
+    /// [`Self::paths_at`], with the changed paths when the caller already read the change
+    /// snapshot. Without a frozen commit, the paths come from that snapshot instead of a
+    /// second one.
+    pub(crate) fn paths_at_with_changed(
+        ctx: &crate::steps::Ctx,
+        changed: Option<&[String]>,
+    ) -> Result<Vec<String>, PackError> {
         let base = crate::changes::base(ctx.run_dir)?;
         let Some(commit) = ctx.frozen_at.as_deref() else {
-            return Self::worktree_paths(ctx.top, ctx.run_dir, &base, None);
+            return Self::worktree_paths(ctx.top, ctx.run_dir, &base, changed);
         };
         Ok(Self::at_commit(ctx, &base, commit, false)?
             .into_iter()

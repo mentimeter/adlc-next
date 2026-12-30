@@ -3889,8 +3889,6 @@ fn mutation_checked(
             "Cannot clear previous mutation totals: {e}."
         )));
     }
-    // Only the paths count here: the freeze below takes the one digest of each test.
-    let frozen = Record::paths_at(ctx)?;
     // Test data of the base config may change here as tests may (contract §6).
     let data = crate::steps::test_data_at_run_base(ctx)?;
     let test_or_data = |file: &str| is_test(packs, file) || data.covers(file);
@@ -3936,9 +3934,12 @@ fn mutation_checked(
     // A kept folder whose checkout is gone has no run that removes it.
     crate::kept_folder::sweep();
     let mut built = changes::load_built_in(ctx.top, ctx.run_dir)?;
-    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     let base = changes::base(ctx.run_dir)?;
+    let mut base_changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &base)?;
+    let before = base_changed.snapshot()?;
+    // Only the paths count here: the freeze below takes the one digest of each test.
+    let frozen = Record::paths_at_with_changed(ctx, Some(&base_changed.paths))?;
     // ADLC's record commit after the checked step is not a change of this step.
     let recorded = changes::reconcile_record_commits(ctx.top, ctx.folder, &base, &mut built)?;
     drop_taken_run_files(ctx, &mut built)?;
@@ -4005,20 +4006,23 @@ fn mutation_checked(
     let watched = test_record::freeze(ctx.top, &watched)?;
     lint_new_tests(ctx, packs, &new_tests, &grown, &before, &base)?;
     // The signed static-checks tree, not built.json, determines which files need checks.
-    let mut changed = changes::ChangeSnapshot::read_in(
-        ctx.top,
-        ctx.run_dir,
-        ctx.built_tree.as_deref().unwrap_or(&base),
-    )?;
-    let static_paths = if ctx.built_tree.is_some() {
-        changed
+    // Without a checked tree, the snapshot already read above serves the static checks.
+    let mut static_tree_changed = match ctx.built_tree.as_deref() {
+        Some(tree) => Some(changes::ChangeSnapshot::read_in(
+            ctx.top,
+            ctx.run_dir,
+            tree,
+        )?),
+        None => None,
+    };
+    let static_paths = match &static_tree_changed {
+        Some(changed) => changed
             .paths
             .iter()
             .filter(|path| *path != &notes && !recorded.contains(*path))
             .cloned()
-            .collect::<Vec<_>>()
-    } else {
-        new_tests.clone()
+            .collect::<Vec<_>>(),
+        None => new_tests.clone(),
     };
     if saved.is_some_and(|saved| saved.any()) && !static_paths.is_empty() {
         return Err(PackError::new(
@@ -4027,8 +4031,9 @@ fn mutation_checked(
         ));
     }
     if !static_paths.is_empty() {
+        let changed = static_tree_changed.as_mut().unwrap_or(&mut base_changed);
         let checked =
-            crate::steps::mutation_static_checks(ctx, &watched, &base, &mut changed, &static_paths);
+            crate::steps::mutation_static_checks(ctx, &watched, &base, changed, &static_paths);
         watched.unchanged(ctx.top, "mutation")?;
         if changes::snapshot(ctx.top, ctx.run_dir)? != before {
             return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
@@ -4071,7 +4076,14 @@ fn mutation_checked(
     }
     if let Mode::Off { source } = mode {
         return Ok(Checked::Passed(preview::off(
-            ctx, packs, read, &before, &base, source, started,
+            ctx,
+            packs,
+            read,
+            &before,
+            &base,
+            source,
+            started,
+            &mut base_changed,
         )));
     }
     let runaway_minutes = config::mutation_runaway_minutes(ctx.top, ctx.run_dir)?;

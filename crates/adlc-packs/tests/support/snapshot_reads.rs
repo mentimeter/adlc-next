@@ -1,5 +1,6 @@
 use crate::{
     changes, manifest,
+    mutation::{Mode, check_with_mode},
     steps::{self, Ctx, Verdict},
     test_record,
 };
@@ -285,5 +286,50 @@ fn snapshots_in_one_check_reuse_the_base_listing_and_blobs() {
     assert!(
         after.is_err(),
         "the next check reads the base again: {after:?}"
+    );
+}
+
+#[test]
+fn mutation_off_reads_the_snapshot_at_most_four_times() {
+    let s = Scenario::new();
+    for args in [
+        vec!["add", "src/sample.ts"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "change",
+        ],
+    ] {
+        assert!(
+            adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&s.scratch.path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    changes::SNAPSHOT_READS.set(0);
+    let result = check_with_mode(
+        &ctx,
+        &Mode::Off {
+            source: "personal".into(),
+        },
+    );
+    let reads = changes::SNAPSHOT_READS.get();
+    assert!(result.is_ok(), "{result:?} reads {reads}");
+    assert!(
+        reads > 0 && reads <= 4,
+        "mutation off read the snapshot {reads} times; expected at most 4"
     );
 }
