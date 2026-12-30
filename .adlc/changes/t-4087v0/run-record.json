@@ -1,0 +1,265 @@
+{
+  "decisions": [
+    {
+      "answer": "Web links only",
+      "answeredAt": 1798623709086,
+      "askedAt": 1798623674175,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Web links only",
+        "Links, lists and images"
+      ],
+      "question": "The screenshot is not available to the planning agent. Bold and code already show formatted in these items. Which Markdown should the change add?",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798623859661,
+      "id": "approval-79499dab56a1",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "changes": [
+      {
+        "at": "minimal",
+        "from": "quick",
+        "origin": "diff rule",
+        "signal": "behavior-change",
+        "to": "full"
+      }
+    ],
+    "diff": {
+      "files": 2,
+      "lightLines": 150,
+      "lines": 105,
+      "modules": 1
+    },
+    "final": "full",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "quick"
+  },
+  "pullRequest": {
+    "number": 3170,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3170"
+  },
+  "run": "T-01MB34VAR0G7JH327VM24087V0",
+  "runFiles": {
+    "premortem-cover.json": {
+      "items": [
+        {
+          "by": "inline_links skips a match preceded by !, and the Done-when item test in crates/adlc/src/pull_request_step/run_report.rs asserts an image stays text",
+          "item": 1,
+          "status": "covered"
+        }
+      ],
+      "schema": "adlc.premortem-cover/1"
+    },
+    "premortem.json": {
+      "items": [
+        {
+          "kind": "failure-cause",
+          "text": "The proposed link pattern also matches the bracketed portion of an image such as ![alt](https://example.com/image.png), turning it into a link even though image syntax must stay text. The implementation and coverage need to distinguish images from links."
+        }
+      ]
+    },
+    "questions.json": [
+      {
+        "id": "D1",
+        "options": [
+          {
+            "effect": "Links to http or https addresses become clickable. Other addresses stay plain text, so no unsafe link reaches the page.",
+            "label": "Web links only"
+          },
+          {
+            "effect": "Table cells also show lists and images. This is a larger change, and images may break the page layout.",
+            "label": "Links, lists and images"
+          }
+        ],
+        "reason": "Links are the only common Markdown in these items that still shows as raw text.",
+        "recommended": "Web links only",
+        "scopeOnly": true,
+        "text": "The screenshot is not available to the planning agent. Bold and code already show formatted in these items. Which Markdown should the change add?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how to support addresses with balanced parentheses without breaking other links.",
+          "impact": "Readers cannot use valid links such as links to encyclopedia pages with parenthesized titles.",
+          "line": 120,
+          "path": "crates/adlc/src/pull_request_step/report_markdown.rs",
+          "problem": "Web links with parentheses in their addresses stay as raw text.",
+          "risk": "unsupported-url",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The URL pattern excludes both parentheses, so valid Markdown such as `[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))` is not rendered as a link, contrary to the documented support for HTTP and HTTPS links. Check balanced-parenthesis handling without breaking surrounding Markdown."
+        },
+        {
+          "fix": "Check whether a link is inside image text before converting it.",
+          "impact": "The image text changes and gains a clickable link instead of remaining unchanged.",
+          "line": 128,
+          "path": "crates/adlc/src/pull_request_step/report_markdown.rs",
+          "problem": "A link inside image text is converted even though images should stay as text.",
+          "risk": "image-text-changed",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "Checking only the character immediately before a match does not detect links nested inside image descriptions. For `![See [guide](https://example.com)](https://example.com/a.png)`, the inner link is converted even though the contract says images stay text. Check the whole image context before converting a match."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check how the page is hosted, and add a no-referrer setting to the generated links if it is not already safe.",
+          "impact": "A reader could be led to an unexpected site; the risk is small if the page is already sandboxed.",
+          "line": 135,
+          "path": "crates/adlc/src/pull_request_step/report_markdown.rs",
+          "problem": "Links in the report open any outside web address and may pass along the report page address.",
+          "risk": "external-link-referrer",
+          "severity": "low",
+          "text": "inline_links writes <a href=\"URL\"> for any http(s) URL found in a Done-when promise or record cell, with no rel attribute (noreferrer/noopener) and no check of the host. Promise text can come from a spec that was shaped by outside text (issue or request), so a reader can be sent to an arbitrary external site from a trusted report page, and the browser may send the report page address as Referer. The href itself is safe: the URL is already HTML-escaped, the pattern excludes whitespace, <, >, ( and ), and javascript:/data: schemes are not matched. I did not check how the Artifacts tab hosts the page (sandbox, referrer policy), so impact may already be contained there. Check that, or add rel=\"noopener noreferrer\" to the generated anchor."
+        }
+      ]
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "find target -name 'libregex-*.rlib' -print",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc an_answer_names_who_gave_it_and_how",
+                "exit": 0
+              },
+              {
+                "command": "printf '%s\\n' '&#91;Rust&#93;(https://en.wikipedia.org/wiki/Rust_(programming_language))' '!&#91;See &#91;guide&#93;(https://example.com)&#93;(https://example.com/a.png)' '**&#91;Guide&#93;(https://example.com/guide)**' | rg --color never -n -o '&#91;((?:[^&]|&(?:[^#]|#[^9]|#9[^13]))+?)&#93;\\((https?://[^\\s()<>]+)\\)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/pull_request_step/report_markdown.rs",
+              "crates/adlc/src/pull_request_step/run_report.rs",
+              "crates/adlc/Cargo.toml",
+              "docs/contract.md",
+              ".adlc/changes/t-4087v0/spec.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "The approved spec promises a link for `[label](https://…)`, and the public Done-when contract does not exclude balanced parentheses. Both cells call `inline_links` after escaping. Its URL class excludes `(` and `)`, and a Rust regex check of the escaped inputs found the ordinary link but no match for the Rust encyclopedia link. The existing report test passed; it has no parenthesized URL. A local destination scan can count nested parentheses before emitting the anchor, leaving the existing scheme, code-span and escaping rules in place. Simply allowing parentheses in the class would not distinguish URL characters from the closing Markdown delimiter.",
+          "tagVerdict": {
+            "reason": "The public Done-when rendering contract promises web links without excluding balanced URL parentheses.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        },
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "find target -name 'libregex-*.rlib' -print",
+                "exit": 0
+              },
+              {
+                "command": "cargo test -p adlc an_answer_names_who_gave_it_and_how",
+                "exit": 0
+              },
+              {
+                "command": "printf '%s\\n' '&#91;Rust&#93;(https://en.wikipedia.org/wiki/Rust_(programming_language))' '!&#91;See &#91;guide&#93;(https://example.com)&#93;(https://example.com/a.png)' '**&#91;Guide&#93;(https://example.com/guide)**' | rg --color never -n -o '&#91;((?:[^&]|&(?:[^#]|#[^9]|#9[^13]))+?)&#93;\\((https?://[^\\s()<>]+)\\)'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              "crates/adlc/src/pull_request_step/report_markdown.rs",
+              "crates/adlc/src/pull_request_step/run_report.rs",
+              "crates/adlc/Cargo.toml",
+              "docs/contract.md",
+              ".adlc/changes/t-4087v0/spec.md"
+            ]
+          },
+          "id": "R1-correctness-2",
+          "reason": "The approved spec and public contract say images stay text. Both cells call `inline_links` after escaping. For the escaped image example, the Rust regex check matched the inner `guide` link. The prefix ends in `See `, not `!`, and has no open code span, so the current loop emits an anchor inside the image text. The existing report test passed but covers only a simple image. The suggested context check can work before anchor emission: identify complete image spans by balancing escaped brackets and recognizing the destination, then skip link matches inside those spans. No image rendering or new public behavior is needed.",
+          "tagVerdict": {
+            "reason": "The clickable link inside image text breaks the public Done-when rule that an image stays text.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.1b60781d38547887538ed53686be5b37db623f88",
+        "commitTime": 1798617963,
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 2,
+            "id": "correctness",
+            "raised": 2
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security",
+            "raised": 1
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 5
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":1717,"buildMs":0,"conditions":{"start":{"loadPerCpu":2.8,"otherActive":0,"otherChecks":0}},"phase":4,"startedAt":1798623314804,"step":"minimal","testMs":0,"usage":[{"costUsd":0.4917904,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":17,"ms":287324,"tokens":7582},"tokens":{"cacheRead":906507,"cacheWrite":31545,"input":36,"output":5228,"reasoning":2403}}],"wallMs":290761},
+      {"adlcMs":4095,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":1},"startedAt":1798623605565,"step":"plan","testMs":0,"usage":[{"costUsd":0.43295620000000007,"model":"vercel/vmc/adlc-frontier","role":"main","speed":{"messages":9,"ms":70516,"tokens":7624},"tokens":{"cacheRead":316831,"cacheWrite":43406,"input":20,"output":6781,"reasoning":843}}],"wallMs":68785},
+      {"adlcMs":5546,"buildMs":0,"conditions":{"start":{"loadPerCpu":1.2,"otherActive":0,"otherChecks":0}},"ownerWaitMs":35203,"phase":1,"refusals":{"existing-tests-hint":1,"plan-rules":2},"startedAt":1798623674350,"step":"questions","testMs":0,"usage":[{"costUsd":0.553109675,"model":"vercel/vmc/adlc-frontier","role":"main","tokens":{"cacheRead":1047311,"cacheWrite":90274,"input":61,"output":11149,"reasoning":1710}}],"wallMs":140421},
+      {"adlcMs":4087,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"ownerWaitMs":50668,"phase":1,"startedAt":1798623814771,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.05992774,"role":"main","tokens":{"cacheRead":287252,"cacheWrite":9115,"input":63185,"output":3681}},{"costUsd":0.0345618,"model":"vercel/vmc/adlc-frontier","role":"unknown","speed":{"messages":3,"ms":5605,"tokens":469},"tokens":{"cacheRead":64574,"cacheWrite":2447,"input":8,"output":344,"reasoning":125}}],"wallMs":50668},
+      {"adlcMs":6356,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":0,"otherChecks":0}},"phase":1,"startedAt":1798623865439,"step":"premortem","testMs":0,"usage":[{"costUsd":0.00196539,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":1418,"tokens":281},"tokens":{"cacheRead":265728,"input":1103,"output":361}},{"costUsd":0.02170505,"model":"vercel/vmc/adlc-spec","role":"premortem","speed":{"messages":2,"ms":7600,"tokens":368},"tokens":{"cacheRead":27521,"cacheWrite":14708,"input":9,"output":387}}],"wallMs":17886},
+      {"adlcMs":10132,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":3,"startedAt":1798623883325,"step":"test-first","testMs":0,"usage":[{"costUsd":0.00149958,"model":"vercel/vmc/daily-balance","role":"main","speed":{"messages":1,"ms":14388,"tokens":80},"tokens":{"cacheRead":66816,"input":4342,"output":80}}],"wallMs":14423},
+      {"adlcMs":126937,"buildMs":30918,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798623897748,"wallMs":212910},{"startedAt":1798624489027,"wallMs":7526}],"step":"build","testMs":3855,"usage":[{"costUsd":0.017409880000000003,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":478976,"input":29492,"output":7642}}],"wallMs":220436},
+      {"adlcMs":129042,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.6,"otherActive":0,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798624110658,"wallMs":70348},{"startedAt":1798624496553,"wallMs":62028}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00046814,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":70286,"tokens":91},"tokens":{"cacheRead":35328,"input":802,"output":91}}],"wallMs":132376},
+      {"adlcMs":12415,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":0,"otherChecks":0}},"phase":4,"refusals":{"judge-dispatch":1},"rounds":[{"startedAt":1798624181006,"wallMs":23179},{"startedAt":1798624558581,"wallMs":199298}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.00328142,"role":"main","tokens":{"cacheRead":445184,"input":2254,"output":492}},{"costUsd":0.00048659499999999993,"model":"vercel/vmc/adlc-cheap","role":"triage","speed":{"messages":2,"ms":3224,"tokens":212},"tokens":{"cacheRead":26012,"cacheWrite":959,"input":6,"output":212}}],"wallMs":222477},
+      {"adlcMs":77852,"buildMs":50088,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":0,"otherChecks":0}},"phase":5,"refusals":{"reviewer-not-answered":1},"startedAt":1798624204185,"step":"review","testMs":3634,"usage":[{"costUsd":0.03617479,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":2148608,"input":29475,"output":18063}},{"costUsd":0.03595155,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","speed":{"messages":2,"ms":29746,"tokens":1617},"tokens":{"cacheRead":32501,"cacheWrite":20898,"input":9,"output":1639}},{"costUsd":0.1057617,"model":"vercel/vmc/adlc-prosecutor-security","role":"reviewer.security","speed":{"messages":2,"ms":16205,"tokens":1714},"tokens":{"cacheRead":52982,"cacheWrite":33155,"input":8,"output":715,"reasoning":1041}},{"costUsd":0.1082872,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":2,"ms":10184,"tokens":202},"tokens":{"cacheRead":34676,"input":24208,"output":226}},{"costUsd":0.00736527,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":2,"ms":23950,"tokens":5939},"tokens":{"cacheRead":53504,"input":4551,"output":5960}},{"costUsd":0.13410889999999998,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"verifier","speed":{"messages":10,"ms":45280,"tokens":3214},"tokens":{"cacheRead":238854,"cacheWrite":31059,"input":33,"output":3251}}],"wallMs":284842}
+    ]
+  }
+}
