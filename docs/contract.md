@@ -12476,7 +12476,9 @@ of its source", inside its time limit of 3 seconds:
 
 ADLC reads each file with `gh api repos/<repository>/contents/<path>` and the raw media type. The check file keeps what
 each file gave, or that the read failed, for one hour. The check file has the schema `adlc.update-check/3`, keeps the
-newest reads of at most 8 extra files, and is read again when ADLC changes.
+newest reads of at most 8 extra files, and is read again when ADLC changes. `start` reads the update settings and runs
+the check once. Its notices and the automatic update ("Automatic updates", below) use that one answer, so a check file
+that cannot be written makes `start` wait for GitHub at most once.
 
 **Effects.** A `bad` advisory names only a release core, a core without a build commit: a branch build carries the
 version of the newest release until the next version bump, so its version alone does not say whether it has the

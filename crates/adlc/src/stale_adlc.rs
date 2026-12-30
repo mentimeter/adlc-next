@@ -431,11 +431,24 @@ impl Check {
 /// The update check that the start notices and the blocker handover use. The sources are the
 /// public advisories file and the file that `.adlc/updates.json` at the run base names.
 pub(crate) fn check(repo: &crate::git::Repo, st: &crate::state::RunState) -> Option<Check> {
+    check_with(
+        repo,
+        st,
+        &crate::update_settings::UpdateSettings::at_run_base(repo, st),
+    )
+}
+
+/// [`check`] with the update settings that the caller read at the run base. `start` runs it
+/// once, and passes the answer to each notice and to the automatic update.
+pub(crate) fn check_with(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    updates: &crate::update_settings::UpdateSettings,
+) -> Option<Check> {
     if !check_allowed(st.eval) {
         return None;
     }
-    let extra = crate::update_settings::UpdateSettings::at_run_base(repo, st).advisories;
-    check_at(&repo.top, extra)
+    check_at(&repo.top, updates.advisories.clone())
 }
 
 fn check_at(top: &Path, extra: Option<Source>) -> Option<Check> {
@@ -553,11 +566,8 @@ fn run_check(file: &Path, core: &str, now: i64, sources: &[Source], fetch: &dyn 
 
 /// The `start` notice when an advisory names this core (§7.1, "Advisories"). The run still
 /// starts. Any failure gives no notice.
-pub(crate) fn advisory_start_notice(
-    repo: &crate::git::Repo,
-    st: &crate::state::RunState,
-) -> Option<String> {
-    check(repo, st)?.advisory_notice()
+pub(crate) fn advisory_start_notice(check: &Check) -> Option<String> {
+    check.advisory_notice()
 }
 
 /// Doctor's `advisories` lines: the notice when an advisory names this core, and a line for each
@@ -599,11 +609,8 @@ pub(crate) fn release_notes(tag: &str) -> Option<String> {
 /// GitHub is asked at most once an hour on this computer; any failure gives no notice. An eval run,
 /// a core with an empty `ADLC_NEXT_REPOS` and a core that runs under cargo, such as a test, never
 /// ask.
-pub(crate) fn old_adlc_start_notice(
-    repo: &crate::git::Repo,
-    st: &crate::state::RunState,
-) -> Option<String> {
-    let dates = check(repo, st)?.dates;
+pub(crate) fn old_adlc_start_notice(check: &Check) -> Option<String> {
+    let dates = &check.dates;
     old_adlc_notice(
         dates.core_time,
         dates

@@ -1688,13 +1688,25 @@ impl Engine {
             let core_notice = crate::stale_adlc::start_notice(repo, &st, claude_code);
             // A core built from another commit than the run's base.
             let build_notice = crate::stale_adlc::build_base_notice(repo, &st, claude_code);
-            // A newer build of this core's own source: a release, or main.
-            let old_adlc_notice = crate::stale_adlc::old_adlc_start_notice(repo, &st);
-            // An advisory that names this core: a known problem, or a version below the minimum.
-            let advisory_notice = crate::stale_adlc::advisory_start_notice(repo, &st);
+            // One update check for this start: its notices and the automatic update share it,
+            // so a check file that cannot be written does not make each of them wait for GitHub.
+            let updates = crate::update_settings::UpdateSettings::at_run_base(repo, &st);
+            let update_check = crate::stale_adlc::check_with(repo, &st, &updates);
+            // A newer build of this ADLC's own source: a release, or main.
+            let old_adlc_notice = update_check
+                .as_ref()
+                .and_then(crate::stale_adlc::old_adlc_start_notice);
+            // An advisory that names this ADLC: a known problem, or a version below the minimum.
+            let advisory_notice = update_check
+                .as_ref()
+                .and_then(crate::stale_adlc::advisory_start_notice);
             // What the last automatic update did, and the release to install after this reply.
-            let (update_notice, install) =
-                crate::auto_update::at_start(repo, &st, settings.update_auto);
+            let (update_notice, install) = crate::auto_update::at_start(
+                &st,
+                settings.update_auto,
+                &updates,
+                update_check.as_ref(),
+            );
             auto_update = install;
             let origin_notice = start_origin
                 .as_deref()

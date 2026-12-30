@@ -231,10 +231,12 @@ impl Process {
 
 /// At `start`: the notice of the last automatic update, and the release to install after the
 /// reply. The run base's `.adlc/updates.json` and the personal `update.auto` decide.
+/// `settings` and `check` are what `start` read once at the run base, for every notice.
 pub(crate) fn at_start(
-    repo: &crate::git::Repo,
     st: &crate::state::RunState,
     personal: Option<bool>,
+    settings: &crate::update_settings::UpdateSettings,
+    check: Option<&crate::stale_adlc::Check>,
 ) -> (Option<String>, Option<String>) {
     if !crate::stale_adlc::check_allowed(st.eval) {
         return (None, None);
@@ -247,7 +249,6 @@ pub(crate) fn at_start(
     if notice.is_some() {
         state.write(&file);
     }
-    let settings = crate::update_settings::UpdateSettings::at_run_base(repo, st);
     let facts = Facts {
         on: settings.auto_on(personal),
         release_build: crate::build_info::release_build(),
@@ -260,7 +261,7 @@ pub(crate) fn at_start(
     if facts.refused || !facts.release_build || !facts.on {
         return (notice, None);
     }
-    let Some(check) = crate::stale_adlc::check(repo, st) else {
+    let Some(check) = check else {
         return (notice, None);
     };
     let failed = state

@@ -2075,6 +2075,20 @@ fn start_shows_when_the_core_is_behind_main() {
     )
     .unwrap();
     let repo = run_documents_fixture::Repo::new("old-core-behind-repo");
+    // The run base's update settings name one more advisories file.
+    std::fs::write(
+        repo.0.join(".adlc/updates.json"),
+        r#"{"schema":"adlc.updates/1","advisories":{"repository":"example-org/example-private","path":"advisories.json"}}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "-f", ".adlc/updates.json"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "update settings"]);
+    // A check file that cannot be written: start still asks GitHub only once for each read.
+    std::fs::create_dir_all(&tools.state).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tools.state, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
     let mut serve = tools.serve(&repo);
     let reply = old_core_start(&mut serve);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2093,9 +2107,13 @@ fn start_shows_when_the_core_is_behind_main() {
         "{reply}"
     );
     let calls = std::fs::read_to_string(&tools.log).unwrap();
-    assert_eq!(calls.lines().count(), 3, "{calls}");
+    assert_eq!(calls.lines().count(), 4, "{calls}");
     assert!(
         calls.contains("repos/mentimeter/adlc-next/contents/release/advisories.json?ref=main"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("repos/example-org/example-private/contents/advisories.json"),
         "{calls}"
     );
     assert!(
