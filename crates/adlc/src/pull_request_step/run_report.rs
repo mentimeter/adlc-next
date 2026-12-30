@@ -1604,6 +1604,7 @@ mod tests {
             "remove duplicate test",
         ]);
         let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        // adlc-lint-ignore run-data-reference -- The test builds a synthetic run folder for its removal record.
         let folder = repo.join(".adlc/changes").join(run);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
