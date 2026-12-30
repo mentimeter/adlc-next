@@ -28,6 +28,35 @@ fn commit(repo: &Path) {
         ],
     );
 }
+/// An open pull request for `sha` whose description is the fixture text plus `extra`. The
+/// mock host also serves that description and accepts its edit.
+fn open_pull_request(server: &pull_server::Server, sha: &str, run: &str, extra: &str) -> String {
+    let folder = adlc_evidence::run_folder::name(run, None);
+    let body = format!(
+        "Synthetic fixture change.\n\n- See [spec](https://github.com/example/project/blob/{sha}/.adlc/changes/{folder}/spec.md).\n{extra}"
+    );
+    server.open_body(sha, &body);
+    server.respond_path(
+        "GET /repos/example/project/pulls/7",
+        200,
+        json!({"body": body.clone()}),
+    );
+    server.respond_path("PATCH /repos/example/project/pulls/7", 200, json!({}));
+    body
+}
+/// The single footer write that the mock host received.
+fn footer_write(server: &pull_server::Server) -> String {
+    let bodies = server.bodies.lock().unwrap();
+    let writes: Vec<_> = bodies
+        .iter()
+        .filter(|body| {
+            body.as_object()
+                .is_some_and(|object| object.len() == 1 && object.contains_key("body"))
+        })
+        .collect();
+    assert_eq!(writes.len(), 1, "{bodies:?}");
+    writes[0]["body"].as_str().unwrap().to_owned()
+}
 /// One call. The harness judge answers the dispatches of `start` and `done`.
 fn ask(serve: &mut Serve, judge: &mut HarnessJudge, op: &str) -> Value {
     let request =
@@ -582,29 +611,28 @@ fn scenario_with_usage(
             "{create}"
         );
         // A pull request for the branch exists, such as one the owner opened by hand: the step
-        // edits it and opens no other.
-        server.open_with(
+        // updates its footer block and opens no other pull request.
+        let body = open_pull_request(
+            &server,
             &certified,
             run,
             "\n## Disputed\n\n- R1 (medium): the verifier found the boundary covered.\n",
         );
-        let footer = ask(&mut serve, &mut judge, "done");
-        assert_eq!(footer["refusal"]["code"], "not-ready", "{footer}");
-        let next = footer["refusal"]["next"].as_str().unwrap();
-        assert!(next.contains("gh pr edit 7"), "{footer}");
-        let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":certified,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
         let passed = ask(&mut serve, &mut judge, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");
-        // The run report is the only write: an artifact, not a pull request.
+        let written = footer_write(&server);
+        assert!(written.starts_with(body.trim_end()), "{written}");
+        assert!(written.contains("<!-- adlc-next:footer -->"), "{written}");
+        assert!(written.contains("## Disputed"), "{written}");
+        // The run report is the only artifact write, and no pull request was created.
         assert!(
             server
                 .bodies
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|body| body["type"] == "embedded_html"),
+                .all(|body| body.get("type").is_none() || body["type"] == "embedded_html"),
             "no pull request was created"
         );
     } else if !held {
@@ -627,21 +655,19 @@ fn scenario_with_usage(
             "not-ready"
         );
         // The verifier dismissed the review finding, so the description never lists it.
-        server.open_with(&git(&repo.0, &["rev-parse", "HEAD"]), run, "\n");
-        // ADLC owns the footer block at the end of the description. It writes the body with
-        // its block to the body file, and the agent edits the pull request with that file.
-        let footer = ask(&mut serve, &mut judge, "done");
-        assert_eq!(footer["refusal"]["code"], "not-ready", "{footer}");
-        let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
-        assert!(body.contains("<!-- adlc-next:footer -->"), "{body}");
-        if pack == "rust" {
-            assert!(!body.contains("- **R1** ("), "{body}");
-        }
         let head = git(&repo.0, &["rev-parse", "HEAD"]);
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
+        let body = open_pull_request(&server, &head, run, "\n");
+        // ADLC owns the footer block at the end of the description. It adds its block to the
+        // fresh description in the same call, and the author's text stays.
         let passed = ask(&mut serve, &mut judge, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");
+        let written = footer_write(&server);
+        assert!(written.starts_with(body.trim_end()), "{written}");
+        assert!(written.contains("<!-- adlc-next:footer -->"), "{written}");
+        if pack == "rust" {
+            assert!(!written.contains("- **R1** ("), "{written}");
+        }
         let record: Value =
             serde_json::from_slice(&std::fs::read(dir.join("pull-request.json")).unwrap()).unwrap();
         assert_eq!(record["schema"], "adlc.pull-request/1");
@@ -859,12 +885,22 @@ fn scenario_with_usage(
     let requests = server.requests.lock().unwrap();
     // Before review, ADLC looks for the branch's open pull request and opens a draft
     // (contract §6, "`pull-request`: the early draft"). The run report goes out on every run
-    // (contract §6, "`pull-request`: artifacts"). Every other request reads.
+    // (contract §6, "`pull-request`: artifacts"). The footer write edits the description.
+    let footer_writes: Vec<_> = requests
+        .iter()
+        .filter(|r| r.starts_with("PATCH /repos/example/project/pulls/7 "))
+        .collect();
+    assert_eq!(
+        footer_writes.len(),
+        usize::from(!held || released),
+        "{requests:?}"
+    );
     let (early, checks): (Vec<_>, Vec<_>) = requests
         .iter()
         .filter(|r| {
             !r.starts_with("PUT /repos/example/project/pulls/7/artifacts/ADLC%20run%20report ")
         })
+        .filter(|r| !r.starts_with("PATCH /repos/example/project/pulls/7 "))
         .partition(|r| r.contains("/pulls?state=open&head=") || r.starts_with("POST "));
     assert!(
         checks
@@ -884,7 +920,7 @@ fn scenario_with_usage(
         let draft = bodies.iter().find(|b| b["head"].is_string()).unwrap();
         assert_eq!(draft["draft"], true, "{draft}");
     }
-    // One lookup with no pull request, one that writes the footer block, one that passes.
+    // Two lookups for the branch's pull request and one fresh description read.
     assert_eq!(checks.len(), if held && !released { 0 } else { 3 });
     if !eval {
         assert!(
