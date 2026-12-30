@@ -13,6 +13,7 @@ use adlc_evidence::resolution::{self, Resolution, Tier};
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Duration;
 pub mod artifacts;
 pub(crate) mod body;
 pub(crate) mod early_draft;
@@ -1829,31 +1830,63 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // block, and never asks, also when the run keeps the authors' text (contract §6,
         // "`pull-request`: the footer block").
         let report = artifacts::published_url(ctx.state_dir, run_report::NAME, certified);
-        let wanted = match guide::body_with_footer(
-            ctx.top,
-            ctx.state_dir,
-            ctx.run,
-            Some(certified),
-            &pr.body,
-            kept,
-            &checks,
-            report.as_deref(),
-            &artifacts::refused_names(ctx.state_dir, certified),
-        ) {
+        let refused = artifacts::refused_names(ctx.state_dir, certified);
+        let with_footer = |author: &str| {
+            guide::body_with_footer(
+                ctx.top,
+                ctx.state_dir,
+                ctx.run,
+                Some(certified),
+                author,
+                kept,
+                &checks,
+                report.as_deref(),
+                &refused,
+            )
+        };
+        let wanted = match with_footer(&pr.body) {
             Ok(body) => body,
             Err(refusal) => return Ok(Outcome::Refused(refusal)),
         };
         if !follow_ups::same_body(&wanted, &pr.body) {
-            let file = ctx.state_dir.join(guide::BODY_FILE);
-            std::fs::write(&file, &wanted)
-                .map_err(|_| host_error("Make the run folder writable, then call done."))?;
-            return Ok(not_ready(
-                "The pull request description does not end with ADLC's current footer block.",
-                format!(
-                    "ADLC wrote the description with its footer block to `{body_file}`. It changed only the footer block. Run `gh pr edit {} --body-file {body_file}`, then call done.",
-                    pr.number
-                ),
-            ));
+            // Two host calls can take 30 s each, and 30 s remain to answer.
+            let needs_time = Duration::from_secs(90);
+            let refuse = |body: &str| -> Result<Outcome, Refusal> {
+                let file = ctx.state_dir.join(guide::BODY_FILE);
+                std::fs::write(&file, body)
+                    .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+                Ok(not_ready(
+                    "The pull request description does not end with ADLC's current footer block.",
+                    format!(
+                        "ADLC wrote the description with its footer block to `{body_file}`. It changed only the footer block. Run `gh pr edit {} --body-file {body_file}`, then call done.",
+                        pr.number
+                    ),
+                ))
+            };
+            let low_time =
+                || crate::timing::reply_time_left().is_some_and(|left| left < needs_time);
+            if low_time() {
+                return refuse(&wanted);
+            }
+            // Read the description again so an edit that the author made since the lookup
+            // stays. The host edit has no precondition, so a later edit can still lose the race.
+            match host.description(pr.number) {
+                Ok(fresh) => {
+                    let fresh_wanted = match with_footer(&fresh) {
+                        Ok(body) => body,
+                        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+                    };
+                    if !follow_ups::same_body(&fresh_wanted, &fresh) {
+                        if low_time() {
+                            return refuse(&fresh_wanted);
+                        }
+                        if host.set_description(pr.number, &fresh_wanted).is_err() {
+                            return refuse(&fresh_wanted);
+                        }
+                    }
+                }
+                Err(_) => return refuse(&wanted),
+            }
         }
         // The comment comes from the run base only, so the branch cannot choose what the
         // owner's token posts.
@@ -2716,6 +2749,184 @@ mod tests {
                     };
                     assert!(message.contains(rule), "{name}: {message}");
                     assert!(next.contains("gh pr edit 7"), "{name}: {next}");
+                }
+            }
+        }
+        // The footer block: ADLC writes a stale footer in the same call from a fresh read,
+        // and falls back to the body file and today's refusal when it cannot.
+        const PULL: &str = "GET /repos/example/project/pulls/7";
+        const EDIT: &str = "PATCH /repos/example/project/pulls/7";
+        struct FooterCase {
+            name: &'static str,
+            old: &'static str,
+            fresh: Option<&'static str>,
+            edit: u16,
+            reply_secs: Option<u64>,
+            attempts: usize,
+            written: bool,
+            author: &'static str,
+        }
+        let footer_cases = [
+            FooterCase {
+                name: "stale footer is fixed in the same call",
+                old: "Synthetic change R1",
+                fresh: Some("Synthetic change R1"),
+                edit: 200,
+                reply_secs: Some(600),
+                attempts: 1,
+                written: true,
+                author: "Synthetic change R1",
+            },
+            FooterCase {
+                name: "author edit before the fresh read stays",
+                old: "Old text R1",
+                fresh: Some("Old text R1\n\nAn edit by the author."),
+                edit: 200,
+                reply_secs: Some(600),
+                attempts: 1,
+                written: true,
+                author: "Old text R1\n\nAn edit by the author.",
+            },
+            FooterCase {
+                name: "CRLF author text stays under the comparison",
+                old: "Old text R1\r\n",
+                fresh: Some("Old text R1\r\n\r\nAn edit by the author.\r\n"),
+                edit: 200,
+                reply_secs: Some(600),
+                attempts: 1,
+                written: true,
+                author: "Old text R1\r\n\r\nAn edit by the author.\r\n",
+            },
+            FooterCase {
+                name: "failed write falls back to the body file",
+                old: "Synthetic change R1",
+                fresh: Some("Synthetic change R1"),
+                edit: 422,
+                reply_secs: Some(600),
+                attempts: 1,
+                written: false,
+                author: "Synthetic change R1",
+            },
+            FooterCase {
+                name: "failed read falls back to the body file",
+                old: "Synthetic change R1",
+                fresh: None,
+                edit: 200,
+                reply_secs: Some(600),
+                attempts: 0,
+                written: false,
+                author: "Synthetic change R1",
+            },
+            FooterCase {
+                name: "too little reply time falls back to the body file",
+                old: "Synthetic change R1",
+                fresh: Some("An ignored edit R1"),
+                edit: 200,
+                reply_secs: Some(30),
+                attempts: 0,
+                written: false,
+                author: "Synthetic change R1",
+            },
+        ];
+        for FooterCase {
+            name,
+            old,
+            fresh,
+            edit,
+            reply_secs,
+            attempts,
+            written,
+            author,
+        } in footer_cases
+        {
+            let pull = PullRun::new(Some("{}"), "{}", "Update", old);
+            let sha = read_git(&pull.repo, &["rev-parse", "HEAD"]).unwrap();
+            std::fs::write(
+                pull.dir.join("pull-request.json"),
+                json!({
+                    "schema": "adlc.pull-request/1", "number": 7,
+                    "url": "https://github.com/example/project/pull/7",
+                    "headRef": "main", "headSha": sha, "artifacts": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+            crate::review_findings::tests::write_state(
+                &pull.dir,
+                "review",
+                &[("R1", "follow-up", "low", "Name the case.", None)],
+            );
+            match fresh {
+                Some(body) => pull.server.respond_path(PULL, 200, json!({"body": body})),
+                None => pull.server.respond_path(PULL, 500, json!({})),
+            }
+            pull.server.respond_path(EDIT, edit, json!({}));
+            let deadline = reply_secs
+                .map(|secs| adlc_base::clock::now() + std::time::Duration::from_secs(secs));
+            let outcome = crate::timing::with_reply_deadline(deadline, || pull.check());
+            let patches: Vec<String> = pull
+                .server
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| {
+                    body.as_object()
+                        .is_some_and(|object| object.len() == 1 && object.contains_key("body"))
+                })
+                .map(|body| body["body"].as_str().unwrap().to_owned())
+                .collect();
+            let body_file = pull.dir.join(guide::BODY_FILE);
+            assert_eq!(patches.len(), attempts, "{name}: {patches:?}");
+            if written {
+                assert_eq!(outcome, Outcome::Pass, "{name}");
+                assert!(
+                    follow_ups::same_body(&follow_ups::strip(&patches[0]), author),
+                    "{name}: {}",
+                    patches[0]
+                );
+                assert!(patches[0].contains(follow_ups::FOOTER_START), "{name}");
+                assert!(!body_file.exists(), "{name}");
+            } else {
+                if attempts == 1 {
+                    assert!(
+                        follow_ups::same_body(&follow_ups::strip(&patches[0]), author),
+                        "{name}: {}",
+                        patches[0]
+                    );
+                }
+                let Outcome::NotReady { message, next } = &outcome else {
+                    panic!("{name}: {outcome:?}");
+                };
+                assert_eq!(
+                    message,
+                    "The pull request description does not end with ADLC's current footer block.",
+                    "{name}"
+                );
+                assert!(
+                    next.contains("ADLC wrote the description with its footer block to")
+                        && next.contains("It changed only the footer block.")
+                        && next.contains("Run `gh pr edit 7 --body-file")
+                        && next.ends_with("then call done."),
+                    "{name}: {next}"
+                );
+                let saved = std::fs::read_to_string(&body_file).unwrap();
+                assert!(
+                    follow_ups::same_body(&follow_ups::strip(&saved), author),
+                    "{name}: {saved}"
+                );
+                assert!(saved.contains(follow_ups::FOOTER_START), "{name}");
+                if name.starts_with("too little reply time") {
+                    assert!(
+                        !pull
+                            .server
+                            .requests
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|line| line.starts_with(PULL)),
+                        "{name}"
+                    );
                 }
             }
         }

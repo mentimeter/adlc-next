@@ -257,6 +257,17 @@ pub(crate) enum ReplyBudget {
     Progress(Duration),
 }
 
+/// The instant when the adapter stops waiting for the reply that `budget` announces.
+/// `Progress` renews its limit, so it has no fixed deadline.
+fn reply_deadline(budget: &ReplyBudget) -> Option<std::time::Instant> {
+    match budget {
+        ReplyBudget::Work(limit)
+        | ReplyBudget::Staged(limit, _)
+        | ReplyBudget::Publication(limit) => Some(adlc_base::clock::now() + *limit),
+        ReplyBudget::Progress(_) => None,
+    }
+}
+
 fn unrelated_retroactive() -> Refusal {
     Refusal::new(
         "retroactive-unrelated-request",
@@ -533,7 +544,11 @@ impl Engine {
                     && req["replyBudget"] == true
                     && req["replyProgress"] == true;
                 let run = |announce: &mut dyn FnMut(ReplyBudget)| {
-                    self.dispatch(req, announce, phased, progress)
+                    let mut timed = |budget: ReplyBudget| {
+                        timing::set_reply_deadline(reply_deadline(&budget));
+                        announce(budget);
+                    };
+                    self.dispatch(req, &mut timed, phased, progress)
                 };
                 let result = if phased {
                     adlc_evidence::with_git_deadline(None, || {

@@ -10041,8 +10041,18 @@ that the author wrote is never taken for the block:
 
 ADLC writes the block when `done` saves the body file. At each check of the open pull request, ADLC also
 compares the description with the same body and the current block. This also applies when the run keeps an earlier
-description, and after a feedback round. When the two differ and the body fits, ADLC writes the body with the current
-block to the body file, and the check refuses with the command `gh pr edit N --body-file <path>`.
+description, and after a feedback round.
+
+When the description and the body differ only in the block and the body fits, ADLC reads the description again, adds
+the current block to that fresh text, and writes it with the host edit call. It makes at most one footer write for
+each check. The author's text does not change, apart from line ends and white space at the end that the comparison
+ignores.
+
+The artifact link write stays a separate write. When the fresh text already holds the block, ADLC writes nothing.
+
+GitHub has no conditional edit, so an author edit between the fresh read and the write can be lost. When the fresh
+read or the write fails, or when less than 90 s of the reply limit remains, ADLC writes the updated body to the body
+file and refuses with the command `gh pr edit N --body-file <path>`.
 
 The same size check applies when ADLC saves a new description or checks an open pull request:
 
