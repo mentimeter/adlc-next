@@ -10466,7 +10466,10 @@ folder:
 | No file, and the chain has a `premortem` statement | `Premortem: no record` |
 | No file, and no `premortem` statement | No row |
 
-A reason longer than 160 characters is cut, with `…`. A promise is never cut: it shows in full, on one line. A row never says more than its record: the table
+A reason longer than 160 characters is cut, with `…`. A promise is never cut: it shows in full, on one line.
+The Promise and Record cells read inline Markdown: code spans, bold, italics and `[label](url)` links. A link
+needs an `http://` or `https://` URL and must not be in a code span. Otherwise it stays text. An image stays text.
+A row never says more than its record: the table
 never says "proven" or "verified". [evidence-table.jsonl](../conformance/vectors/run-state/evidence-table.jsonl) pins
 the rows.
 

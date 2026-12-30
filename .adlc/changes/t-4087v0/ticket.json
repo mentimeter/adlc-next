@@ -1,0 +1,63 @@
+{
+  "decisions": [
+    {
+      "answer": "Web links only",
+      "by": "owner",
+      "id": "D1",
+      "question": "The screenshot is not available to the planning agent. Bold and code already show formatted in these items. Which Markdown should the change add?",
+      "noChange": true,
+      "specSection": null
+    }
+  ],
+  "id": "T-01MB34VAR0G7JH327VM24087V0",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "feat(pull-request): render links in done-when table cells 🔗",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "[image-1.png]in the artifacts section, the \"Done when\" list items need to support markdown formatting"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/pull_request_step/report_markdown.rs",
+    "crates/adlc/src/pull_request_step/run_report.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "crates/adlc/src/pull_request_step/report_markdown.rs changes code or executable data"
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "minimal",
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Render Markdown links in the Done-when table of the run report"
+}
