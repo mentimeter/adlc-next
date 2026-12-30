@@ -1,0 +1,87 @@
+{
+  "decisions": [
+    {
+      "answer": "Yes",
+      "by": "owner",
+      "id": "D1",
+      "question": "This branch has 1 commits that no run has checked:\n- `stop budget frames after a publication frame`\n\nThe agent reports that the chat agreed this:\n> `Stop the serve core from sending a budget frame after a publication frame, so the OpenCode plugin no longer kills adlc-next with \"sent a reply that is not JSON or breaks the protocol\" when a done publishes and then opens the premortem step in the same request.`\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+      "specSection": "Intent"
+    }
+  ],
+  "id": "T-01MB2MH0PQSDV0N8APVQP489MG",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(core): stop budget frames after a publication frame 🚦",
+  "request": {
+    "source": {
+      "kind": "retroactive",
+      "ref": null
+    },
+    "text": "Check the 1 commits on this branch that no run has checked."
+  },
+  "retroactive": {
+    "base": "f56b54d7a4595174263cd1631a06c7a91d430f4b",
+    "baseRef": "refs/remotes/origin/HEAD",
+    "commitCount": 1,
+    "commits": [
+      {
+        "sha": "80cc0a065185245cab1cee62b2ea7abf80e70e2b",
+        "subject": "fix(core): stop budget frames after a publication frame"
+      }
+    ],
+    "head": "80cc0a065185245cab1cee62b2ea7abf80e70e2b",
+    "intent": {
+      "decision": "D1",
+      "source": "answer"
+    },
+    "owner": {
+      "head": "80cc0a065185245cab1cee62b2ea7abf80e70e2b",
+      "kind": "runner",
+      "readAt": "2026-12-30T04:50:01Z",
+      "reason": "no-open-pull-request"
+    },
+    "patchId": "38cee12d8d8e993b0dd8e71aac9124afdec7604a"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc/src/serve.rs",
+    "crates/adlc-next/tests/build/publication.rs"
+  ],
+  "signals": [
+    {
+      "from": "diff",
+      "id": "behavior-change",
+      "reason": "crates/adlc/src/serve.rs changes code or executable data"
+    },
+    {
+      "from": "diff",
+      "id": "existing-test-change",
+      "reason": "The committed diff changes an existing test file or how its tests run."
+    },
+    {
+      "from": "branch",
+      "id": "retroactive",
+      "reason": "This branch already has committed work that no run has checked."
+    }
+  ],
+  "size": "full",
+  "steps": [
+    "plan",
+    "plan-approval",
+    "premortem",
+    "base-proof",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Stop budget frames after a publication frame"
+}
