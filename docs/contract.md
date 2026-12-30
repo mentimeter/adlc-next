@@ -26350,7 +26350,8 @@ Where an update merge changes what ADLC does:
 | A conflict | A merge or a rebase that resolves a conflict is no update merge. See "Conflict resolutions" below. |
 
 The certificate stays valid through an update merge. Its patch id comes from the current merge base, and a clean merge
-of the base branch keeps it (§9.2, "Subject and patch id").
+of the base branch keeps it (§9.2, "Subject and patch id"). The gate also diffs each earlier statement against its own
+merge base with its era's base, so later commits on the default branch do not change the run's required level.
 
 #### Conflict resolutions
 
@@ -28107,8 +28108,8 @@ steps:
      below).
    - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Tests of
      test-first not proven" below).
-   - When the last certificate leaves the broad tests to CI, each CI check of the trusted base passed on the certified
-     commit (see "Broad tests in CI at the gate" below).
+   - When the last certificate leaves the broad tests to CI, its `broad-tests` evidence matches the trusted base config
+     (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - Each practice of the base pack's external packs that applies is covered by a measurement that holds up, and its
      plan records render to the approved spec section (see "Practices at the gate" below).
@@ -29366,8 +29367,10 @@ started, has not finished or failed.
   `Full test suite left to CI`. It does not read CI check results for this route.
 - When the trusted base runs the broad tests locally, a certificate without the entry adds no requirement; with the
   entry, the gate gives the "runs them locally" finding.
-- The preserved-behaviour route still checks the base CI checks on the certified commit; that is its proof. The gate
-  does not report one missing check twice.
+- The preserved-behaviour route still checks the base CI checks on the certified commit, or on the pull request's head
+  when that head is an update merge (§9.1, "Update merges") over the certified commit; that is its proof. A failure on
+  that update merge fails the check even when the certified commit passed. The gate does not report one missing check
+  twice.
 
 Each of the evidence cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode.
 
@@ -29377,8 +29380,8 @@ Each of the evidence cases is a finding. A finding warns in `warn` mode and fail
 | The base config has invalid `test.broadTests` or `test.ciChecks` | Fix the base config (§11.1, "Broad tests in CI") |
 | The `broad-tests` entry is present but missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
 
-The preserved-behaviour route's CI check reads CI results on the certified commit. On GitHub, the job token needs
-`checks: read` and `statuses: read` for that route.
+The preserved-behaviour route's CI check reads CI results on the certified commit and, for an update merge over it, on
+the head. On GitHub, the job token needs `checks: read` and `statuses: read` for that route.
 
 The checks are `broad_tests_in_ci_never_read_ci_results` and `broad_tests_evidence_checks_stay` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
