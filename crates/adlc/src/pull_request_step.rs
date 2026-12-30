@@ -1194,6 +1194,18 @@ fn clear_base_sync_conflict(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(BASE_SYNC_CONFLICT_FILE));
 }
 
+/// The reply time the check needs to go on after ADLC pushed an update merge. The rest of
+/// the check can make several host calls of 30 s each and still needs time to answer.
+const BASE_SYNC_CONTINUE_TIME: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Whether the check can go on with the pushed head in the same call. The head must be an
+/// update merge over the certified commit, checked locally, and enough reply time must remain.
+fn continue_after_base_sync(top: &Path, new_head: &str, certified: &str) -> bool {
+    let enough_time =
+        || crate::timing::reply_time_left().is_none_or(|left| left >= BASE_SYNC_CONTINUE_TIME);
+    enough_time() && crate::run_merge::updates_certified(top, new_head, certified) && enough_time()
+}
+
 /// The conflicting files of an open base-sync conflict, or `None` when no conflict is open.
 pub(crate) fn base_sync_conflict_files(dir: &Path) -> Option<Vec<String>> {
     if !dir.join(BASE_SYNC_CONFLICT_FILE).exists() {
@@ -1495,7 +1507,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             }
         }
         let pulls = host.for_commit(certified)?;
-        let matching: Vec<_> = pulls.iter().filter(|p| p.head_ref == branch).collect();
+        let matching: Vec<_> = pulls
+            .iter()
+            .filter(|p| p.head_ref == branch)
+            .cloned()
+            .collect();
         let body_file = crate::path_text::run_path(&ctx.state_dir.join(guide::BODY_FILE));
         let body_file = body_file.display();
         let describe = format!(
@@ -1505,11 +1521,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let base_flag = crate::signals::active_stack(ctx.top, ctx.state_dir, &head)
             .map(|stack| format!("--base {} ", stack.branch))
             .unwrap_or_default();
-        let Some(pr) = matching
+        let Some(mut pr) = matching
             .iter()
             .find(|p| p.state == "open" && !p.merged)
-            .copied()
-            .or_else(|| matching.iter().find(|p| p.merged).copied())
+            .cloned()
+            .or_else(|| matching.iter().find(|p| p.merged).cloned())
         else {
             return Ok(not_ready(
                 "No pull request has this run's branch as its head.",
@@ -1518,6 +1534,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         };
+        let pulled_head = pr.head_sha.clone();
         if pr.merged {
             return Ok(Outcome::Ask {
                 questions: vec![Question {
@@ -1652,10 +1669,13 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                     &files,
                                     ms,
                                 )?;
-                                return Ok(not_ready(
-                                    "ADLC updated the branch.",
-                                    "ADLC updated the branch; call done again.",
-                                ));
+                                if !continue_after_base_sync(ctx.top, &new_head, certified) {
+                                    return Ok(not_ready(
+                                        "ADLC updated the branch.",
+                                        "ADLC updated the branch; call done again.",
+                                    ));
+                                }
+                                pr.head_sha = new_head;
                             }
                             Ok(adlc_evidence::BaseSync::Conflict {
                                 default,
@@ -1928,7 +1948,10 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         let old = std::fs::read(ctx.state_dir.join("pull-request.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .filter(|old| old["number"] == pr.number && old["headSha"] == pr.head_sha);
+            .filter(|old| {
+                old["number"] == pr.number
+                    && (old["headSha"] == pr.head_sha || old["headSha"] == pulled_head)
+            });
         let recorded = old.is_some();
         // Artifacts: once per certified head, best effort (contract §6, "`pull-request`:
         // artifacts"). A refused publish keeps the page and never blocks the step.
@@ -3771,5 +3794,164 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    struct SyncCheckHost(Vec<PullRequest>);
+    impl PullRequests for SyncCheckHost {
+        fn for_commit(&self, _: &str) -> Result<Vec<PullRequest>, Refusal> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// A certified run on branch `change`, with a bare origin whose default branch is one
+    /// commit ahead of the run branch.
+    fn base_sync_unit_fixture() -> (crate::testutil::Scratch, std::path::PathBuf, String) {
+        let repo = crate::testutil::temp_repo("pr-base-sync");
+        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        git(
+            &repo,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
+        let remote = repo.join(".git/remote.git");
+        git(
+            &repo,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--initial-branch=main",
+                remote.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .unwrap();
+        git(&repo, &["push", "--quiet", "origin", "main"]).unwrap();
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        git(&repo, &["checkout", "--quiet", "-b", "change"]).unwrap();
+        let dir = repo.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), r#"{"branch":"change"}"#).unwrap();
+        adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/lib.rs"), "pub fn run() -> u32 { 1 }\n").unwrap();
+        git(&repo, &["add", "--", "src/lib.rs"]).unwrap();
+        git(
+            &repo,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic change",
+            ],
+        )
+        .unwrap();
+        let certified = git(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+        adlc_evidence::close_run(&adlc_evidence::CloseRun {
+            repo: &repo,
+            ticket: PullRun::RUN,
+            branch: Some("change"),
+            signals: &[],
+            signer: &adlc_evidence::Signer::Unsigned,
+            namespace: adlc_evidence::Namespace::Adlc,
+        });
+        let clone = repo.join(".git/person");
+        git(
+            &repo,
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        git(&clone, &["config", "user.name", "Person"]).unwrap();
+        git(&clone, &["config", "user.email", "person@example.org"]).unwrap();
+        git(&clone, &["config", "commit.gpgsign", "false"]).unwrap();
+        std::fs::write(clone.join("default-only.md"), "# Default branch\n").unwrap();
+        git(&clone, &["add", "--", "default-only.md"]).unwrap();
+        git(
+            &clone,
+            &["commit", "--quiet", "-m", "Advance the default branch"],
+        )
+        .unwrap();
+        git(&clone, &["push", "--quiet", "origin", "main"]).unwrap();
+        (repo, dir, certified)
+    }
+
+    #[test]
+    fn base_sync_update_continues_only_for_a_verified_head_with_enough_reply_time() {
+        for (name, left_secs, pass) in [
+            ("enough reply time", Some(600), true),
+            ("too little reply time", Some(30), false),
+        ] {
+            let (repo, dir, certified) = base_sync_unit_fixture();
+            let folder = adlc_evidence::run_folder::name(PullRun::RUN, None);
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo,
+                run: PullRun::RUN,
+                folder: &folder,
+                state_dir: &dir,
+                answers: &[],
+                on_done: true,
+            };
+            let pull = PullRequest {
+                number: 7,
+                url: "https://github.com/example/project/pull/7".into(),
+                head_ref: "change".into(),
+                head_sha: certified,
+                state: "open".into(),
+                merged: false,
+                draft: false,
+                title: "Synthetic title".into(),
+                body: "Synthetic change".into(),
+            };
+            let deadline = left_secs
+                .map(|secs| adlc_base::clock::now() + std::time::Duration::from_secs(secs));
+            let outcome = crate::timing::with_reply_deadline(deadline, || {
+                check_with(&ctx, &SyncCheckHost(vec![pull]), &Settings::default())
+            });
+            if pass {
+                assert_eq!(outcome, Outcome::Pass, "{name}: {outcome:?}");
+                let record: Value =
+                    serde_json::from_slice(&std::fs::read(dir.join("pull-request.json")).unwrap())
+                        .unwrap();
+                let remote_head = git(
+                    &repo.join(".git/remote.git"),
+                    &["rev-parse", "refs/heads/change"],
+                )
+                .unwrap()
+                .trim()
+                .to_owned();
+                assert_eq!(record["headSha"], remote_head.as_str(), "{name}");
+            } else {
+                assert!(
+                    matches!(outcome, Outcome::NotReady { ref message, ref next }
+                        if message == "ADLC updated the branch."
+                            && next == "ADLC updated the branch; call done again."),
+                    "{name}: {outcome:?}"
+                );
+                assert!(!dir.join("pull-request.json").exists(), "{name}");
+            }
+        }
+        // A pushed head that is not an update merge over the certified commit does not go on.
+        let (repo, _, certified) = base_sync_unit_fixture();
+        assert!(!continue_after_base_sync(&repo, &certified, &certified));
     }
 }

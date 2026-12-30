@@ -9689,8 +9689,12 @@ When the run wants its pull request ready for review, ADLC first brings origin's
 default branch (§9.1, "Update merges"). ADLC writes and pushes the update merge itself, inside the `base-sync`
 phase. After a clean update, the local branch stays at the certified commit. A stacked run is not updated and logs
 `result: skipped`. A branch that already holds the default branch tip is left as it is and logs `result: current`. A
-branch that is behind is updated and logs `result: updated`; the check then refuses and asks for `done` again. A
-failed fetch or push logs `result: failed` and keeps the previous behavior. ADLC moves the local
+branch that is behind is updated and logs `result: updated`. The check then goes on with the pushed head instead of
+the head read before the update, when the pushed head is an update merge over the certified commit and enough reply
+time remains. It refuses and asks for `done` again when it cannot check the pushed head locally, or when too little
+reply time remains. The record in `pull-request.json` holds the pushed head, and a later check on the same head adds
+no second `pull-request` log line and publishes no artifact again. A failed fetch or push logs `result: failed`
+and keeps the previous behavior. ADLC moves the local
 `refs/remotes/origin/<default>` ref to the default branch tip it checked, also when origin's default branch was
 rewritten.
 
