@@ -1,0 +1,66 @@
+{
+  "decisions": [
+    {
+      "answer": "Keep it enabled",
+      "by": "owner",
+      "id": "D1",
+      "question": "When a run's chat is gone, should Copy session ID stay enabled? It still copies the stored ID, but that chat no longer opens.",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01MB3K6R9VK7JHJF69KR5887JH",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "pullRequestTitle": "fix(openchamber): disable chat items when the session is gone 🔌",
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "[image-1.png] if the session is gone, disable the buttons and options that would not work, such as rename"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "apps/openchamber/src/shared/card-menu.ts",
+    "apps/openchamber/src/shared/app.ts",
+    "apps/openchamber/test/card-menu.test.ts",
+    "apps/openchamber/ui/page/main.js",
+    "apps/openchamber/ui/panel/main.js"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Disabling controls when the session is gone changes how the UI behaves."
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "owner-decision",
+      "reason": "The planner needs an owner decision"
+    }
+  ],
+  "size": "light",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": false,
+    "skipReason": "light change"
+  },
+  "title": "Disable card menu items that need the chat when a run's chat is gone"
+}

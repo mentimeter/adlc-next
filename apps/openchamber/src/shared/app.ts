@@ -446,7 +446,7 @@ function openCardMenuFor(card: HTMLElement, at?: { x: number; y: number }): void
   const cardId = card.dataset.cardId as string;
   const run = cardId.startsWith('chat:') ? null : runById(cardId);
   const sessionId = cardMenuSession(cardId, run);
-  const menu = buildCardMenu(document, cardId, sessionId, run ? { canStop: run.canStop === true, canResume: run.canResume === true } : null);
+  const menu = buildCardMenu(document, cardId, sessionId, run ? { canStop: run.canStop === true, canResume: run.canResume === true, sessionGone: run.session?.gone === true } : null);
   menu.style.visibility = 'hidden';
   document.body.appendChild(menu);
   const rect = card.getBoundingClientRect();
@@ -487,6 +487,12 @@ function menuActionElement(act: string, cardId: string, confirm?: string): HTMLE
 }
 
 async function runCardMenuItem(item: HTMLElement): Promise<void> {
+  if (item.getAttribute('aria-disabled') === 'true') {
+    closeCardMenu(true);
+    toast(item.title);
+    render();
+    return;
+  }
   const sessionId = cardMenu?.dataset.session ?? '';
   const cardId = cardMenu?.dataset.cardId ?? '';
   const act = item.dataset.menuAct as CardMenuAct;

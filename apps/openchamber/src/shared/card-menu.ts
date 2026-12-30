@@ -1,6 +1,6 @@
 // The card menu: the card's menu button, a right-click, a long press or the menu key opens it.
 export type CardMenuAct = 'stop' | 'resume' | 'replay' | 'why' | 'rename' | 'export-json' | 'copy-session-id' | 'archive' | 'delete';
-export type CardMenuAbilities = { canStop?: boolean; canResume?: boolean } | null | undefined;
+export type CardMenuAbilities = { canStop?: boolean; canResume?: boolean; sessionGone?: boolean } | null | undefined;
 
 /** A long press of this length on a touch screen opens the menu. */
 export const LONG_PRESS_MS = 500;
@@ -26,11 +26,11 @@ const MENU_ICONS: Record<CardMenuAct, string> = {
     'M17 6H22V8H20V21C20 21.5523 19.5523 22 19 22H5C4.44772 22 4 21.5523 4 21V8H2V6H7V3C7 2.44772 7.44772 2 8 2H16C16.5523 2 17 2.44772 17 3V6ZM18 8H6V20H18V8ZM9 11H11V17H9V11ZM13 11H15V17H13V11ZM9 4V6H15V4H9Z',
 };
 
-type MenuItem = { act: CardMenuAct; label: string; needsChat?: boolean; danger?: boolean; confirm?: string };
+type MenuItem = { act: CardMenuAct; label: string; needsChat?: boolean; needsLiveChat?: boolean; danger?: boolean; confirm?: string };
 
 const MENU_ITEMS: MenuItem[] = [
-  { act: 'rename', label: 'Rename', needsChat: true },
-  { act: 'export-json', label: 'Export JSON', needsChat: true },
+  { act: 'rename', label: 'Rename', needsChat: true, needsLiveChat: true },
+  { act: 'export-json', label: 'Export JSON', needsChat: true, needsLiveChat: true },
   { act: 'copy-session-id', label: 'Copy session ID', needsChat: true },
   { act: 'archive', label: 'Archive' },
   { act: 'delete', label: 'Delete', danger: true },
@@ -72,6 +72,9 @@ export function buildCardMenu(doc: Document, cardId: string, sessionId: string, 
     if (!sessionId && item.needsChat) {
       button.setAttribute('aria-disabled', 'true');
       button.title = 'No chat for this run';
+    } else if (abilities?.sessionGone && item.needsLiveChat) {
+      button.setAttribute('aria-disabled', 'true');
+      button.title = "This run's chat is gone";
     }
     const svg = doc.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'ct-i');
