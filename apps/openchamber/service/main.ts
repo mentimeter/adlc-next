@@ -92,6 +92,7 @@ type FeedbackReply = {
     conflict?: boolean | null;
     pending?: boolean;
     draft?: boolean | null;
+    headSha?: string | null;
   };
   counts?: Record<string, number>;
   items?: FeedbackItem[];
@@ -772,6 +773,7 @@ function runForSession(sessionId: string | null): AdlcRun | undefined {
 // ------------------------------------------------------------------ waits and feedback
 
 const WAIT_TERMINAL = new Set(['waiting', 'failed', 'stalled', 'done', 'stopped', 'abandoned']);
+const PR_FEEDBACK_WINDOW_MS = 15 * 60 * 1000;
 
 async function readFeedback(run: string): Promise<FeedbackReply | null> {
   const res = await adlcFetch('GET', `/api/feedback?run=${encodeURIComponent(run)}`);
@@ -836,11 +838,19 @@ async function waitStart(text: string): Promise<{ status: number; body: unknown 
   if (type === 'pr-feedback' || type === 'adlc/pr-feedback') {
     const reply = await readFeedback(run);
     const ok = reply?.ok === true;
+    const head = typeof reply?.pullRequest?.headSha === 'string' && reply.pullRequest.headSha ? reply.pullRequest.headSha : null;
     return {
       status: 200,
       body: {
         ok: true,
-        state: { v: 1, seen: feedbackIds(reply), conflict: ok && reply?.pullRequest?.conflict === true, pending: ok ? reply?.pullRequest?.pending === true : null },
+        state: {
+          v: 1,
+          seen: feedbackIds(reply),
+          conflict: ok && reply?.pullRequest?.conflict === true,
+          pending: ok ? reply?.pullRequest?.pending === true : null,
+          head,
+          since: Date.now(),
+        },
         label: waitLabel(run),
       },
     };
@@ -854,20 +864,28 @@ async function waitStart(text: string): Promise<{ status: number; body: unknown 
 async function checkPrFeedback(wait: { id: string; args: Record<string, unknown>; state: unknown }): Promise<Record<string, unknown>> {
   const run = waitRunId(wait.args);
   if (!run) return { id: wait.id, fired: false };
+  const now = Date.now();
   const reply = await readFeedback(run);
   const previous = stateObject(wait.state);
   if (!reply || reply.ok !== true) {
-    // No pull request record yet, or ADLC is busy: keep waiting with the same state.
-    return { id: wait.id, fired: false, state: previous ?? { v: 1, seen: [], conflict: false, pending: null } };
+    // No pull request record yet, or ADLC is busy: keep waiting with the same state until the window ends.
+    if (!previous) {
+      return { id: wait.id, fired: false, state: { v: 1, seen: [], conflict: false, pending: null, head: null, since: now } };
+    }
+    const since = typeof previous.since === 'number' ? previous.since : now;
+    if (now - since >= PR_FEEDBACK_WINDOW_MS) return { id: wait.id, complete: true };
+    return { id: wait.id, fired: false, state: { ...previous, since } };
   }
   if (reply.pullRequest?.merged === true || reply.pullRequest?.state === 'closed') {
     return { id: wait.id, complete: true };
   }
+  const head = typeof reply.pullRequest?.headSha === 'string' && reply.pullRequest.headSha ? reply.pullRequest.headSha : null;
   const items = Array.isArray(reply.items) ? reply.items : [];
   const conflict = reply.pullRequest?.conflict === true;
   const pending = reply.pullRequest?.pending === true;
   if (!previous || !Array.isArray(previous.seen)) {
-    return { id: wait.id, fired: false, state: { v: 1, seen: feedbackIds(reply), conflict, pending } };
+    const since = typeof previous?.since === 'number' ? previous.since : now;
+    return { id: wait.id, fired: false, state: { v: 1, seen: feedbackIds(reply), conflict, pending, head, since } };
   }
   const seen = new Set(previous.seen.map(String));
   const fresh = items.filter((item) => typeof item.id === 'string' && !seen.has(item.id));
@@ -876,7 +894,12 @@ async function checkPrFeedback(wait: { id: string; args: Record<string, unknown>
   if (fresh.length || newConflict) {
     return { id: wait.id, fired: true, summary: feedbackSummary(run, reply, fresh, { conflict: newConflict, settled }) };
   }
-  return { id: wait.id, fired: false, state: { v: 1, seen: previous.seen, conflict, pending } };
+  const previousHead = typeof previous.head === 'string' && previous.head ? previous.head : null;
+  const since = previousHead !== head || typeof previous.since !== 'number' ? now : previous.since;
+  if (now - since >= PR_FEEDBACK_WINDOW_MS) {
+    return { id: wait.id, complete: true };
+  }
+  return { id: wait.id, fired: false, state: { v: 1, seen: previous.seen, conflict, pending, head, since } };
 }
 
 function checkChildRun(wait: { id: string; args: Record<string, unknown>; state: unknown }): Record<string, unknown> {
