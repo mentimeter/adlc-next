@@ -324,7 +324,8 @@ pub(crate) fn check(
                                         name(commit)
                                     ),
                                     comment: format!(
-                                        "Producer disclosure: this is not the published {tag} release build; a local or fork build may have written the statement."
+                                        "Producer disclosure: {} is not the commit of release tag {tag}; a local or fork build may have written the statement.",
+                                        name(&format!("build {build}"))
                                     ),
                                 }
                             };

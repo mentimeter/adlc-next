@@ -28201,9 +28201,10 @@ signer, so a forged value is attributable to that signer.
 - The gate reads `gate.requireOfficialBuild` and `gate.minToolVersion` from `.adlc/config.json` of the trusted base and
   from the organisation policy. The policy `lock["gate.requireOfficialBuild"]` and `lock["gate.minToolVersion"]` win
   over the base config. An invalid value refuses verification.
-- When the build commit is not the commit of its release tag, the status comment names only the release tag, such as
-  ``Producer disclosure: this is not the published `v0.1.0-alpha.7` release build; a local or fork build may have written the statement.``
-  The plain-text report keeps the build identity and both commit ids.
+- When the build commit is not the commit of its release tag, the status comment names the build and the release tag,
+  without the release tag commit, such as
+  ``Producer disclosure: `build 0.1.0-alpha.7+commit.0123456` is not the commit of release tag `v0.1.0-alpha.7`; a local or fork build may have written the statement.``
+  The plain-text report keeps both commit ids.
 - A statement written before `tool.build` existed has no build value. Its bytes do not change.
 - A statement from a newer adlc-next with a field, step or result that the gate does not know has the outcome
   `newer-writer`. The gate compares `predicate.tool.version` by version number only. A statement from the same or an
@@ -28234,7 +28235,7 @@ signer, so a forged value is attributable to that signer.
 
 The comment has these parts, in this order:
 
-1. The heading `### 🧭 ADLC gate`.
+1. The heading `### 🧭 ADLC`.
 2. The verdict line: `✅ **Passed**`, `⚠️ **Passed with warnings**` (`warn` mode), `❌ **Failed**` or
    `❌ **Refused**`.
 3. For a pass without a run (a bot account or an exempt path, see below): one line that says why the gate required no
@@ -28260,7 +28261,8 @@ The comment has these parts, in this order:
 | Result | Meaning |
 |---|---|
 | ✅ | The step passed with no caveat and no root cause names it. |
-| ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, a plan that no person approved, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
+| ☑️ | ADLC approved the plan automatically, by the pull request author or the express lane, with no caveat and no root cause names it. |
+| ⚠️ | The step passed with a caveat: frozen tests that only the exit code proved to run, a flaky pass, a pass with known base failures, tests changed after `test-first`, changed Appendix checks, an automatic plan approval with another caveat, or a real review gap (a reviewer of the builder's model family, a second opinion that is not independent, a fixer that no reviewer read, a reverted fix). |
 | ⚪ | The step is off, ran with 0 mutants, has a valid waiver, or the round scope skipped it. |
 | ❌ | The step failed, needs a person, has no passing statement that it requires, or a failing root cause names it. |
 

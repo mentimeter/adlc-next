@@ -13,6 +13,8 @@ const REASON: usize = 120;
 pub(crate) enum Mark {
     /// The step passed with no caveat.
     Pass,
+    /// ADLC approved the plan automatically, with no caveat.
+    Automatic,
     /// The step passed, and a reader should look at a caveat.
     Caveat,
     /// The step is off, did not need to run, or a waiver covers it.
@@ -25,6 +27,7 @@ impl Mark {
     fn symbol(self) -> &'static str {
         match self {
             Mark::Pass => "✅",
+            Mark::Automatic => "☑️",
             Mark::Caveat => "⚠️",
             Mark::Off => "⚪",
             Mark::Fail => "❌",
@@ -168,10 +171,7 @@ fn not_run(step: &str, reason: &str, facts: &Facts<'_>) -> (Mark, String) {
             );
         }
         if facts.mutation_off {
-            return (
-                Mark::Off,
-                "Off for this run; no mutant tested the tests".into(),
-            );
+            return (Mark::Off, "Disabled".into());
         }
     }
     let why = report::quoted(&facts.redactor.scrub(reason), REASON);
@@ -196,8 +196,9 @@ fn not_run(step: &str, reason: &str, facts: &Facts<'_>) -> (Mark, String) {
 fn passed(step: &str, own: &[&Statement], passes: usize, facts: &Facts<'_>) -> (Mark, String) {
     let mut caveats: Vec<String> = Vec::new();
     let mut off = None;
+    let mut automatic = false;
     let base = match step {
-        "plan-approval" => plan_approval(facts, &mut caveats),
+        "plan-approval" => plan_approval(facts, &mut caveats, &mut automatic),
         "test-first" => {
             if facts.test_first_off_refused {
                 return (
@@ -264,25 +265,27 @@ fn passed(step: &str, own: &[&Statement], passes: usize, facts: &Facts<'_>) -> (
         return (Mark::Off, detail);
     }
     if caveats.is_empty() {
-        (Mark::Pass, base)
+        (
+            if automatic {
+                Mark::Automatic
+            } else {
+                Mark::Pass
+            },
+            base,
+        )
     } else {
         (Mark::Caveat, format!("{base}, but {}", caveats.join("; ")))
     }
 }
 
-fn plan_approval(facts: &Facts<'_>, caveats: &mut Vec<String>) -> String {
+fn plan_approval(facts: &Facts<'_>, caveats: &mut Vec<String>, automatic: &mut bool) -> String {
     if facts.checks_not_frozen {
         caveats
             .push("the gate did not compare the Appendix checks with the approved checks".into());
     }
-    if facts.express_approved {
-        caveats.push("no person approved the plan (express lane)".into());
-        "Approved".into()
-    } else if facts.github_approved {
-        caveats.push(
-            "the pull request author approved the plan automatically; no person approved it".into(),
-        );
-        "Approved".into()
+    if facts.express_approved || facts.github_approved {
+        *automatic = true;
+        "Approved automatically".into()
     } else {
         "Approved by a person".into()
     }
@@ -610,10 +613,7 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
         Verdict::Fail => "❌ **Failed**",
         Verdict::Refused => "❌ **Refused**",
     };
-    let mut out = format!(
-        "{}\n### 🧭 ADLC gate\n\n{verdict}\n",
-        crate::comment::MARKER
-    );
+    let mut out = format!("{}\n### 🧭 ADLC\n\n{verdict}\n", crate::comment::MARKER);
     if let Some(line) = &parts.no_run {
         let _ = write!(out, "\n{line}\n");
     }
@@ -662,7 +662,9 @@ pub(crate) fn comment(parts: &Parts<'_>) -> String {
                 .iter()
                 .filter(|cause| cause.steps.iter().any(|step| step == &row.step))
                 .collect();
-            let mark = if !named.is_empty() && matches!(row.mark, Mark::Pass | Mark::Caveat) {
+            let mark = if !named.is_empty()
+                && matches!(row.mark, Mark::Pass | Mark::Automatic | Mark::Caveat)
+            {
                 if named.iter().any(|cause| cause.fail) {
                     Mark::Fail
                 } else {
@@ -889,11 +891,7 @@ mod tests {
                 )],
                 vec![],
                 |facts| facts.mutation_off = true,
-                vec![(
-                    "mutation",
-                    Mark::Off,
-                    "Off for this run; no mutant tested the tests",
-                )],
+                vec![("mutation", Mark::Off, "Disabled")],
             ),
             (
                 "a test-first pass with test-first off is off",
@@ -950,21 +948,40 @@ mod tests {
                 ],
             ),
             (
-                "an approval by no person is a caveat, and the certificate names the head",
+                "the express lane is approved automatically, and the certificate names the head",
                 vec![
                     pass("plan-approval", json!({})),
                     pass("certificate", json!({})),
                 ],
                 vec![],
-                |facts| facts.express_approved = true,
+                |facts| {
+                    facts.express_approved = true;
+                },
                 vec![
-                    (
-                        "plan-approval",
-                        Mark::Caveat,
-                        "Approved, but no person approved the plan (express lane)",
-                    ),
+                    ("plan-approval", Mark::Automatic, "Approved automatically"),
                     ("certificate", Mark::Pass, "Valid on `0ae00ea`"),
                 ],
+            ),
+            (
+                "the pull request author's automatic approval is approved automatically",
+                vec![pass("plan-approval", json!({}))],
+                vec![],
+                |facts| facts.github_approved = true,
+                vec![("plan-approval", Mark::Automatic, "Approved automatically")],
+            ),
+            (
+                "an automatic approval with another caveat is a caveat",
+                vec![pass("plan-approval", json!({}))],
+                vec![],
+                |facts| {
+                    facts.express_approved = true;
+                    facts.checks_not_frozen = true;
+                },
+                vec![(
+                    "plan-approval",
+                    Mark::Caveat,
+                    "Approved automatically, but the gate did not compare the Appendix checks with the approved checks",
+                )],
             ),
         ];
         for (name, statements, required, tweak, expected) in cases {
@@ -1033,7 +1050,7 @@ mod tests {
                 &matrix,
                 None,
                 vec![
-                    "<!-- adlc-next:verify -->\n### 🧭 ADLC gate\n\n✅ **Passed**\n",
+                    "<!-- adlc-next:verify -->\n### 🧭 ADLC\n\n✅ **Passed**\n",
                     "- **Level:** deep ●●●● · [Spec](https://example.org/spec.md)",
                     "- **Human gates:** 4 decided by a person, 0 by policy",
                     causes,
@@ -1136,6 +1153,38 @@ mod tests {
         );
         assert!(
             body.contains("- Producer disclosure: local build.\n\n</details>"),
+            "{body}"
+        );
+        let automatic = Matrix {
+            rows: vec![Row {
+                step: "plan-approval".into(),
+                mark: Mark::Automatic,
+                detail: "Approved automatically".into(),
+            }],
+            level: None,
+            spec: None,
+        };
+        let mut named = parts(&Verdict::Pass, &none, &automatic);
+        named.human_gates = None;
+        let body = comment(&named);
+        assert!(
+            body.contains("| `plan-approval` | ☑️ | Approved automatically |"),
+            "{body}"
+        );
+        let warning = vec!["A warning names `plan-approval`.".to_string()];
+        let mut named = parts(&Verdict::Warn, &warning, &automatic);
+        named.human_gates = None;
+        let body = comment(&named);
+        assert!(
+            body.contains("| `plan-approval` | ⚠️ | Approved automatically |"),
+            "{body}"
+        );
+        let failure = vec!["Missing passing `plan-approval` statement.".to_string()];
+        let mut named = parts(&Verdict::Fail, &failure, &automatic);
+        named.human_gates = None;
+        let body = comment(&named);
+        assert!(
+            body.contains("| `plan-approval` | ❌ | Approved automatically |"),
             "{body}"
         );
     }

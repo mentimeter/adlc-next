@@ -1558,15 +1558,15 @@ fn producer_disclosure_warns_or_fails_from_base_policy() {
                 );
             } else {
                 assert!(
-                    comment.contains(
-                        "Producer disclosure: this is not the published `v1.2.3` release build"
-                    ),
+                    comment.contains(&format!(
+                        "Producer disclosure: `build 1.2.3+commit.{PRODUCER_SHA}` is not the commit of release tag `v1.2.3`; a local or fork build may have written the statement."
+                    )),
                     "{}: {comment}",
                     row.name
                 );
             }
             assert!(
-                !comment.contains(PRODUCER_SHA) && !comment.contains(PRODUCER_OTHER_SHA),
+                !comment.contains(PRODUCER_OTHER_SHA),
                 "{}: {comment}",
                 row.name
             );
@@ -3889,16 +3889,23 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = head_covered(&f.repo.0, spec);
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
     reuse_object_reads(|| {
         f.chain_steps_scoped(&steps, true, true, |_, st| {
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
-                st.predicate.evidence = vec![EvidenceRef {
-                    name: "approved-plan".into(),
-                    digest: covered.hash(),
-                }];
+                st.predicate.evidence = vec![
+                    EvidenceRef {
+                        name: "approved-plan".into(),
+                        digest: covered.hash(),
+                    },
+                    EvidenceRef {
+                        name: "approved-checks".into(),
+                        digest: checks.clone(),
+                    },
+                ];
             }
         })
     });
@@ -3910,15 +3917,23 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     let report = f.report(Mode::Enforce);
     if report.verdict != Verdict::Refused {
         // The comment is the Markdown matrix of the report, not its plain text.
-        let heading = format!("{}\n### 🧭 ADLC gate\n", adlc_gate::comment::MARKER);
-        assert!(
-            f.comments
-                .entries
-                .borrow()
-                .iter()
-                .any(|comment| comment.body.starts_with(&heading))
-        );
+        let heading = format!("{}\n### 🧭 ADLC\n", adlc_gate::comment::MARKER);
+        let comment = f
+            .comments
+            .entries
+            .borrow()
+            .first()
+            .map(|comment| comment.body.clone())
+            .unwrap_or_default();
+        assert!(comment.starts_with(&heading), "{comment}");
         assert!(!report.text.contains("### 🧭"), "{}", report.text);
+        if report.verdict == Verdict::Pass {
+            assert!(comment.contains("✅ **Passed**\n"), "{comment}");
+            assert!(
+                comment.contains("| `plan-approval` | ☑️ | Approved automatically |"),
+                "{comment}"
+            );
+        }
     }
     report
 }
