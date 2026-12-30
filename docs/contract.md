@@ -22722,6 +22722,9 @@ lists an idle event but never emits it.
   holds when the lock is busy for a run on another branch than the current checkout.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
+- A nudge repeats the open step's live instruction, as the packet gives it, not the step's static text. For example,
+  a retroactive `plan` before the first `done` asks the agent to call `done`, and a `review` or `build` nudge carries
+  its current phase instruction. One-shot reply notices such as `sizeNotices` do not repeat in a nudge.
 - A turn end spends no reminder when the agent was blocked since the last nudge to its session. It still gets the
   nudge. The agent was blocked when ADLC refused one of its verbs other than `done`, or when such a verb took
   longer than 10 s (§8, "Reply limits"). A refused `done` keeps its own try count, and an owner decision has its own

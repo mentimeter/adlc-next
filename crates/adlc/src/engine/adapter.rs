@@ -2636,29 +2636,28 @@ impl Engine {
             finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
-        let mut instruction = if crate::related_handoff::pending(dir, step.id, st.open)
-            .unwrap_or(false)
-        {
-            "Related-test selection is pending. Call next and follow its selection instructions; do not dispatch a builder or ask the owner to classify tests.".into()
-        } else {
-            step.instruction_for(&st.run, st.folder())
+        let step_settings = personal.cloned().unwrap_or_default();
+        let ctx = crate::steps::CheckCtx {
+            eval: self.eval.as_ref(),
+            top: &repo.top,
+            run: &st.run,
+            folder: st.folder(),
+            state_dir: dir,
+            answers: &st.answers,
+            on_done: false,
         };
-        if step.id == "plan-approval" {
-            instruction = approval_text(repo, st, &instruction);
-        }
-        let run_top = (step.id == "pull-request" && !st.eval)
-            .then(|| crate::git::run_checkout(&repo.top, st.branch.as_deref()));
-        if step.id == "pull-request" && !st.eval {
-            let top = run_top.as_deref().unwrap_or(&repo.top);
-            instruction = crate::pull_request_step::instruction(
-                dir,
-                instruction,
-                personal.is_some_and(|s| s.pull_request_draft),
-                &crate::pull_request_step::evidence_records(top, st.folder()),
-                &crate::build_steps::held_checks_in(top, dir, &st.run),
-                crate::statements::has_continued_failed_step(top, &st.run),
-            );
-        }
+        let view = self.step_text(
+            st,
+            repo,
+            &step_settings,
+            &ctx,
+            dir,
+            json!(step.id),
+            step.instruction_for(&st.run, st.folder()),
+            step.may_write_for(&st.run, st.folder(), Some(dir)),
+        )?;
+        let instruction = view.instruction;
+        let run_top = view.run_top;
         // #569: an expired record does not prove the child stopped.
         let expired_warning = expired_flight
             .map(|flight| {
