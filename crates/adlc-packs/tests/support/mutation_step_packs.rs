@@ -1008,6 +1008,208 @@ fn mutation_drops_unchanged_ignore_baseline_entries_of_a_built_snapshot() {
 }
 
 #[test]
+fn mutation_ignores_foldable_run_files_that_done_took_from_the_working_tree() {
+    fn write(scenario: &Scenario, path: &str, text: &str) {
+        let path = scenario.scratch.path.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn remove(scenario: &Scenario, path: &str) {
+        fs::remove_file(scenario.scratch.path.join(path)).unwrap();
+    }
+    fn commit(scenario: &Scenario) {
+        for args in [
+            vec!["add", "--all"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Synthetic cover",
+            ],
+        ] {
+            let output = adlc_conformance::test_env::git()
+                .args(args)
+                .current_dir(&scenario.scratch.path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+    let folder = format!(".adlc/changes/{RUN}");
+    let cover = format!("{folder}/premortem-cover.json");
+    let notes = format!("{folder}/premortem.json");
+    let other_cover = ".adlc/changes/T-other/premortem-cover.json".to_owned();
+    let nested_cover = format!("{folder}/nested/premortem-cover.json");
+    type Edit<'a> = Box<dyn Fn(&Scenario) + 'a>;
+    enum Want {
+        Pass,
+        Refused {
+            cause: Option<&'static str>,
+            named: Option<String>,
+        },
+    }
+    let refused =
+        |cause: Option<&'static str>, named: Option<String>| Want::Refused { cause, named };
+    // Each row writes files before `built.json` holds the tree, edits the tree after, and
+    // gives the expected verdict.
+    let rows: Vec<(&str, Edit, Edit, bool, Want)> = vec![
+        (
+            "a root cover record that done took, with mutation on",
+            Box::new(|scenario| write(scenario, &cover, "{\"synthetic\":1}\n")),
+            Box::new(|scenario| remove(scenario, &cover)),
+            false,
+            Want::Pass,
+        ),
+        (
+            "a root cover record that done took, with mutation off",
+            Box::new(|scenario| write(scenario, &cover, "{\"synthetic\":1}\n")),
+            Box::new(|scenario| remove(scenario, &cover)),
+            true,
+            Want::Pass,
+        ),
+        (
+            "an empty foldable run file that done took",
+            Box::new(|scenario| write(scenario, &cover, "")),
+            Box::new(|scenario| remove(scenario, &cover)),
+            false,
+            Want::Pass,
+        ),
+        (
+            "an implementation file changed during mutation",
+            Box::new(|_| {}),
+            Box::new(|scenario| {
+                let path = scenario.scratch.path.join("src/lib.rs");
+                let mut source = fs::read_to_string(&path).unwrap();
+                source.push_str("// changed during mutation\n");
+                fs::write(path, source).unwrap();
+            }),
+            false,
+            refused(Some("code-changed"), Some("src/lib.rs".into())),
+        ),
+        (
+            "ticket.json changed during mutation",
+            Box::new(|_| {}),
+            Box::new(|scenario| {
+                let path = scenario.scratch.path.join(&folder).join("ticket.json");
+                let mut text = fs::read_to_string(&path).unwrap();
+                text.push('\n');
+                fs::write(path, text).unwrap();
+            }),
+            false,
+            refused(None, None),
+        ),
+        (
+            "spec.md changed during mutation",
+            Box::new(|_| {}),
+            Box::new(|scenario| {
+                let path = scenario.scratch.path.join(&folder).join("spec.md");
+                let mut text = fs::read_to_string(&path).unwrap();
+                text.push_str("\nSynthetic change.\n");
+                fs::write(path, text).unwrap();
+            }),
+            false,
+            refused(None, Some("spec.md".into())),
+        ),
+        (
+            "a foldable run file written new during mutation",
+            Box::new(|_| {}),
+            Box::new(|scenario| write(scenario, &notes, "{\"synthetic\":2}\n")),
+            false,
+            refused(None, Some(notes.clone())),
+        ),
+        (
+            "a foldable run file changed during mutation",
+            Box::new(|scenario| write(scenario, &notes, "{\"synthetic\":1}\n")),
+            Box::new(|scenario| write(scenario, &notes, "{\"synthetic\":2}\n")),
+            false,
+            refused(None, Some(notes.clone())),
+        ),
+        (
+            "a committed foldable run file removed from the working tree",
+            Box::new(|scenario| {
+                write(scenario, &cover, "{\"synthetic\":1}\n");
+                commit(scenario);
+            }),
+            Box::new(|scenario| remove(scenario, &cover)),
+            false,
+            refused(None, Some(cover.clone())),
+        ),
+        (
+            "a foldable run file in another run folder removed",
+            Box::new(|scenario| write(scenario, &other_cover, "{\"synthetic\":1}\n")),
+            Box::new(|scenario| remove(scenario, &other_cover)),
+            false,
+            refused(None, Some(other_cover.clone())),
+        ),
+        (
+            "a nested foldable file under the run folder removed",
+            Box::new(|scenario| write(scenario, &nested_cover, "{\"synthetic\":1}\n")),
+            Box::new(|scenario| remove(scenario, &nested_cover)),
+            false,
+            refused(None, Some(nested_cover.clone())),
+        ),
+    ];
+    for (name, before, after, off, want) in rows {
+        let scenario = Scenario::new(false);
+        let top = &scenario.scratch.path;
+        before(&scenario);
+        changes::save_built(
+            &scenario.state,
+            &changes::snapshot(top, &scenario.state).unwrap(),
+        )
+        .unwrap();
+        after(&scenario);
+        let pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|pack| pack.id == "rust")
+            .unwrap();
+        let (verdict, trace) = crate::trace::recording(|| {
+            if off {
+                crate::mutation::check_with_mode(
+                    &scenario.ctx(),
+                    &crate::mutation::Mode::Off {
+                        source: "test".into(),
+                    },
+                )
+                .err()
+                .unwrap_or(Verdict::Pass)
+            } else {
+                let mut ctx = scenario.ctx();
+                ctx.deadline = adlc_base::clock::now() + crate::steps::STEP_BUDGET;
+                check_with_packs(&ctx, std::slice::from_ref(pack), |pack, name| {
+                    Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+                })
+            }
+        });
+        match want {
+            Want::Pass => assert_eq!(verdict, Verdict::Pass, "{name}: {verdict:?}"),
+            Want::Refused { cause, named } => {
+                let Verdict::NotReady { message, .. } = &verdict else {
+                    panic!("{name}: expected a refusal, got {verdict:?}");
+                };
+                if let Some(cause) = cause {
+                    assert!(
+                        trace.causes.contains(&cause),
+                        "{name}: {:?}: {message}",
+                        trace.causes
+                    );
+                }
+                if let Some(named) = named {
+                    assert!(message.contains(&named), "{name}: {message}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn mutation_lints_the_tests_added_to_a_run_owned_file() {
     let scenario = Scenario::new(false);
     let path = scenario.scratch.path.join("tests/new.rs");

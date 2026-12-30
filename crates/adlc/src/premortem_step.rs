@@ -561,8 +561,9 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
     Some(format!("{lead} {}", parts.join(" ")))
 }
 
-/// The builder's cover record: one entry for each accepted item. The committed file is
-/// `.adlc/changes/<run>/premortem-cover.json`; ADLC keeps a checked copy in the run folder.
+/// The builder's cover record: one entry for each accepted item. The builder writes the file
+/// at `.adlc/changes/<run>/premortem-cover.json` without committing it; ADLC keeps a checked
+/// copy in the run folder.
 pub const COVER_FILE: &str = "premortem-cover.json";
 /// The schema id of a cover record.
 pub const COVER_SCHEMA: &str = "adlc.premortem-cover/1";
@@ -684,8 +685,8 @@ pub fn acted_on(dir: &Path) -> Result<u64, String> {
     covered(&record, items.len()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// At `build`, a run with premortem items needs the builder's committed cover record. A valid
-/// record is copied to the run folder for `stats`. A missing or invalid record refuses
+/// At `build`, a run with premortem items needs the builder's cover record. A valid record is
+/// copied to the run folder for `stats`. A missing or invalid record refuses
 /// [`COVER_REFUSAL`]: the check fails closed.
 pub fn require_cover(
     top: &Path,

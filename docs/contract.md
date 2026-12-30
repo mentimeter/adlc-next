@@ -3192,9 +3192,9 @@ first test. A signal from the diff or review can add it after `build`.
 The cover record says, for each premortem item, what the builder did with it. It is required when the run accepted at
 least one item.
 
-- **File.** The builder commits `.adlc/changes/<run>/premortem-cover.json`, at most 16 KiB. The build brief names it.
-  A retroactive run has no `test-first`. When it has items, its build instruction and build brief name the
-  items file and the cover record. Without items, they do not change.
+- **File.** The builder writes `.adlc/changes/<run>/premortem-cover.json` in the working tree without committing it,
+  at most 16 KiB. The build brief names it. A retroactive run has no `test-first`. When it has items, its build
+  instruction and build brief name the items file and the cover record. Without items, they do not change.
 - **Shape.** `{"schema": "adlc.premortem-cover/1", "items": [...]}` with exactly these two fields. The list has one
   entry for each accepted item, in the order of `premortem.json`.
 
@@ -3206,9 +3206,9 @@ least one item.
 | `reason` | Only with `dismissed`: why the item needs no test or spec change |
 
 - **Text.** `by` and `reason` hold 1 to 500 characters and no secret.
-- **Check.** `done` at `build` reads the committed file before it runs the build checks. A missing, linked, oversized
-  or invalid record refuses `premortem-cover`, and so do items in the run folder that cannot be read. The check fails
-  closed. The next action shows the shape.
+- **Check.** `done` at `build` reads the file before it runs the build checks. A missing, linked, oversized or invalid
+  record refuses `premortem-cover`, and so do items in the run folder that cannot be read. The check fails closed.
+  The next action shows the shape.
 - **Copy.** A valid record is copied to `premortem-cover.json` in the run folder. `adlc-next stats` reads that copy.
 - **No item.** A run with no accepted item, or a premortem that did not run, needs no record.
 - The [premortem-cover vectors](../conformance/vectors/run-state/premortem-cover.jsonl) pin the shape.
@@ -5887,6 +5887,9 @@ added lines in the tests of the run base.
   also reads them under later commits of another shape, such as the agent's test commit, up to 32 record commits among
   the last 256 commits. A path of those commits takes its state at `HEAD` only when `built.json` holds its state before
   one of them, and no later commit changed it after the newest of them that changed it. Any other path counts.
+- Before it compares `built.json` with the working tree, mutation drops the saved entry of a foldable run file
+  (contract §7.2, "Folded run files") when that file is a direct entry of this run's folder and is absent from the
+  working tree and from `HEAD`.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
@@ -5898,8 +5901,9 @@ tests are:
 
 - `mutation_test_added_to_a_run_owned_file_passes`, `mutation_changed_line_in_a_run_owned_file_passes`,
   `mutation_accepts_only_added_lines_in_a_test_of_the_run_base`, `mutation_refuses_a_data_file_outside_the_base_test_data`,
-  `mutation_lints_the_tests_added_to_a_run_owned_file` and
-  `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
+  `mutation_lints_the_tests_added_to_a_run_owned_file`,
+  `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` and
+  `mutation_ignores_foldable_run_files_that_done_took_from_the_working_tree` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 - `base_test_grown_at_mutation_passes_verify` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs),
 - `mutation_added_tests_finish_without_rebuilding_and_pass_verify` in
