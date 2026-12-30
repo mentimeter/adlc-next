@@ -3837,6 +3837,37 @@ fn mutation_check(
     checked
 }
 
+/// Drop saved snapshot entries of foldable run files that `done` took from the working tree:
+/// direct files of this run's folder that are absent from the working tree and from `HEAD`.
+fn drop_taken_run_files(ctx: &Ctx, built: &mut Value) -> Result<(), PackError> {
+    let prefix = format!(".adlc/changes/{}/", ctx.folder);
+    let Some(files) = built["files"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut kept = Vec::with_capacity(files.len());
+    for file in files.drain(..) {
+        let Some(path) = file["path"].as_str() else {
+            kept.push(file);
+            continue;
+        };
+        let foldable = path
+            .strip_prefix(&prefix)
+            .is_some_and(|name| !name.contains('/') && adlc_evidence::run_data::folds(name));
+        if foldable {
+            let absent = matches!(
+                std::fs::symlink_metadata(ctx.top.join(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            );
+            if absent && !changes::existed_at_base(ctx.top, "HEAD", path)? {
+                continue;
+            }
+        }
+        kept.push(file);
+    }
+    *files = kept;
+    Ok(())
+}
+
 fn mutation_checked(
     ctx: &Ctx,
     packs: &[Pack],
@@ -3910,6 +3941,7 @@ fn mutation_checked(
     let base = changes::base(ctx.run_dir)?;
     // ADLC's record commit after the checked step is not a change of this step.
     let recorded = changes::reconcile_record_commits(ctx.top, ctx.folder, &base, &mut built)?;
+    drop_taken_run_files(ctx, &mut built)?;
     let differences = changes::differ(&built, &before);
     let mut refused = Vec::new();
     // A test of the run base may only gain lines. Lint reads only the added lines.
