@@ -1,0 +1,214 @@
+{
+  "decisions": [
+    {
+      "answer": "5 minutes after the last commit, then stop.",
+      "answeredAt": 1798607624800,
+      "id": "D1",
+      "kind": "planning",
+      "question": "How long should the pull request feedback wait listen?",
+      "source": "context"
+    },
+    {
+      "answer": "yes, a new ADLC pull request.",
+      "answeredAt": 1798607624800,
+      "id": "D2",
+      "kind": "planning",
+      "question": "Should this be a new run with its own pull request?",
+      "source": "context"
+    },
+    {
+      "answer": "Stop at 15 minutes instead of five",
+      "answeredAt": 1798608400241,
+      "askedAt": 1798607778762,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Stop at five minutes",
+        "Wait for running checks"
+      ],
+      "question": "Today a failing check wakes the chat, even when the checks take longer than five minutes. Our full test checks often take longer. When checks still run at the five-minute mark, should the wait stop?",
+      "reply": "Let's make it 15",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1798608499120,
+      "id": "approval-68eee31e963e",
+      "kind": "approval",
+      "source": "owner"
+    }
+  ],
+  "level": {
+    "diff": {
+      "files": 2,
+      "lightLines": 150,
+      "lines": 35,
+      "modules": 1
+    },
+    "final": "light",
+    "gates": {
+      "person": 2,
+      "policy": 0
+    },
+    "start": "light"
+  },
+  "pullRequest": {
+    "number": 3144,
+    "url": "https://github.com/mentimeter/adlc-next/pull/3144"
+  },
+  "reviewLevel": {
+    "from": "light",
+    "raised": false,
+    "to": "light"
+  },
+  "run": "T-01MB2NWNE67BZ02X155XHPJYVD",
+  "runFiles": {
+    "questions.json": [
+      {
+        "id": "D3",
+        "options": [
+          {
+            "effect": "The wait ends at five minutes. A check that fails later does not wake the chat.",
+            "label": "Stop at five minutes"
+          },
+          {
+            "effect": "The wait ends at five minutes or when the checks finish, whichever is later. A failing check still wakes the chat.",
+            "label": "Wait for running checks"
+          }
+        ],
+        "reason": "You asked for the wait to stop five minutes after the last commit.",
+        "recommended": "Stop at five minutes",
+        "text": "Today a failing check wakes the chat, even when the checks take longer than five minutes. Our full test checks often take longer. When checks still run at the five-minute mark, should the wait stop?"
+      }
+    ],
+    "review-r1-correctness.json": {
+      "complete": true,
+      "findings": [
+        {
+          "fix": "Check the deadline before waking for feedback that arrives after the window.",
+          "impact": "Late check failures can restart work after the wait was meant to end.",
+          "line": 899,
+          "path": "apps/openchamber/service/main.ts",
+          "problem": "A check that fails after the listening window can still wake the chat.",
+          "risk": "late-feedback-wake",
+          "severity": "medium",
+          "tag": "contract",
+          "text": "The deadline check runs after the fresh-feedback wake. If a check is still pending on the last poll before 15 minutes and fails before the next poll, that next poll wakes the chat instead of ending the wait. This contradicts done-when check 5, although the proposed late-feedback test expects the opposite behavior; the contract needs a consistent choice."
+        }
+      ]
+    },
+    "review-r1-security.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-r1-tests.json": {
+      "complete": true,
+      "findings": []
+    },
+    "review-verdicts.json": {
+      "verdicts": [
+        {
+          "checked": {
+            "commands": [
+              {
+                "command": "git status --short --branch",
+                "exit": 0
+              },
+              {
+                "command": "bun test apps/openchamber/test/service.test.ts -t 'fresh feedback after 15 minutes still wakes|pending checks do not extend the 15 minutes|settled checks with a failing check wake|a new commit restarts the 15 minutes|pull request ends the wait'",
+                "exit": 0
+              }
+            ],
+            "paths": [
+              ".adlc/changes/t-hpjyvd/spec.md",
+              "apps/openchamber/service/main.ts",
+              "apps/openchamber/test/service.test.ts",
+              "apps/openchamber/README.md",
+              "apps/openchamber/package.json",
+              "apps/openchamber/build/service/main.js",
+              "crates/adlc/src/feedback.rs",
+              "docs/contract.md"
+            ]
+          },
+          "id": "R1-correctness-1",
+          "reason": "Done-when check 5 explicitly says a check that fails after the cutoff does not wake the chat; the appendix schedules the fresh-item wake before expiry and tests the opposite. checkPrFeedback returns fired:true for an unseen failure at lines 894–895 before checking the deadline at lines 897–900. The feedback producer emits failed checks only once completed. All six focused tests passed, including the late-failure fixture: it starts pending with no items, then returns an unseen failing check without changing the head after since is 16 minutes old, and asserts fired:true. The pending fixture tests only expiry with no new item. To make the cutoff win, keep merge/close first, compute since using the head reset, and check expiry before the wake; then the same-head fixture completes and a new head still gets its own window. This implements a poll-time cutoff with the existing state and reply. It cannot distinguish failures that arrived on opposite sides of the deadline but were first observed in the same expired poll; the reply does not include a completion timestamp.",
+          "tagVerdict": {
+            "reason": "The wake versus silent completion is observable behavior of the documented adlc/pr-feedback wait contract.",
+            "verdict": "confirmed"
+          },
+          "verdict": "confirmed"
+        }
+      ]
+    }
+  },
+  "schema": "adlc.run-record/1",
+  "stats": {
+    "adlcBuilds": [
+      {
+        "build": "0.1.0-alpha.7+commit.2c3dcd2e2c9a43cbfd21244ff2f591ea2872da2d",
+        "commitTime": 1798604882,
+        "version": "0.1.0-alpha.7"
+      },
+      {
+        "build": "0.1.0-alpha.7+commit.0be031cc36df0a901e8d1f4febcb81c80cf6fd91",
+        "commitTime": 1798607653,
+        "step": "questions",
+        "version": "0.1.0-alpha.7"
+      }
+    ],
+    "classic": {
+      "classic": 0,
+      "mutants": 0,
+      "reasons": {}
+    },
+    "findings": [
+      {
+        "reviewers": [
+          {
+            "confirmed": 1,
+            "id": "correctness",
+            "raised": 1
+          },
+          {
+            "id": "fix"
+          },
+          {
+            "id": "security"
+          },
+          {
+            "id": "tests"
+          }
+        ],
+        "rounds": 1,
+        "step": "review"
+      }
+    ],
+    "repeats": [],
+    "scope": {
+      "changed": 12,
+      "unplanned": 1,
+      "unplannedPaths": [
+        "apps/openchamber/build/service/main.js"
+      ]
+    },
+    "slowSettings": [
+      {
+        "key": "planReview.diagram",
+        "level": "complex"
+      },
+      {
+        "key": "pullRequest.artifacts",
+        "level": "complex"
+      }
+    ],
+    "steps": [
+      {"adlcMs":5047,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"phase":1,"refusals":{"plan-rules":4},"startedAt":1798607629063,"step":"plan","testMs":0,"usage":[{"costUsd":0.1683086,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":2,"ms":24268,"tokens":3344},"tokens":{"cacheRead":301438,"cacheWrite":8225,"input":4,"output":3284,"reasoning":60}},{"costUsd":0.7327922,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":24,"ms":127778,"tokens":11245},"tokens":{"cacheRead":1053161,"cacheWrite":59412,"input":50,"output":8511,"reasoning":2734}}],"wallMs":149742},
+      {"adlcMs":1629,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.2,"otherActive":0,"otherChecks":0}},"ownerWaitMs":621928,"phase":1,"startedAt":1798607778805,"step":"questions","testMs":0,"usage":[{"costUsd":0.3113952,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":5,"ms":641431,"tokens":4355},"tokens":{"cacheRead":800911,"cacheWrite":12813,"input":12,"output":4088,"reasoning":267}},{"costUsd":0.3125268,"model":"vercel/vmc/adlc-frontier","role":"planner","speed":{"messages":5,"ms":43465,"tokens":5281},"tokens":{"cacheRead":140944,"cacheWrite":35734,"input":12,"output":4709,"reasoning":572}}],"wallMs":683727},
+      {"adlcMs":3584,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"ownerWaitMs":41519,"phase":1,"startedAt":1798608462532,"step":"plan-approval","testMs":0,"usage":[{"costUsd":0.1542846,"model":"vercel/vmc/daily-intelligence","role":"main","speed":{"messages":3,"ms":35866,"tokens":994},"tokens":{"cacheRead":514163,"cacheWrite":6308,"input":8,"output":884,"reasoning":110}},{"costUsd":0.0409036,"model":"vercel/vmc/adlc-frontier","role":"unknown","speed":{"messages":1,"ms":5416,"tokens":537},"tokens":{"cacheRead":32578,"cacheWrite":4728,"input":2,"output":537}}],"wallMs":41519},
+      {"adlcMs":79530,"buildMs":47619,"conditions":{"start":{"loadPerCpu":0.3,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798608504051,"wallMs":283222},{"startedAt":1798609210448,"wallMs":7137}],"step":"build","testMs":139,"usage":[{"costUsd":0.00050343,"model":"vercel/vmc/adlc-mid","role":"builder","speed":{"messages":1,"ms":7093,"tokens":131},"tokens":{"cacheRead":52736,"input":435,"output":131}},{"costUsd":0.16380464,"model":"vercel/vmc/adlc-mid","role":"main","tokens":{"cacheRead":2510957,"cacheWrite":3548,"input":67448,"output":21812,"reasoning":32}}],"wallMs":290359},
+      {"adlcMs":15151,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798608787273,"wallMs":11343},{"startedAt":1798609217585,"wallMs":7579}],"step":"static-checks","testMs":0,"usage":[{"costUsd":0.00090308,"model":"vercel/vmc/adlc-mid","role":"main","speed":{"messages":1,"ms":11347,"tokens":305},"tokens":{"cacheRead":86016,"input":672,"output":305}},{"costUsd":0.00056749,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":1,"ms":7575,"tokens":136},"tokens":{"cacheRead":53248,"input":661,"output":136}}],"wallMs":18922},
+      {"adlcMs":9867,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.5,"otherActive":1,"otherChecks":0}},"phase":4,"rounds":[{"startedAt":1798608798616,"wallMs":13613},{"startedAt":1798609225164,"wallMs":157984}],"step":"mutation","testMs":0,"usage":[{"costUsd":0.043355420000000006,"role":"main","tokens":{"cacheRead":286134,"cacheWrite":178,"input":1534,"output":870}},{"costUsd":0.0009505,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":1,"ms":121382,"tokens":124},"tokens":{"cacheRead":108800,"input":1038,"output":147}}],"wallMs":171597},
+      {"adlcMs":75623,"buildMs":0,"conditions":{"start":{"loadPerCpu":0.4,"otherActive":1,"otherChecks":0}},"phase":5,"refusals":{"unclassified":6},"startedAt":1798608812229,"step":"review","testMs":0,"usage":[{"costUsd":1.0713785300000003,"model":"vercel/vmc/adlc-prosecutor-verifier","role":"main","tokens":{"cacheRead":12161965,"cacheWrite":46613,"input":50112,"output":23259,"reasoning":79}},{"costUsd":0.10048555000000002,"model":"vercel/vmc/adlc-prosecutor-correctness","role":"reviewer.correctness","tokens":{"cacheRead":198002,"cacheWrite":42791,"input":21105,"output":28357}},{"costUsd":0.00310115,"model":"vercel/vmc/adlc-mid","role":"reviewer.fix","speed":{"messages":2,"ms":11224,"tokens":2160},"tokens":{"cacheRead":46080,"input":2755,"output":2182}},{"costUsd":0.00678604,"model":"vercel/vmc/adlc-mid","role":"reviewer.security","speed":{"messages":3,"ms":7732,"tokens":1135},"tokens":{"cacheRead":43008,"input":21744,"output":1135}},{"costUsd":0.405671,"model":"vercel/vmc/adlc-prosecutor-tests","role":"reviewer.tests","speed":{"messages":6,"ms":74296,"tokens":3790},"tokens":{"cacheRead":122555,"input":75880,"output":3882}},{"costUsd":0.02013947,"model":"vercel/vmc/adlc-mid","role":"unknown","speed":{"messages":20,"ms":81088,"tokens":8066},"tokens":{"cacheRead":786944,"input":32555,"output":8066}}],"wallMs":398219}
+    ]
+  }
+}
