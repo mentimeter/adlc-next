@@ -3475,6 +3475,17 @@ fn base_sync_conflict_asks_the_agent_to_resolve() {
         vec![base_sync_pull(&resolution, true)],
         Settings::default(),
     );
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, ref next }
+            if message.contains("still a draft")
+                && next.contains("gh pr ready 7")),
+        "{outcome:?}"
+    );
+    let outcome = base_sync_check(
+        &unpushed,
+        vec![base_sync_pull(&resolution, false)],
+        Settings::default(),
+    );
     assert_eq!(outcome, Outcome::Pass);
 
     // A hard conflict after an earlier update can still be aborted from the moved checkout.
