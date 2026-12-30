@@ -647,6 +647,24 @@ impl Run {
     pub fn dir(&self) -> PathBuf {
         self.repo.0.join(".git/adlc-next/runs").join(&self.id)
     }
+    pub fn respond_pull(&self, head: &str, draft: bool, body: &str) {
+        self.host.respond(json!([{
+            "number": 7,
+            "html_url": "https://github.com/example/project/pull/7",
+            "head": {"ref": "change", "sha": head, "repo": {"full_name": "example/project"}},
+            "state": "open",
+            "merged_at": null,
+            "draft": draft,
+            "title": "Synthetic change",
+            "body": body,
+        }]));
+    }
+    pub fn spec_body(&self, head: &str) -> String {
+        let run_folder = adlc_evidence::run_folder::name(&self.id, None);
+        format!(
+            "Synthetic fixture change.\n\n- See [spec](https://github.com/example/project/blob/{head}/.adlc/changes/{run_folder}/spec.md).\n"
+        )
+    }
     pub fn state(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.dir().join("state.json")).unwrap()).unwrap()
     }

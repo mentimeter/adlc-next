@@ -18766,8 +18766,13 @@ ADLC records `B`, `H` and the patch id `P` as defined in §3. It saves `B` in `<
 
 Before `done` and `answer`, ADLC requires:
 
-- `H` to stay an ancestor of HEAD;
-- the single merge-base to stay `B`.
+- Before the run is certified: `H` to stay an ancestor of HEAD, and the single merge-base to stay `B`.
+- After certification: the latest certified commit on the run's chain to hold `H` as an ancestor and to be an
+  ancestor of HEAD, and a certified commit on the chain, ancestor of the latest certified commit, to hold `H` in its
+  history and its single merge-base to stay `B`. So an update merge or a conflict resolution after the certificate
+  can continue from the certified commit. The `pull-request` step still checks HEAD (§6, "`pull-request`", and
+  "Conflict resolutions after the certificate"). Rewriting history or rebasing the branch still refuses
+  `retroactive-moved`.
 
 Before plan approval, every intermediate commit after `H` may touch only this run's `ticket.json`, `spec.md` and
 `questions.json`. The exception is the config changes of the test-command question (§6).
@@ -29349,6 +29354,11 @@ The gate trusts the signed proof result. It does not execute the tests. It check
   behaviour as preserved with no test weakened, and each required CI check from the trusted base passing on the
   certified commit when the base config names CI checks. A changed approval digest, a path outside the approval scope
   or missing evidence refuses.
+
+Update merges and conflict resolutions after the certificate keep a retroactive run's recorded base when a certified
+commit on the chain still holds the recorded head and base, the latest certificate is in HEAD's history, and every
+merge after that certified commit is an update merge or a conflict resolution of it. In a resolution or feedback
+round, the earlier `base-proof` statement keeps the patch id of the certificate before the round.
 
 Rebase rules:
 

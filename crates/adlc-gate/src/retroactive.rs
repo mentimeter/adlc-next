@@ -4,7 +4,7 @@ use crate::{
     git,
     report::{ExistingCommit, Retroactive, name},
 };
-use adlc_evidence::{Change, Digest, Error, Secret};
+use adlc_evidence::{Change, Digest, Error, Secret, Statement};
 use serde_json::Value;
 use std::path::Path;
 
@@ -34,10 +34,70 @@ fn pre_update_merge(top: &Path, head: &str, default_tip: &str) -> Option<String>
         .map(|_| current)
 }
 
+/// Whether every merge after `certified` up to `head` is an update merge or a conflict
+/// resolution of `certified` against `default_tip`.
+fn post_certificate_movement(top: &Path, certified: &str, head: &str, default_tip: &str) -> bool {
+    let Ok(merges) = git::text(
+        top,
+        &[
+            "rev-list",
+            "--merges",
+            &format!("{certified}..{head}"),
+            "--",
+        ],
+    ) else {
+        return false;
+    };
+    let merges: Vec<&str> = merges
+        .lines()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .collect();
+    !merges.is_empty()
+        && merges.iter().all(|merge| {
+            adlc_evidence::is_update_merge(top, merge, certified, default_tip).unwrap_or(false)
+                || adlc_evidence::resolution::find(top, certified, merge, default_tip)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|found| {
+                        found.commit == *merge
+                            && found.tier != adlc_evidence::resolution::Tier::Outside
+                    })
+        })
+}
+
+/// Whether `head` moved past the recorded base only after a certificate that still holds the
+/// recorded head and base: through update merges or conflict resolutions over that certificate.
+fn certified_movement_from_base(
+    top: &Path,
+    head: &str,
+    default_tip: &str,
+    base: &str,
+    original: &str,
+    statements: &[Statement],
+) -> bool {
+    statements
+        .iter()
+        .filter(|statement| matches!(statement.predicate.step.as_str(), "certificate" | "minimal"))
+        .filter_map(|statement| {
+            statement
+                .subject
+                .first()
+                .map(|subject| subject.digest.git_commit.as_str())
+        })
+        .any(|certified| {
+            git::is_ancestor(top, original, certified).unwrap_or(false)
+                && git::is_ancestor(top, certified, head).unwrap_or(false)
+                && git::merge_base(top, default_tip, certified).ok().as_deref() == Some(base)
+                && post_certificate_movement(top, certified, head, default_tip)
+        })
+}
+
 pub(crate) fn check(
     view: &git::View,
     id: &str,
     ticket: &Value,
+    statements: &[Statement],
     findings: &mut Vec<String>,
     redactor: &Secret,
 ) -> Result<Option<Retroactive>, Error> {
@@ -66,7 +126,10 @@ pub(crate) fn check(
         }
         let update_merge_from_base = pre_update_merge(top, &view.head, &view.base)
             .and_then(|pre| git::merge_base(top, &view.base, &pre).ok())
-            .is_some_and(|pre_base| pre_base == base);
+            .is_some_and(|pre_base| pre_base == base)
+            || certified_movement_from_base(
+                top, &view.head, &view.base, base, original, statements,
+            );
         if git::is_ancestor(top, original, &view.head)? && base != merge && !update_merge_from_base
         {
             findings.push("The retroactive run's base differs from the gate's merge-base; restart the run from the trusted base.".into());
